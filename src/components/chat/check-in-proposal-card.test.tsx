@@ -116,9 +116,13 @@ describe('CheckInProposalCard', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('says why a stale card is refused, and claims nothing was saved', async () => {
+  // Retrying a stale card can only be refused again, so it offers the session instead.
+  it('says why a stale card is refused, with the session and no Retry', async () => {
     const append = vi.fn()
-    saveMock.mockResolvedValue({ error: 'This session is already checked in.' })
+    saveMock.mockResolvedValue({
+      error: 'This session is already checked in.',
+      refused: 'changed',
+    })
     render(<CheckInProposalCard proposal={PROPOSAL} append={append} />)
     confirm()
     expect(await screen.findByRole('alert')).toHaveTextContent(
@@ -126,6 +130,48 @@ describe('CheckInProposalCard', () => {
     )
     expect(append).not.toHaveBeenCalled()
     expect(screen.queryByText('Saved')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
+    const link = screen.getByRole('link', { name: 'Open the session' })
+    expect(link).toHaveAttribute('href', `/sessions/${EVENT}`)
+    expect(link).toHaveFocus()
+  })
+
+  it('offers neither once the session is gone', async () => {
+    saveMock.mockResolvedValue({
+      error: 'This session is no longer on your calendar.',
+      refused: 'gone',
+    })
+    render(<CheckInProposalCard proposal={PROPOSAL} />)
+    confirm()
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This session is no longer on your calendar.',
+    )
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('announces the save and hands focus to the session link', async () => {
+    render(<CheckInProposalCard proposal={PROPOSAL} />)
+    // There before the save: a live region that appears with its text may go unread.
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    screen.getByRole('button', { name: `Confirm: ${SUMMARY}` }).focus()
+    confirm()
+    await waitFor(() => expect(status).toHaveTextContent('Saved'))
+    expect(screen.getByRole('link', { name: 'Open the session' })).toHaveFocus()
+  })
+
+  it('leaves the focus of someone who is already typing elsewhere', async () => {
+    render(
+      <>
+        <CheckInProposalCard proposal={PROPOSAL} />
+        <input aria-label="Message" />
+      </>,
+    )
+    confirm()
+    screen.getByRole('textbox', { name: 'Message' }).focus()
+    await screen.findByText('Saved')
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
   })
 
   it('shows a plain line for a thrown save or a field-error map, and Retry saves', async () => {
@@ -204,4 +250,17 @@ describe('CheckInProposalCard', () => {
       expect(await axe(document.body)).toHaveNoViolations()
     },
   )
+
+  it.each(['light', 'dark'])('has no axe violations once refused for good (%s)', async (theme) => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+    saveMock.mockResolvedValue({ error: 'The plan has changed.', refused: 'changed' })
+    render(
+      <main>
+        <CheckInProposalCard proposal={PROPOSAL} />
+      </main>,
+    )
+    confirm()
+    await screen.findByRole('alert')
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
 })

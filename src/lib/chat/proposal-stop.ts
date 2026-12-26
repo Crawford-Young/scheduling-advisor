@@ -11,6 +11,7 @@ import {
 } from '@/lib/chat/card-signal'
 import {
   CHECK_IN_PROPOSAL_TOOL_NAME,
+  checkInCardDetail,
   checkInCardSummary,
   parseCheckInProposal,
 } from '@/lib/chat/check-in-proposal'
@@ -117,12 +118,19 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
     const habit = parseHabitProposal(output)
     return habit === null ? [] : [habitCardSummary(habit)]
   }
-  if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
-    const checkIn = parseCheckInProposal(output)
-    return checkIn === null ? [] : [checkInCardSummary(checkIn, false)]
-  }
   const measure = parseMeasureProposal(output)
   return measure === null ? [] : [measureCardSummary(measure, false)]
+}
+
+/** The `Proposed:` lines for one tool output; a check-in's also holds each item's numbers. */
+function proposalLines(toolName: string, output: unknown): string[] {
+  if (toolName !== CHECK_IN_PROPOSAL_TOOL_NAME) {
+    return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
+  }
+  const checkIn = parseCheckInProposal(output)
+  return checkIn === null
+    ? []
+    : [proposedLine(checkInCardSummary(checkIn, false), checkInCardDetail(checkIn))]
 }
 
 /**
@@ -139,17 +147,16 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
 export function proposalTrace(steps: readonly ProposalStep[]): string {
   return steps
     .filter((step) => drewCard(step) && !stepFailed(step))
-    .flatMap(stepSummaries)
-    .map(proposedLine)
+    .flatMap(stepLines)
     .join('\n')
 }
 
-/** What the cards of one step propose, in the order they show. */
-function stepSummaries(step: ProposalStep): string[] {
+/** The lines for the cards of one step, in the order they show. */
+function stepLines(step: ProposalStep): string[] {
   // Results land as their tools finish; the cards show in the order they were called.
   const callOrder = step.toolCalls.map((call) => call.toolCallId)
   return step.toolResults
     .filter((result) => result.toolName.startsWith(PROPOSAL_TOOL_PREFIX))
     .toSorted((a, b) => callOrder.indexOf(a.toolCallId) - callOrder.indexOf(b.toolCallId))
-    .flatMap((result) => proposalSummaries(result.toolName, result.output))
+    .flatMap((result) => proposalLines(result.toolName, result.output))
 }

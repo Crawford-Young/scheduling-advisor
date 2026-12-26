@@ -3,6 +3,7 @@ import type { SessionPlan } from '@/lib/schemas/session-plan'
 import {
   buildCheckInProposal,
   type CheckInProposal,
+  checkInCardDetail,
   checkInCardSummary,
   parseCheckInProposal,
   type ProposeCheckInInput,
@@ -259,5 +260,18 @@ describe('checkInCardSummary', () => {
   it('leaves out a result nobody gave', () => {
     const built = proposal({ items: [{ item: 'i5', status: 'skipped' }] })
     expect(checkInCardSummary(built, false)).toBe('Check in Strength: 1 skipped')
+  })
+})
+
+describe('checkInCardDetail', () => {
+  it('says what the card holds for every item, in plan order', () => {
+    expect(checkInCardDetail(proposal(ALL_HOME))).toBe(
+      [
+        'Push-up: partly, Reps per set: 8, 8, 3 at 5 kg, note: last one hard',
+        'Side plank: done, Seconds held: 30, 30 (left, right)',
+        'Jog: skipped',
+        'Hills: done, 4 of 5 rounds',
+      ].join('; '),
+    )
   })
 })

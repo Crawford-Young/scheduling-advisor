@@ -13,7 +13,9 @@ import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { axeViolations } from '../support/axe'
 import { FOLLOW_UP_REPLY, fakeToolReply } from '../support/cy-stream'
 import {
+  ELSEWHERE_RESULTS,
   REMINDER_EVENT_TITLE,
+  checkInElsewhere,
   checkInsOf,
   createSession,
   deleteEventOf,
@@ -21,6 +23,7 @@ import {
   deleteUser,
   eventsWithDetailsOf,
   readEventTimes,
+  recordChatExchange,
   seedWalkUser,
 } from '../support/database'
 import {
@@ -92,11 +95,13 @@ const COLD_ROUTE_TIMEOUT_MS = 120_000
 const FIRST_LOAD_TIMEOUT_MS = 60_000
 const MIN_TARGET_PX = 44
 const HTTP_UNAUTHORIZED = 401
+const OPEN_ATTEMPT_MS = 1_000
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 const SENDER = '/api/cron/send-reminders'
 const OPENER = 'Walk me through it.'
 const WORDS = 'did 3 of 8 on the last set, last one hard. skipped the jog'
 const SUMMARY = `Check in ${REMINDER_EVENT_TITLE}: 1 partly, 1 skipped`
+const STARTER = 'Plan my week'
 const SAVED_RESULTS = [
   {
     itemId: 'squat',
@@ -110,6 +115,8 @@ const SAVED_RESULTS = [
 const startButton = (page: Page): Locator =>
   page.getByRole('button', { name: 'Walk me through it', exact: true })
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message Cy' })
+const sessionLink = (page: Page): Locator => page.getByRole('link', { name: 'Open the session' })
+const retryButton = (page: Page): Locator => page.getByRole('button', { name: 'Retry' })
 const confirmButton = (page: Page): Locator =>
   page.getByRole('button', { name: `Confirm: ${SUMMARY}` })
 
@@ -143,11 +150,17 @@ async function cardFor({ id, eventId }: Walker): Promise<CheckInProposal> {
   return proposal
 }
 
-/** From the session page to Cy's card, on the keyboard alone. */
-async function walkToCard(page: Page, walker: Walker): Promise<string[]> {
+/** Presses the button on the keyboard; the id of the chat it opened. */
+async function startWalk(page: Page): Promise<string> {
   await startButton(page).focus()
   await page.keyboard.press('Enter')
   await page.waitForURL(/\/chat\/[^/]+\?seed=session$/, { timeout: FIRST_LOAD_TIMEOUT_MS })
+  return new URL(page.url()).pathname.split('/').at(-1)!
+}
+
+/** From the session page to Cy's card, on the keyboard alone. */
+async function walkToCard(page: Page, walker: Walker): Promise<string[]> {
+  await startWalk(page)
   await expect(composer(page)).toHaveValue(OPENER)
   const followUps = await fakeToolReply(page, CHECK_IN_PROPOSAL_TOOL_NAME, {
     ...(await cardFor(walker)),
@@ -202,7 +215,9 @@ test('a due session reaches the person, Cy walks it, and their tap saves the che
 
     await confirmButton(page).focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+    await expect(page.getByRole('status').getByText('Saved', { exact: true })).toBeVisible()
+    // The pressed button is gone: focus is on the next step, not nowhere.
+    await expect(sessionLink(page)).toBeFocused()
     expect(await checkInsOf(walker.id)).toEqual([
       {
         id: expect.any(String),
@@ -216,7 +231,7 @@ test('a due session reaches the person, Cy walks it, and their tap saves the che
     await expect(page.getByText(FOLLOW_UP_REPLY, { exact: true })).toBeVisible()
     await expect(page.getByText('[CONFIRMED]')).toHaveCount(0)
 
-    await page.getByRole('link', { name: 'Open the session' }).click()
+    await sessionLink(page).click()
     await page.waitForURL(`**/sessions/${walker.eventId}`)
     await expect(page.getByTestId('session-stats').getByText('Checked in')).toBeVisible()
     await expect(startButton(page)).toHaveCount(0)
@@ -237,8 +252,47 @@ test('a card for a session deleted since says so and saves nothing', async ({ pa
   await confirmButton(page).click()
   await expect(page.getByText(WALK_REFUSALS.gone, { exact: true })).toBeVisible()
   await expect(page.getByText('Saved', { exact: true })).toHaveCount(0)
+  // Trying again can't help, and there is no session to open.
+  await expect(retryButton(page)).toHaveCount(0)
+  await expect(sessionLink(page)).toHaveCount(0)
   expect(followUps).toEqual([])
   expect(await checkInsOf(walker.id)).toEqual([])
+})
+
+test('a second tap goes back to the same walk, and the popup never opens it', async ({
+  page,
+  walker,
+}) => {
+  await page.goto(`/sessions/${walker.eventId}`)
+  await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
+  const id = await startWalk(page)
+  await expect(composer(page)).toHaveValue(OPENER)
+  // A session's chat, with the waiting text or without it: no general prompts.
+  await composer(page).fill('')
+  await expect(page.getByRole('button', { name: STARTER })).toHaveCount(0)
+
+  // Never used: the same chat, waiting text and all.
+  await page.goto(`/sessions/${walker.eventId}`)
+  expect(await startWalk(page)).toBe(id)
+  await expect(composer(page)).toHaveValue(OPENER)
+
+  // Used: the same chat, where it was left, with nothing typed for them.
+  await recordChatExchange(id, WORDS, FOLLOW_UP_REPLY)
+  await page.goto(`/sessions/${walker.eventId}`)
+  expect(await startWalk(page)).toBe(id)
+  await expect(page.getByText(WORDS, { exact: true })).toBeVisible()
+  await expect(composer(page)).toHaveValue('')
+  await expect(page.getByRole('button', { name: STARTER })).toHaveCount(0)
+
+  // Elsewhere Cy starts with their ordinary chats: here there is none yet.
+  await page.goto('/events')
+  const popup = page.getByRole('dialog', { name: 'Cy assistant' })
+  await expect(async () => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('open-chat')))
+    await expect(popup).toBeVisible({ timeout: OPEN_ATTEMPT_MS })
+  }).toPass()
+  await expect(popup.getByRole('button', { name: STARTER, exact: true })).toBeVisible()
+  await expect(popup.getByText(WORDS, { exact: true })).toHaveCount(0)
 })
 
 for (const theme of THEMES) {
@@ -263,6 +317,28 @@ for (const theme of THEMES) {
       await confirmButton(page).click()
       await expect(page.getByText('Saved', { exact: true })).toBeVisible()
       await expectSound(page, `3-saved-${name}`)
+    })
+
+    test(`a card for a session checked in elsewhere says so and is sound at ${name}`, async ({
+      page,
+      walker,
+    }) => {
+      await page.setViewportSize(viewport)
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await page.goto(`/sessions/${walker.eventId}`)
+      await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
+      const followUps = await walkToCard(page, walker)
+      await checkInElsewhere(walker)
+      await confirmButton(page).focus()
+      await page.keyboard.press('Enter')
+      await expect(page.getByText(WALK_REFUSALS.checkedIn, { exact: true })).toBeVisible()
+      await expect(retryButton(page)).toHaveCount(0)
+      await expect(sessionLink(page)).toBeFocused()
+      expect(followUps).toEqual([])
+      expect(await checkInsOf(walker.id)).toEqual([
+        expect.objectContaining({ results: ELSEWHERE_RESULTS }),
+      ])
+      await expectSound(page, `4-refused-${name}`)
     })
   }
 }

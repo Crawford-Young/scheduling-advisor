@@ -237,6 +237,24 @@ export const CHECK_IN_STATUS_LABELS: Readonly<Record<CheckInStatus, string>> = {
   skipped: 'Skipped',
 }
 
+/** Everything a check-in card holds, item by item: `Squat: partly, Reps per set: 8, 8, 3; …`. */
+export function checkInCardDetail({
+  results,
+  lines,
+}: Pick<CheckInProposal, 'results' | 'lines'>): string {
+  return results
+    .map(({ status, note }, index) => {
+      const { name, actual } = lines[index]!
+      const parts = [
+        CHECK_IN_STATUS_LABELS[status].toLowerCase(),
+        actual,
+        note === undefined ? undefined : `note: ${note}`,
+      ]
+      return `${name}: ${parts.filter((part) => part !== undefined).join(', ')}`
+    })
+    .join('; ')
+}
+
 /** What a check-in card proposes (`Check in …`), or what it saved (`Checked in …`). */
 export function checkInCardSummary(
   { title, results }: Pick<CheckInProposal, 'title' | 'results'>,

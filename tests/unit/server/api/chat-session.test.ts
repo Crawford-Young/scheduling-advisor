@@ -192,7 +192,28 @@ describe('a chat opened for a session', () => {
     expect(body).toContain('"planVersion":"v1"')
     expect(storeChargedReply).toHaveBeenCalledTimes(1)
     const [, , reply] = vi.mocked(storeChargedReply).mock.calls[0]!
-    expect(reply.content).toBe('Proposed: Check in Strength: 1 partly, 1 skipped')
+    // With the numbers, so a later turn still sees what a declined card held.
+    expect(reply.content).toBe(
+      'Proposed: Check in Strength: 1 partly, 1 skipped. Squat: partly, Reps per set: 8, 8, 3, note: last one hard; Jog: skipped',
+    )
+  })
+
+  // A walk may go on days later: a turn never uses the plan an earlier one saw.
+  it('reads the plan as it is now on every turn', async () => {
+    model.plan = [says('First up: squats.')]
+    await send('Walk me through it')
+    const [route] = WALK.plan!.routes
+    const items = route!.items.map((item, index) => ({ ...item, name: `Edited ${index}` }))
+    vi.mocked(readSessionWalk).mockResolvedValue({
+      ...WALK,
+      plan: { routes: [{ ...route!, items }] },
+    })
+    model.plan = [says('Now the new one.')]
+    await send('Next')
+    expect(readSessionWalk).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(call(0).prompt)).toContain('[i1] \\"Squat\\"')
+    expect(JSON.stringify(call(1).prompt)).toContain('[i1] \\"Edited 0\\"')
+    expect(JSON.stringify(call(1).prompt)).not.toContain('Squat')
   })
 
   it('gives the model a refusal to act on, and stores no proposal', async () => {

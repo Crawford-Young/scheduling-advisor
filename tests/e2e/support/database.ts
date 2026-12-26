@@ -2835,6 +2835,23 @@ export async function seedWalkUser(
   return user
 }
 
+/** What `checkInElsewhere` stores: the first exercise done, as another tab would save it. */
+export const ELSEWHERE_RESULTS = [{ itemId: 'squat', status: 'done' }] as const
+
+/** A check-in saved on another tab while a walk-through's card was open. */
+export async function checkInElsewhere(user: {
+  readonly id: string
+  readonly eventId: string
+}): Promise<void> {
+  await db.insert(schema.checkIns).values({
+    userId: user.id,
+    eventId: user.eventId,
+    routeId: 'main',
+    occurredAt: new Date(),
+    results: [...ELSEWHERE_RESULTS],
+  })
+}
+
 /** The one event `seedOvernightUser` makes, the UTC day it starts on and its start. */
 export const OVERNIGHT_EVENT_TITLE = 'Night shift'
 export const OVERNIGHT_EVENT_DAY = '2026-03-11'

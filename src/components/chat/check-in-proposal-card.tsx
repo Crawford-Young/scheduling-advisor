@@ -34,6 +34,12 @@ export interface CheckInProposalCardProps {
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 
+interface CardError {
+  readonly text: string
+  /** Set when trying again can't help: whether the session still exists. */
+  readonly refused?: 'gone' | 'changed'
+}
+
 const GENERIC_ERROR = "Couldn't save the check-in. Try again."
 
 /** The action's own sentence when it gave one; a plain line for a field-error map. */
@@ -49,7 +55,15 @@ export function CheckInProposalCard({
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
-  const [error, setError] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<CardError | null>(null)
+  const sessionLink = React.useRef<HTMLAnchorElement>(null)
+  const linksSession = state === 'confirmed' || error?.refused === 'changed'
+
+  // The pressed button is gone by now, which leaves keyboard focus nowhere: it
+  // goes to the next step. Someone already typing elsewhere keeps theirs.
+  React.useEffect(() => {
+    if (linksSession && document.activeElement === document.body) sessionLink.current?.focus()
+  }, [linksSession])
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
@@ -65,7 +79,10 @@ export function CheckInProposalCard({
       setSubmitting(false)
     }
     if ('error' in result) {
-      setError(errorText(result.error))
+      setError({
+        text: errorText(result.error),
+        ...('refused' in result && { refused: result.refused }),
+      })
       setState('error')
       return
     }
@@ -103,49 +120,56 @@ export function CheckInProposalCard({
             )}
           </div>
 
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0">
+            {/* Always there, so a screen reader hears the save land in it. */}
+            <div role="status" className="flex">
+              {state === 'confirmed' && (
+                <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
+                  Saved
+                </Badge>
+              )}
+            </div>
+            {showActions && (
+              <div className="flex items-center gap-3">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Confirm: ${summary}`}
+                  onClick={confirm}
+                  disabled={submitting}
+                  className={CONFIRM_BUTTON_CLASS}
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Deny: ${summary}`}
+                  onClick={() => setState('denying')}
+                  disabled={submitting}
+                  className={DENY_BUTTON_CLASS}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            )}
+            {state === 'denied' && (
+              <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
+                Declined
+              </Badge>
+            )}
+            {error !== null && error.refused === undefined && (
               <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Confirm: ${summary}`}
+                variant="outline"
+                size="sm"
+                aria-label="Retry"
                 onClick={confirm}
                 disabled={submitting}
-                className={CONFIRM_BUTTON_CLASS}
               >
-                <Check className="h-4 w-4" />
+                Retry
               </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Deny: ${summary}`}
-                onClick={() => setState('denying')}
-                disabled={submitting}
-                className={DENY_BUTTON_CLASS}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : state === 'confirmed' ? (
-            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-              Saved
-            </Badge>
-          ) : state === 'denied' ? (
-            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-              Declined
-            </Badge>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="Retry"
-              onClick={confirm}
-              disabled={submitting}
-              className="shrink-0"
-            >
-              Retry
-            </Button>
-          )}
+            )}
+          </div>
         </div>
 
         <ul className="divide-border mt-3 divide-y">
@@ -165,16 +189,18 @@ export function CheckInProposalCard({
           })}
         </ul>
 
-        {state === 'confirmed' && (
-          <Button asChild variant="outline" size="sm" className="mt-2">
-            <Link href={`/sessions/${eventId}`}>Open the session</Link>
-          </Button>
+        {error !== null && (
+          <p role="alert" className="text-destructive-text mt-2 text-sm">
+            {error.text}
+          </p>
         )}
 
-        {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-sm">
-            {error}
-          </p>
+        {linksSession && (
+          <Button asChild variant="outline" size="sm" className="mt-2">
+            <Link ref={sessionLink} href={`/sessions/${eventId}`}>
+              Open the session
+            </Link>
+          </Button>
         )}
 
         {state === 'denying' && (
