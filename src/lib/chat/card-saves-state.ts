@@ -16,6 +16,8 @@ export interface CardFailure {
 export interface CardSaveState {
   readonly saving?: boolean
   readonly saved?: boolean
+  /** What the landed write answered, for a drawing that didn't make it. */
+  readonly data?: unknown
   readonly failure?: CardFailure | undefined
 }
 

@@ -752,6 +752,27 @@ describe('FullPageChatLayout', () => {
     expect(colors).toEqual(['blue', 'amber', 'green', 'default'])
   })
 
+  // A card drawn again reports the save the first drawing already reported.
+  it('adds a confirmed event once, however many drawings of its card report it (#1167)', () => {
+    renderLayout()
+    const made = { id: 'made', title: 'Dentist', start: 's', end: 'e' }
+    // The proposal is what shows the schedule panel.
+    act(() => {
+      capturedOnEventProposed?.({
+        toolCallId: 'call',
+        title: 'Dentist',
+        date: '2027-02-14',
+        start: '10:00',
+        end: '11:00',
+      })
+    })
+    act(() => {
+      capturedOnEventResolved?.('call', 'confirmed', made)
+      capturedOnEventResolved?.('call', 'confirmed', made)
+    })
+    expect(capturedScheduleState?.events.map((event) => event.id)).toEqual(['made'])
+  })
+
   it('onItemConfirmed from ChatSurface adds an event and reveals the panel', () => {
     renderLayout()
     const tokenBefore = capturedResyncToken

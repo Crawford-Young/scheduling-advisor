@@ -693,7 +693,7 @@ export function ChatSurface({
       (card) =>
         !card.unfinished &&
         !drawnRef.current.has(card.toolCallId) &&
-        (savingCount === 0 || cardSaveState(cardSaveKey(card))?.saving),
+        (savingCount === 0 || cardSaveState(cardSaveKey(card)).saving),
     )
     more.forEach(({ toolCallId }) => drawnRef.current.add(toolCallId))
     if (more.length > 0) setReopened((current) => [...current, ...more])

@@ -129,7 +129,8 @@ export function ProposalCardShell<T>({
       return
     }
     oweFocus(confirmRef)
-    updateSave({ saving: true })
+    // Drawn again, the old failure goes: this is a save like any other.
+    updateSave({ saving: true, ...(elsewhere && { failure: undefined }) })
     let result: ProposalWriteResult<T>
     try {
       result = await write()
@@ -149,12 +150,20 @@ export function ProposalCardShell<T>({
       })
       return
     }
-    updateSave({ saved: true, failure: undefined })
+    updateSave({ saved: true, data: result.data, failure: undefined })
     append?.({ role: 'user', content: confirmedLine(summary) })
     onConfirmed(result.data)
   }
 
   const confirm = useTrackedSave(handleConfirm)
+
+  // Saved by a press on an earlier drawing: this one's host hears it too.
+  const toldRef = React.useRef(false)
+  React.useEffect(() => {
+    if (!saved || !elsewhere || toldRef.current) return
+    toldRef.current = true
+    onConfirmed(save.data as T)
+  }, [saved, elsewhere, save.data, onConfirmed])
 
   function handleDenyClick(): void {
     setState('denying')
@@ -174,12 +183,14 @@ export function ProposalCardShell<T>({
   }
 
   const showActions = state === 'pending' || state === 'denying'
-  const warning = showActions && !overlapDismissed ? overlapWarning : null
+  // Nothing to warn of or to check while a save is out.
+  const offering = showActions && !savingElsewhere
+  const warning = offering && !overlapDismissed ? overlapWarning : null
   // The first render reads false, so the status region mounts EMPTY and the
   // "Checking your day…" text is a later insertion into it: a live region
   // mounted with its text already in it is not announced.
   const checkingAnnounced = React.useDeferredValue(checking, false)
-  const statusText = warning ?? (showActions && checking && checkingAnnounced ? checkingText : null)
+  const statusText = warning ?? (offering && checking && checkingAnnounced ? checkingText : null)
 
   // Focus is deliberately NOT moved when the warning arrives. ✓ is never on
   // screen before it (loading shows no ✓, the lookup runs once, a failed lookup

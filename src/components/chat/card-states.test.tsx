@@ -6,6 +6,8 @@ import {
   ProposeHabitResult,
 } from './tool-result-renderer'
 import { MeasureProposalCard } from './measure-proposal-card'
+import { ProposalCardShell } from './proposal-card-shell'
+import { updateCardSaveState } from '@/lib/chat/card-saves-state'
 import { CheckInProposalCard } from './check-in-proposal-card'
 import type { CheckInProposal } from '@/lib/chat/check-in-proposal'
 import type { HabitProposal } from '@/lib/chat/habit-proposal'
@@ -238,4 +240,99 @@ describe('a measure card', () => {
       expect(button(/^Retry/)).toBeEnabled()
     },
   )
+})
+
+// The host that drew the card again keeps a ghost until it hears the answer.
+describe('a card drawn again tells its own host once the save lands (#1167)', () => {
+  it('an event card, with the made event, and its preview confirmed', async () => {
+    const save = held<{ data: { id: string } }>()
+    vi.mocked(createEvent).mockReturnValue(save.promise as never)
+    const first = render(event())
+    await press(/^Confirm/)
+    first.unmount()
+    const resolved = vi.fn()
+    render(
+      <ProposeEventResult
+        toolCallId="event-call"
+        createId="33333333-3333-4333-8333-333333333333"
+        result={{ title: 'Dentist', date: '2027-02-14', start: '10:00', end: '11:00' }}
+        onEventResolved={resolved}
+        inlineDayPreview
+      />,
+    )
+    expect(resolved).not.toHaveBeenCalled()
+    await save.answer({ data: { id: 'made' } })
+    expect(resolved).toHaveBeenCalledExactlyOnceWith(
+      'event-call',
+      'confirmed',
+      expect.objectContaining({ id: 'made', title: 'Dentist' }),
+    )
+    expect(
+      screen.getAllByTestId('day-block').map((block) => block.getAttribute('data-variant')),
+    ).toContain('confirmed')
+  })
+
+  it('a habit card', async () => {
+    const save = held<{ data: { id: string } }>()
+    vi.mocked(createSeries).mockReturnValue(save.promise as never)
+    const first = render(habit())
+    await press(/^Confirm/)
+    first.unmount()
+    const resolved = vi.fn()
+    render(
+      <ProposeHabitResult
+        toolCallId="habit-call"
+        seriesId="44444444-4444-4444-8444-444444444444"
+        proposal={HABIT}
+        onEventResolved={resolved}
+      />,
+    )
+    await save.answer({ data: { id: 'made' } })
+    expect(resolved).toHaveBeenCalledExactlyOnceWith('habit-call', 'confirmed')
+  })
+})
+
+describe.each([
+  ['event', event, createEvent],
+  ['habit', habit, createSeries],
+  ['check-in', checkIn, saveWalkCheckIn],
+] as const)('pressing again on a failed %s card (#1167)', (_, card, action) => {
+  it('shows an ordinary save from a card drawn again', async () => {
+    const save = held<{ error: string }>()
+    vi.mocked(action).mockReturnValueOnce(save.promise as never)
+    vi.mocked(action).mockReturnValue(held().promise as never)
+    const first = render(card())
+    await press(/^Confirm/)
+    first.unmount()
+    await save.answer({ error: 'boom' })
+    render(card())
+    await press(/^Confirm/)
+    expect(screen.queryByRole('alert')).toBeNull()
+    gone(/^Retry/)
+    expect(button(/^Confirm/)).toBeDisabled()
+  })
+})
+
+describe('a card saving elsewhere over a fixed event (#1167)', () => {
+  it('shows no warning and no Add anyway', () => {
+    updateCardSaveState('key', { saving: true })
+    render(
+      <ProposalCardShell
+        title="Dentist"
+        summary="Dentist"
+        heading="Dentist"
+        cardKey="key"
+        checking={false}
+        checkingText="Checking"
+        overlapWarning="Overlaps Work"
+        failureText="No"
+        write={async () => ({ data: null })}
+        onConfirmed={() => {}}
+        onDenied={() => {}}
+      />,
+    )
+    expect(screen.getByText('Saving…')).toBeInTheDocument()
+    expect(screen.queryByText('Overlaps Work')).toBeNull()
+    gone(/Add anyway/)
+  })
 })

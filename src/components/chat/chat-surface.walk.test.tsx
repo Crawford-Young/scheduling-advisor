@@ -214,6 +214,31 @@ describe('A check-in card as its chat is left and opened again', () => {
     expect(screen.getByText('Saved')).toBeInTheDocument()
   })
 
+  it('offers no Confirm once its session was checked in elsewhere', async () => {
+    render(surface())
+    await drawCard()
+    await endTurn()
+    await leaveAndReturn(true)
+    expect(screen.getByRole('button', { name: DENY })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: CONFIRM })).toBeNull()
+  })
+
+  // The save can reach the database before it answers the page.
+  it('never says "checked in" beside its own save, out or landed', async () => {
+    let answer!: (result: typeof SAVED) => void
+    saveMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(surface())
+    await drawCard()
+    await endTurn()
+    await press(CONFIRM)
+    await leaveAndReturn(true)
+    expect(screen.queryByText(CHECKED_IN)).toBeNull()
+    await act(async () => answer(SAVED))
+    await settle()
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+    expect(screen.queryByText(CHECKED_IN)).toBeNull()
+  })
+
   it('is still there to decide after a save that failed', async () => {
     saveMock.mockRejectedValueOnce(new Error('offline'))
     render(surface())

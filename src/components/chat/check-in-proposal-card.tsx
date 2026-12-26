@@ -113,7 +113,8 @@ export function CheckInProposalCard({
 
   async function handleConfirm(): Promise<void> {
     notePress(confirmRef)
-    updateSave({ saving: true })
+    // Drawn again, the old failure goes: this is a save like any other.
+    updateSave({ saving: true, ...(elsewhere && { failure: undefined }) })
     let result: Awaited<ReturnType<typeof saveWalkCheckIn>>
     try {
       result = await saveWalkCheckIn({ eventId, startAt, planVersion, routeId, results })
