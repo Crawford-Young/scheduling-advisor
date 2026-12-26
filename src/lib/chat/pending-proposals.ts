@@ -15,6 +15,7 @@ export const PENDING_PROPOSALS_KEY_PREFIX = 'chat-pending-proposals:'
 
 // What `CarriedMarks` adds to any kind of card.
 const marksShape = {
+  outcome: z.enum(['confirmed', 'denied']).optional(),
   unfinished: z.boolean().optional(),
   questionId: z.string().optional(),
 }
@@ -54,7 +55,6 @@ const pendingHabitSchema = z.object({
 
 const pendingCheckInSchema = z.object({
   toolCallId: z.string(),
-  outcome: z.enum(['confirmed', 'denied']).optional(),
   checkIn: z.unknown().transform((value, ctx): CheckInProposal => {
     const checkIn = parseCheckInProposal(value)
     if (checkIn !== null) return checkIn
@@ -81,20 +81,22 @@ export interface PendingHabit {
   readonly proposal: HabitProposal
 }
 
+/** What was pressed on a card. */
+export type CardOutcome = 'confirmed' | 'denied'
+
 /** A card carried to /chat. One without the mark (an older hand-off) counts as answered. */
 interface CarriedMarks {
   /** Its reply was still coming: if that fails, a Retry draws the card again. */
   readonly unfinished?: boolean
   /** The id of the user turn whose reply drew it. */
   readonly questionId?: string
+  /** A decided card is kept too, to say what was pressed. */
+  readonly outcome?: CardOutcome
 }
 
 export interface CarriedEvent extends EventProposal, CarriedMarks {}
 export interface CarriedHabit extends PendingHabit, CarriedMarks {}
-export interface CarriedCheckIn extends PendingCheckIn, CarriedMarks {
-  /** What was pressed. A decided one is kept too, to say Saved or Declined. */
-  readonly outcome?: 'confirmed' | 'denied'
-}
+export interface CarriedCheckIn extends PendingCheckIn, CarriedMarks {}
 export type CarriedProposal = CarriedEvent | CarriedHabit | CarriedCheckIn
 
 export function isHabitCard(card: CarriedProposal): card is CarriedHabit {

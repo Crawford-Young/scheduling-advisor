@@ -954,8 +954,11 @@ describe('ChatPopup: what Expand carries after a failed reply', () => {
     cleanup()
     await openPopup()
     expect(confirms('Dentist')).toHaveLength(0)
+    expect(screen.getByText('Declined')).toBeInTheDocument()
     await press(EXPAND)
-    expect(carriedIds()).toEqual([])
+    expect(readPendingProposals('conv-1')).toMatchObject([
+      { toolCallId: 'first', outcome: 'denied' },
+    ])
   })
 })
 

@@ -152,6 +152,30 @@ test.describe('Cy proposes an event over a fixed one', () => {
     ])
   })
 
+  test('a card decided here is still Added after leaving the chat and coming back', async ({
+    page,
+    owner,
+  }) => {
+    const date = day(1)
+    const followUps = await propose(page, owner, { date, start: '12:00', end: '13:00' })
+    await confirmButton(page).click()
+    await expect.poll(() => followUps.length).toBe(1)
+
+    // An in-app move: the record lives in the tab, so no reload.
+    await page.getByRole('link', { name: 'Events', exact: true }).first().click()
+    await page.waitForURL('**/events')
+    await page.goBack()
+    await page.waitForURL(`**/chat/${owner.conversationId}`)
+
+    await expect(page.getByText('Added', { exact: true })).toHaveCount(1)
+    await expect(confirmButton(page)).toHaveCount(0)
+    await expect(denyButton(page)).toHaveCount(0)
+    expect(await eventsOfUser(owner.id)).toHaveLength(1)
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+
   test('warns about a fixed event that began the evening before', async ({ page, owner }) => {
     const date = day(2)
     const end = at(date, '06:00')

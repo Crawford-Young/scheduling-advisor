@@ -17,6 +17,7 @@ import {
   checkInCardSummary,
   type CheckInProposal,
 } from '@/lib/chat/check-in-proposal'
+import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { saveWalkCheckIn } from '@/server/actions/session-walk'
 
@@ -31,11 +32,9 @@ export interface CheckInProposalCardProps {
   readonly proposal: CheckInProposal
   readonly append?: (message: ChatAppendMessage) => void
   /** Set on a card decided before its chat was left and opened again. */
-  readonly outcome?: CheckInOutcome
-  readonly onDecided?: (outcome: CheckInOutcome) => void
+  readonly outcome?: CardOutcome
+  readonly onDecided?: (outcome: CardOutcome) => void
 }
-
-type CheckInOutcome = 'confirmed' | 'denied'
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 

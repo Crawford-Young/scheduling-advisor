@@ -11,6 +11,7 @@ import {
 import { useTrackedSave } from '@/components/chat/card-saves'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
+import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { cn } from '@/lib/utils'
 
 /**
@@ -54,6 +55,8 @@ export interface ProposalCardShellProps<T> {
   /** The fixed events it overlaps, in words; null when there are none. */
   readonly overlapWarning: string | null
   readonly failureText: string
+  /** Set on a card decided before its chat was left and opened again. */
+  readonly outcome?: CardOutcome
   /**
    * Read as Confirm is pressed: why this can never be added, in words, or null.
    * A refusal takes Confirm away and leaves Deny.
@@ -81,13 +84,14 @@ export function ProposalCardShell<T>({
   checkingText,
   overlapWarning,
   failureText,
+  outcome,
   refusal,
   write,
   onConfirmed,
   onDenied,
   append,
 }: ProposalCardShellProps<T>): React.JSX.Element {
-  const [state, setState] = React.useState<CardState>('pending')
+  const [state, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
