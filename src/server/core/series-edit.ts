@@ -109,7 +109,7 @@ import {
 } from '@/server/core/title-sharing'
 import { linked } from '@/server/google-import/skip-slots'
 import { SERIES_STAMP } from '@/server/series-stamp'
-import { zoneClock, type ZoneClock } from '@/server/zone-clock'
+import { zoneClock, zoneInstant, type ZoneClock, type ZoneInstant } from '@/server/zone-clock'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -136,9 +136,10 @@ export { FIXED_EVENT_ERROR, SERIES_FIXED }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 
-// `column`'s own wall clock in `zone`, a timestamp (NULL stays NULL).
-function ownWallClock(column: Column | SQL, zone: string): SQL {
-  return sql`(${column} AT TIME ZONE ${zone})`
+/** The series' zone as SQL: a column's wall clock, and a wall clock's instant. */
+interface ZoneSql {
+  readonly clock: ZoneClock
+  readonly instant: ZoneInstant
 }
 
 // The wall clock a move or a resize reads a row's `column` at (#561, #563):
@@ -150,25 +151,25 @@ function ownWallClock(column: Column | SQL, zone: string): SQL {
 // where a gap moved the start back: Nuuk's 23:15 rule's row stands at 22:15,
 // and resized to 90 minutes ends at Sunday 00:45, not 23:45's gap end (a start
 // a gap moved forward is measured from where it landed either way, #584).
-function ruleWallClock(column: Column, zone: string, ruleMinutes: number | SQL): SQL {
-  const ruleSlot = resolvedWallClock(sql`rule_wall`, zone, true)
+function ruleWallClock(column: Column, zone: ZoneSql, ruleMinutes: number | SQL): SQL {
+  const ruleSlot = zone.instant(sql`rule_wall`, true)
   return sql`(SELECT CASE WHEN ${ruleSlot} = ${column} THEN rule_wall ELSE own_wall END
   FROM (
     SELECT own_wall, date_trunc('day', own_wall) + make_interval(mins => ${ruleMinutes}::int) AS rule_wall
-    FROM (SELECT ${ownWallClock(column, zone)} AS own_wall) AS own_clock
+    FROM (SELECT ${zone.clock(column)} AS own_wall) AS own_clock
   ) AS rule_clock)`
 }
 
 // The weekday (0 = Sunday) of `column`'s own wall clock in `zone`, an int.
-function dayOfWeek(column: Column, zone: string): SQL {
-  return sql`extract(dow from ${ownWallClock(column, zone)})::int`
+function dayOfWeek(column: Column, zone: ZoneSql): SQL {
+  return sql`extract(dow from ${zone.clock(column)})::int`
 }
 
 // `column`'s weekday's own value (cybond-specs#46): its day variant's, where
 // `own` reads one, else `base`. A plain number when no variant has one.
 function onRowWeekday(
   column: Column,
-  zone: string,
+  zone: ZoneSql,
   base: number,
   own: (variant: DayVariant) => number | undefined,
   variants: readonly DayVariant[],
@@ -186,7 +187,7 @@ function onRowWeekday(
 // its day variant's own start, else the series'.
 function ruleMinutesOf(
   column: Column,
-  zone: string,
+  zone: ZoneSql,
   startMinutes: number,
   variants: readonly DayVariant[],
 ): number | SQL {
@@ -196,7 +197,7 @@ function ruleMinutesOf(
 // How long, in seconds, generation makes a row's weekday's slot: its day
 // variant's own length, else the series'.
 function ruleSecondsOf(
-  zone: string,
+  zone: ZoneSql,
   durationMin: number,
   variants: readonly DayVariant[],
 ): number | SQL {
@@ -253,11 +254,11 @@ function ruleTimeOf(series: SeriesTimes, weekday: number, seriesSlot: number): S
 // its rule time and its own start (seconds included), or real time where its
 // end reads at or before that (a repeated hour). NULL for a row with no end,
 // which keeps none.
-function ownLength(zone: string, ruleMinutes: number | SQL, ruleSeconds: number | SQL): SQL {
+function ownLength(zone: ZoneSql, ruleMinutes: number | SQL, ruleSeconds: number | SQL): SQL {
   const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
   const generatedEnd = wallClockEnd(ruleFrom, events.startAt, zone, ruleSeconds)
-  const from = sql`GREATEST(${ruleFrom}, ${ownWallClock(events.startAt, zone)})`
-  const wall = sql`extract(epoch from (${ownWallClock(events.endAt, zone)} - ${from}))`
+  const from = sql`GREATEST(${ruleFrom}, ${zone.clock(events.startAt)})`
+  const wall = sql`extract(epoch from (${zone.clock(events.endAt)} - ${from}))`
   return sql`(CASE WHEN ${events.endAt} = ${generatedEnd} THEN ${ruleSeconds} WHEN ${wall} > 0 THEN ${wall} ELSE extract(epoch from (${events.endAt} - ${events.startAt})) END)::float8`
 }
 
@@ -573,8 +574,8 @@ function shifted(base: SQL, secs: number | SQL): SQL {
 
 // A start: the wall clock `base` in `zone` plus `secs`, resolved the way
 // generation's `wallClockToUtc` resolves a slot.
-function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
-  return resolvedWallClock(shifted(base, secs), zone, true)
+function wallClockResolved(base: SQL, zone: ZoneSql, secs: number): SQL {
+  return zone.instant(shifted(base, secs), true)
 }
 
 // An end: `secs` after `start` on the wall clock in `zone`, resolved the way
@@ -584,42 +585,9 @@ function wallClockResolved(base: SQL, zone: string, secs: number): SQL {
 // 60 minutes end at 04:00, not 03:30); a start a day-ending gap moved back keeps
 // `asked`. A skipped end always takes the gap's end, even when the gap ends the
 // day, since an end has no day to keep (#579, generation's `endInstant`).
-function wallClockEnd(asked: SQL, start: Column | SQL, zone: string, secs: number | SQL): SQL {
-  const from = sql`GREATEST(${asked}, ${ownWallClock(start, zone)})`
-  return resolvedWallClock(shifted(from, secs), zone, false)
-}
-
-// The wall clock `wall` in `zone` as an instant, resolved the way generation's
-// `wallClockToUtc` resolves a slot (ends #435, starts #555), not as Postgres's
-// `AT TIME ZONE` does (the second of a repeated hour, a skipped time an hour
-// later). 9:00 → 10:00 stays 10:00 across DST, and NULL stays NULL. `p` is
-// Postgres's reading and `f` the one on the offset in force 24 hours earlier
-// (real hours, so the session TimeZone never matters): a repeated time takes
-// the earlier of the two. A skipped time (`p` reads back as another wall clock)
-// takes the gap's end `t`, the first whole minute that reads past it (offsets
-// change on a whole minute), or, with `keepDay` (a start, not an end, #579),
-// when that is the next day, the time moved back by the gap's length (`m`, read
-// on the offset 24 hours later) if that is still on its own day.
-function resolvedWallClock(wall: SQL, zone: string, keepDay: boolean): SQL {
-  return sql`(SELECT CASE
-    WHEN p AT TIME ZONE tz = w THEN CASE WHEN f AT TIME ZONE tz = w THEN LEAST(f, p) ELSE p END
-    ELSE (
-      SELECT CASE
-        WHEN keep_day AND (t AT TIME ZONE tz)::date > w::date AND (m AT TIME ZONE tz)::date = w::date
-          THEN m
-        ELSE t
-      END
-      FROM (
-        SELECT min(g) AS t FROM generate_series(date_trunc('minute', m), p, interval '1 minute') AS g
-        WHERE g AT TIME ZONE tz > w
-      ) AS gap
-    )
-  END FROM (
-    SELECT w, tz, keep_day, w AT TIME ZONE tz AS p,
-      ((w - interval '24 hours') AT TIME ZONE tz) + interval '24 hours' AS f,
-      ((w + interval '24 hours') AT TIME ZONE tz) - interval '24 hours' AS m
-    FROM (SELECT ${wall} AS w, ${zone}::text AS tz, ${keepDay}::boolean AS keep_day) AS wall_clock
-  ) AS readings)`
+function wallClockEnd(asked: SQL, start: Column | SQL, zone: ZoneSql, secs: number | SQL): SQL {
+  const from = sql`GREATEST(${asked}, ${zone.clock(start)})`
+  return zone.instant(shifted(from, secs), false)
 }
 
 // A resized row's end after its stored `start`: the wall-clock `end` when it is
@@ -904,8 +872,11 @@ export async function updateSeriesOccurrencesFor(
   // cybond-specs#57: a merged-away series keeps its past; changes go to the
   // merged series. Its writes below hold the rule as read, whose end a merge sets.
   if (series.mergedIntoId) return { error: SERIES_MERGED }
-  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  // A stored name nobody knows is read as UTC, here and in the statements,
+  // which are sent the zone's offsets and never its name.
+  const zone = resolveViewerTimeZone(series.timeZone ?? DEFAULT_TIME_ZONE)
   const clock = zoneClock(zone)
+  const zoneSql: ZoneSql = { clock, instant: zoneInstant(zone) }
   const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
@@ -1024,21 +995,21 @@ export async function updateSeriesOccurrencesFor(
       // Each row's own time of its weekday (cybond-specs#58): a variant's
       // start where it names one.
       const ruleMinutes = perSlot(series, (own, variants) =>
-        ruleMinutesOf(events.startAt, zone, own.startMinutes, variants),
+        ruleMinutesOf(events.startAt, zoneSql, own.startMinutes, variants),
       )
       const ownVariants = variantsOf(series, BASE_SLOT)
-      const ruleFrom = ruleWallClock(events.startAt, zone, ruleMinutes)
+      const ruleFrom = ruleWallClock(events.startAt, zoneSql, ruleMinutes)
       const rowLength = plainMove
         ? ownLength(
-            zone,
+            zoneSql,
             ruleMinutes,
-            perSlot(series, (own, variants) => ruleSecondsOf(zone, own.durationMin, variants)),
+            perSlot(series, (own, variants) => ruleSecondsOf(zoneSql, own.durationMin, variants)),
           )
         : length
       const from =
         typed !== null
           ? ruleFrom
-          : sql`CASE WHEN ${eq(events.id, eventId)} THEN ${ownWallClock(events.startAt, zone)} ELSE ${ruleFrom} END`
+          : sql`CASE WHEN ${eq(events.id, eventId)} THEN ${zoneSql.clock(events.startAt)} ELSE ${ruleFrom} END`
       if (shift === 0) {
         // A plain resize never rewrites start_at: a start stored at the second
         // of a repeated hour would resolve to the first and move an hour.
@@ -1047,7 +1018,7 @@ export async function updateSeriesOccurrencesFor(
         // the first, before it: that row keeps the length as real time.
         const resized = endAfter(
           events.startAt,
-          wallClockEnd(from, events.startAt, zone, rowLength),
+          wallClockEnd(from, events.startAt, zoneSql, rowLength),
           rowLength,
         )
         // A new start instant with no wall-clock shift, e.g. dropped on the
@@ -1075,13 +1046,13 @@ export async function updateSeriesOccurrencesFor(
               }
       } else {
         const asked = shifted(from, shift)
-        const newStart = resolvedWallClock(asked, zone, true)
+        const newStart = zoneSql.instant(asked, true)
         time = {
           startAt: titled ? newStart : movedOnItsDay(reach, newStart),
           // Measured from the new start's own wall clock when a spring-forward
           // moved it past `asked` (#584), so it always ends after it, as
           // generation's `slotEnd` does.
-          endAt: wallClockEnd(asked, newStart, zone, rowLength),
+          endAt: wallClockEnd(asked, newStart, zoneSql, rowLength),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }
@@ -1109,24 +1080,24 @@ export async function updateSeriesOccurrencesFor(
               startsAt: wallClockResolved(
                 ruleWallClock(
                   eventSeries.startsAt,
-                  zone,
-                  ruleMinutesOf(eventSeries.startsAt, zone, series.startMinutes, ownVariants),
+                  zoneSql,
+                  ruleMinutesOf(eventSeries.startsAt, zoneSql, series.startMinutes, ownVariants),
                 ),
-                zone,
+                zoneSql,
                 shift,
               ),
               generatedThrough: wallClockResolved(
                 ruleWallClock(
                   eventSeries.generatedThrough,
-                  zone,
+                  zoneSql,
                   ruleMinutesOf(
                     eventSeries.generatedThrough,
-                    zone,
+                    zoneSql,
                     series.startMinutes,
                     ownVariants,
                   ),
                 ),
-                zone,
+                zoneSql,
                 shift,
               ),
               importOffsetMin: sql`${eventSeries.importOffsetMin} + ${Math.round(shift / SECONDS_PER_MINUTE)}`,
@@ -1202,8 +1173,7 @@ export async function updateSeriesOccurrencesFor(
       : titleDropped(
           { ...series, slots: ruleSlots, dayVariants: ruleVariants },
           {
-            // A title alone saves whatever the stored zone names, so the day is read as UTC in none.
-            weekday: wallClockDay(resolveViewerTimeZone(zone), edited.startAt).weekday,
+            weekday: wallClockDay(zone, edited.startAt).weekday,
             slot: edited.seriesSlot,
           },
         )
@@ -1470,7 +1440,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
   if (series.freq !== 'weekly' && series.freq !== 'daily') return { error: SERIES_DAY_FREQ_ERROR }
   if (edited.startAt === null) return { error: NO_TIME }
 
-  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const zone = resolveViewerTimeZone(series.timeZone ?? DEFAULT_TIME_ZONE)
   const { weekday } = wallClockDay(zone, edited.startAt)
   if (series.freq === 'weekly' && !(series.weekdays ?? []).includes(weekday)) {
     return { error: NOT_ON_SERIES_DAY }

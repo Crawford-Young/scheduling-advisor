@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eq, sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { createDaySeriesFor, createSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -40,8 +40,8 @@ const ZONES = ['Asia/Kolkata', 'Asia/Calcutta', 'AET', '-0700', NO_ZONE]
 type Save = (seriesId: string, eventId: string) => Promise<unknown>
 interface Way {
   readonly save: Save
-  /** The save itself reads days or times in Postgres, in the series' zone. */
-  readonly readsZone?: boolean
+  /** The save generates sessions from the series' rule, which needs a zone the app knows. */
+  readonly plans?: boolean
 }
 
 const time = {
@@ -72,36 +72,22 @@ const WAYS: Readonly<Record<string, Way>> = {
   'the series, its reminder': { save: series({ remindMinutesBefore: 30 }) },
   'the series, tracked': { save: series({ tracked: true }) },
   'the series, its blocks': { save: series({ details: [note('n1', false), note('n2', true)] }) },
-  'the series, its time': { save: series({ startMinutes: NEW_START_MINUTES }) },
+  'the series, its time': { save: series({ startMinutes: NEW_START_MINUTES }), plans: true },
   'all in series, the title': { save: all({ fields: { title: 'New' } }) },
   'all in series, the level': { save: all({ fields: { visibility: 'private' } }) },
   'all in series, the location': { save: all({ fields: { location: 'Hall' } }) },
   'all in series, the color': { save: all({ fields: { color: 'blue' } }) },
-  'all in series, the time': { save: all({ ...time, fields: {} }), readsZone: true },
+  'all in series, the time': { save: all({ ...time, fields: {} }) },
   'one weekday, the title': { save: day({ title: 'New' }) },
   'one weekday, the description': { save: day({ description: 'New' }) },
-  'one weekday, the time': { save: day(time) },
-}
-
-async function knownToPostgres(zone: string): Promise<boolean> {
-  try {
-    await db.execute(sql`select now() at time zone ${zone}`)
-    return true
-  } catch {
-    return false
-  }
+  'one weekday, the time': { save: day(time), plans: true },
 }
 
 /** Whether a save of a series in `zone` goes through, by what the save itself asks of the zone. */
-async function goesThrough(zone: string, name: string): Promise<boolean> {
-  if (WAYS[name]!.readsZone) return knownToPostgres(zone)
-  // Planning the rule's own times, and naming the weekday a one-weekday save
-  // is for, need a zone the app knows.
-  const inNode = name === 'the series, its time' || name.startsWith('one weekday')
-  return !inNode || zone !== NO_ZONE
+function goesThrough(zone: string, name: string): boolean {
+  return !WAYS[name]!.plans || zone !== NO_ZONE
 }
 
-/** 'saved', or what stopped the save. */
 async function answer(run: () => Promise<unknown>): Promise<string> {
   try {
     const result = (await run()) as { error?: unknown }
@@ -135,7 +121,7 @@ describe.each(ZONES)('a series in %s', (zone) => {
 
     const said = await answer(() => WAYS[name]!.save(seriesId, id))
 
-    expect(said === 'saved', said).toBe(await goesThrough(zone, name))
+    expect(said === 'saved', said).toBe(goesThrough(zone, name))
   })
 
   it.each(Object.keys(WAYS))('with two sessions a day saves too: %s', async (name) => {
@@ -146,7 +132,7 @@ describe.each(ZONES)('a series in %s', (zone) => {
 
     const said = await answer(() => WAYS[name]!.save(seriesId, id))
 
-    expect(said === 'saved', said).toBe(await goesThrough(zone, name))
+    expect(said === 'saved', said).toBe(goesThrough(zone, name))
   })
 
   it.each(['the series, its title', 'all in series, the title'])(
@@ -259,8 +245,11 @@ describe.each([
   })
 })
 
-/** Days from today that hold one past session on each day of the week, whatever today is. */
-const A_PAST_WEEK = [-14, -13, -12, -11, -10, -9, -8]
+/**
+ * Days back from today for extra past sessions: a whole week, so every weekday
+ * has one whatever today is, and the three days just before today.
+ */
+const A_PAST_WEEK = [-14, -13, -12, -11, -10, -9, -8, -3, -2, -1]
 
 async function pastSessions(seriesId: string): Promise<void> {
   const [row] = await sessionsOf(seriesId)

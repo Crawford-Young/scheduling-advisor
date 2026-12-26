@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { cardSaveState, subscribeToCardSaveStates } from '@/lib/chat/card-saves-state'
 import { COMPOSER_LABEL } from '@/components/chat/composer-label'
 import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
@@ -343,7 +344,19 @@ export function ChatMessagesPanel({
   const recovery = error === undefined ? undefined : recoveryFor(error)
   // Only the text of a card is stored, so after a reload "Proposed:" would read as
   // not saved. A Saved card on screen says it already.
+  // Its own save can reach the database before it answers the page.
+  const ownSave = React.useSyncExternalStore(
+    subscribeToCardSaveStates,
+    () =>
+      carriedProposals?.some((p) => {
+        if (!isCheckInCard(p)) return false
+        const { saving, saved } = cardSaveState(p.toolCallId)
+        return saving === true || saved === true
+      }) === true,
+    () => false,
+  )
   const saysCheckedIn =
+    !ownSave &&
     walk?.checkedIn === true &&
     messages.length > 0 &&
     !carriedProposals?.some((p) => isCheckInCard(p) && p.outcome === 'confirmed')
@@ -582,6 +595,7 @@ export function ChatMessagesPanel({
             toolCallId={p.toolCallId}
             proposal={p.checkIn}
             outcome={p.outcome}
+            checkedIn={saysCheckedIn && p.checkIn.eventId === walk.eventId}
             append={append}
             onCheckInProposed={onCheckInProposed}
             onCheckInDecided={onCheckInDecided}

@@ -74,6 +74,9 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// The person's lock, the first statement of a series delete's batch: its SQL is
+// series.sql.test.ts's.
+vi.mock('@/server/person-lock', () => ({ lockPerson: () => 'person-lock' }))
 // What a save records beside its write is sharing-choices.test.ts's.
 vi.mock('@/server/core/sharing-choices', async (original) => ({
   ...(await original<typeof SharingChoices>()),

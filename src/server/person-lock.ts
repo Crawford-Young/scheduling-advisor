@@ -11,7 +11,8 @@ import { users } from '@/db/schema'
  * snapshot (src/db/index.ts). A read done before the batch may be older than
  * the wait. `for no key update` leaves rows that reference the person (a new
  * session) free to be written meanwhile. Deleting events or series also frees
- * their links through the foreign key; those batches do not take this lock.
+ * their links through the foreign key: a series delete takes this lock
+ * (`deleteSeriesFor`), other such deletes do not.
  */
 export function lockPerson(userId: string) {
   return db.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update')

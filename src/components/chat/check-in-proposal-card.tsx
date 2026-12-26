@@ -2,7 +2,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Check, X } from 'lucide-react'
-import { useTrackedSave } from '@/components/chat/card-saves'
+import { useCardSaveState, useTrackedSave } from '@/components/chat/card-saves'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import {
   ACCEPTED_BADGE_CLASS,
@@ -17,6 +17,7 @@ import {
   checkInCardSummary,
   type CheckInProposal,
 } from '@/lib/chat/check-in-proposal'
+import type { CardFailure } from '@/lib/chat/card-saves-state'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { saveWalkCheckIn } from '@/server/actions/session-walk'
@@ -34,15 +35,13 @@ export interface CheckInProposalCardProps {
   /** Set on a card decided before its chat was left and opened again. */
   readonly outcome?: CardOutcome
   readonly onDecided?: (outcome: CardOutcome) => void
+  /** Names the card, so one drawn again follows its save. */
+  readonly cardKey?: string
+  /** Its session has a check-in now, so there is nothing left to confirm. */
+  readonly checkedIn?: boolean
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
-
-interface CardError {
-  readonly text: string
-  /** Set when trying again can't help: whether the session still exists. */
-  readonly refused?: 'gone' | 'changed'
-}
 
 const GENERIC_ERROR = "Couldn't save the check-in. Try again."
 
@@ -64,12 +63,21 @@ export function CheckInProposalCard({
   append,
   outcome,
   onDecided,
+  cardKey,
+  checkedIn = false,
 }: CheckInProposalCardProps): React.JSX.Element {
   const { eventId, title, startAt, planVersion, routeId, routeName, results, lines } = proposal
-  const [state, setState] = React.useState<CardState>(outcome ?? 'pending')
+  const [choice, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
-  const [submitting, setSubmitting] = React.useState(false)
-  const [error, setError] = React.useState<CardError | null>(null)
+  const { save, update: updateSave, elsewhere } = useCardSaveState(cardKey)
+  const submitting = save.saving ?? false
+  const error: CardFailure | null = save.failure ?? null
+  // As on the other cards: drawn again, a failure that can be retried leaves
+  // Confirm and Deny with its message.
+  const failedHere = error !== null && (error.refused !== undefined || !elsewhere)
+  const state: CardState = save.saved ? 'confirmed' : failedHere ? 'error' : choice
+  const savingElsewhere = submitting && elsewhere
+  const confirmable = !checkedIn || submitting
   const cardRef = React.useRef<HTMLDivElement>(null)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
   const denyRef = React.useRef<HTMLButtonElement>(null)
@@ -105,7 +113,8 @@ export function CheckInProposalCard({
 
   async function handleConfirm(): Promise<void> {
     notePress(confirmRef)
-    setSubmitting(true)
+    // Drawn again, the old failure goes: this is a save like any other.
+    updateSave({ saving: true, ...(elsewhere && { failure: undefined }) })
     let result: Awaited<ReturnType<typeof saveWalkCheckIn>>
     try {
       result = await saveWalkCheckIn({ eventId, startAt, planVersion, routeId, results })
@@ -115,19 +124,19 @@ export function CheckInProposalCard({
       if (noticeActionError(error)) return
       result = { error: GENERIC_ERROR }
     } finally {
-      setSubmitting(false)
+      updateSave({ saving: false })
     }
     if ('error' in result) {
-      setError({
-        text: errorText(result.error),
-        ...('refused' in result && { refused: result.refused }),
+      updateSave({
+        failure: {
+          text: errorText(result.error),
+          ...('refused' in result && { refused: result.refused }),
+        },
       })
-      setState('error')
       return
     }
     onDecided?.('confirmed')
-    setError(null)
-    setState('confirmed')
+    updateSave({ saved: true, failure: undefined })
     append?.({ role: 'user', content: confirmedLine(checkInCardSummary(proposal, true)) })
   }
 
@@ -172,19 +181,22 @@ export function CheckInProposalCard({
                 </Badge>
               )}
             </div>
-            {showActions && (
+            {savingElsewhere && <p className="text-muted-foreground text-sm">Saving…</p>}
+            {showActions && !savingElsewhere && (
               <div className="flex items-center gap-3">
-                <Button
-                  ref={confirmRef}
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Confirm: ${summary}`}
-                  onClick={confirm}
-                  disabled={submitting}
-                  className={CONFIRM_BUTTON_CLASS}
-                >
-                  <Check className="h-4 w-4" />
-                </Button>
+                {confirmable && (
+                  <Button
+                    ref={confirmRef}
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Confirm: ${summary}`}
+                    onClick={confirm}
+                    disabled={submitting}
+                    className={CONFIRM_BUTTON_CLASS}
+                  >
+                    <Check className="h-4 w-4" />
+                  </Button>
+                )}
                 <Button
                   ref={denyRef}
                   variant="ghost"
@@ -206,7 +218,7 @@ export function CheckInProposalCard({
                 </Badge>
               </div>
             )}
-            {error !== null && error.refused === undefined && (
+            {state === 'error' && error?.refused === undefined && confirmable && (
               <Button
                 ref={retryRef}
                 variant="outline"
@@ -238,7 +250,7 @@ export function CheckInProposalCard({
           })}
         </ul>
 
-        {error !== null && (
+        {error !== null && !savingElsewhere && (
           <p
             ref={messageRef}
             role="alert"

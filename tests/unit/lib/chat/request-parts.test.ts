@@ -143,6 +143,13 @@ describe('boundHistory', () => {
     expect(boundHistory(history, 100, 10)).toEqual(history.slice(3))
   })
 
+  // Exactly one block has no whole-block cut under the limit but the front.
+  it('holds a history of exactly one block row by row', () => {
+    const history = rows(4, 10)
+    expect(boundHistory(history, 40, 4)).toEqual(history)
+    expect(boundHistory(history, 35, 4)).toEqual(history.slice(1))
+  })
+
   it('always keeps the newest message of theirs, however long, and what follows it', () => {
     const history = [row(0, 10), row(1, 10), row(2, 500)]
     expect(boundHistory(history, 100, 4)).toEqual(history.slice(2))

@@ -97,6 +97,8 @@ const NOT_LINKED = 'not linked'
 /** No check-in names the row (#771): the real condition, as src/server/check-in-kept.ts builds it. */
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
+/** What a series delete's batch begins with (src/server/person-lock.ts). */
+const PERSON_LOCK = 'select "id" from "users" where "users"."id" = ? for no key update'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
 /** The caller's series row while it stands on its own, never merged into another (cybond-specs#57). */
 const STANDING_SERIES_ROW = `(${OWN_SERIES_ROW} and "event_series"."merged_into_id" is null)`
@@ -1092,21 +1094,23 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
   // first locks the series row: a sweep's guarded claim, which UPDATEs that
   // row, waits for the batch and then finds no row; one that claimed first has
   // committed before the occurrences' DELETE runs, which then removes its rows.
-  it('"delete future": one batch that locks the series row first, then the two DELETEs', async () => {
+  it('"delete future": one batch that locks the person, then the series row, then the two DELETEs', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
 
     await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' })
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
       BATCH,
+      PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
       'delete from "event_series" where',
     ])
-    expect(shape(proxy.calls[1]!.sql)).toBe(
+    expect(proxy.calls[1]!.params).toEqual([USER])
+    expect(shape(proxy.calls[2]!.sql)).toBe(
       `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
     )
-    expect(proxy.calls[1]!.params).toEqual([SERIES, USER])
+    expect(proxy.calls[2]!.params).toEqual([SERIES, USER])
   })
 
   it('with unlessFixed: the same batch, the lock on the caller’s own series row', async () => {
@@ -1116,21 +1120,24 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
       BATCH,
+      PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
       'delete from "event_series" where',
     ])
-    expect(shape(proxy.calls[1]!.sql)).toBe(
+    expect(proxy.calls[1]!.params).toEqual([USER])
+    expect(shape(proxy.calls[2]!.sql)).toBe(
       `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
     )
   })
 
-  it('"keep" sends the series row’s DELETE only, alone', async () => {
+  it('"keep" sends the person’s lock and the series row’s DELETE in one batch', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
 
     await deleteSeriesFor(USER, { id: SERIES, mode: 'keep' })
 
-    expect(proxy.calls).toHaveLength(1)
+    expect(proxy.calls.slice(0, 2).map((call) => shape(call.sql))).toEqual([BATCH, PERSON_LOCK])
+    expect(proxy.calls).toHaveLength(3)
     expect(deletes()).toEqual([
       {
         sql: `delete from "event_series" where ${STANDING_SERIES_ROW} returning "id"`,

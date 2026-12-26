@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { configureAxe, toHaveNoViolations } from 'jest-axe'
 import { expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { server } from './mocks/server'
+import { forgetCardSaveStates } from '../src/lib/chat/card-saves-state'
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -15,4 +16,6 @@ configureAxe({ rules: { region: { enabled: false } } })
 
 beforeAll(() => server.listen({ onUnhandledFrame: 'warn' }))
 afterEach(() => server.resetHandlers())
+// A card's save state outlives its drawing, so it would outlive the test too.
+afterEach(() => forgetCardSaveStates())
 afterAll(() => server.close())

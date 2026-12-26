@@ -216,6 +216,7 @@ export function HabitProposalCard({
       overlapWarning={weekWarning(sessions, lookup)}
       failureText="Couldn't create the habit. Try again."
       outcome={outcome}
+      cardKey={seriesId}
       write={() => createSeries(habitSeriesInput(proposal, seriesId))}
       onConfirmed={onConfirmed}
       onDenied={onDenied}

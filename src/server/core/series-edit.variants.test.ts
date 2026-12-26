@@ -78,12 +78,13 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 
-import { events } from '@/db/schema'
+import { events, eventSeries } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { SERIES_VARIANT_DAYS_ERROR, SERIES_VARIANT_SLOT_ERROR } from '@/lib/schemas/event-bulk'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { zoneClock } from '@/server/zone-clock'
+import type { Column } from 'drizzle-orm'
 
 const USER = 'user-46'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440046'
@@ -110,6 +111,11 @@ function render(value: unknown): string {
   return value.strings
     .map((text, i) => text + (i < value.values.length ? render(value.values[i]) : ''))
     .join('')
+}
+
+/** `column`'s wall clock in `zone`, as the statements read it. */
+function clockOf(zone: string, column: unknown): string {
+  return render(zoneClock(zone)(column as Column))
 }
 
 /** A row's weekday on the series' clock, as the fills read it. */
@@ -193,16 +199,16 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
     })
     // Each row's end is its own length after its new start, measured on the wall clock.
     const end = render(occurrenceSet().endAt)
-    expect(end).toContain('extract(epoch from ((events.endAt AT TIME ZONE UTC) - GREATEST(')
+    expect(end).toContain(`extract(epoch from (${clockOf('UTC', events.endAt)} - GREATEST(`)
     // Each row is read at its own weekday's slot: Monday's variant start.
     expect(render(occurrenceSet().startAt)).toContain(
-      'CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN 600::int ELSE 540::int END',
+      `CASE extract(dow from ${clockOf('UTC', events.startAt)})::int WHEN 1::int THEN 600::int ELSE 540::int END`,
     )
     expect(render(seriesSet().startsAt)).toContain(
-      'CASE extract(dow from (eventSeries.startsAt AT TIME ZONE UTC))::int WHEN 1::int THEN 600::int',
+      `CASE extract(dow from ${clockOf('UTC', eventSeries.startsAt)})::int WHEN 1::int THEN 600::int`,
     )
     expect(render(seriesSet().generatedThrough)).toContain(
-      'extract(dow from (eventSeries.generatedThrough AT TIME ZONE UTC))::int WHEN 1::int',
+      `extract(dow from ${clockOf('UTC', eventSeries.generatedThrough)})::int WHEN 1::int`,
     )
   })
 
@@ -211,7 +217,7 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
     [
       "with a variant's own length",
       [{ weekday: MONDAY, durationMin: 45 }] as DayVariant[],
-      '(CASE extract(dow from (events.startAt AT TIME ZONE UTC))::int WHEN 1::int THEN 2700::int ELSE 1800::int END)',
+      `(CASE extract(dow from ${clockOf('UTC', events.startAt)})::int WHEN 1::int THEN 2700::int ELSE 1800::int END)`,
     ],
   ])(
     "keeps a row its weekday's rule length on a plain move when its end is generation's, %s",
@@ -251,7 +257,7 @@ describe('updateSeriesOccurrencesFor with day variants — a time change', () =>
       // Each row's end is its own stored length after its new start, never one
       // whole-minute length for all: a 30 min 20 s row stays 30 min 20 s.
       expect(render(occurrenceSet().endAt)).toContain(
-        'extract(epoch from ((events.endAt AT TIME ZONE UTC) - GREATEST(',
+        `extract(epoch from (${clockOf('UTC', events.endAt)} - GREATEST(`,
       )
     },
   )
@@ -451,7 +457,7 @@ describe('updateSeriesOccurrencesFor on a row whose end a spring-forward gap swa
       expect(result).toEqual({ data: { count: 1 } })
       expect(seriesSet()).toMatchObject({ startMinutes: 210, durationMin: 30, ...variantPatch })
       expect(render(occurrenceSet().endAt)).toContain(
-        'extract(epoch from ((events.endAt AT TIME ZONE America/New_York) - GREATEST(',
+        `extract(epoch from (${clockOf('America/New_York', events.endAt)} - GREATEST(`,
       )
     },
   )

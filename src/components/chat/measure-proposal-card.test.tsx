@@ -234,11 +234,11 @@ describe('MeasureProposalCard', () => {
   })
 
   it("shows the action's refusal, appends nothing and offers a retry", async () => {
-    logMeasureEntryMock.mockResolvedValueOnce({ error: 'Measure not found' })
+    logMeasureEntryMock.mockResolvedValueOnce({ error: 'Failed to save entry' })
     const append = vi.fn()
     render(<MeasureProposalCard proposal={proposal()} append={append} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Measure not found')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to save entry')
     expect(append).not.toHaveBeenCalled()
     expect(screen.queryByText('Logged')).toBeNull()
 
@@ -252,7 +252,9 @@ describe('MeasureProposalCard', () => {
     logMeasureEntryMock.mockResolvedValueOnce({ error: { fieldErrors: { value: ['Too big'] } } })
     render(<MeasureProposalCard proposal={proposal()} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "This entry can't be logged as Cy wrote it. Trying again won't help. Ask Cy again.",
+    )
   })
 
   it('works with no append handler', async () => {
