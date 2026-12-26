@@ -28,6 +28,7 @@ import type { ToolOutcome } from '@/server/mcp/tool'
 import type { Connection, ConnectionActivity } from '@/server/oauth/store'
 import { SettingsSection } from './settings-section'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { useIsClient } from '@/hooks/use-is-client'
 
 // Settings → Connected apps (cybond-specs#37, design note §7): one row per
 // live grant. Disconnect is its own action, outside the sticky Save. Every
@@ -178,6 +179,8 @@ interface DisconnectButtonProps {
 
 function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Element {
   const router = useRouter()
+  // The server's button has no handler yet, so a press on it would be lost.
+  const isClient = useIsClient()
   const [isPending, startTransition] = useTransition()
   // Generic on purpose: an action's own error text never reaches the page.
   const failure = `Could not disconnect ${connection.clientName}. Try again.`
@@ -203,7 +206,7 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
       <AlertDialogTrigger asChild>
         <Button
           variant="outline"
-          disabled={isPending}
+          disabled={!isClient || isPending}
           aria-label={`Disconnect ${connection.clientName}`}
         >
           Disconnect
