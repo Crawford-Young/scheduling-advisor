@@ -731,6 +731,15 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
   const MERGED_ROWS =
     '("events"."series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family") and "events"."series_id" <> ?) and "events"."user_id" = ?'
   const MERGED_PARAMS = [USER, SERIES, USER, SERIES, USER]
+  // The upcoming pending events added to the series or its sources, only when this batch wrote it.
+  const ADDED_ROWS =
+    '((("events"."series_id" is null and "events"."user_id" = ? and "events"."id" in (select "a"."event_id" from "series_merge_events" as "a" join "series_merges" as "add" on "add"."id" = "a"."merge_id" where "add"."user_id" = ? and not "add"."target_created" and "add"."target_series_id" in (with recursive "family"("id") as (select "r"."id" from "event_series" as "r" where "r"."user_id" = ? and "r"."id" in (?) union select "m"."id" from "event_series" as "m" join "family" on "m"."merged_into_id" = "family"."id" where "m"."user_id" = ?) select "family"."id" from "family"))) and "events"."status" = ? and "events"."start_at" > ?) and exists (select "id" from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ? and "event_series".xmin = pg_current_xact_id()::xid))) and "events"."user_id" = ?'
+  const ADDED_PARAMS = [
+    ...[USER, USER, USER, SERIES, USER],
+    'pending',
+    NOW.toISOString(),
+    ...[SERIES, USER, USER],
+  ]
   const HAS_SHARED = '"events"."details" @> ?::jsonb'
   const UNSHARED_BLOCKS =
     '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
@@ -764,6 +773,10 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
         sql: `${set} where (${MERGED_ROWS} and ${looser})`,
         params: [...setParams, ...MERGED_PARAMS, 'public', 'friends'],
       },
+      {
+        sql: `${set} where (${ADDED_ROWS} and ${looser})`,
+        params: [...setParams, ...ADDED_PARAMS, 'public', 'friends'],
+      },
     ])
     expect(statements()).toEqual([
       'select "id",',
@@ -772,6 +785,8 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'select 1',
       'update "events"',
       'update "events"',
+      'update "events"',
+      'update "series_merges"',
       'update "series_merges"',
     ])
   })
@@ -918,12 +933,16 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'update "events"',
       'update "events"',
       'update "events"',
+      'update "series_merges"',
+      'update "events"',
       'insert into',
       'update "series_merges"',
     ])
-    const [cut, onMerged, detach] = occurrenceUpdates()
+    const [cut, onMerged, onAdded, detach] = occurrenceUpdates()
     expect(cut!.sql).toContain('set "visibility" = ')
     expect(onMerged!.sql).toContain('set "visibility" = ')
+    expect(onAdded!.sql).toContain('set "visibility" = ')
+    expect(onAdded!.sql).toContain(ADDED_ROWS)
     expect(detach!.sql).toContain('set "series_id" = ')
   })
 
@@ -1054,6 +1073,9 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 })
 
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
+  /** The read of the events added to the series (cybond-specs#46), before the batch. */
+  const ADDED_READ = 'select "title", "start_at", "status", "fixed", exists'
+
   it('"delete future": a row goes when it is not fixed itself or the series row is, and no check-in names it', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
 
@@ -1100,17 +1122,18 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' })
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
+      ADDED_READ,
       BATCH,
       PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
       'delete from "event_series" where',
     ])
-    expect(proxy.calls[1]!.params).toEqual([USER])
-    expect(shape(proxy.calls[2]!.sql)).toBe(
+    expect(proxy.calls[2]!.params).toEqual([USER])
+    expect(shape(proxy.calls[3]!.sql)).toBe(
       `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
     )
-    expect(proxy.calls[2]!.params).toEqual([SERIES, USER])
+    expect(proxy.calls[3]!.params).toEqual([SERIES, USER])
   })
 
   it('with unlessFixed: the same batch, the lock on the caller’s own series row', async () => {
@@ -1119,14 +1142,15 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' }, { unlessFixed: true })
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' (')[0])).toEqual([
+      ADDED_READ,
       BATCH,
       PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
       'delete from "event_series" where',
     ])
-    expect(proxy.calls[1]!.params).toEqual([USER])
-    expect(shape(proxy.calls[2]!.sql)).toBe(
+    expect(proxy.calls[2]!.params).toEqual([USER])
+    expect(shape(proxy.calls[3]!.sql)).toBe(
       `select "id" from "event_series" where ${OWN_SERIES_ROW} for update`,
     )
   })
@@ -1136,8 +1160,8 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
 
     await deleteSeriesFor(USER, { id: SERIES, mode: 'keep' })
 
-    expect(proxy.calls.slice(0, 2).map((call) => shape(call.sql))).toEqual([BATCH, PERSON_LOCK])
-    expect(proxy.calls).toHaveLength(3)
+    expect(proxy.calls.slice(1, 3).map((call) => shape(call.sql))).toEqual([BATCH, PERSON_LOCK])
+    expect(proxy.calls).toHaveLength(4)
     expect(deletes()).toEqual([
       {
         sql: `delete from "event_series" where ${STANDING_SERIES_ROW} returning "id"`,

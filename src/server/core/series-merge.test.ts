@@ -393,6 +393,27 @@ describe('mergeSeriesFor', () => {
     expect(move!.params.slice(at, at + 6)).toEqual([PULL, 0, ...clockParams('UTC'), TUESDAY, 5])
   })
 
+  // cybond-specs#46: only a source looser than the merged series has any to hold.
+  it('holds the upcoming events added to a looser source to the merged sharing, and marks them', async () => {
+    mergeable([push(), pull({ visibility: 'public' })])
+
+    expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toHaveProperty(
+      'data',
+    )
+
+    const statements = batched()
+    const held = statements.filter((call) =>
+      /^update "events" set "visibility" .*"add"\."target_series_id" in/.test(shape(call.sql)),
+    )
+    expect(held).toHaveLength(1)
+    expect(held[0]!.params).toContain(PULL)
+    expect(held[0]!.params).not.toContain(PUSH)
+    expect(held[0]!.params.slice(0, 3)).toEqual(['private', false, false])
+    const mark = statements[statements.indexOf(held[0]!) + 1]!
+    expect(shape(mark.sql)).toMatch(/^update "series_merges" set "sources" = .*sharingSet/)
+    expect(mark.params).toContain(PULL)
+  })
+
   it('answers the refusals in words and writes nothing', async () => {
     mergeable()
     vi.mocked(googleLinkedSeries).mockResolvedValue(new Set([PULL]))
@@ -516,6 +537,7 @@ describe('undoSeriesMergeFor', () => {
       'update "event_series" set "until" = ?, "',
       'delete from "goal_series_links" where ("',
       'insert into "goal_series_links" ("goal_i',
+      'update "series_merges" set "target_serie',
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
@@ -537,12 +559,18 @@ describe('undoSeriesMergeFor', () => {
     // leaves every source, one it gained goes to each in ONE statement (a
     // later statement of the batch would see the first source's new link),
     // all the caller's own.
-    const [lost, gained] = statements.slice(-3, -1)
+    const [lost, gained] = statements.slice(-4, -2)
     expect(shape(lost!.sql)).toContain('not exists')
     expect(lost!.params).toEqual([USER, PUSH, PULL, USER, TARGET])
     expect(shape(gained!.sql)).toContain('not exists')
     expect(shape(gained!.sql)).toMatch(/on conflict do nothing$/)
     expect(gained!.params).toEqual([USER, PUSH, PULL, USER, TARGET, USER, PUSH, PULL])
+    // The events added to the merged series itself go on under the source that lent its base.
+    const relisted = statements.at(-2)!
+    expect(shape(relisted.sql)).toContain(
+      'where ("series_merges"."user_id" = ? and not "series_merges"."target_created" and "series_merges"."target_series_id" in (?::uuid))',
+    )
+    expect(relisted.params).toEqual([PUSH, USER, TARGET])
     expect(guard!.sql).toContain(`'series_merge_undo_stale'`)
     expect(guard!.params).toEqual(expect.arrayContaining([MERGE, USER, TARGET]))
     expect(toPull!.params).toEqual([PULL, USER, TARGET, MOVED])
@@ -611,7 +639,7 @@ describe('undoSeriesMergeFor', () => {
       MERGE,
       USER,
     ])
-    expect(statements[passedOn]!.params).toEqual([USER, PUSH, PULL, MERGE, USER])
+    expect(statements[passedOn]!.params).toEqual([USER, true, PUSH, PULL, MERGE, USER])
     expect(statements[held]!.params).toEqual([
       'private',
       false,
@@ -663,7 +691,7 @@ describe('undoSeriesMergeFor', () => {
 
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toEqual({ error: NOT_FOUND })
     expect(shape(proxy.calls[0]!.sql)).toContain(
-      'where ("series_merges"."id" = ? and "series_merges"."user_id" = ? and "series_merges"."undone_at" is null)',
+      'where ("series_merges"."id" = ? and "series_merges"."user_id" = ? and "series_merges"."target_created" = ? and "series_merges"."undone_at" is null)',
     )
     expect(await undoSeriesMergeFor(USER, { mergeId: 'not-an-id' })).toHaveProperty('error')
   })
@@ -1045,9 +1073,9 @@ describe('undoableMergesFor', () => {
 
     const [merges, series, unrecorded] = proxy.calls
     expect(shape(merges!.sql)).toContain(
-      'where ("series_merges"."user_id" = ? and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in (?, ?))',
+      'where ("series_merges"."user_id" = ? and "series_merges"."target_created" = ? and "series_merges"."undone_at" is null and "series_merges"."target_series_id" in (?, ?))',
     )
-    expect(merges!.params).toEqual([USER, TARGET, OTHER])
+    expect(merges!.params).toEqual([USER, true, TARGET, OTHER])
     expect(shape(series!.sql)).toContain(
       'where ("event_series"."user_id" = ? and "event_series"."id" in (?, ?, ?))',
     )

@@ -1,6 +1,6 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, eventSeries } from '@/db/schema'
+import { events, eventSeries, seriesMergeEvents, seriesMerges } from '@/db/schema'
 import { and, eq, ilike, inArray, isNotNull, isNull, not, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
 import { EVENTS_GROUP_LIMIT, type EventsView, type TrackingFilter } from '@/lib/events-view'
@@ -13,6 +13,7 @@ import {
   seriesRoot,
   stillUpcoming,
 } from '@/server/queries/series-family'
+import { addRecordsOf, isAdded } from '@/server/queries/added-events'
 import { zoneClock } from '@/server/zone-clock'
 
 /** A series (habit or repeating event) with its next occurrence, if any is ahead. */
@@ -22,7 +23,7 @@ export interface SeriesTableEntry {
   readonly nextStart: Date | null
 }
 
-/** A one-off: an event with no series. */
+/** A one-off: an event with no series, and added to none. */
 export interface EventTableEvent {
   readonly kind: 'event'
   readonly event: EventRowDb
@@ -52,6 +53,7 @@ export interface SeriesWeekCount {
  * The sessions one series holds, split as its expanded list splits them: those
  * upcoming (`stillUpcoming`) and the rest. A series merged into the one shown
  * is counted under the shown one's id, so a series may have several entries.
+ * The events added to it (cybond-specs#46) are listed there too, so they count.
  */
 export interface SeriesSessionCount {
   readonly seriesId: string
@@ -140,8 +142,9 @@ async function readWeekCounts(
 }
 
 /**
- * How many sessions each shown series holds, in one query. Grouped by the
- * series a session is on, so the walk up to the shown one runs once a series.
+ * How many events each shown series lists: its sessions, then those added to
+ * it. Each is grouped by the series it is under, so the walk up to the shown
+ * one runs once a series.
  */
 async function readSessionCounts(
   userId: string,
@@ -150,20 +153,30 @@ async function readSessionCounts(
 ): Promise<readonly SeriesSessionCount[]> {
   if (seriesIds.length === 0) return []
   const upcoming = stillUpcoming(now)
-  return db
+  const family = seriesFamilyOf(seriesIds, userId)
+  const counts = {
+    upcoming: sql<number>`count(*) filter (where ${upcoming})`.mapWith(Number),
+    past: sql<number>`count(*) filter (where ${not(upcoming)})`.mapWith(Number),
+  }
+  const sessions = db
     .select({
       seriesId: sql<string>`${seriesRoot(sql`${events.seriesId}`, userId)}`,
-      upcoming: sql<number>`count(*) filter (where ${upcoming})`.mapWith(Number),
-      past: sql<number>`count(*) filter (where ${not(upcoming)})`.mapWith(Number),
+      ...counts,
     })
     .from(events)
-    .where(
-      and(
-        eq(events.userId, userId),
-        sql`${events.seriesId} in ${seriesFamilyOf(seriesIds, userId)}`,
-      ),
-    )
+    .where(and(eq(events.userId, userId), sql`${events.seriesId} in ${family}`))
     .groupBy(events.seriesId)
+  const added = db
+    .select({
+      seriesId: sql<string>`${seriesRoot(sql`${seriesMerges.targetSeriesId}`, userId)}`,
+      ...counts,
+    })
+    .from(events)
+    .innerJoin(seriesMergeEvents, eq(seriesMergeEvents.eventId, events.id))
+    .innerJoin(seriesMerges, eq(seriesMerges.id, seriesMergeEvents.mergeId))
+    .where(and(eq(events.userId, userId), isNull(events.seriesId), addRecordsOf(family, userId)))
+    .groupBy(seriesMerges.targetSeriesId)
+  return (await Promise.all([sessions, added])).flat()
 }
 
 /**
@@ -201,6 +214,8 @@ export async function getEventTable(
   const eventWhere = and(
     eq(events.userId, userId),
     isNull(events.seriesId),
+    // One added to a series is listed under it (cybond-specs#46).
+    not(isAdded(userId)),
     titleFilter(events.title),
     trackingCondition(events.tracked, view.tracking),
   )

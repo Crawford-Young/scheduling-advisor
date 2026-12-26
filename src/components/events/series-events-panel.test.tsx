@@ -28,6 +28,7 @@ function item(patch: Partial<SeriesEventItem> & Pick<SeriesEventItem, 'id'>): Se
     allDay: false,
     status: 'pending',
     checkIn: null,
+    added: false,
     ...patch,
   }
 }

@@ -1,4 +1,15 @@
-import { and, asc, eq, exists, inArray, isNull, sql, type AnyColumn, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  sql,
+  type AnyColumn,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -10,7 +21,9 @@ import {
   type SeriesMergeSource,
 } from '@/db/schema'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+import { type SHARING_FIELDS, VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+import { addedTo, addRecordsOf } from '@/server/queries/added-events'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 
 // The sharing half of a series merge and its Undo (cybond-specs#57,
 // docs/agents/series-and-habits.md): moved sessions take the merged series'
@@ -32,8 +45,8 @@ function stricter(one: SQL | AnyColumn, other: SQL | AnyColumn): SQL<Visibility>
   return sql<Visibility>`(${levels})[greatest(${rank(one)}, ${rank(other)})]`
 }
 
-/** Whose events merge `mergeId` moved: `userId`'s, by its records. */
-function movedEvents(userId: string, mergeId: string): SQL | undefined {
+/** `userId`'s events the record `mergeId` names: those a merge moved, or an add listed. */
+export function recordedEvents(userId: string, mergeId: string): SQL | undefined {
   const recorded = db
     .select({ id: seriesMergeEvents.eventId })
     .from(seriesMergeEvents)
@@ -41,10 +54,10 @@ function movedEvents(userId: string, mergeId: string): SQL | undefined {
   return and(eq(events.userId, userId), inArray(events.id, recorded))
 }
 
-type SharingField = keyof Omit<MergedSharing, 'mixed'>
+type SharingField = (typeof SHARING_FIELDS)[number]
 
 /** An event's sharing, held to `sharing`: the stricter of the two, field by field. */
-function heldTo(sharing: Record<SharingField, SQL | AnyColumn>): Record<SharingField, SQL> {
+export function heldTo(sharing: Record<SharingField, SQL | AnyColumn>): Record<SharingField, SQL> {
   return {
     visibility: stricter(events.visibility, sharing.visibility),
     locationVisible: sql`${events.locationVisible} and ${sharing.locationVisible}`,
@@ -53,12 +66,24 @@ function heldTo(sharing: Record<SharingField, SQL | AnyColumn>): Record<SharingF
 }
 
 /** The merged series' sharing, as the values `heldTo` holds an event to. */
-function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
+export function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> {
   return {
     visibility: sql`${sharing.visibility}::text`,
     locationVisible: sql`${sharing.locationVisible}`,
     descriptionVisible: sql`${sharing.descriptionVisible}`,
   }
+}
+
+/** The sharing and stamp of the events `where` selects, as a record keeps them for Undo. */
+export function sharingRecord(where: SQL | undefined): SQL {
+  return sql`coalesce((select jsonb_agg(jsonb_build_object(
+      'eventId', ${events.id},
+      'visibility', ${events.visibility},
+      'locationVisible', ${events.locationVisible},
+      'descriptionVisible', ${events.descriptionVisible},
+      'updatedAt', ${events.updatedAt}) order by ${events.id})
+    from ${events}
+    where ${where}), '[]'::jsonb)`
 }
 
 /** Where a merge moves its events: the merged series, and each one's number there. */
@@ -82,23 +107,16 @@ export function moveWithSharing(
   target: MoveTarget,
   sharing: MergedSharing,
 ): BatchItem<'pg'>[] {
-  const moved = movedEvents(userId, mergeId)
-  const before = sql`(select jsonb_agg(jsonb_build_object(
-      'eventId', ${events.id},
-      'visibility', ${events.visibility},
-      'locationVisible', ${events.locationVisible},
-      'descriptionVisible', ${events.descriptionVisible},
-      'updatedAt', ${events.updatedAt}) order by ${events.id})
-    from ${events}
-    where ${moved} and ${events.seriesId} = (source.entry ->> 'seriesId')::uuid)`
+  const moved = recordedEvents(userId, mergeId)
+  const before = sharingRecord(
+    and(moved, sql`${events.seriesId} = (source.entry ->> 'seriesId')::uuid`),
+  )
   return [
     db.select({ id: events.id }).from(events).where(moved).orderBy(asc(events.id)).for('update'),
     db
       .update(seriesMerges)
       .set({
-        sources: eachSource(
-          sql`jsonb_build_object('sharingBefore', coalesce(${before}, '[]'::jsonb))`,
-        ),
+        sources: eachSource(sql`jsonb_build_object('sharingBefore', ${before})`),
       })
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
@@ -114,19 +132,41 @@ function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
     from jsonb_array_elements(${seriesMerges.sources}) with ordinality as source (entry, place))`
 }
 
-/** Marks every entry of the standing merges into `seriesIds`: sharing was set through the merged series. */
-function sharingMark(userId: string, seriesIds: readonly string[], when?: SQL): BatchItem<'pg'> {
+/** Marks every entry of `userId`'s records `where` selects: sharing was set through the series. */
+export function markSharingSet(userId: string, where: SQL | undefined): BatchItem<'pg'> {
   return db
     .update(seriesMerges)
     .set({ sources: eachSource(sql`'{"sharingSet": true}'::jsonb`) })
-    .where(
-      and(
-        eq(seriesMerges.userId, userId),
-        isNull(seriesMerges.undoneAt),
-        inArray(seriesMerges.targetSeriesId, [...seriesIds]),
-        when,
+    .where(and(eq(seriesMerges.userId, userId), where))
+}
+
+/** Marks the standing merges into `seriesIds`; an add's record (`targetCreated` false) is none. */
+function sharingMark(userId: string, seriesIds: readonly string[], when?: SQL): BatchItem<'pg'> {
+  return markSharingSet(
+    userId,
+    and(
+      eq(seriesMerges.targetCreated, true),
+      isNull(seriesMerges.undoneAt),
+      inArray(seriesMerges.targetSeriesId, [...seriesIds]),
+      when,
+    ),
+  )
+}
+
+/** Whether this very batch wrote the row of `userId`'s series `seriesId`: its `xmin` says so. */
+export function writtenHere(userId: string, seriesId: string): SQL {
+  return exists(
+    db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(
+        and(
+          eq(eventSeries.id, seriesId),
+          eq(eventSeries.userId, userId),
+          sql`${eventSeries}.xmin = pg_current_xact_id()::xid`,
+        ),
       ),
-    )
+  )
 }
 
 /**
@@ -138,17 +178,7 @@ function sharingMark(userId: string, seriesIds: readonly string[], when?: SQL): 
  * leaves no mark. Not a merged series: no row.
  */
 export function sharingSetMark(userId: string, seriesId: string): BatchItem<'pg'> {
-  const written = db
-    .select({ id: eventSeries.id })
-    .from(eventSeries)
-    .where(
-      and(
-        eq(eventSeries.id, seriesId),
-        eq(eventSeries.userId, userId),
-        sql`${eventSeries}.xmin = pg_current_xact_id()::xid`,
-      ),
-    )
-  return sharingMark(userId, [seriesId], exists(written))
+  return sharingMark(userId, [seriesId], writtenHere(userId, seriesId))
 }
 
 /** Whether the merge recorded its events' sharing: one made before that undoes without it. */
@@ -157,25 +187,28 @@ export function hasSharingRecord(sources: readonly SeriesMergeSource[]): boolean
 }
 
 /**
- * Undo's events, still on `targetId`: each the merge moved gets its recorded
- * sharing back. One edited since (its stamp moved on) keeps the stricter of
- * that and what it has now, as whatever it holds was written under that.
+ * Undo's events, still where the record `mergeId` put them (`still`): each gets
+ * its recorded sharing back. One edited since (its stamp moved on) keeps the
+ * stricter of that and what it has now, as whatever it holds was written under
+ * that. `held`, over `before`, names more that keep the stricter.
  */
 export function eventSharingBack(
   userId: string,
   mergeId: string,
-  targetId: string,
+  still: SQL | undefined,
+  held: SQL = sql`false`,
 ): BatchItem<'pg'> {
   const before = sql`(select (item.entry ->> 'eventId')::uuid as event_id,
       item.entry ->> 'visibility' as visibility,
       (item.entry ->> 'locationVisible')::boolean as location_visible,
       (item.entry ->> 'descriptionVisible')::boolean as description_visible,
-      item.entry -> 'updatedAt' as updated_at
+      item.entry -> 'updatedAt' as updated_at,
+      source.entry -> 'sharingSet' is not null as sharing_set
     from ${seriesMerges},
       jsonb_array_elements(${seriesMerges.sources}) as source (entry),
       jsonb_array_elements(source.entry -> 'sharingBefore') as item (entry)
     where ${and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))}) as before`
-  const untouched = sql`to_jsonb(${events.updatedAt}) = before.updated_at`
+  const untouched = sql`(to_jsonb(${events.updatedAt}) = before.updated_at and not ${held})`
   const shown = (column: AnyColumn, recorded: SQL): SQL =>
     sql`${recorded} and (${untouched} or ${column})`
   return db
@@ -186,13 +219,7 @@ export function eventSharingBack(
       descriptionVisible: shown(events.descriptionVisible, sql`before.description_visible`),
     })
     .from(before)
-    .where(
-      and(
-        eq(events.userId, userId),
-        eq(events.seriesId, targetId),
-        sql`${events.id} = before.event_id`,
-      ),
-    )
+    .where(and(eq(events.userId, userId), still, sql`${events.id} = before.event_id`))
 }
 
 /**
@@ -233,7 +260,7 @@ export function sourceSharingKept(
     db
       .update(events)
       .set(heldTo(mergedValues(sharing)))
-      .where(and(movedEvents(userId, mergeId), set)),
+      .where(and(recordedEvents(userId, mergeId), set)),
     sharingMark(userId, sourceIds, set),
   ]
 }
@@ -257,4 +284,41 @@ export function madeEventsHeld(userId: string, eventIds: readonly string[]): Bat
         eq(eventSeries.userId, userId),
       ),
     )
+}
+
+/** The upcoming pending events added to `userId`'s series `seriesId`, or to one merged into it. */
+export function upcomingAdded(userId: string, seriesId: string, now: Date): SQL {
+  return and(
+    addedTo(seriesFamilyOf([seriesId], userId), userId),
+    eq(events.status, 'pending'),
+    gt(events.startAt, now),
+  )!
+}
+
+/**
+ * Marks the records of the events added to `seriesId`, or to one merged into
+ * it: the series was made stricter since, so Undo of the add gives none of
+ * them a looser sharing back. `when` is the batch's own condition.
+ */
+export function addedSharingSet(userId: string, seriesId: string, when?: SQL): BatchItem<'pg'> {
+  return markSharingSet(userId, and(addRecordsOf(seriesFamilyOf([seriesId], userId), userId), when))
+}
+
+/**
+ * What a merge does to the events added to its source `seriesId`, looser than
+ * the merged series: the upcoming pending ones held to `sharing`, for good.
+ */
+export function addedEventsHeld(
+  userId: string,
+  seriesId: string,
+  sharing: MergedSharing,
+  now: Date,
+): BatchItem<'pg'>[] {
+  return [
+    db
+      .update(events)
+      .set(heldTo(mergedValues(sharing)))
+      .where(upcomingAdded(userId, seriesId, now)),
+    addedSharingSet(userId, seriesId),
+  ]
 }

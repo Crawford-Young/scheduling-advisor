@@ -181,6 +181,8 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/series.ts trackedCarry update events': [SPARES],
   'src/server/core/series.ts openingCarry update events': [SPARES],
   'src/server/core/series.ts openingCarry withChoices events': [SPARES],
+  // Its one statement runs three times in a save: the series' own sessions, those left on a
+  // series merged into it, and the events added to either. The one save that reaches those.
   'src/server/core/series.ts sharingCarry update events': [STRICTER],
   'src/server/core/series.ts fillWrites update events': [SPARES, SPARES],
   'src/server/core/series.ts carryToOccurrences update events': [SPARES],
@@ -220,6 +222,19 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/series-merge-sharing.ts eventSharingBack update events': [MERGE],
   'src/server/core/series-merge-sharing.ts sourceSharingKept update events': [STRICTER],
   'src/server/core/series-merge-sharing.ts madeEventsHeld update events': [MERGE],
+
+  // Events added to a series (cybond-specs#46): they are on no series themselves.
+  'src/server/core/series-added.ts addToSeriesFor update events': [BY_IDS],
+  'src/server/core/series-merge-sharing.ts addedEventsHeld update events': [
+    'the added events of a merged source: only makes sharing stricter',
+  ],
+  'src/server/core/series-added-delete.ts deleteWithAdded delete events': [
+    SPARES,
+    'the added events, only when the person says to delete them too',
+  ],
+  'src/server/core/series-added-delete.ts deleteWithAdded delete eventSeries': [
+    'the series row: its events stay, unlinked by the foreign key',
+  ],
 
   // The import: rows and series linked to a Google event, never the person's own.
   'src/server/google-import/sync.ts batchOf delete events': [IMPORT, IMPORT, IMPORT],

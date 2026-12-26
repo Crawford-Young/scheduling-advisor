@@ -809,7 +809,8 @@ describe('"All in series" and what the other sessions keep', () => {
 
       expect(seriesUpdate().params).toContain(blockList(sent))
       const [, ...cuts] = occurrenceUpdates()
-      expect(cuts).toHaveLength(2)
+      // The other sessions, those left on a merged series, and the events added to it.
+      expect(cuts).toHaveLength(3)
       for (const { call } of cuts) {
         expect(call.params).toContain(blockList(['n1']))
         expect(call.params).not.toContain(blockList(['n1', 'n2']))
@@ -891,9 +892,16 @@ describe('"All in series" and what the other sessions keep', () => {
       'update "events" set',
       'update "events" set',
       'update "events" set',
+      'update "events" set',
+      'update "series_merges" set',
       'update "series_merges" set',
     ])
-    const [, { call }, onMerged] = occurrenceUpdates() as [unknown, { call: Call }, { call: Call }]
+    const [, { call }, onMerged, onAdded] = occurrenceUpdates() as [
+      unknown,
+      { call: Call },
+      { call: Call },
+      { call: Call },
+    ]
     const where = call.sql.split('"updated_at" = ? where ')[1]!
     expect(where).toMatch(/^\("events"."series_id" = \? and "events"."user_id" = \? and \(/)
     // Whatever the row's time or status, and on every weekday.
@@ -904,6 +912,11 @@ describe('"All in series" and what the other sessions keep', () => {
     expect(mergedWhere).toMatch(/^\(\("events"."series_id" in \(with recursive "family"/)
     expect(mergedWhere).toContain('"events"."series_id" <> ?) and "events"."user_id" = ? and (')
     expect(mergedWhere).not.toMatch(/start_at|status|extract/)
+    // And onto the upcoming pending events added to it, only when the batch wrote the series.
+    const addedWhere = onAdded.call.sql.split('"updated_at" = ? where ')[1]!
+    expect(addedWhere).toMatch(/^\(+"events"."series_id" is null and "events"."user_id" = \?/)
+    expect(addedWhere).toContain('"events"."status" = ? and "events"."start_at" > ?')
+    expect(addedWhere).toContain('xmin = pg_current_xact_id()::xid')
   })
 
   it('a share alone switched off names no block', async () => {
