@@ -25,6 +25,12 @@ import {
 import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
+  countedSessions,
+  sharingChoicesOf,
+  storedSessionsOf,
+  type SettledDates,
+} from '@/server/sharing-choice-rows'
+import {
   DEFAULT_TIME_ZONE,
   generateSeriesSeeds,
   localDayKeys,
@@ -45,6 +51,11 @@ import {
   type StoredSession,
 } from '@/lib/series-match'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import {
+  applyChoices,
+  type SessionSharingChoice,
+  type StoredSession as SharedSession,
+} from '@/lib/session-sharing'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
@@ -100,12 +111,21 @@ export interface RenumberedSession {
 export interface GenerationPlan {
   readonly rows: EventInsert[]
   readonly generatedThrough: Date
+  /** The dates each sharing choice holds from now on, by its id, for those that changed. */
+  readonly heldDates?: SettledDates
   /** A rebuild's: which stored session each time was paired with (`pairSessions`). */
   readonly pairing?: SessionPairing
   readonly renumbered?: readonly RenumberedSession[]
 }
 
 export interface GenerationOptions {
+  /**
+   * The sharing chosen for single sessions of the series (cybond-specs#64):
+   * each planned row is held to the choices that map to it. `'afterwards'` for
+   * a caller that changes the planned rows' sharing first and applies the
+   * choices itself; a new series has none.
+   */
+  readonly sharingChoices: readonly SessionSharingChoice[] | 'afterwards'
   /**
    * A rule edit's rebuild (#285): a slot of a local day that still holds a
    * FIXED pending occurrence of the series gets no new one, whatever the new
@@ -240,7 +260,7 @@ export async function planSeriesGeneration(
   series: PlannedSeries,
   now: Date,
   window: GenerationWindow = resolveGenerationWindow(now),
-  options: GenerationOptions = {},
+  options: GenerationOptions,
 ): Promise<GenerationPlan> {
   const existingRows: readonly WindowRow[] = await db
     .select({ ...windowColumns(), ...(options.replacing && { id: events.id }) })
@@ -315,7 +335,8 @@ async function readStartedRows(
  * One series' plan from its rows already read: `existingRows`, its rows in
  * the window, and `started`, its rows from before the window when the caller
  * asked for `skipStartedDay`. No read and no write: the sweep reads every
- * series' rows at once and plans each from its own (cybond-specs#53).
+ * series' rows at once and plans each from its own (cybond-specs#53). `shared`
+ * is what the series' stored rows share, which a settled date is measured by.
  */
 function planFromRows(
   series: PlannedSeries,
@@ -323,6 +344,7 @@ function planFromRows(
   options: GenerationOptions,
   existingRows: readonly WindowRow[],
   started: StartedRows | undefined,
+  shared: readonly SharedSession[] = [],
 ): GenerationPlan {
   const replacing = options.replacing
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
@@ -508,6 +530,32 @@ function planFromRows(
     ),
   )
 
+  const unheld = seeds.map((seed): EventInsert => ({
+    userId: series.userId,
+    seriesId: series.id,
+    seriesSlot: seed.seriesSlot,
+    title: seed.title,
+    description: seed.description,
+    location: seed.location,
+    color: seed.color,
+    visibility: seed.visibility,
+    locationVisible: seed.locationVisible,
+    descriptionVisible: seed.descriptionVisible,
+    tracked: seed.tracked,
+    weeklyTarget: seed.weeklyTarget,
+    fixed: seed.fixed,
+    remindMinutesBefore: seed.remindMinutesBefore,
+    details: seed.details,
+    startAt: seed.startAt,
+    endAt: seed.endAt,
+    status: 'pending' as const,
+  }))
+  const held = applyChoices({
+    rule: series,
+    choices: options.sharingChoices === 'afterwards' ? [] : options.sharingChoices,
+    rows: unheld,
+    stored: shared,
+  })
   return {
     ...(rebuilds && {
       pairing,
@@ -521,26 +569,8 @@ function planFromRows(
           : []
       }),
     }),
-    rows: seeds.map((seed) => ({
-      userId: series.userId,
-      seriesId: series.id,
-      seriesSlot: seed.seriesSlot,
-      title: seed.title,
-      description: seed.description,
-      location: seed.location,
-      color: seed.color,
-      visibility: seed.visibility,
-      locationVisible: seed.locationVisible,
-      descriptionVisible: seed.descriptionVisible,
-      tracked: seed.tracked,
-      weeklyTarget: seed.weeklyTarget,
-      fixed: seed.fixed,
-      remindMinutesBefore: seed.remindMinutesBefore,
-      details: seed.details,
-      startAt: seed.startAt,
-      endAt: seed.endAt,
-      status: 'pending' as const,
-    })),
+    rows: [...held.rows],
+    ...(held.heldDates.size > 0 && { heldDates: held.heldDates }),
     generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }
 }
@@ -580,10 +610,12 @@ async function seriesWindowRows(
   return bySeries
 }
 
-/** The plan inserts no row and leaves the mark where the row read has it (#442). */
+/** The plan inserts no row, settles no date and leaves the mark where the row read has it (#442). */
 function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
   return (
-    plan.rows.length === 0 && plan.generatedThrough.getTime() === series.generatedThrough?.getTime()
+    plan.rows.length === 0 &&
+    plan.heldDates === undefined &&
+    plan.generatedThrough.getTime() === series.generatedThrough?.getTime()
   )
 }
 
@@ -618,7 +650,9 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
  * The sweep's statement count does not grow with its series
  * (cybond-specs#53): one read of the series, one of all their rows in the
  * window (after the series read, so an edit in between stamps the row the
- * guard compares), and one guarded statement of each kind for all of them.
+ * guard compares), one of all their sharing choices, and one guarded statement
+ * of each kind for all of them. Only with a choice to apply does it also read
+ * what the stored rows of those series share.
  *
  * `beforeInsert` runs once before the write, and only when there are
  * occurrences to add: a page read starts this sweep with no rate limiter in
@@ -632,23 +666,38 @@ export async function generateEvents(
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
   const fixedRows = importedFixedRows(userId)
-  const [windowRows, skipSlots, kept, spans] = await Promise.all([
+  const [windowRows, skipSlots, kept, spans, choices] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(rows)),
     importedSkipSlots(userId, fixedRows),
     keptInstanceStarts(userId),
     importedAllDaySpans(fixedRows),
+    sharingChoicesOf(userId, rows, now),
   ])
+  const shared = await storedSessionsOf(
+    userId,
+    rows.filter(({ id }) => choices.has(id)),
+    now,
+  )
 
   const writes: GuardedWrite[] = []
   for (const series of rows) {
     const slots = skipSlots.get(series.id)
     const keptStarts = kept.get(series.id)
+    const sharingChoices = choices.get(series.id) ?? []
     const options: GenerationOptions = {
+      sharingChoices,
       skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
       keptAllDaySpans: spans.get(series.id),
     }
-    const plan = planFromRows(series, window, options, windowRows.get(series.id) ?? [], undefined)
+    const plan = planFromRows(
+      series,
+      window,
+      options,
+      windowRows.get(series.id) ?? [],
+      undefined,
+      countedSessions(series, sharingChoices, shared.get(series.id) ?? []),
+    )
     if (changesNothing(series, plan)) continue
     writes.push({ series, plan })
   }

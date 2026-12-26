@@ -37,6 +37,8 @@ const TABLE_READERS = [
   // Whether a series is linked, and the original start of its sessions, for
   // the sharing its owner chooses for one.
   'src/server/core/sharing-choices.ts',
+  // The original start of a series' sessions, for a run that applies those choices.
+  'src/server/sharing-choice-rows.ts',
   // The sync engine: the slots generation skips, and the run. Its plan (plan.ts)
   // is pure and names neither table.
   'src/server/google-import/released-starts.ts',

@@ -1,4 +1,5 @@
 import type * as SharingChoices from '@/server/core/sharing-choices'
+import type * as ChoiceRows from '@/server/sharing-choice-rows'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
@@ -143,6 +144,12 @@ vi.mock('@/server/generation', () => ({
 }))
 // A rule edit's import reads (#416): no series here is imported. The core's own
 // test (src/server/core/series.test.ts) pins what an imported one gets.
+// The sharing choices of single sessions (cybond-specs#64): none here; their
+// queries are pinned in src/server/sharing-choice-rows.test.ts.
+vi.mock('@/server/sharing-choice-rows', async (original) => ({
+  ...(await original<typeof ChoiceRows>()),
+  sharingChoicesOf: vi.fn(async () => new Map()),
+}))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
   importedFixedRows: vi.fn(async () => []),
@@ -246,6 +253,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
  * (#285), planned before its one write against the rows its DELETE leaves (#295).
  */
 const REBUILD = {
+  sharingChoices: 'afterwards',
   skipFixedDays: true,
   skipStartedDay: true,
   replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
@@ -369,6 +377,7 @@ describe('createSeries', () => {
       expect.objectContaining({ userId: 'user-123', generatedThrough: null }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
+      { sharingChoices: [] },
     )
     const [, , window] = mockPlanSeriesGeneration.mock.calls[0]! as [
       unknown,
@@ -396,6 +405,7 @@ describe('createSeries', () => {
       expect.objectContaining({ generatedThrough: expectedMark }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
+      { sharingChoices: [] },
     )
   })
 
@@ -477,6 +487,7 @@ describe('createSeries', () => {
       expect.objectContaining({ fixed: true }),
       expect.any(Date),
       { from: expect.any(Date), to: expect.any(Date) },
+      { sharingChoices: [] },
     )
     // No separate occurrence write: the rows are born fixed.
     expect(mockUpdate).not.toHaveBeenCalled()
@@ -691,6 +702,7 @@ describe('createDaySeries', () => {
       expect.objectContaining({ generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000) }),
       expect.any(Date),
       { from: new Date(DAY_ANCHOR), to: new Date(Date.parse(DAY_UNTIL) + 1) },
+      { sharingChoices: [] },
     )
   })
 

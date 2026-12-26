@@ -2051,10 +2051,11 @@ describe('generationOptions and withGenerations', () => {
         { series, window, skipStartAtMs, keptStartAtMs: none, rebuild: false },
         NOW,
       ),
-    ).toEqual({ skipFixedDays: true, skipStartAtMs })
+    ).toEqual({ sharingChoices: 'afterwards', skipFixedDays: true, skipStartAtMs })
     expect(
       generationOptions({ series, window, skipStartAtMs, keptStartAtMs: none, rebuild: true }, NOW),
     ).toEqual({
+      sharingChoices: 'afterwards',
       skipFixedDays: true,
       skipStartAtMs,
       skipStartedDay: true,
@@ -2070,7 +2071,7 @@ describe('generationOptions and withGenerations', () => {
     // A new series has no rows to read: its kept ones are the overrides the batch inserts.
     expect(
       generationOptions({ series, window, skipStartAtMs, keptStartAtMs, rebuild: false }, NOW),
-    ).toEqual({ skipFixedDays: true, skipStartAtMs: new Set([1, 2]) })
+    ).toEqual({ sharingChoices: 'afterwards', skipFixedDays: true, skipStartAtMs: new Set([1, 2]) })
   })
 
   it('appends the generated rows and stores each series mark on its insert or update', () => {

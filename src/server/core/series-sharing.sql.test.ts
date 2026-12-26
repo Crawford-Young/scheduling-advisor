@@ -126,6 +126,8 @@ describe('a rule change and the sessions it replaces', () => {
   }
   const STANDING_ID = '33333333-3333-4333-8333-cccccccccccc'
   const FIRST_READ = 'select "id", "user_id",'
+  /** The sharing chosen for its single sessions (cybond-specs#64). */
+  const CHOICES_READ = 'select "id", "user_id",'
   const SERIES_WRITE = 'update "event_series" set'
   const RULE_HELD = 'select 1 /'
   const REMOVED =
@@ -162,6 +164,7 @@ describe('a rule change and the sessions it replaces', () => {
 
     expect(statements()).toEqual([
       FIRST_READ,
+      CHOICES_READ,
       'select "id", "start_at",',
       BATCH,
       SERIES_WRITE,
@@ -170,8 +173,8 @@ describe('a rule change and the sessions it replaces', () => {
       'delete from "events"',
       'insert into "events"',
     ])
-    const read = proxy.calls[1]!
-    const removal = proxy.calls[6]!
+    const read = proxy.calls[2]!
+    const removal = proxy.calls[7]!
     // Whatever its status, checked in, linked or fixed: a kept row counts too.
     expect(read.sql.split(' from "events" where ')[1]).toBe(
       '("events"."series_id" = ? and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
@@ -185,7 +188,7 @@ describe('a rule change and the sessions it replaces', () => {
     ])
     expect(removal.sql).toBe(`delete from "events" where ${REMOVED}`)
 
-    const inserted = proxy.calls[7]!.params
+    const inserted = proxy.calls[8]!.params
     // The one planned on the same New York day; the other two take the plan's.
     expect(inserted.filter((value) => value === 'private')).toHaveLength(1)
     expect(inserted.filter((value) => value === JSON.stringify([note(false)]))).toHaveLength(1)
@@ -219,6 +222,127 @@ describe('a rule change and the sessions it replaces', () => {
     expect(Object.keys(JSON.parse(days as string) as object)).toEqual(['2026-1-6#0', '2026-1-6#1'])
   })
 
+  describe('with a sharing choice stored for one of its sessions', () => {
+    const CHOICE = '44444444-4444-4444-8444-dddddddddddd'
+    const VERSION = '731'
+    /** The choice's own session, on a Tuesday. */
+    const CHOSEN_START = '2026-01-06 15:00:00+00'
+    const LEVEL = {
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: true,
+      sharedBlockIds: ['n1'],
+    }
+    const TO_WEDNESDAY = { id: SERIES, startMinutes: 1080, freq: 'weekly', weekdays: [3] }
+    const date = (startAt: string, base: unknown) => ({
+      startAt,
+      timeZone: 'America/New_York',
+      base,
+    })
+    const PAST = date('2025-12-31T23:00:00.000Z', null)
+
+    function choiceRow(level: string, locationHidden: boolean, heldDates: unknown = []) {
+      return [
+        ...[CHOICE, USER, SERIES, CHOSEN_START, 'America/New_York', 0, true],
+        ...[level, locationHidden, false, [], heldDates, STAMP, STAMP, VERSION],
+      ]
+    }
+
+    /** The choice's reads, and `answer` for the rest. */
+    function withChoice(choice: unknown[], answer: (call: Call) => unknown[][]) {
+      return (call: Call): unknown[][] =>
+        call.sql.startsWith(CHOICES_READ) && !call.sql.includes('"event_series"')
+          ? [choice]
+          : answer(call)
+    }
+
+    beforeEach(() => {
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: [{ userId: USER, title: 'Gym', startAt: NEXT_DAY, seriesSlot: 0, ...SHARED }],
+        generatedThrough: NEXT_DAY,
+      } as Awaited<ReturnType<typeof planSeriesGeneration>>)
+    })
+
+    it('holds a planned row around its date, and stores that date on the choice as read', async () => {
+      proxy.respond = withChoice(choiceRow('private', false), answers([]))
+
+      expect(await updateSeriesFor(USER, TO_WEDNESDAY)).toHaveProperty('data')
+
+      expect(statements()).toEqual([
+        FIRST_READ,
+        CHOICES_READ,
+        'select "events"."id", "events"."series_id",',
+        'select "id", "start_at",',
+        BATCH,
+        SERIES_WRITE,
+        RULE_HELD,
+        'select 1 /',
+        'delete from "events"',
+        expect.stringMatching(/^update "\w+" set$/),
+        'insert into "events"',
+      ])
+      const [stored, inserted] = proxy.calls.slice(-2)
+      expect(stored!.sql).toMatch(
+        /^update "\w+" set "held_dates" = settled\."heldDates", .*\."user_id" = \? and .*\.xmin::text = settled\.version\)$/,
+      )
+      const [settled, user] = stored!.params
+      expect(user).toBe(USER)
+      expect(JSON.parse(settled as string)).toEqual([
+        {
+          id: CHOICE,
+          seriesId: SERIES,
+          version: VERSION,
+          heldDates: [PAST, date(NEXT_DAY.toISOString(), LEVEL)],
+        },
+      ])
+      expect(inserted!.params).toContain('private')
+      expect(inserted!.params).not.toContain('friends')
+    })
+
+    it('settles by what the session a row replaces shares without the choice', async () => {
+      const wednesday = '2026-01-08 03:00:00+00'
+      const cut = ['private', true, true, [note(true)]]
+      const answer = answers([[STANDING_ID, wednesday, ...cut, 0]])
+      const held = [date('2026-01-08T03:00:00.000Z', LEVEL)]
+      proxy.respond = withChoice(choiceRow('private', false, held), (call) =>
+        call.sql.startsWith('select "events"."id", "events"."series_id",')
+          ? [[STANDING_ID, SERIES, wednesday, null, null, 0, ...cut]]
+          : answer(call),
+      )
+
+      expect(await updateSeriesFor(USER, TO_WEDNESDAY)).toHaveProperty('data')
+
+      const [stored, inserted] = proxy.calls.slice(-2)
+      const [{ heldDates }] = JSON.parse(stored!.params[0] as string) as [{ heldDates: unknown }]
+      expect(heldDates).toContainEqual(date(NEXT_DAY.toISOString(), LEVEL))
+      expect(inserted!.params).toContain('private')
+    })
+
+    it('a save that opens the choice writes its new parts and the dates it holds at once', async () => {
+      const row = [STANDING_ID, SERIES, CHOSEN_START, null, 0, null, null, true]
+      const shares = [true, [note(true)]]
+      proxy.respond = withChoice(choiceRow('friends', true), (call) => {
+        if (!call.sql.includes(' is true')) return answers([])(call)
+        return [[...row, 'friends', false, ...shares, 'public', false, ...shares]]
+      })
+
+      const input = { ...TO_WEDNESDAY, visibility: 'public' }
+      expect(await updateSeriesFor(USER, input)).toHaveProperty('data')
+
+      const kept = proxy.calls
+        .flatMap(({ params }) => params)
+        .find((value) => typeof value === 'string' && value.includes('"locationHidden"'))
+      expect(JSON.parse(kept as string)).toMatchObject([
+        {
+          id: CHOICE,
+          visibility: null,
+          locationHidden: true,
+          heldDates: [PAST, date(NEXT_DAY.toISOString(), LEVEL)],
+        },
+      ])
+    })
+  })
+
   it.each([
     { name: 'a private row a Google link names keeps it', level: 'private', linked: true },
     { name: 'a private row no link names moves', level: 'private', linked: false },
@@ -247,7 +371,7 @@ describe('a rule change and the sessions it replaces', () => {
 
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
-    const { sql, params } = proxy.calls[5]!
+    const { sql, params } = proxy.calls[6]!
     expect(sql).toMatch(
       /^select 1 \/ \(count\(\*\) filter \(where "changed" or "arrived"\) = 0\)::int from \(/,
     )
@@ -275,7 +399,7 @@ describe('a rule change and the sessions it replaces', () => {
 
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
-    const { sql, params } = proxy.calls[5]!
+    const { sql, params } = proxy.calls[6]!
     expect(sql).toContain(`to_char(${ON_CLOCK}, 'FMYYYY-FMMM-FMDD')`)
     expect(params).toEqual(expect.arrayContaining(clockParams('America/New_York')))
     // Each row by its start, on a planned day or not; only the one on a planned day is compared.
@@ -448,13 +572,14 @@ describe('a rule change and the sessions it replaces', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
     expect(statements().filter((sql) => sql === 'select 1 /')).toHaveLength(2)
     // No planned row took its sharing from a standing one.
-    expect(proxy.calls[5]!.params[0]).toBe('{}')
+    expect(proxy.calls[6]!.params[0]).toBe('{}')
 
     proxy.calls = []
     plans()
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
     expect(statements()).toEqual([
       FIRST_READ,
+      CHOICES_READ,
       BATCH,
       SERIES_WRITE,
       RULE_HELD,

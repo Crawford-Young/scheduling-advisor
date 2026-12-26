@@ -1,4 +1,5 @@
 import type * as SharingChoices from '@/server/core/sharing-choices'
+import type * as ChoiceRows from '@/server/sharing-choice-rows'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   MAX_COLOR_LENGTH,
@@ -77,6 +78,12 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn())
 const mockLinkedStartsAfter = vi.hoisted(() => vi.fn())
 const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
 const LINKED = vi.hoisted(() => ({ op: 'linked' }))
+// The sharing choices of single sessions (cybond-specs#64): none here; their
+// queries are pinned in src/server/sharing-choice-rows.test.ts.
+vi.mock('@/server/sharing-choice-rows', async (original) => ({
+  ...(await original<typeof ChoiceRows>()),
+  sharingChoicesOf: vi.fn(async () => new Map()),
+}))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
   importedFixedRows: vi.fn(async () => []),
@@ -459,6 +466,7 @@ describe('createDaySeriesFor', () => {
       expect.objectContaining({ generatedThrough: new Date('2026-01-05T13:59:00.000Z') }),
       expect.any(Date),
       { from: new Date('2026-01-05T14:00:00.000Z'), to: new Date('2026-01-08T05:00:00.000Z') },
+      { sharingChoices: [] },
     )
     expect(insertedSeries()).toMatchObject({
       generatedThrough: until,
@@ -484,6 +492,7 @@ describe('createDaySeriesFor', () => {
       expect.objectContaining(sharing),
       expect.any(Date),
       expect.anything(),
+      { sharingChoices: [] },
     )
   })
 })
@@ -518,6 +527,7 @@ describe('createSeriesFor plans its rows, then stores the series and them in one
       expect.objectContaining({ generatedThrough: null, startsAt: null }),
       NOW,
       WINDOW,
+      { sharingChoices: [] },
     )
   })
 
@@ -534,6 +544,7 @@ describe('createSeriesFor plans its rows, then stores the series and them in one
       }),
       NOW,
       WINDOW,
+      { sharingChoices: [] },
     )
   })
 
@@ -892,6 +903,7 @@ describe('updateSeriesFor', () => {
       expect.any(Date),
       expect.anything(),
       {
+        sharingChoices: 'afterwards',
         skipFixedDays: true,
         skipStartedDay: true,
         replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
@@ -2424,6 +2436,7 @@ describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
     expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B, expect.any(Promise))
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toEqual({
+      sharingChoices: 'afterwards',
       skipFixedDays: true,
       skipStartedDay: true,
       replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },

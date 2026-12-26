@@ -222,6 +222,7 @@ describe('createDaySeries — a Duplicate laid over several days is capped at it
       expect.objectContaining(source),
       expect.any(Date),
       expect.anything(),
+      { sharingChoices: [] },
     )
   })
 

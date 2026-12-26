@@ -602,6 +602,7 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
   const { skipStartAtMs, skipLocalDays, keptAllDaySpans, keptStartAtMs } = generation
   const days = {
+    sharingChoices: 'afterwards' as const,
     skipFixedDays: true,
     ...(skipLocalDays && { skipLocalDays }),
     ...(keptAllDaySpans && { keptAllDaySpans }),

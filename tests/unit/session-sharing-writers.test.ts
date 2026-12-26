@@ -189,7 +189,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['startAt'],
     why: 'no sharing: a new start alone, and it keeps where the session began',
   },
-  'src/server/guarded-generation.ts insertStatement': {
+  'src/server/guarded-generation.ts insertedRows': {
     writes: ['raw'],
     why: 'new rows made from the series',
   },

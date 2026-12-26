@@ -18,6 +18,8 @@ const TABLE_READERS = [
   'src/db/schema-session-sharing.test.ts',
   // Writes what a person's own save chooses, scoped to them.
   'src/server/core/sharing-choices.ts',
+  // Reads them for a run that makes sessions, scoped to their owner, and stores its settled dates.
+  'src/server/sharing-choice-rows.ts',
 ]
 
 /** Cross-user, Cy and MCP areas the scan must be seen to cover. */

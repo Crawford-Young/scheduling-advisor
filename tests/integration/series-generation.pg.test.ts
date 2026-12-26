@@ -30,7 +30,11 @@ const TOKYO_JAN_7 = {
 const JAN_7_SLOT = '2026-01-07T13:00:00.000Z'
 const JAN_8_SLOT = '2026-01-08T13:00:00.000Z'
 /** The options `updateSeriesFor` passes on a rule change. */
-const RULE_EDIT = { skipFixedDays: true, skipStartedDay: true } as const
+const RULE_EDIT = {
+  sharingChoices: 'afterwards',
+  skipFixedDays: true,
+  skipStartedDay: true,
+} as const
 
 interface KeptRow {
   readonly startAt: Date
