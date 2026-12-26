@@ -663,13 +663,15 @@ export function ChatSurface({
   React.useEffect(() => {
     if (!inFlight && !unanswered) marksStandRef.current = false
   }, [inFlight, unanswered])
-  // A decided card handed over to a /chat that loaded as a new page reports
-  // nothing as it is drawn, so it is kept here for the next visit.
-  React.useEffect(() => {
+  // Cards handed over to a /chat that loaded as a new page are kept for the next
+  // visit: a decided one reports nothing as it is drawn. A layout effect, so it
+  // runs before the open cards report themselves and their order stays.
+  React.useLayoutEffect(() => {
     if (conversationId === null) return
-    carriedProposals
-      ?.filter(({ outcome }) => outcome !== undefined)
-      .forEach((card) => keepOpenCard(conversationId, card))
+    carriedProposals?.forEach((card) => {
+      drawnRef.current.add(card.toolCallId)
+      keepOpenCard(conversationId, card)
+    })
   }, [conversationId, carriedProposals])
   // The conversation's cards that no message here holds (`open-cards.ts`):
   // drawn before the chat was last left. They are read once its saves have

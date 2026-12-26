@@ -256,10 +256,10 @@ export function ProposeEventResult({
     templateName,
   } = result
   const [createId] = React.useState(() => carriedId ?? crypto.randomUUID())
-  const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>(
-    outcome === undefined ? 'ghost' : outcome === 'confirmed' ? 'confirmed' : 'removed',
-  )
-  const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
+  const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
+  // A card restored as decided has no day to check or preview: its event can
+  // have been moved or deleted since.
+  const { range: dayRange, lookup: dayLookup } = useDayEvents(date, outcome === undefined)
   React.useEffect(() => {
     // A decided card is no proposal: no ghost, nothing to resolve.
     if (outcome !== undefined) return
@@ -311,12 +311,7 @@ export function ProposeEventResult({
         inlineDayPreview && dayLookup.status === 'ready' ? (
           <DayProposalPreview
             range={dayRange}
-            // A day read after the save holds the event made under this id: drawn once.
-            events={
-              previewState === 'confirmed'
-                ? dayLookup.events.filter(({ id }) => id !== createId)
-                : dayLookup.events
-            }
+            events={dayLookup.events}
             proposal={{ title, start, end }}
             state={previewState}
             recurrence={recurrence}

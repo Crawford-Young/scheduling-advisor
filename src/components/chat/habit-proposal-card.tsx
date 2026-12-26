@@ -189,7 +189,8 @@ export function HabitProposalCard({
 }: HabitProposalCardProps): React.JSX.Element {
   const { title, description, date, weeks, weeklyTarget, sessions } = proposal
   // Sessions come in date order, so seven days from the first hold them all.
-  const lookup = useWeekEvents(sessions[0]!.date)
+  // A card restored as decided has nothing left to check.
+  const lookup = useWeekEvents(sessions[0]!.date, outcome === undefined)
   const when = useProposalWhen()
   const hasPlan = sessions.some(({ details = [] }) => findExerciseBlock(details) !== null)
   return (

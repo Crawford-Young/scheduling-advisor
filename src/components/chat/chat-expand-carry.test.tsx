@@ -11,16 +11,17 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 // reply. A card opened again must make what it makes under the id it had first:
 // that is what turns a second Confirm, after a lost answer, into a repeat.
 
-const { createSeriesMock, createEventMock, nav, db } = vi.hoisted(() => ({
+const { createSeriesMock, createEventMock, nav, db, day } = vi.hoisted(() => ({
   createSeriesMock: vi.fn(),
   createEventMock: vi.fn(),
   nav: { path: '/dashboard', latest: 'conv-1' },
   db: { rows: {} as Record<string, ConversationMessage[]> },
+  day: { events: [] as object[] },
 }))
 
 vi.mock('@/components/cards/schedule-suggestion', () => ({ ScheduleSuggestion: () => null }))
 vi.mock('@/server/actions/day-events', () => ({
-  getEventsForDay: async () => [],
+  getEventsForDay: async () => day.events,
   getEventsForWeek: async () => [],
 }))
 vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
@@ -203,6 +204,7 @@ beforeEach(() => {
   nav.path = '/dashboard'
   nav.latest = 'conv-1'
   db.rows = {}
+  day.events = []
   window.sessionStorage.clear()
   createSeriesMock.mockReset().mockResolvedValue({ data: { id: 'series-1' } })
   createEventMock.mockReset().mockResolvedValue({ data: { id: 'event-1' } })
@@ -285,6 +287,137 @@ describe.each(
     await visit(loaded, '/dashboard')
     await visit(loaded, '/chat/conv-1')
     expectDecided(card, answer)
+  })
+})
+
+const at = (time: string): string => new Date(`2027-01-05T${time}:00`).toISOString()
+const row = (id: string, start: string, end: string): object => ({
+  id,
+  title: EVENT.title,
+  start: at(start),
+  end: at(end),
+  fixed: false,
+  allDay: false,
+})
+
+// What the day holds once the card's event is made, and no longer matches it.
+const CHANGED_SINCE = [
+  // A series' first occurrence has a row id of its own, not the series id.
+  { ...CARDS[2], events: () => [row('occurrence-row', '14:00', '15:00')] },
+  // The person moved the one-off.
+  { ...CARDS[1], events: () => [row(sentIds(CARDS[1])[0] as string, '17:00', '18:00')] },
+]
+
+describe.each(CHANGED_SINCE)('the day preview of a confirmed $kind card', (card) => {
+  it('is drawn as it is confirmed, and not again once restored', async () => {
+    const view = await answeredInPopup(card)
+    await decide(card, 'confirmed')
+    expect(screen.getAllByTestId('day-block')).toHaveLength(1)
+    day.events = card.events()
+    view.unmount()
+    const again = render(<App />)
+    await openPopup(again)
+    expectDecided(card, 'confirmed')
+    expect(screen.queryAllByTestId('day-block')).toEqual([])
+  })
+})
+
+/** Where each of `texts` starts in the log: in this order, and all there. */
+function expectInOrder(...texts: readonly string[]): void {
+  const log = screen.getByTestId('chat-scroll').textContent!
+  const places = texts.map((text) => log.indexOf(text))
+  expect(places).not.toContain(-1)
+  expect(places).toEqual([...places].sort((a, b) => a - b))
+}
+
+/** Sends `question` and answers it with `reply`. */
+async function ask(question: string, reply: string): Promise<void> {
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: question } })
+  await press('Send')
+  await act(async () => {
+    sendPart({ type: 'text-start', id: 't' })
+    sendPart({ type: 'text-delta', id: 't', delta: reply })
+    sendPart({ type: 'text-end', id: 't' })
+    sendPart({ type: 'finish', finishReason: 'stop' })
+    endReply()
+  })
+  await settle()
+}
+
+/** The reply to a card's own line, which ends the turn that line started. */
+async function answerCardLine(): Promise<void> {
+  await act(async () => {
+    sendPart({ type: 'finish', finishReason: 'stop' })
+    endReply()
+  })
+  await settle()
+}
+
+describe('where a restored card sits', () => {
+  const card = CARDS[1]
+
+  it.each(['popup', '/chat'] as const)(
+    'on the %s, a decided one stays above what is sent afterwards',
+    async (surface) => {
+      const view = await answeredInPopup(card)
+      await decide(card, 'confirmed')
+      await answerCardLine()
+      if (surface === 'popup') {
+        view.unmount()
+        await openPopup(render(<App />))
+      } else {
+        await expand(view)
+      }
+      await ask('What about Friday?', 'Friday is free.')
+      expectInOrder('Here is a plan.', 'Added', 'What about Friday?', 'Friday is free.')
+    },
+  )
+
+  it('an undecided one stays at the end', async () => {
+    const view = await answeredInPopup(card)
+    view.unmount()
+    await openPopup(render(<App />))
+    await ask('What about Friday?', 'Friday is free.')
+    expectInOrder('What about Friday?', 'Friday is free.', card.output.title)
+    expect(openCount(card)).toBe(1)
+  })
+
+  it('cards handed to a new page keep their order on the next visit', async () => {
+    const view = render(<App />)
+    await openPopup(view)
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Plan it' } })
+    await press('Send')
+    await act(async () => {
+      for (const title of ['First', 'Second']) {
+        sendPart({
+          type: 'tool-input-available',
+          toolCallId: title,
+          toolName: 'proposeEvent',
+          input: {},
+        })
+        sendPart({
+          type: 'tool-output-available',
+          toolCallId: title,
+          output: { ...EVENT, title },
+        })
+      }
+    })
+    await answerCardLine()
+    db.rows['conv-1'] = [
+      { id: 'q-1', role: 'user', content: 'Plan it' },
+      { id: 'a-1', role: 'assistant', content: 'Here is a plan.' },
+    ]
+    await press('Confirm: First')
+    await answerCardLine()
+    await press('Expand to full chat')
+    view.unmount()
+    forgetOpenCards()
+    const loaded = render(<App />)
+    await settle()
+    expectInOrder('First', 'Second')
+    await visit(loaded, '/dashboard')
+    await visit(loaded, '/chat/conv-1')
+    expectInOrder('First', 'Second')
   })
 })
 
