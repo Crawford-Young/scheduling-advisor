@@ -210,8 +210,9 @@ export default function PrivacyPage(): React.JSX.Element {
               or removed. And it keeps Google&apos;s identifier for each imported event, and also
               for events it did not import (matches, ones you deleted, and moved or cancelled
               dates), with Google&apos;s version tag and, for a repeating event, the dates Google
-              moved or skipped and, for a session whose sharing you changed, the level you chose and
-              the date it was for, so a later sync updates the copy instead of adding a second one.
+              moved or skipped and, for a session whose sharing you changed, the level you chose,
+              which details you hid, the date it was for, and any nearby dates the choice covers, so
+              a later sync updates the copy instead of adding a second one.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
@@ -230,12 +231,14 @@ export default function PrivacyPage(): React.JSX.Element {
               them or your account is deleted. The calendar list and the identifiers of events you
               kept, or deleted yourself, stay with your account after you disconnect, so if you
               reconnect, an event you deleted is not imported again and an event you kept is not
-              imported twice. The identifiers of the events removed at disconnect are generally
-              deleted with them, so those events can be imported again if you pick their calendar
-              again. Restore in Settings clears these identifiers, so events you deleted, and
-              first-sync matches, are imported again at the next sync of a calendar you still pick.
-              All of it is deleted with your account. You can delete your account and everything
-              stored against it in Settings, under Delete account, or email <ContactLink />.
+              imported twice. If a repeating series stays after you disconnect, so do the sharing
+              choices kept for its sessions. The identifiers of the events removed at disconnect are
+              generally deleted with them, so those events can be imported again if you pick their
+              calendar again. Restore in Settings clears these identifiers, so events you deleted,
+              and first-sync matches, are imported again at the next sync of a calendar you still
+              pick. All of it is deleted with your account. You can delete your account and
+              everything stored against it in Settings, under Delete account, or email{' '}
+              <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

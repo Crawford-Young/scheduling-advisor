@@ -120,8 +120,13 @@ function sendsSharing(sent: SentSharing): boolean {
   )
 }
 
-/** Those of `userId`'s series `which` keeps that a Google link names, whatever its state. */
-async function linkedSeries(userId: string, which: SQL): Promise<readonly SeriesRow[]> {
+/**
+ * Those of `userId`'s series `which` keeps whose choices are recorded: a Google
+ * link names the series, whatever its state, or choices are already stored for
+ * it. A disconnect can free the link and leave both, and the stored ones still
+ * apply, so a later save has to reach them.
+ */
+async function recordableSeries(userId: string, which: SQL): Promise<readonly SeriesRow[]> {
   const link = db
     .select({ id: googleEventLinks.id })
     .from(googleEventLinks)
@@ -132,10 +137,19 @@ async function linkedSeries(userId: string, which: SQL): Promise<readonly Series
         eq(googleEventLinks.kind, 'series'),
       ),
     )
+  const stored = db
+    .select({ id: sessionSharingChoices.id })
+    .from(sessionSharingChoices)
+    .where(
+      and(
+        eq(sessionSharingChoices.userId, eventSeries.userId),
+        eq(sessionSharingChoices.seriesId, eventSeries.id),
+      ),
+    )
   return db
     .select()
     .from(eventSeries)
-    .where(and(eq(eventSeries.userId, userId), which, exists(link)))
+    .where(and(eq(eventSeries.userId, userId), which, or(exists(link), exists(stored))))
 }
 
 async function readChoices(
@@ -306,7 +320,7 @@ function writesOf(
  * What a save that sends `sent` for the events `ids` records: each part made
  * stricter is chosen for that session, even one it already has, and each part
  * shared again is no longer chosen. Null for a save with no sharing part, and
- * for sessions of no series linked to Google.
+ * for sessions of no series linked to Google or with choices stored.
  */
 async function chosenSharing(
   userId: string,
@@ -317,7 +331,7 @@ async function chosenSharing(
   if (!sendsSharing(sent)) return null
   const named = and(eq(events.userId, userId), inArray(events.id, [...ids]))
   const own = db.select({ seriesId: events.seriesId }).from(events).where(named)
-  const series = await linkedSeries(userId, inArray(eventSeries.id, own))
+  const series = await recordableSeries(userId, inArray(eventSeries.id, own))
   if (series.length === 0) return null
   const seriesIds = series.map(({ id }) => id)
   const [read, rows] = await Promise.all([
@@ -369,7 +383,7 @@ export async function openedSharing(
 ): Promise<ChoiceWrites | null> {
   const read = await readChoices(userId, [seriesId])
   if (read.length === 0) return null
-  const [series] = await linkedSeries(userId, eq(eventSeries.id, seriesId))
+  const [series] = await recordableSeries(userId, eq(eventSeries.id, seriesId))
   if (series === undefined) return null
   const rows = await readRows(userId, [seriesId], reached, now, set)
   const opened = rows.map((row) => {

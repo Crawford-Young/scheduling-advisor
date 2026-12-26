@@ -408,11 +408,16 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('names the sharing level and date kept for a session', () => {
+  it('names what is kept of a session’s sharing choice, and that it outlives a disconnect', () => {
     render(<PrivacyPage />)
     expect(
       screen.getByText(
-        /for a session whose sharing you changed, the level you chose and the date it was for/,
+        /for a session whose sharing you changed, the level you chose, which details you hid, the date it was for, and any nearby dates the choice covers/,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /If a repeating series stays after you disconnect, so do the sharing choices kept for its sessions/,
       ),
     ).toBeInTheDocument()
   })

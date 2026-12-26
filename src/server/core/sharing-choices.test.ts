@@ -128,8 +128,8 @@ interface Stored {
 function stored({ series = [seriesRow()], choices = [], sessions = [session()] }: Stored): void {
   proxy.respond = ({ sql: text }) => {
     if (!text.startsWith('select')) return []
-    if (text.includes(' from "session_sharing_choices"')) return choices
     if (text.includes(' from "event_series"')) return series
+    if (text.includes(' from "session_sharing_choices"')) return choices
     return sessions
   }
 }
@@ -167,7 +167,7 @@ describe('saveSessionsFor', () => {
     expect(texts()[0]).toMatch(/^update "events" set "title"/)
   })
 
-  it('runs the save alone when no series is linked to Google', async () => {
+  it('runs the save alone when no series is linked to Google or has choices stored', async () => {
     stored({ series: [] })
 
     await save({ visibility: 'private' })
@@ -175,6 +175,7 @@ describe('saveSessionsFor', () => {
     expect(texts()).toHaveLength(2)
     expect(texts()[0]).toMatch(/^select .* from "event_series" where .*"kind" = /)
     expect(texts()[0]).not.toContain('"state"')
+    expect(texts()[0]).toMatch(/ or exists \(select .* from "session_sharing_choices"/)
     expect(texts()[1]).toMatch(/^update "events"/)
   })
 
