@@ -124,7 +124,7 @@ describe('deleting a series with events added to it', () => {
     expect(within(choice).getByRole('radio', { name: 'Delete them too' })).not.toBeChecked()
     expect(dialog).toHaveAccessibleDescription(/You added 2 events to this series\./)
     expect(within(dialog).queryByText(/either way/)).toBeNull()
-    await user.click(within(dialog).getByRole('button', { name: 'Delete its future events too' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Delete its future events' }))
     expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
       id: SERIES_ID,
       mode: 'deleteFuture',
@@ -146,7 +146,7 @@ describe('deleting a series with events added to it', () => {
     await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
     await user.click(within(dialog).getByRole('radio', { name: 'Keep them' }))
     await user.click(within(dialog).getByRole('radio', { name: 'Delete them too' }))
-    await user.click(within(dialog).getByRole('button', { name: 'Keep its own events' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Keep its events' }))
     expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
       id: SERIES_ID,
       mode: 'keep',

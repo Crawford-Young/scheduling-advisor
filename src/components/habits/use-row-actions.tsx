@@ -874,13 +874,13 @@ function ConfirmDeleteSeriesDialog({
             labelledBy={addedId}
           />
         )}
-        <AlertDialogFooter>
+        <AlertDialogFooter className="max-sm:gap-2">
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction onClick={onKeep}>
-            {hasAdded ? 'Keep its own events' : 'Keep events'}
+            {hasAdded ? 'Keep its events' : 'Keep events'}
           </AlertDialogAction>
           <AlertDialogAction onClick={onDeleteFuture}>
-            {hasAdded ? 'Delete its future events too' : 'Delete future events too'}
+            {hasAdded ? 'Delete its future events' : 'Delete future events too'}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

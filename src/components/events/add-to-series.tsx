@@ -232,7 +232,7 @@ function AddFlow({
           {error}
         </p>
       )}
-      <DialogFooter>
+      <DialogFooter className="max-sm:gap-2">
         <Button
           variant="outline"
           className={TARGET_CLASS}
