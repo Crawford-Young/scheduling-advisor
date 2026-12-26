@@ -32,6 +32,7 @@ export async function readSessionWalk(
       endAt: events.endAt,
       allDay: events.allDay,
       details: events.details,
+      seriesId: events.seriesId,
       checkInId: checkIns.id,
     })
     .from(events)
@@ -39,7 +40,8 @@ export async function readSessionWalk(
     .where(and(eq(events.id, parsedId.data), eq(events.userId, userId)))
     .limit(1)
   if (row === undefined) return null
-  const plan = resolveExerciseBlock(row.details)?.plan ?? null
+  const block = resolveExerciseBlock(row.details)
+  const plan = block?.plan ?? null
   return {
     eventId: parsedId.data,
     title: row.title,
@@ -48,6 +50,7 @@ export async function readSessionWalk(
     allDay: row.allDay,
     plan,
     planVersion: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
+    ownPlan: row.seriesId === null || block?.ownPlan === true,
     checkedIn: row.checkInId !== null,
   }
 }

@@ -41,14 +41,19 @@ export function sameItem(a: SessionItem, b: SessionItem): boolean {
   return sameContent(withoutMark(a), withoutMark(b))
 }
 
-/** The same plan in every field but its items' marks; null is no plan. */
-export function samePlan(a: SessionPlan | null, b: SessionPlan | null): boolean {
-  const bare = (plan: SessionPlan | null): unknown =>
+/** One text per plan, its items' marks left out; null is no plan. */
+export function planContent(plan: SessionPlan | null): string {
+  return canonical(
     plan && {
       ...plan,
       routes: plan.routes.map((route) => ({ ...route, items: route.items.map(withoutMark) })),
-    }
-  return sameContent(bare(a), bare(b))
+    },
+  )
+}
+
+/** The same plan in every field but its items' marks; null is no plan. */
+export function samePlan(a: SessionPlan | null, b: SessionPlan | null): boolean {
+  return planContent(a) === planContent(b)
 }
 
 /** The list with every plan item put through `change`, which gets its route's id too. */

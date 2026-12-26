@@ -2775,6 +2775,61 @@ describe('CalendarClient — opened from an official template', () => {
   )
 })
 
+// ── Opened from a session page's Move link (cybond-specs#2) ─────────────────
+
+describe('CalendarClient — opened on one event', () => {
+  beforeEach(() => {
+    resetMocks()
+    window.history.replaceState(null, '', '/calendar?date=2026-01-06&event=evt-1#top')
+  })
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  function clientFor(openEventId?: string): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        openEventId={openEventId}
+      />
+    )
+  }
+
+  it('opens the edit form on that event as stored, writes nothing, and drops only its own param', () => {
+    render(<React.StrictMode>{clientFor('evt-1')}</React.StrictMode>)
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-mode', 'edit')
+    expect(dialog).toHaveAttribute('data-initial-title', 'Test event')
+    expect(dialog).toHaveAttribute('data-initial-start', '2026-01-06T09:00:00.000Z')
+    expect(updateEventMock).not.toHaveBeenCalled()
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(
+      '/calendar?date=2026-01-06#top',
+    )
+  })
+
+  it('stays closed once closed, and hands focus to the Add button', async () => {
+    const user = userEvent.setup()
+    const { rerender, unmount } = render(clientFor('evt-1'))
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus())
+    rerender(clientFor('evt-1'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    unmount()
+    render(clientFor('evt-1'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([undefined, 'evt-elsewhere'])('opens nothing for the id %j', (id) => {
+    window.history.replaceState(null, '', '/calendar?event=evt-elsewhere')
+    render(clientFor(id))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
 // ── Add menu: Event ─────────────────────────────────────────────────────────
 
 describe('CalendarClient — Add menu Event', () => {

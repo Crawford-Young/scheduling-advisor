@@ -181,6 +181,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     seriesInfo,
     shareDetailsByDefault,
     newEventTemplateKey,
+    openEventId,
     myTemplates,
     saveEventAsTemplate,
     calendarConnected,
@@ -193,6 +194,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     date?: string
     shareDetailsByDefault?: boolean
     newEventTemplateKey?: string
+    openEventId?: string
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
     detailViews?: Readonly<Record<string, readonly unknown[]>>
@@ -232,6 +234,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
       data-new-event-template={newEventTemplateKey ?? 'none'}
+      data-open-event={openEventId ?? 'none'}
       data-share-details-by-default={String(shareDetailsByDefault ?? '')}
     />
   ),
@@ -300,6 +303,29 @@ describe('CalendarPage', () => {
   ])('hands the client the official template %j names as %s', async (template, key) => {
     render(await CalendarPage({ searchParams: Promise.resolve({ template }) }))
     expect(screen.getByTestId('calendar-client')).toHaveAttribute('data-new-event-template', key)
+  })
+
+  // Move on a session page links here (cybond-specs#2). The events are the
+  // caller's own, so any other id is as good as no id.
+  it.each([
+    ['one of my events', 'evt-1', 'evt-1'],
+    ['an unknown or foreign id', 'evt-other', 'none'],
+    ['a fixed event', 'evt-fixed', 'none'],
+    ['an event the grid does not draw', 'evt-no-end', 'none'],
+    ['markup', '<script>', 'none'],
+    ['two values', ['evt-1', 'evt-fixed'], 'none'],
+    ['nothing', undefined, 'none'],
+  ])('hands the client the event to open for %s', async (_name, event, opened) => {
+    getUserEventsMock.mockResolvedValue([
+      makeEvent(),
+      makeEvent({ id: 'evt-fixed', fixed: true }),
+      makeEvent({ id: 'evt-no-end', endAt: null }),
+    ])
+    render(await CalendarPage({ searchParams: Promise.resolve({ event, date: '2026-06-01' }) }))
+    const client = screen.getByTestId('calendar-client')
+    expect(client).toHaveAttribute('data-open-event', opened)
+    // Whatever the id, the day opens.
+    expect(client).toHaveAttribute('data-date', '2026-06-01')
   })
 
   it('offers Keep private on the events its owner-only read names, and no other', async () => {

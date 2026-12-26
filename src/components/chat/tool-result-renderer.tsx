@@ -17,6 +17,7 @@ import {
   type CheckInProposalCardProps,
 } from '@/components/chat/check-in-proposal-card'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
+import { PlanChangeCard, type PlanChangeCardProps } from '@/components/chat/plan-change-card'
 import {
   HABIT_PROPOSAL_TOOL_NAME,
   MEASURE_PROPOSAL_TOOL_NAME,
@@ -26,7 +27,8 @@ import {
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
-import type { CardOutcome, PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
+import { PLAN_CHANGE_TOOL_NAME, parsePlanChangeProposal } from '@/lib/chat/plan-change'
+import type { CardOutcome, PendingHabit, PendingWalkCard } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { useActionCardBatch } from '@/components/chat/action-card-batch'
 import { makeProposedAction } from '@/components/chat/proposed-action'
@@ -361,29 +363,65 @@ export function ProposeHabitResult({
   )
 }
 
-interface ProposeCheckInResultProps extends Omit<CheckInProposalCardProps, 'onDecided'> {
+/** How a walk-through's chat keeps its cards. */
+export interface WalkCardCallbacks {
+  readonly onWalkCardProposed?: (card: PendingWalkCard) => void
+  readonly onWalkCardDecided?: (toolCallId: string, outcome: CardOutcome) => void
+}
+
+/** Tells the chat of a walk card once, while it is undecided. */
+function useWalkCardProposed(
+  card: PendingWalkCard,
+  outcome: CardOutcome | undefined,
+  onProposed: WalkCardCallbacks['onWalkCardProposed'],
+): void {
+  React.useEffect(() => {
+    if (outcome === undefined) onProposed?.(card)
+    // Fire once on mount, like the cards above; deps intentionally omitted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+}
+
+interface ProposeCheckInResultProps
+  extends Omit<CheckInProposalCardProps, 'onDecided'>, WalkCardCallbacks {
   readonly toolCallId: string
-  readonly onCheckInProposed?: (card: PendingCheckIn) => void
-  readonly onCheckInDecided?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
 }
 
 /** `CheckInProposalCard`, reported once while undecided so its chat can keep it. */
 export function ProposeCheckInResult({
   toolCallId,
-  onCheckInProposed,
-  onCheckInDecided,
+  onWalkCardProposed,
+  onWalkCardDecided,
   ...card
 }: ProposeCheckInResultProps): React.JSX.Element {
-  React.useEffect(() => {
-    if (card.outcome === undefined) onCheckInProposed?.({ toolCallId, checkIn: card.proposal })
-    // Fire once on mount, like the cards above; deps intentionally omitted.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  useWalkCardProposed({ toolCallId, checkIn: card.proposal }, card.outcome, onWalkCardProposed)
   return (
     <CheckInProposalCard
       {...card}
       cardKey={toolCallId}
-      onDecided={(outcome) => onCheckInDecided?.(toolCallId, outcome)}
+      onDecided={(outcome) => onWalkCardDecided?.(toolCallId, outcome)}
+    />
+  )
+}
+
+interface ProposePlanChangeResultProps
+  extends Omit<PlanChangeCardProps, 'onDecided'>, WalkCardCallbacks {
+  readonly toolCallId: string
+}
+
+/** `PlanChangeCard`, reported once while undecided so its chat can keep it. */
+export function ProposePlanChangeResult({
+  toolCallId,
+  onWalkCardProposed,
+  onWalkCardDecided,
+  ...card
+}: ProposePlanChangeResultProps): React.JSX.Element {
+  useWalkCardProposed({ toolCallId, planChange: card.proposal }, card.outcome, onWalkCardProposed)
+  return (
+    <PlanChangeCard
+      {...card}
+      cardKey={toolCallId}
+      onDecided={(outcome) => onWalkCardDecided?.(toolCallId, outcome)}
     />
   )
 }
@@ -494,7 +532,7 @@ export interface ToolResultPart {
   readonly result: unknown
 }
 
-export interface ToolResultRendererProps {
+export interface ToolResultRendererProps extends WalkCardCallbacks {
   readonly toolInvocation: ToolResultPart
   readonly append?: (message: ChatAppendMessage) => void
   readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
@@ -505,8 +543,6 @@ export interface ToolResultRendererProps {
     time?: string,
   ) => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
-  readonly onCheckInProposed?: ProposeCheckInResultProps['onCheckInProposed']
-  readonly onCheckInDecided?: ProposeCheckInResultProps['onCheckInDecided']
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -522,8 +558,8 @@ export function ToolResultRenderer({
   onScheduleUpdate,
   onItemConfirmed,
   onHabitProposed,
-  onCheckInProposed,
-  onCheckInDecided,
+  onWalkCardProposed,
+  onWalkCardDecided,
   onEventProposed,
   onEventResolved,
   inlineDayPreview,
@@ -542,8 +578,21 @@ export function ToolResultRenderer({
         toolCallId={toolInvocation.toolCallId}
         proposal={proposal}
         append={append}
-        onCheckInProposed={onCheckInProposed}
-        onCheckInDecided={onCheckInDecided}
+        onWalkCardProposed={onWalkCardProposed}
+        onWalkCardDecided={onWalkCardDecided}
+      />
+    )
+  }
+
+  if (toolInvocation.toolName === PLAN_CHANGE_TOOL_NAME) {
+    const proposal = parsePlanChangeProposal(toolInvocation.result)
+    return proposal === null ? null : (
+      <ProposePlanChangeResult
+        toolCallId={toolInvocation.toolCallId}
+        proposal={proposal}
+        append={append}
+        onWalkCardProposed={onWalkCardProposed}
+        onWalkCardDecided={onWalkCardDecided}
       />
     )
   }

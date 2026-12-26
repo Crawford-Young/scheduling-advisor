@@ -231,6 +231,7 @@ describe('CheckInProposalCard', () => {
   })
 
   // Each press takes its own button away: a keyboard user must land on what is next.
+  // Focus moves in an effect after the draw, so a save's answer is waited for.
   describe('keyboard focus after a press', () => {
     const press = (name: string): void => {
       const button = screen.getByRole('button', { name })

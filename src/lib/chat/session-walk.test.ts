@@ -36,6 +36,7 @@ const WALK: SessionWalk = {
   allDay: false,
   plan: PLAN,
   planVersion: 'a'.repeat(64),
+  ownPlan: true,
   checkedIn: false,
 }
 

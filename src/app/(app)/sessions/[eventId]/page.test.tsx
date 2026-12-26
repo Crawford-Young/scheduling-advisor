@@ -281,6 +281,30 @@ describe('SessionPage', () => {
     expect(when).toHaveAttribute('data-use24h', 'true')
   })
 
+  it('links a session that can still move to its place on the calendar', async () => {
+    render(await renderPage())
+    expect(screen.getByRole('link', { name: 'Move this session' })).toHaveAttribute(
+      'href',
+      expect.stringMatching(new RegExp(`^/calendar\\?date=2026-\\d\\d-\\d\\d&event=${EVENT_ID}$`)),
+    )
+  })
+
+  it.each([
+    ['a fixed one', { fixed: true }],
+    ['one with no start', { startAt: null, endAt: null }],
+    ['one with no end, which the calendar does not draw', { endAt: null }],
+  ])('offers no Move for %s', async (_name, overrides) => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView(overrides))
+    render(await renderPage())
+    expect(screen.queryByRole('link', { name: 'Move this session' })).not.toBeInTheDocument()
+  })
+
+  it('offers no Move for a session already checked in', async () => {
+    getCheckInForEventMock.mockResolvedValueOnce({ routeId: 'main', results: [] })
+    render(await renderPage())
+    expect(screen.queryByRole('link', { name: 'Move this session' })).not.toBeInTheDocument()
+  })
+
   it('defaults to 12-hour times when the user has no prefs row', async () => {
     getCalendarPrefsMock.mockResolvedValueOnce(null)
     render(await renderPage())

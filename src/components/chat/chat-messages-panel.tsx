@@ -11,14 +11,16 @@ import {
   ProposeCheckInResult,
   ProposeEventResult,
   ProposeHabitResult,
+  ProposePlanChangeResult,
   ToolResultRenderer,
 } from '@/components/chat/tool-result-renderer'
 import {
   isCheckInCard,
   isHabitCard,
+  isPlanChangeCard,
   type CarriedProposal,
-  type PendingCheckIn,
   type PendingHabit,
+  type PendingWalkCard,
 } from '@/lib/chat/pending-proposals'
 import type { WalkOfChat } from '@/lib/chat/session-walk'
 import type {
@@ -278,8 +280,8 @@ export interface ChatMessagesPanelProps {
     time?: string,
   ) => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
-  readonly onCheckInProposed?: (card: PendingCheckIn) => void
-  readonly onCheckInDecided?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
+  readonly onWalkCardProposed?: (card: PendingWalkCard) => void
+  readonly onWalkCardDecided?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -323,8 +325,8 @@ export function ChatMessagesPanel({
   onScheduleUpdate,
   onItemConfirmed,
   onHabitProposed,
-  onCheckInProposed,
-  onCheckInDecided,
+  onWalkCardProposed,
+  onWalkCardDecided,
   onEventProposed,
   onEventResolved,
   carriedProposals,
@@ -562,8 +564,8 @@ export function ChatMessagesPanel({
                   onScheduleUpdate={onScheduleUpdate}
                   onItemConfirmed={onItemConfirmed}
                   onHabitProposed={onHabitProposed}
-                  onCheckInProposed={onCheckInProposed}
-                  onCheckInDecided={onCheckInDecided}
+                  onWalkCardProposed={onWalkCardProposed}
+                  onWalkCardDecided={onWalkCardDecided}
                   onEventProposed={onEventProposed}
                   onEventResolved={onEventResolved}
                   inlineDayPreview={inlineDayPreview}
@@ -597,8 +599,18 @@ export function ChatMessagesPanel({
             outcome={p.outcome}
             checkedIn={saysCheckedIn && p.checkIn.eventId === walk.eventId}
             append={append}
-            onCheckInProposed={onCheckInProposed}
-            onCheckInDecided={onCheckInDecided}
+            onWalkCardProposed={onWalkCardProposed}
+            onWalkCardDecided={onWalkCardDecided}
+          />
+        ) : isPlanChangeCard(p) ? (
+          <ProposePlanChangeResult
+            toolCallId={p.toolCallId}
+            proposal={p.planChange}
+            outcome={p.outcome}
+            checkedIn={saysCheckedIn && p.planChange.eventId === walk.eventId}
+            append={append}
+            onWalkCardProposed={onWalkCardProposed}
+            onWalkCardDecided={onWalkCardDecided}
           />
         ) : (
           <ProposeEventResult

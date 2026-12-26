@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sessionItemSchema } from '@/lib/schemas/session-plan'
-import { BODYWEIGHT_LADDERS, nextRung, previousRung } from './bodyweight-ladders'
+import { BODYWEIGHT_LADDERS, isHigherRung, nextRung, previousRung } from './bodyweight-ladders'
 
 // The built-in bodyweight ladders, easiest rung first. Shape under test:
 // a list of ladders, each a list of `{ name, cues }` rungs.
@@ -99,5 +99,19 @@ describe('the rung before and after a move', () => {
     // The control: a known move has both.
     expect(previousRung('Push-up')).toBeDefined()
     expect(nextRung('Push-up')).toBeDefined()
+  })
+})
+
+describe('isHigherRung', () => {
+  it.each<[string, string, boolean]>([
+    ['Push-up', 'Knee push-up', true],
+    ['decline push ups', 'Wall push-up', true],
+    ['Knee push-up', 'Push-up', false],
+    ['Push-up', 'Push ups', false],
+    ['Pause squat', 'Wall push-up', false],
+    ['Bear crawl', 'Wall push-up', false],
+    ['Push-up', 'Bear crawl', false],
+  ])('reads whether %s is above %s', (a, b, expected) => {
+    expect(isHigherRung(a, b)).toBe(expected)
   })
 })

@@ -16,7 +16,7 @@ import {
 import type {
   CardOutcome,
   CarriedProposal,
-  PendingCheckIn,
+  PendingWalkCard,
   PendingHabit,
 } from '@/lib/chat/pending-proposals'
 import type { WalkOfChat } from '@/lib/chat/session-walk'
@@ -710,7 +710,7 @@ export function ChatSurface({
     questionIdRef.current = questionId
   }, [questionId])
   const openCard = React.useCallback(
-    (card: EventProposal | PendingHabit | PendingCheckIn): void => {
+    (card: EventProposal | PendingHabit | PendingWalkCard): void => {
       openEventsRef.current.add(card.toolCallId)
       drawnRef.current.add(card.toolCallId)
       // A card drawn again keeps its own mark and question.
@@ -1035,8 +1035,8 @@ export function ChatSurface({
         onScheduleUpdate={onScheduleUpdate}
         onItemConfirmed={onItemConfirmed}
         onHabitProposed={proposeHabit}
-        onCheckInProposed={openCard}
-        onCheckInDecided={keepDecision}
+        onWalkCardProposed={openCard}
+        onWalkCardDecided={keepDecision}
         onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
         carriedProposals={shownCarried.length > 0 ? shownCarried : undefined}
