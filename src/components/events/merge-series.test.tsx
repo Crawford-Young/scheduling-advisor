@@ -239,7 +239,7 @@ describe('MergeSeriesButton', () => {
       screen.getByRole('list', { name: 'The merged week' }),
     ).getAllByRole('listitem')
     const shown = within(first!).getByText(long, { normalizer: (text) => text })
-    expect(shown).toHaveClass('line-clamp-2', 'wrap-anywhere', 'text-muted-foreground')
+    expect(shown).toHaveClass('line-clamp-2', 'text-muted-foreground')
     expect(second!.children).toHaveLength(0)
     expect(second).toHaveTextContent('Wednesday: Gym pull, 7:30 AM · 45m')
   })
@@ -264,9 +264,11 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     await screen.findByRole('textbox', { name: 'Name' })
     expect(dialog().scrollTop).toBe(0)
+    expect(dialog()).toHaveFocus()
     dialog().scrollTop = 150
     await user.click(screen.getByRole('button', { name: 'Back' }))
     expect(dialog().scrollTop).toBe(0)
+    expect(dialog()).toHaveFocus()
   })
 
   it('keeps a long preview inside the screen: it scrolls, with the phone gutter', async () => {

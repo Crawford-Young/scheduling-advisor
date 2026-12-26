@@ -170,7 +170,7 @@ export function UndoMergeButton({
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
+          <AlertDialogTitle className="wrap-anywhere">{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own
             series, changes included. Upcoming sessions the merged series made are made again, so
@@ -261,7 +261,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
               <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
                 {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
                 {description && (
-                  <p className="text-muted-foreground line-clamp-2 wrap-anywhere whitespace-pre-line">
+                  <p className="text-muted-foreground line-clamp-2 whitespace-pre-line">
                     {description}
                   </p>
                 )}
@@ -313,9 +313,16 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const headingRef = React.useRef<HTMLHeadingElement>(null)
   const step = preview === null ? 'pick' : 'preview'
 
-  // Both steps share the dialog's scroll: each opens at its top.
+  const shownStep = React.useRef(step)
+
+  // Both steps share the dialog's scroll and buttons: each opens at its top,
+  // with focus on the dialog and not on a button further down.
   React.useLayoutEffect(() => {
-    headingRef.current!.closest('[role="dialog"]')!.scrollTop = 0
+    if (shownStep.current === step) return
+    shownStep.current = step
+    const dialog = headingRef.current!.closest<HTMLElement>('[role="dialog"]')!
+    dialog.scrollTop = 0
+    dialog.focus({ preventScroll: true })
   }, [step])
 
   const onPick = (id: string, checked: boolean): void => {
