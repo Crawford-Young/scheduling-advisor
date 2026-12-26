@@ -290,9 +290,13 @@ for (const viewport of VIEWPORTS) {
         const question = discardQuestion(page)
         const keep = question.getByRole('button', { name: 'Keep editing' })
 
+        // The question opens where the pointer was left, and a button halfway
+        // through its hover colours fails contrast.
+        await page.mouse.move(0, 0)
         await page.goBack()
         await expect(question).toBeVisible()
         await expect(keep).toBeFocused()
+        await settle(page)
         expect(await axeViolations(page)).toEqual([])
         // Back on the question, Escape on it and its own button all keep editing.
         for (const answer of [
@@ -348,7 +352,7 @@ for (const viewport of VIEWPORTS) {
       expect(await storedTitles()).toEqual([EVENT_TITLE])
     })
 
-    test('answers "This event repeats" as Cancel does', async ({ page }) => {
+    test('answers "This event repeats" as Cancel does, which keeps the edit', async ({ page }) => {
       if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
       const seriesId = await seedGearSeries(userId, SERIES_TITLE, false)
       // Its 07:00 lies in the hours the calendar folds away as sleep.
@@ -360,12 +364,25 @@ for (const viewport of VIEWPORTS) {
       const sheet = await openEditor(page, 'calendar', SERIES_TITLE, day)
       await restingBox(sheet)
       const url = page.url()
-      await sheet.getByRole('textbox', { name: 'Title' }).fill(`${SERIES_TITLE}, longer`)
+      const typed = `${SERIES_TITLE}, longer`
+      await sheet.getByRole('textbox', { name: 'Title' }).fill(typed)
       await sheet.getByRole('button', { name: 'Save', exact: true }).click()
       const question = page.getByRole('alertdialog', { name: 'This event repeats' })
       await expect(question).toBeVisible()
       await page.goBack()
       await expect(question).toHaveCount(0)
+      const draft = page.locator('[data-form-sheet]')
+      const title = draft.getByLabel('Title', { exact: true })
+      await expect(title).toHaveValue(typed)
+      expect(page.url()).toBe(url)
+      expect(await storedTitles()).toEqual([EVENT_TITLE, SERIES_TITLE])
+      await restingBox(draft)
+      // Back on the kept edit asks before it is lost, as on the first one.
+      await page.goBack()
+      await expect(discardQuestion(page)).toBeVisible()
+      await expect(title).toHaveValue(typed)
+      await discardQuestion(page).getByRole('button', { name: 'Discard' }).click()
+      await expect(draft).toHaveCount(0)
       expect(page.url()).toBe(url)
       expect(await storedTitles()).toEqual([EVENT_TITLE, SERIES_TITLE])
       await expectBackLeaves(page)

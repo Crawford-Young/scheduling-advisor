@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { Check, TriangleAlert, X } from 'lucide-react'
-import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
+import { Badge, Button, Card, CardContent } from '@/lib/ui'
 import {
   ACCEPTED_BADGE_CLASS,
   CONFIRM_BUTTON_CLASS,
@@ -13,6 +13,7 @@ import { noticeActionError } from '@/lib/action-error-notice'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { cn } from '@/lib/utils'
+import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 /**
  * Shape of a message appended to the chat transcript from an approval card.
@@ -335,28 +336,13 @@ export function ProposalCardShell<T>({
           )}
 
           {state === 'denying' && (
-            <div className="mt-3 space-y-2">
-              <Input
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Why not? (optional)"
-                aria-label="Why not? (optional)"
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Cancel"
-                  onClick={handleCancel}
-                  disabled={submitting}
-                >
-                  Cancel
-                </Button>
-                <Button size="sm" aria-label="Send" onClick={handleSend} disabled={submitting}>
-                  Send
-                </Button>
-              </div>
-            </div>
+            <DenyReasonForm
+              reason={reason}
+              onReasonChange={setReason}
+              onCancel={handleCancel}
+              onSend={handleSend}
+              disabled={submitting}
+            />
           )}
         </div>
       </CardContent>

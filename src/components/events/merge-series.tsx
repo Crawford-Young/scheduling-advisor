@@ -108,6 +108,8 @@ function useUndoMerge(): UndoMerge {
       if (result === NOTICED) return
       if (result === null || 'error' in result) {
         toast.error(actionErrorText(result?.error, UNDO_FAILED))
+        // Refused, the row's "Undo merge" is out of date: the list says what still holds.
+        if (result !== null) router.refresh()
         return
       }
       toast.success('Merge undone')
@@ -129,7 +131,8 @@ export interface UndoMergeButtonProps {
 /**
  * A merged series' "Undo merge", on its row while the merge can still be
  * undone. It asks first: sessions the merge moved go back with their changes,
- * and the merged series' own upcoming ones are made again, losing theirs. Gear
+ * and the merged series' own upcoming ones are made again, losing theirs. Events
+ * added to it move under one of the series that come back. Gear
  * filed under the merged series shows under Other once the undo deletes it.
  */
 export function UndoMergeButton({
@@ -169,7 +172,8 @@ export function UndoMergeButton({
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own
             series, changes included. Upcoming sessions the merged series made are made again, so
-            changes to those are lost.
+            changes to those are lost. Events you added to it move to one of the series that come
+            back.
             {usesGear && ' Gear you added to it moves to Other.'}
           </AlertDialogDescription>
         </AlertDialogHeader>

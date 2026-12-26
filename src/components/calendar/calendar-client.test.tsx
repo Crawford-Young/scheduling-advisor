@@ -4821,7 +4821,7 @@ describe('CalendarClient — This event / All in series', () => {
       await waitFor(() => expect(token()).toBe('1'))
     })
 
-    it('"This event" refuses the gap time, stores nothing and re-seeds the grid', async () => {
+    it('"This event" refuses the gap time, stores nothing and opens the edit again', async () => {
       const user = userEvent.setup()
       renderSeries()
 
@@ -4839,6 +4839,7 @@ describe('CalendarClient — This event / All in series', () => {
       expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
       expect(refreshMock).not.toHaveBeenCalled()
       expect(token()).toBe('1')
+      await findKeptDraft('edit')
     })
   })
 
@@ -4947,7 +4948,7 @@ describe('CalendarClient — This event / All in series', () => {
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
   })
 
-  it('Cancel after an edit Save saves nothing and re-seeds the grid once', async () => {
+  it('Cancel after an edit Save saves nothing and opens the edit again as typed', async () => {
     const user = userEvent.setup()
     renderSeries()
 
@@ -4963,6 +4964,13 @@ describe('CalendarClient — This event / All in series', () => {
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
     expect(token()).toBe('1')
+    expect((await findKeptDraft('edit')).dataset.initialTitle).toBe('Edited title')
+
+    // Saved again, it asks again, and this time the answer is stored.
+    await user.click(screen.getByRole('button', { name: 'event-form-save-min' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+    await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledOnce())
   })
 
   it('toasts and still refreshes when an "All in series" edit fails', async () => {

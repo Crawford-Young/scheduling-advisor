@@ -191,6 +191,21 @@ describe('MeasureProposalCard', () => {
     expect(logMeasureEntryMock).toHaveBeenCalledTimes(1)
   })
 
+  it('cannot be declined from an open reason form while the write is in flight', async () => {
+    let resolve: (value: { data: { id: string } }) => void = () => undefined
+    logMeasureEntryMock.mockReturnValue(new Promise((done) => (resolve = done)))
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(append).not.toHaveBeenCalled()
+    resolve({ data: { id: 'entry-1' } })
+    await screen.findByText('Logged')
+    expect(append).not.toHaveBeenCalledWith(expect.objectContaining({ reason: expect.anything() }))
+  })
+
   it('Deny writes nothing and sends the reason', () => {
     const append = vi.fn()
     render(<MeasureProposalCard proposal={proposal()} append={append} />)

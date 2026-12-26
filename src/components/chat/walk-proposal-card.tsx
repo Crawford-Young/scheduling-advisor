@@ -14,7 +14,8 @@ import { noticeActionError } from '@/lib/action-error-notice'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import type { CardFailure } from '@/lib/chat/card-saves-state'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
-import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
+import { Badge, Button, Card, CardContent } from '@/lib/ui'
+import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 // The card of a walk-through (cybond-specs#5, #2): what the check-in card and
 // the plan change card share. Showing it writes nothing. The ONE write is
@@ -267,22 +268,13 @@ export function WalkProposalCard({
         )}
 
         {state === 'denying' && (
-          <div className="mt-3 space-y-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why not? (optional)"
-              aria-label="Why not? (optional)"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" aria-label="Cancel" onClick={handleCancel}>
-                Cancel
-              </Button>
-              <Button size="sm" aria-label="Send" onClick={handleSend}>
-                Send
-              </Button>
-            </div>
-          </div>
+          <DenyReasonForm
+            disabled={submitting}
+            reason={reason}
+            onReasonChange={setReason}
+            onCancel={handleCancel}
+            onSend={handleSend}
+          />
         )}
       </CardContent>
     </Card>

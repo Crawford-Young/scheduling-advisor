@@ -648,7 +648,8 @@ describe('UndoMergeButton', () => {
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
         'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost.',
+        'changes to those are lost. Events you added to it move to one of the series that come ' +
+        'back.',
     )
     expect(within(confirm).getByRole('button', { name: 'Undo merge' })).toBeInTheDocument()
     expect(within(confirm).getByRole('button', { name: 'Keep merged' })).toBeInTheDocument()
@@ -662,7 +663,8 @@ describe('UndoMergeButton', () => {
     expect(confirm).toHaveAccessibleDescription(
       'The series you merged come back. Sessions moved in the merge go back to their own ' +
         'series, changes included. Upcoming sessions the merged series made are made again, so ' +
-        'changes to those are lost. Gear you added to it moves to Other.',
+        'changes to those are lost. Events you added to it move to one of the series that come ' +
+        'back. Gear you added to it moves to Other.',
     )
   })
 
@@ -709,10 +711,12 @@ describe('UndoMergeButton', () => {
         'This merge can no longer be undone: the merged series was changed since.',
       ),
     )
+    // The row may offer an undo that is gone: the list is read again.
+    expect(refreshMock).toHaveBeenCalledOnce()
     vi.mocked(undoSeriesMerge).mockRejectedValueOnce(new Error('network'))
     await undoFromRow(user)
     await waitFor(() => expect(toast.error).toHaveBeenLastCalledWith('Could not undo the merge.'))
-    expect(refreshMock).not.toHaveBeenCalled()
+    expect(refreshMock).toHaveBeenCalledOnce()
   })
 
   it('shows only the stale-build notice when the action is gone', async () => {
