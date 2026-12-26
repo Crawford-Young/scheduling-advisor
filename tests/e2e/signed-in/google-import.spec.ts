@@ -12,6 +12,8 @@ import {
   fixEventOf,
   importCalendarSyncedAt,
   seedGoogleImportUser,
+  seedMovedImportedSession,
+  sessionLevelsChosenBy,
   type StoredUserEvent,
 } from '../support/database'
 import {
@@ -253,4 +255,60 @@ for (const theme of THEMES) {
     await fixedSwitch.click()
     await expect(note).toBeEmpty()
   })
+}
+
+const MOVED_TITLE = 'E2E moved session'
+/** A phone and a desktop width. */
+const WIDTHS = [390, 1280] as const
+
+/** Neither the page nor the dialog scrolls sideways. */
+async function expectNoSidewaysScroll(dialog: Locator): Promise<void> {
+  for (const element of [dialog, dialog.page().locator('html')]) {
+    expect(
+      await element.evaluate((node) => node.scrollWidth - node.clientWidth),
+    ).toBeLessThanOrEqual(0)
+  }
+}
+
+for (const theme of THEMES) {
+  for (const width of WIDTHS) {
+    test(`a moved session can be kept private on purpose, ${width} px, ${theme} theme`, async ({
+      page,
+      userId,
+    }) => {
+      test.setTimeout(120_000)
+      await page.setViewportSize({ width, height: 900 })
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await seedMovedImportedSession(userId, MOVED_TITLE)
+
+      const chip = await openTomorrow(page, MOVED_TITLE)
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      const edit = await openEditDialog(page, chip, MOVED_TITLE)
+      const keep = edit.getByRole('button', { name: 'Keep private', exact: true })
+      await expect(keep).toHaveAttribute('aria-pressed', 'false')
+      await expectNoSidewaysScroll(edit)
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+      expect(await sessionLevelsChosenBy(userId)).toEqual([])
+
+      await keep.focus()
+      await page.keyboard.press('Space')
+      await expect(keep).toHaveAttribute('aria-pressed', 'true')
+      await expectNoSidewaysScroll(edit)
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+      await edit.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(edit).toBeHidden()
+      await expect
+        .poll(() => sessionLevelsChosenBy(userId), { timeout: SETTLE_TIMEOUT_MS })
+        .toEqual(['private'])
+
+      // Recorded: the next opening has nothing to offer.
+      const again = await openEditDialog(page, await openTomorrow(page, MOVED_TITLE), MOVED_TITLE)
+      await expect(again.getByRole('combobox', { name: 'Visibility' })).toBeVisible()
+      await expect(again.getByRole('button', { name: 'Keep private' })).toHaveCount(0)
+    })
+  }
 }

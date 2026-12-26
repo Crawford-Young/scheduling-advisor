@@ -3,7 +3,7 @@
 // (`just integration`). The store is read with plain SQL. Google's REST reads
 // and the signed-in session are the only fakes. Every series runs in New York,
 // where 09:00 in January is 14:00 UTC.
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, ne, sql } from 'drizzle-orm'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
@@ -21,13 +21,15 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
+import { events, eventSeries, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { keptPrivate } from '@/lib/changed-sharing'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { editEvents, moveEvents } from '@/server/actions/event-bulk'
 import { confirmChatAction, eventVersion, readChatTarget } from '@/server/chat-action-writes'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor } from '@/server/core/series'
+import { keepPrivateOffers } from '@/server/core/sharing-choices'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { setImportCalendarSelected } from '@/server/google-import/manage'
 import {
@@ -606,5 +608,127 @@ describe('a plan Cy adds to a session', () => {
     expect(row!.details.map((block) => block.id)).toEqual([NOTE.id, 'added'])
     expect(row!.details[0]!.shared).toBe(shared)
     expect(await choices()).toEqual(before)
+  })
+})
+
+// "Keep private" in the event dialog: a moved session stands at the import
+// default with nothing chosen for it until the person presses it.
+describe('keeping a moved session private', () => {
+  /** A later hour on the session's own date, as Google moves one occurrence. */
+  const MOVED_TO = instant(NEW_YORK, HIDDEN, 11)
+
+  /** What the calendar sends when the dialog saves with Keep private pressed. */
+  const pressed = { color: null, location: 'The pool', ...keptPrivate({ keepPrivate: true }) }
+
+  async function importMoved(): Promise<string> {
+    await reset()
+    await sync([master(RULE), exception(RULE, HIDDEN, MOVED_TO)])
+    return (await rowOn(HIDDEN)).id
+  }
+
+  it('is offered for the moved session only', async () => {
+    const id = await importMoved()
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set([id]))
+  })
+
+  it('records the choice, which holds after a retime of the series', async () => {
+    const id = await importMoved()
+
+    await edit(id, pressed)
+
+    const chosen = record(HIDDEN, { locationHidden: false })
+    expect(await choices()).toEqual([chosen])
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+
+    const open = { visibility: 'public', locationVisible: true } as const
+    await db.update(eventSeries).set(open).where(eq(eventSeries.userId, OWNER))
+    await db
+      .update(events)
+      .set(open)
+      .where(and(eq(events.userId, OWNER), ne(events.id, id)))
+    await sync([master({ ...RULE, hour: 10 })])
+
+    expect(await choices()).toEqual([chosen])
+    // The moved session, and the one the new time places on its date.
+    expect(await closed()).toEqual([`${HIDDEN} private with place`, HIDDEN])
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('a save that leaves sharing alone records nothing', async () => {
+    const id = await importMoved()
+
+    await edit(id, { color: null, location: 'The other pool', ...keptPrivate({}) })
+
+    expect(await choices()).toEqual([])
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set([id]))
+  })
+
+  it('is offered for a session the person moved', async () => {
+    await reset()
+    await sync([master(RULE)])
+    const { id } = await rowOn(HIDDEN)
+
+    await edit(id, times(HIDDEN, 11))
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set([id]))
+  })
+
+  it('is not offered for a moved session shared more widely', async () => {
+    const id = await importMoved()
+
+    await db.update(events).set({ visibility: 'friends' }).where(eq(events.id, id))
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('is still offered when only the place was chosen', async () => {
+    const id = await importMoved()
+
+    await edit(id, { locationVisible: false })
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set([id]))
+  })
+
+  it('is not offered once a level was chosen before the session moved', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+    const { id } = await rowOn(HIDDEN)
+
+    await edit(id, times(HIDDEN, 11))
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('is not offered for an added date, which was not moved', async () => {
+    await reset()
+    await importWithExtraDate()
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.userId, OWNER))
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('is not offered in a series Google does not know', async () => {
+    await reset()
+    await createSeriesFor(OWNER, {
+      title: 'Run',
+      freq: 'weekly',
+      weekdays: [TU],
+      startMinutes: 9 * 60,
+      durationMin: 60,
+      timeZone: NEW_YORK,
+    })
+    await fill()
+    const { id } = await rowOn(HIDDEN)
+
+    await edit(id, times(HIDDEN, 11))
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('reads only the person asked about', async () => {
+    await importMoved()
+
+    expect(await keepPrivateOffers('64000000-0000-4000-8000-000000000099')).toEqual(new Set())
   })
 })
