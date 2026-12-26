@@ -415,6 +415,9 @@ describe('where a restored card sits', () => {
     const loaded = render(<App />)
     await settle()
     expectInOrder('First', 'Second')
+    // Decided cards keep the order they were kept in, so both are decided here.
+    await press('Confirm: Second')
+    await answerCardLine()
     await visit(loaded, '/dashboard')
     await visit(loaded, '/chat/conv-1')
     expectInOrder('First', 'Second')
