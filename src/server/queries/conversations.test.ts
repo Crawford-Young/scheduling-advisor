@@ -141,6 +141,17 @@ describe('getConversationMessages', () => {
     expect(result.map(({ id }) => id)).toEqual(['client-new'])
   })
 
+  it('leaves out the row that ties a walk-through to its session (cybond-specs#5)', async () => {
+    mockOrderBy.mockResolvedValueOnce([
+      { id: 's1', role: 'session', content: 'an-event-id' },
+      { id: 'u1', role: 'user', content: 'Walk me through it' },
+    ])
+    const { getConversationMessages } = await import('./conversations')
+    expect(await getConversationMessages('conv-1')).toEqual([
+      { id: 'u1', role: 'user', content: 'Walk me through it' },
+    ])
+  })
+
   // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
   // reload shows it under the question until a Retry answers the question.
   describe('cut-off markers (#894)', () => {

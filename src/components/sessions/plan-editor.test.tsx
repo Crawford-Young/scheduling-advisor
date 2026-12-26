@@ -14,6 +14,11 @@ const { saveSessionPlan } = vi.hoisted(() => ({
 
 vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ startSessionWalk: vi.fn() }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 vi.mock('@/lib/timer-audio', () => ({
   unlockTimerAudio: vi.fn(),

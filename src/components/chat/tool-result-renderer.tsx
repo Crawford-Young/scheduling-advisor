@@ -12,6 +12,10 @@ import {
 import { HabitProposalCard } from '@/components/chat/habit-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
+import {
+  CheckInProposalCard,
+  type CheckInProposalCardProps,
+} from '@/components/chat/check-in-proposal-card'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
 import {
   HABIT_PROPOSAL_TOOL_NAME,
@@ -20,8 +24,9 @@ import {
   type DrawnCardToolName,
 } from '@/components/chat/drawn-tool-results'
 import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/chat/card-signal'
+import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
-import type { PendingHabit } from '@/lib/chat/pending-proposals'
+import type { PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { useActionCardBatch } from '@/components/chat/action-card-batch'
 import { makeProposedAction } from '@/components/chat/proposed-action'
@@ -345,6 +350,32 @@ export function ProposeHabitResult({
   )
 }
 
+interface ProposeCheckInResultProps extends Omit<CheckInProposalCardProps, 'onDecided'> {
+  readonly toolCallId: string
+  readonly onCheckInProposed?: (card: PendingCheckIn) => void
+  readonly onCheckInDecided?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
+}
+
+/** `CheckInProposalCard`, reported once while undecided so its chat can keep it. */
+export function ProposeCheckInResult({
+  toolCallId,
+  onCheckInProposed,
+  onCheckInDecided,
+  ...card
+}: ProposeCheckInResultProps): React.JSX.Element {
+  React.useEffect(() => {
+    if (card.outcome === undefined) onCheckInProposed?.({ toolCallId, checkIn: card.proposal })
+    // Fire once on mount, like the cards above; deps intentionally omitted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <CheckInProposalCard
+      {...card}
+      onDecided={(outcome) => onCheckInDecided?.(toolCallId, outcome)}
+    />
+  )
+}
+
 interface ProposeActionResultProps {
   readonly toolCallId: string
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -462,6 +493,8 @@ export interface ToolResultRendererProps {
     time?: string,
   ) => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
+  readonly onCheckInProposed?: ProposeCheckInResultProps['onCheckInProposed']
+  readonly onCheckInDecided?: ProposeCheckInResultProps['onCheckInDecided']
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -477,6 +510,8 @@ export function ToolResultRenderer({
   onScheduleUpdate,
   onItemConfirmed,
   onHabitProposed,
+  onCheckInProposed,
+  onCheckInDecided,
   onEventProposed,
   onEventResolved,
   inlineDayPreview,
@@ -486,6 +521,19 @@ export function ToolResultRenderer({
     // predicate below reads the same parse), and the fields render as text.
     const proposal = parseMeasureProposal(toolInvocation.result)
     return proposal === null ? null : <MeasureProposalCard proposal={proposal} append={append} />
+  }
+
+  if (toolInvocation.toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
+    const proposal = parseCheckInProposal(toolInvocation.result)
+    return proposal === null ? null : (
+      <ProposeCheckInResult
+        toolCallId={toolInvocation.toolCallId}
+        proposal={proposal}
+        append={append}
+        onCheckInProposed={onCheckInProposed}
+        onCheckInDecided={onCheckInDecided}
+      />
+    )
   }
 
   if (toolInvocation.toolName === HABIT_PROPOSAL_TOOL_NAME) {

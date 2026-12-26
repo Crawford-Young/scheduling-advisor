@@ -267,6 +267,16 @@ describe('ConversationTable', () => {
     )
   })
 
+  // cybond-specs#5: one session's walk-through is not the daily check-in.
+  it('shows a walk-through under its own name, in the check-in tone', () => {
+    render(<ConversationTable conversations={[{ ...conversations[1]!, walkThrough: true }]} />)
+    expect(screen.getByText('Walk-through')).toHaveClass(
+      'bg-accent-subtle',
+      'text-accent-subtle-foreground',
+    )
+    expect(screen.queryByText('Daily Check-in')).toBeNull()
+  })
+
   it('shows General badge for general type as a neutral secondary badge', () => {
     render(<ConversationTable conversations={conversations} />)
     expect(screen.getByText('General')).toHaveAttribute('data-variant', 'secondary')

@@ -9,6 +9,12 @@ import {
   measureCardSummary,
   proposedLine,
 } from '@/lib/chat/card-signal'
+import {
+  CHECK_IN_PROPOSAL_TOOL_NAME,
+  checkInCardDetail,
+  checkInCardSummary,
+  parseCheckInProposal,
+} from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { changeProposalSummaries } from '@/lib/chat/change-proposal'
@@ -116,6 +122,17 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
   return measure === null ? [] : [measureCardSummary(measure, false)]
 }
 
+/** The `Proposed:` lines for one tool output; a check-in's also holds each item's numbers. */
+function proposalLines(toolName: string, output: unknown): string[] {
+  if (toolName !== CHECK_IN_PROPOSAL_TOOL_NAME) {
+    return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
+  }
+  const checkIn = parseCheckInProposal(output)
+  return checkIn === null
+    ? []
+    : [proposedLine(checkInCardSummary(checkIn, false), checkInCardDetail(checkIn))]
+}
+
 /**
  * cybond-specs#52: the lines a turn stores, after any text, when it drew cards:
  * one `Proposed: <summary>` line per card, built here from the tool outputs,
@@ -130,17 +147,16 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
 export function proposalTrace(steps: readonly ProposalStep[]): string {
   return steps
     .filter((step) => drewCard(step) && !stepFailed(step))
-    .flatMap(stepSummaries)
-    .map(proposedLine)
+    .flatMap(stepLines)
     .join('\n')
 }
 
-/** What the cards of one step propose, in the order they show. */
-function stepSummaries(step: ProposalStep): string[] {
+/** The lines for the cards of one step, in the order they show. */
+function stepLines(step: ProposalStep): string[] {
   // Results land as their tools finish; the cards show in the order they were called.
   const callOrder = step.toolCalls.map((call) => call.toolCallId)
   return step.toolResults
     .filter((result) => result.toolName.startsWith(PROPOSAL_TOOL_PREFIX))
     .toSorted((a, b) => callOrder.indexOf(a.toolCallId) - callOrder.indexOf(b.toolCallId))
-    .flatMap((result) => proposalSummaries(result.toolName, result.output))
+    .flatMap((result) => proposalLines(result.toolName, result.output))
 }

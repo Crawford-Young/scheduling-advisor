@@ -11,6 +11,11 @@ import { SessionWhen } from './session-when'
 
 vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan: vi.fn() }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ startSessionWalk: vi.fn() }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const THEMES = ['dark', 'light'] as const

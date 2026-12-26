@@ -27,6 +27,9 @@ import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { getGearSummary } from '@/lib/chat/gear-summary'
 import { getMode } from '@/lib/chat/modes'
 import { toolNamesFor } from '@/lib/chat/modes/advisor-core'
+import { SESSION_MODE } from '@/lib/chat/modes/session'
+import { buildSessionContext } from '@/lib/chat/session-context'
+import { buildSessionTools } from '@/lib/chat/session-tools'
 import { buildChatTools, retryNote, pickTools } from '@/lib/chat/tools'
 import { retrySince } from '@/lib/chat/retry-since'
 import { createTurnRefs } from '@/lib/chat/turn-refs'
@@ -36,6 +39,7 @@ import { extractText } from '@/lib/chat/message-content'
 import { confirmedSummaries } from '@/lib/chat/change-proposal'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import {
+  boundHistory,
   buildChatInstructions,
   buildChatMessages,
   endsUnanswered,
@@ -51,6 +55,7 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, storeChargedReply } from '@/server/queries/tokens'
 import { readReplayHistory, readResentTurn, storeUserTurn } from '@/server/queries/chat-turns'
+import { readSessionWalk, sessionLinkOf } from '@/server/session-walk'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import {
   ERROR_PART_WAIT_MS,
@@ -242,15 +247,11 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
 
   const userId = session.user.id
-  // Only the persisted 'advisor' mode remains after the quick-schedule teardown,
-  // so the route runs a single persisted lane — no mode.persisted branching.
-  const mode = getMode('advisor')
-
   // conversationId is a required uuid per chatRequestSchema, so it is always defined.
   // Ownership guard AND tier source: only the owning user's live conversation resolves.
   // A foreign, missing, or soft-deleted conversation yields no row → 403 (no message written).
   const [conversation] = await db
-    .select({ model: conversations.model })
+    .select({ model: conversations.model, sessionEventId: sessionLinkOf(conversationId) })
     .from(conversations)
     .where(
       and(
@@ -260,6 +261,12 @@ export async function POST(req: NextRequest): Promise<Response> {
       ),
     )
   if (!conversation) return Response.json({ error: 'Not found' }, { status: 403 })
+  // cybond-specs#5: a chat opened with "Walk me through it" carries the event it
+  // was opened for and runs in the session mode, for good; every other chat is
+  // the advisor's, unchanged.
+  const { sessionEventId } = conversation
+  const advisor = getMode('advisor')
+  const mode = sessionEventId ? SESSION_MODE : advisor
 
   // cybond-specs#48: a turn outlives its request, so a Retry after a dropped
   // connection, or a second tab, could start a second paid turn while the
@@ -399,12 +406,31 @@ export async function POST(req: NextRequest): Promise<Response> {
     await endTurn()
     return createUIMessageStreamResponse({ stream: recordedLineStream() })
   }
-  const readTurnInputs = async (): Promise<TurnInputs> => {
+  // cybond-specs#5: the session is read again for every turn, as the caller's
+  // own, so an edited plan or a check-in saved meanwhile shows at once.
+  const readSessionInputs = async (eventId: string): Promise<TurnInputs> => {
+    const { historyWindow, historyChars } = SESSION_MODE
+    const [stored, timeZone, walk] = await Promise.all([
+      readReplayHistory(conversationId, historyWindow),
+      getViewerTimeZone(),
+      readSessionWalk(userId, eventId),
+    ])
+    const history = boundHistory(stored, historyChars, historyWindow.block)
+    return {
+      messages: buildChatMessages(
+        toModelTurns(history),
+        buildSessionContext(walk, new Date(), timeZone),
+      ),
+      instructions: buildChatInstructions(SESSION_MODE.buildSystem()),
+      tools: buildSessionTools(walk),
+    }
+  }
+  const readAdvisorInputs = async (): Promise<TurnInputs> => {
     // Started here and awaited last, so it runs beside the reads below.
     const gearRead = readGear(conversationId)
     // Cut-off markers (#894) are left out in SQL. Empty reply rows are read
     // inside the window but take no slot of it (#898, cybond-specs#52).
-    const history = await readReplayHistory(conversationId, mode.historyWindow)
+    const history = await readReplayHistory(conversationId, advisor.historyWindow)
     // The viewer's zone (tz cookie, UTC fallback) dates the context block and
     // sets the week getHabits/getWeekSchedule count in (#85).
     const timeZone = await getViewerTimeZone()
@@ -413,7 +439,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // them back through the same table, so a ref means nothing to any other
     // request or user.
     const refs = createTurnRefs()
-    const contextBlock = await mode.buildContext(timeZone, refs)
+    const contextBlock = await advisor.buildContext(timeZone, refs)
     // A Retry finishes what is missing and repeats nothing: its tools check
     // what was saved since the question, and Cy reads what changed since, in a
     // note after the context block. Built after it, so the context's refs keep
@@ -431,7 +457,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // carries the history's cache breakpoint.
       messages: buildChatMessages(toModelTurns(history), opening),
       // The stable, cached system prompt.
-      instructions: buildChatInstructions(mode.buildSystem()),
+      instructions: buildChatInstructions(advisor.buildSystem()),
       // cybond-specs#52: updateEvent and deleteEvent write only when the turn
       // just stored is an older card's [CONFIRM] line. The same tools go to
       // the model either way: the gate is data, so the cached prefix holds.
@@ -449,11 +475,13 @@ export async function POST(req: NextRequest): Promise<Response> {
           gear,
           ...(since !== undefined && { retry: { since } }),
         }),
-        toolNamesFor(mode.toolNames, gear),
+        toolNamesFor(advisor.toolNames, gear),
       ),
     }
   }
-  const inputs = await orEndTurn(readTurnInputs)
+  const inputs = await orEndTurn(() =>
+    sessionEventId ? readSessionInputs(sessionEventId) : readAdvisorInputs(),
+  )
 
   // Set by streamText's onError, which fires for every error part. A later
   // step's call that fails before any output ends the stream with an error

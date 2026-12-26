@@ -1,7 +1,7 @@
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { and, asc, eq, like, sql } from 'drizzle-orm'
+import { and, asc, eq, like, ne, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
@@ -2808,6 +2808,48 @@ export async function seedReminderUser(): Promise<{
     .returning({ id: schema.events.id })
   if (!event) throw new Error('seedReminderUser: the events were not inserted')
   return { id, eventId: event.id }
+}
+
+/**
+ * `seedReminderUser` with a plan on the sooner event, one device for the push
+ * and credits for the chat: everything a walk-through from a due reminder needs
+ * (cybond-specs#5). The later event is dropped, so one push is due. Delete it
+ * with `deleteUser`.
+ */
+export async function seedWalkUser(
+  subscription: Readonly<{ endpoint: string; p256dh: string; auth: string }>,
+  plan: SessionPlan,
+): Promise<{ readonly id: string; readonly eventId: string }> {
+  const user = await seedReminderUser()
+  await db.batch([
+    db
+      .delete(schema.events)
+      .where(and(eq(schema.events.userId, user.id), ne(schema.events.id, user.eventId))),
+    db
+      .update(schema.events)
+      .set({ details: [{ id: 'plan', kind: 'exercise', plan, shared: false }] })
+      .where(eq(schema.events.id, user.eventId)),
+    db.insert(schema.pushSubscriptions).values({ userId: user.id, ...subscription }),
+  ])
+  await grantCredits(user.id)
+  return user
+}
+
+/** What `checkInElsewhere` stores: the first exercise done, as another tab would save it. */
+export const ELSEWHERE_RESULTS = [{ itemId: 'squat', status: 'done' }] as const
+
+/** A check-in saved on another tab while a walk-through's card was open. */
+export async function checkInElsewhere(user: {
+  readonly id: string
+  readonly eventId: string
+}): Promise<void> {
+  await db.insert(schema.checkIns).values({
+    userId: user.id,
+    eventId: user.eventId,
+    routeId: 'main',
+    occurredAt: new Date(),
+    results: [...ELSEWHERE_RESULTS],
+  })
 }
 
 /** The one event `seedOvernightUser` makes, the UTC day it starts on and its start. */

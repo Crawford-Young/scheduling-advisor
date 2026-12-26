@@ -173,10 +173,12 @@ const PROPOSED_PREFIX = 'Proposed: '
  * One proposal a turn ended at, as the server stores it after any text of the
  * reply (cybond-specs#52): the history's trace of what the card showed, for the
  * next request and for a reload. It is an assistant row, so it is never a card
- * line.
+ * line. `detail` is what the summary can only count (a check-in's numbers per
+ * item) and is never cut: the next request must be able to change one of them.
  */
-export function proposedLine(summary: string): string {
-  return `${PROPOSED_PREFIX}${clipped(summary)}`
+export function proposedLine(summary: string, detail = ''): string {
+  const line = `${PROPOSED_PREFIX}${clipped(summary)}`
+  return detail === '' ? line : `${line}. ${singleLine(detail)}`
 }
 
 /** The line an action card sends on Confirm: the model makes the change it names, so it is whole. */
