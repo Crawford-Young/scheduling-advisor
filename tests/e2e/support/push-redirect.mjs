@@ -11,7 +11,9 @@ import { syncBuiltinESMExports } from 'node:module'
 
 const PUSH_HOST =
   /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|.+\.push\.apple\.com|.+\.notify\.windows\.com)$/i
-const port = Number(process.env.E2E_FAKE_PUSH_PORT)
+// As in e2e-config.ts, for a server started without the config's environment.
+const DEFAULT_FAKE_PUSH_PORT = 4604
+const port = Number(process.env.E2E_FAKE_PUSH_PORT || DEFAULT_FAKE_PUSH_PORT)
 
 const realRequest = https.request
 https.request = (...args) => {
