@@ -16,6 +16,7 @@ import {
   users,
 } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { DESELECTED_ETAG } from '@/lib/google-import'
 import { RDATE_ETAG } from '@/server/google-import/plan'
 import { resetDatabase } from '../e2e/support/database'
 import { migrationStatements, runStatements } from './support/migrations'
@@ -211,6 +212,23 @@ it('keeps a changed date by its original start, unless it shares nothing at all'
       hiddenBlockIds: ['n1'],
     },
   ])
+})
+
+it('reads a changed date from a calendar that was deselected as one the rule places', async () => {
+  await seedSeries()
+  await link({ seriesId: SERIES })
+  const released = await seedSession(at(2.5), { visibility: 'private' })
+  await link({
+    kind: 'override',
+    etag: DESELECTED_ETAG,
+    state: 'detached',
+    recurringEventId: 'master',
+    eventId: released,
+    originalStartAt: at(2.5),
+  })
+
+  await runStatements(STATEMENTS)
+  expect(await choices()).toMatchObject([{ originalStartAt: at(2.5), onRule: true }])
 })
 
 it('reads a series with no zone as UTC and a details list that is no list as empty', async () => {
