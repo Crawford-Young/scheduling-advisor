@@ -9,6 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn() }))
 const read = vi.hoisted(() => ({
   getGoogleEvent: vi.fn(),
   listGoogleCalendars: vi.fn(),
@@ -22,6 +23,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { editEvents, moveEvents } from '@/server/actions/event-bulk'
 import { confirmChatAction, eventVersion, readChatTarget } from '@/server/chat-action-writes'
 import { updateEventFor } from '@/server/core/events'
@@ -107,6 +109,7 @@ beforeAll(createOwner)
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
+  vi.mocked(checkRateLimit).mockResolvedValue('ok')
 })
 afterEach(restoreFetch)
 
