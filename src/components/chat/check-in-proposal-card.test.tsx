@@ -133,7 +133,7 @@ describe('CheckInProposalCard', () => {
     expect(screen.queryByRole('button')).toBeNull()
     const link = screen.getByRole('link', { name: 'Open the session' })
     expect(link).toHaveAttribute('href', `/sessions/${EVENT}`)
-    expect(link).toHaveFocus()
+    await waitFor(() => expect(link).toHaveFocus())
   })
 
   it('offers neither once the session is gone', async () => {
@@ -158,7 +158,9 @@ describe('CheckInProposalCard', () => {
     screen.getByRole('button', { name: `Confirm: ${SUMMARY}` }).focus()
     confirm()
     await waitFor(() => expect(status).toHaveTextContent('Saved'))
-    expect(screen.getByRole('link', { name: 'Open the session' })).toHaveFocus()
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Open the session' })).toHaveFocus(),
+    )
   })
 
   it('leaves the focus of someone who is already typing elsewhere', async () => {
@@ -262,18 +264,20 @@ describe('CheckInProposalCard', () => {
       saveMock.mockResolvedValue({ error: 'Too many requests' })
       render(<CheckInProposalCard proposal={PROPOSAL} />)
       press(`Confirm: ${SUMMARY}`)
-      expect(await screen.findByRole('button', { name: 'Retry' })).toHaveFocus()
+      const retry = await screen.findByRole('button', { name: 'Retry' })
+      await waitFor(() => expect(retry).toHaveFocus())
       press('Retry')
       loseFocus()
       await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
-      expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toHaveFocus())
     })
 
     it('goes to the message when the session is gone, which leaves nothing to press', async () => {
       saveMock.mockResolvedValue({ error: 'No longer on your calendar.', refused: 'gone' })
       render(<CheckInProposalCard proposal={PROPOSAL} />)
       press(`Confirm: ${SUMMARY}`)
-      expect(await screen.findByRole('alert')).toHaveFocus()
+      const message = await screen.findByRole('alert')
+      await waitFor(() => expect(message).toHaveFocus())
     })
 
     it('goes back to Confirm when the save was refused as signed out', async () => {
@@ -283,7 +287,7 @@ describe('CheckInProposalCard', () => {
       const button = screen.getByRole('button', { name: `Confirm: ${SUMMARY}` })
       loseFocus()
       await waitFor(() => expect(button).toBeEnabled())
-      expect(button).toHaveFocus()
+      await waitFor(() => expect(button).toHaveFocus())
     })
 
     it('stays where it was when the press did not have it', async () => {
