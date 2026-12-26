@@ -409,7 +409,7 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
     ['public', 'private'],
     ['friends', 'busy'],
     ['public', 'friends'],
-  ] as const)('is what the person chose for it, in a %s series, at %s', async (shared, own) => {
+  ] as const)('is private, in a %s series, for one chosen at %s', async (shared, own) => {
     const title = `level-${shared}-${own}`
     const one = weekly(title)
     series = [one]
@@ -424,10 +424,10 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
 
     one.cancelled = []
     await sync()
-    expect(await levels(title)).toEqual(before)
+    expect(await levels(title)).toEqual(new Map(before).set(SLOT.getTime(), 'private'))
   })
 
-  it('is its series’ own where nobody chose one', async () => {
+  it('is private where nobody chose one', async () => {
     const one = weekly('level-untouched')
     series = [one]
     await sync()
@@ -438,14 +438,14 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
     one.cancelled = []
     await sync()
     expect(before.get(SLOT.getTime())).toBe('public')
-    expect(await levels('level-untouched')).toEqual(before)
+    expect(await levels('level-untouched')).toEqual(before.set(SLOT.getTime(), 'private'))
   })
 
-  it('is what the person chose when the series changed in the same run', async () => {
+  it('is private when the series changed in the same run', async () => {
     const one = weekly('level-rebuilt')
     series = [one]
     await sync()
-    await share('level-rebuilt', 'public', SLOT, 'private')
+    await share('level-rebuilt', 'public', SLOT, 'friends')
     const before = await levels('level-rebuilt')
     one.cancelled = [dayOf(SLOT)]
     await sync()
@@ -453,7 +453,7 @@ describe('the sharing of an occurrence deleted in Outlook and put back', () => {
     one.cancelled = []
     one.master = { ...one.master, '@odata.etag': 'W/"level-rebuilt-2"' }
     await sync()
-    expect(await levels('level-rebuilt')).toEqual(before)
+    expect(await levels('level-rebuilt')).toEqual(before.set(SLOT.getTime(), 'private'))
   })
 })
 
@@ -525,8 +525,8 @@ describe('an occurrence put back past the generated part of its series', () => {
       void (one.exceptions = [exceptionOf(one, far, new Date(far.getTime() + MS_PER_HOUR))]),
   }
 
-  /** The level each comes back at, and whether a link holds its place until then. */
-  const BACK = { deleted: ['public', false], moved: ['private', true] } as const
+  /** The level an occurrence comes back at; a link holds its place until then. */
+  const BACK = 'private'
 
   /** Imports a public series whose `far` occurrence was changed, then puts it back. */
   async function putBack(at: Case, change: keyof typeof CHANGES, etag?: string): Promise<string> {
@@ -558,7 +558,6 @@ describe('an occurrence put back past the generated part of its series', () => {
     ] as const)(
       'keeps its level once the series reaches it, when it was %s and the series is %s',
       async (change, when) => {
-        const [level, held] = BACK[change]
         const title = `far ${zone} ${change} ${when}`
         const at = caseOf(title)
         await putBack(at, change, when === 'changed in the same run' ? 'W/"again"' : undefined)
@@ -566,7 +565,7 @@ describe('an occurrence put back past the generated part of its series', () => {
         expect((await levels(title)).has(at.far.getTime())).toBe(false)
         expect(await linksOf()).toMatchObject([
           { kind: 'series', state: 'active' },
-          ...(held ? [{ kind: 'cancelled', state: 'active', eventId: null }] : []),
+          { kind: 'cancelled', state: 'active', eventId: null },
         ])
         await expectInsideMark(title)
         const stored = await snapshot(title)
@@ -577,14 +576,14 @@ describe('an occurrence put back past the generated part of its series', () => {
 
         await after(at.now, 4, sweep)
         const swept = await levels(title)
-        expect(swept.get(at.far.getTime())).toBe(held ? undefined : level)
+        expect(swept.has(at.far.getTime())).toBe(false)
         expect(swept.get(at.beside.getTime())).toBe('public')
 
         await after(at.now, 4, sync)
-        expect(await levels(title)).toEqual(new Map(swept).set(at.far.getTime(), level))
+        expect(await levels(title)).toEqual(new Map(swept).set(at.far.getTime(), BACK))
         await after(at.now, 4, sync)
         await after(at.now, 5, sweep)
-        expect((await levels(title)).get(at.far.getTime())).toBe(level)
+        expect((await levels(title)).get(at.far.getTime())).toBe(BACK)
         expect(await linksOf()).toHaveLength(1)
         await expectInsideMark(title)
       },
@@ -632,7 +631,7 @@ describe('an occurrence put back past the generated part of its series', () => {
       await after(at.now, 8, sweep)
       const day = (await rowsOf(title)).filter(({ startAt }) => dayOf(startAt!) === dayOf(at.far))
       expect(day.map(({ startAt, visibility }) => ({ startAt, visibility }))).toEqual(
-        stands ? [{ startAt: stands, visibility: BACK[change][0] }] : [],
+        stands ? [{ startAt: stands, visibility: BACK }] : [],
       )
       await expectInsideMark(title)
     })
@@ -647,13 +646,12 @@ describe('an occurrence put back past the generated part of its series', () => {
           EDITS['gets a new time with its series']('', seriesId, at.far),
         )
         await expectInsideMark(title)
-        const [level, held] = BACK[change]
         await after(at.now, 4, sweep)
-        expect((await levels(title)).get(stands.getTime())).toBe(held ? undefined : level)
+        expect((await levels(title)).has(stands.getTime())).toBe(false)
         await after(at.now, 4, sync)
         await after(at.now, 5, sweep)
         const found = await levels(title)
-        expect(found.get(stands.getTime())).toBe(level)
+        expect(found.get(stands.getTime())).toBe(BACK)
         expect(found.has(at.far.getTime())).toBe(false)
         await expectInsideMark(title)
       },
@@ -740,6 +738,153 @@ describe('an occurrence put back past the generated part of its series', () => {
       expect(await rowsOf(`${title} moved`)).toEqual([])
     },
   )
+})
+
+describe('the level of an occurrence that was moved or deleted', () => {
+  const STEPS = {
+    move: (one: Series) => void (one.exceptions = [exceptionOf(one, SLOT, MOVED)]),
+    'move back': (one: Series) => void (one.exceptions = []),
+    delete: (one: Series) => {
+      one.cancelled = [dayOf(SLOT)]
+      one.exceptions = []
+    },
+    restore: (one: Series) => void (one.cancelled = []),
+    'restore moved': (one: Series) => {
+      STEPS.restore(one)
+      STEPS.move(one)
+    },
+    'new hour': (one: Series) => {
+      const date = dayOf(MONDAY_SLOT)
+      const startMinutes = (START_HOUR + 1) * MINUTES_PER_HOUR
+      ruled(one, { date, startMinutes, minutes: MINUTES_PER_HOUR, timeZone: 'UTC' }, 2)
+    },
+  } satisfies Record<string, (one: Series) => void>
+  type Step = keyof typeof STEPS
+
+  /** Imports a series, shares its every session, and reads the calendar after each of `runs`. */
+  async function walk(title: string, runs: readonly (readonly Step[])[]): Promise<void> {
+    const one = weekly(title)
+    series = [one]
+    await sync()
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.title, title))
+    await db.update(events).set({ visibility: 'public' }).where(eq(events.title, title))
+    for (const steps of runs) {
+      for (const step of steps) STEPS[step](one)
+      await sync()
+    }
+  }
+  /** The levels on the day of `SLOT`, and those of every other session. */
+  async function levelsOf(title: string): Promise<{ own: string[]; others: Set<string> }> {
+    const rows = [...(await rowsOf(title)), ...(await rowsOf(`${title} moved`))]
+    const isOwn = ({ startAt }: { startAt: Date | null }) => dayOf(startAt!) === dayOf(SLOT)
+    return {
+      own: rows.filter(isOwn).map(({ visibility }) => visibility),
+      others: new Set(rows.filter((row) => !isOwn(row)).map(({ visibility }) => visibility)),
+    }
+  }
+
+  it.each<[readonly (readonly Step[])[]]>([
+    [[['move'], ['delete'], ['restore']]],
+    [[['move', 'delete'], ['restore']]],
+    [[['move'], ['delete', 'restore']]],
+    [[['move'], ['delete'], ['restore moved']]],
+    [[['move'], ['delete'], ['restore moved'], ['move back']]],
+    [[['move'], ['move back'], ['delete'], ['restore']]],
+    [[['delete'], ['restore']]],
+    [[['delete'], ['restore'], ['delete'], ['restore']]],
+    [[['delete'], ['restore moved']]],
+    [[['delete'], ['restore moved'], ['move back']]],
+    [[['delete'], ['restore', 'new hour']]],
+    [[['delete'], ['new hour'], ['restore']]],
+    [[['delete', 'new hour'], ['restore']]],
+    [[['move'], ['delete', 'new hour'], ['restore']]],
+    [[['move'], ['delete'], ['restore', 'new hour']]],
+    [[['delete'], ['restore'], ['new hour']]],
+  ])('is private once it is back: %j', async (runs) => {
+    const title = `back ${JSON.stringify(runs)}`
+    await walk(title, runs)
+    expect(await levelsOf(title)).toEqual({ own: ['private'], others: new Set(['public']) })
+    await sync()
+    expect(await levelsOf(title)).toEqual({ own: ['private'], others: new Set(['public']) })
+  })
+
+  it('is as it was when no run read the change', async () => {
+    const title = 'back unread'
+    await walk(title, [['move', 'delete', 'restore']])
+    expect(await levelsOf(title)).toEqual({ own: ['public'], others: new Set(['public']) })
+  })
+
+  it.each([
+    ['later that day', 17, 'public'],
+    ['earlier, and later again', 1, 'public'],
+    ['later that day, one chosen before', 17, 'friends'],
+    ['earlier, and later again, one chosen before', 1, 'friends'],
+  ] as const)('is private past the generated part, its series moved %s', async (...given) => {
+    const [, hour, chosen] = given
+    const title = `back late ${hour} ${chosen}`
+    const NINE: Rule = {
+      date: '2027-03-01',
+      startMinutes: START_HOUR * MINUTES_PER_HOUR,
+      minutes: MINUTES_PER_HOUR,
+      timeZone: 'UTC',
+    }
+    const LAST = '2027-04-26'
+    const now = Date.parse('2027-03-01T12:00:30Z')
+    const run = async (weeks: number, act: () => Promise<unknown>): Promise<void> => {
+      vi.useFakeTimers({ toFake: ['Date'], now: now + weeks * DAYS_PER_WEEK * MS_PER_DAY })
+      await act().finally(() => vi.useRealTimers())
+    }
+    const one = weekly(title)
+    ruled(one, NINE, 1)
+    series = [one]
+    await run(0, sync)
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.title, title))
+    await db.update(events).set({ visibility: 'public' }).where(eq(events.title, title))
+    if (chosen !== 'public') {
+      const { id } = (await rowsOf(title)).find(({ startAt }) => dayOf(startAt!) === LAST)!
+      await run(0, () => updateEventFor(OWNER, { id, visibility: chosen }))
+    }
+    one.cancelled = [LAST]
+    await run(0, sync)
+    one.cancelled = []
+    await run(0, sync)
+    const last = async (): Promise<string[]> =>
+      (await rowsOf(title))
+        .filter(({ startAt }) => dayOf(startAt!) === LAST)
+        .map(({ visibility }) => visibility)
+    expect(await last()).toEqual(['private'])
+    ruled(one, { ...NINE, startMinutes: hour * MINUTES_PER_HOUR }, 2)
+    await run(0, sync)
+    ruled(one, { ...NINE, startMinutes: 17 * MINUTES_PER_HOUR }, 3)
+    await run(0, sync)
+    expect(await last()).toEqual([])
+    await run(1, () => generateEvents(OWNER))
+    expect(await last()).toEqual([])
+    await run(1, sync)
+    expect(await last()).toEqual(['private'])
+    expect(await linksOf()).toHaveLength(1)
+    // The first day's session had begun, so the one a later hour puts there has no level to keep.
+    const others = (await rowsOf(title)).filter(
+      ({ startAt }) => ![NINE.date, LAST].includes(dayOf(startAt!)),
+    )
+    expect(new Set(others.map(({ visibility }) => visibility))).toEqual(new Set(['public']))
+  })
+
+  it('is private once its series ends before it and goes on again', async () => {
+    const title = 'back ended'
+    await walk(title, [['delete'], ['restore']])
+    const [one] = series
+    const { recurrence } = one!.master
+    const range = { type: 'endDate', endDate: dayOf(slotOf(CHANGED_WEEK - 1)) }
+    const until = structuredClone(recurrence!)
+    Object.assign(until.range, range)
+    one!.master = { ...one!.master, recurrence: until, '@odata.etag': 'W/"ended"' }
+    await sync()
+    expect((await levelsOf(title)).own).toEqual([])
+    one!.master = { ...one!.master, recurrence, '@odata.etag': 'W/"goes-on"' }
+    await sync()
+    expect((await levelsOf(title)).own).toEqual(['private'])
+  })
 })
 
 describe('the level of an occurrence put back as its series changes', () => {
@@ -1028,9 +1173,17 @@ describe('any mix of changes over several syncs', () => {
     await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
   })
 
-  it.each(Array.from({ length: SEEDS }, (_, seed) => seed))(
-    'leaves no occurrence more visible than it was (seed %i)',
-    async (seed) => {
+  it.each(
+    [false, true].flatMap((deletes) =>
+      Array.from({ length: SEEDS }, (_, seed) => ({
+        seed,
+        deletes,
+        kind: deletes ? 'deletions' : 'no deletion',
+      })),
+    ),
+  )(
+    'leaves no occurrence more visible than it was ($kind, seed $seed)',
+    async ({ seed, deletes }) => {
       const draw = draws(seed)
       const title = `random ${seed}`
       const steps: string[] = []
@@ -1052,9 +1205,18 @@ describe('any mix of changes over several syncs', () => {
       let readZone = rule.timeZone
       const one = weekly(title)
       const moves = new Map<string, number>()
+      /** The occurrences deleted at the provider; one moved before may come back moved. */
+      const gone = new Set<string>()
       const seen = new Map<string, Seen>()
       /** The occurrences with a level of their own: moved, or given one by the person. */
       const own = new Set<string>()
+      /** A deletion a run has read: its occurrence is private from then on. */
+      const readGone = (): void => {
+        for (const date of gone) {
+          own.add(date)
+          seen.set(date, { level: 'private', startAt: startOn(rule, date).getTime() })
+        }
+      }
       const dateIn = (instant: Date): string =>
         instant.toLocaleDateString('en-CA', { timeZone: readZone })
 
@@ -1069,7 +1231,9 @@ describe('any mix of changes over several syncs', () => {
       const state = (): void => {
         ruled(one, rule, version)
         if (twice) one.master.recurrence!.pattern.daysOfWeek = ['monday', 'thursday']
-        one.exceptions = [...moves].map(([date, hours]) => {
+        one.cancelled = [...gone]
+        const listed = [...moves].filter(([date]) => !gone.has(date))
+        one.exceptions = listed.map(([date, hours]) => {
           const slot = startOn(rule, date)
           const start = new Date(slot.getTime() + hours * MS_PER_HOUR)
           return { ...exceptionOf(one, slot, start), subject: `${title} moved ${date}` }
@@ -1118,15 +1282,31 @@ describe('any mix of changes over several syncs', () => {
       const retime = (fields: Partial<Rule>): void => {
         rule = { ...rule, ...fields }
         version += 1
-        if (draw([true, false])) moves.clear()
+        if (draw([true, false])) {
+          moves.clear()
+          gone.clear()
+        }
       }
-      const CHANGES = {
-        // Most of them round the end of the part generated so far.
-        move: async () => {
-          const ahead = upcoming()
-          const far = ahead.slice(-FAR_DATES)
-          moves.set(draw(draw([ahead, far, far])), draw([1, 2]))
+      /** An occurrence to change, most of them round the end of the part generated so far. */
+      const drawDate = (): string => {
+        const ahead = upcoming()
+        const far = ahead.slice(-FAR_DATES)
+        return draw(draw([ahead, far, far]))
+      }
+      type Changes = Readonly<Record<string, () => Promise<unknown>>>
+      const DELETIONS: Changes = {
+        delete: async () => {
+          const date = moves.size > 0 && draw([true, false]) ? draw([...moves.keys()]) : drawDate()
+          gone.add(date)
+          if (draw([true, false])) moves.delete(date)
         },
+        restore: async () => {
+          if (gone.size > 0) gone.delete(draw([...gone]))
+        },
+      }
+      const CHANGES: Changes = {
+        ...(deletes ? DELETIONS : {}),
+        move: async () => void moves.set(drawDate(), draw([1, 2])),
         'put back': async () => {
           if (moves.size > 0) moves.delete(draw([...moves.keys()]))
         },
@@ -1149,13 +1329,17 @@ describe('any mix of changes over several syncs', () => {
       const say = (what: string): void => {
         const at = new Date(now).toISOString()
         const text = `${rule.startMinutes / MINUTES_PER_HOUR}h ${rule.minutes}m ${rule.timeZone}`
-        steps.push(`${at} ${what}: ${text}, moved ${[...moves.keys()].join(' ') || 'none'}`)
+        const [moved, deleted] = [[...moves.keys()], [...gone]].map((d) => d.join(' ') || 'none')
+        steps.push(`${at} ${what}: ${text}, moved ${moved}, deleted ${deleted}`)
       }
       const read = async (): Promise<void> => {
         state()
         await run(sync)
         readZone = rule.timeZone
+        readGone()
         say('sync')
+        const back = (await rows()).filter((row) => gone.has(row.date) && +row.startAt > now)
+        expect(back, `deleted ones stay so, seed ${seed}:\n${steps.join('\n')}`).toEqual([])
       }
 
       await read()
@@ -1165,8 +1349,8 @@ describe('any mix of changes over several syncs', () => {
         await check()
         const count = draw(Array.from({ length: CHANGES_PER_STEP }, (_, i) => i + 1))
         for (let i = 0; i < count; i += 1) {
-          const change = draw(Object.keys(CHANGES) as (keyof typeof CHANGES)[])
-          await CHANGES[change]()
+          const change = draw(Object.keys(CHANGES))
+          await CHANGES[change]!()
           say(change)
         }
         if (draw([true, false])) {
@@ -1188,7 +1372,7 @@ describe('any mix of changes over several syncs', () => {
       const horizon = now + HORIZON_WEEKS * DAYS_PER_WEEK * MS_PER_DAY
       const missing = dates.filter((date) => {
         const slot = startOn(rule, date).getTime()
-        return slot > now + MS_PER_DAY && slot < horizon && !there.has(date)
+        return slot > now + MS_PER_DAY && slot < horizon && !there.has(date) && !gone.has(date)
       })
       expect(missing, `seed ${seed}:\n${steps.join('\n')}`).toEqual([])
     },

@@ -367,7 +367,7 @@ function refillRows(
   sharing: ReadonlyMap<string, SeriesSharing>,
 ): GenerationPlan['rows'] {
   return plan.refills.flatMap(({ series, starts, floor }) => {
-    const rows = occurrenceAt(series, starts).map((row) => (floor ? withinFloor(row, floor) : row))
+    const rows = occurrenceAt(series, starts).map((row) => withinFloor(row, floor))
     return applyChoices({ rule: series, choices: sharing.get(series.id)?.choices ?? [], rows }).rows
   })
 }

@@ -5042,12 +5042,18 @@ describe('a provider that lists in full on every run (cybond-specs#62)', () => {
         details: [],
       } as GenerationPlan['rows'][number],
     ])
+    const floor = {
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: true,
+      sharedBlockIds: new Set<string>(),
+    } as const
     const actual = await vi.importActual<typeof import('@/server/google-import/plan')>(
       '@/server/google-import/plan',
     )
     vi.mocked(planSync).mockImplementationOnce((input) => ({
       ...actual.planSync(input),
-      refills: [{ series, starts: [startAt], floor: null }],
+      refills: [{ series, starts: [startAt], floor }],
     }))
     play({
       claimed: FULL,
