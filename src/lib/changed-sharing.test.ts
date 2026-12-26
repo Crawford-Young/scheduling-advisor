@@ -4,6 +4,7 @@ import {
   changedDetails,
   changedSharing,
   keepStoredShared,
+  keptPrivate,
   sharedChanges,
   sharingSeed,
   type SharingSeed,
@@ -133,5 +134,15 @@ describe('keepStoredShared', () => {
     const sent = [block('n1', true)]
 
     expect(keepStoredShared(sent, stored, undefined)).toBe(sent)
+  })
+})
+
+describe('keptPrivate', () => {
+  it('sends private when the person pressed Keep private', () => {
+    expect(keptPrivate({ keepPrivate: true })).toEqual({ visibility: 'private' })
+  })
+
+  it.each([{}, { keepPrivate: false }])('sends nothing for %j', (values) => {
+    expect(keptPrivate(values)).toEqual({})
   })
 })

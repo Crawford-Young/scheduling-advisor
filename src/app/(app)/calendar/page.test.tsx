@@ -146,6 +146,10 @@ vi.mock('@/server/google-import/links', () => ({
   importedColors: importedColorsMock,
 }))
 
+// The moved sessions "Keep private" is offered for.
+const keepPrivateOffersMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/keep-private', () => ({ getKeepPrivateOffers: keepPrivateOffersMock }))
+
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { reportMessage } from '@/lib/report-error'
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
@@ -284,6 +288,7 @@ describe('CalendarPage', () => {
       unfixedSeriesIds: new Set(),
     })
     importedColorsMock.mockReset().mockResolvedValue({ events: new Map(), series: new Map() })
+    keepPrivateOffersMock.mockReset().mockResolvedValue(new Set())
   })
 
   // Use on /templates/browse links here; only a known key reaches the client.
@@ -295,6 +300,26 @@ describe('CalendarPage', () => {
   ])('hands the client the official template %j names as %s', async (template, key) => {
     render(await CalendarPage({ searchParams: Promise.resolve({ template }) }))
     expect(screen.getByTestId('calendar-client')).toHaveAttribute('data-new-event-template', key)
+  })
+
+  it('offers Keep private on the events its owner-only read names, and no other', async () => {
+    keepPrivateOffersMock.mockResolvedValue(new Set(['evt-moved']))
+    getUserEventsMock.mockResolvedValue([
+      makeEvent({ id: 'evt-moved' }),
+      makeEvent({ id: 'evt-own' }),
+    ])
+
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+
+    expect(keepPrivateOffersMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    const events = JSON.parse(screen.getByTestId('calendar-client').dataset.eventsJson!) as {
+      id: string
+      offerKeepPrivate?: boolean
+    }[]
+    expect(events.map((e) => [e.id, e.offerKeepPrivate])).toEqual([
+      ['evt-moved', true],
+      ['evt-own', undefined],
+    ])
   })
 
   // #674 C: an imported event shows its Google calendar's colour on the
