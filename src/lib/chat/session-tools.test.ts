@@ -28,14 +28,25 @@ const run = async (walk: SessionWalk | null): Promise<unknown> =>
     {} as ToolExecutionOptions<never>,
   )
 
+const change = async (walk: SessionWalk | null): Promise<unknown> =>
+  buildSessionTools(walk).proposePlanChange?.execute?.(
+    { changes: [{ item: 'i1', action: 'lower', minutes: 15 }] },
+    {} as ToolExecutionOptions<never>,
+  )
+
 describe('buildSessionTools', () => {
-  it('offers one tool, which proposes and writes nothing', async () => {
-    expect(Object.keys(buildSessionTools(WALK))).toEqual(['proposeCheckIn'])
+  it('offers two tools, which propose and write nothing', async () => {
+    expect(Object.keys(buildSessionTools(WALK))).toEqual(['proposeCheckIn', 'proposePlanChange'])
     expect(await run(WALK)).toMatchObject({ eventId: WALK.eventId, routeId: 'home' })
+    expect(await change(WALK)).toMatchObject({
+      eventId: WALK.eventId,
+      lines: [{ before: 'Jog: 20 min', after: 'Jog: 15 min' }],
+    })
   })
 
-  it('lists the same tool when there is nothing to check in, and refuses', async () => {
-    expect(Object.keys(buildSessionTools(null))).toEqual(['proposeCheckIn'])
+  it('lists the same tools when there is nothing to check in, and refuses', async () => {
+    expect(Object.keys(buildSessionTools(null))).toEqual(['proposeCheckIn', 'proposePlanChange'])
     expect(await run(null)).toEqual({ error: 'This session is no longer on your calendar.' })
+    expect(await change(null)).toEqual({ error: 'This session is no longer on your calendar.' })
   })
 })

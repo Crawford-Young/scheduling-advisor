@@ -3,7 +3,9 @@ import {
   writePendingProposals,
   readPendingProposals,
   clearPendingProposals,
+  cardSaveKey,
   type CarriedCheckIn,
+  type CarriedPlanChange,
   type CarriedHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
@@ -79,6 +81,22 @@ const CHECK_IN: CarriedCheckIn = {
   },
 }
 
+// cybond-specs#2: a walk-through's plan change.
+const PLAN_CHANGE: CarriedPlanChange = {
+  toolCallId: 'call-p',
+  outcome: 'confirmed',
+  planChange: {
+    eventId: '11111111-1111-4111-8111-111111111111',
+    title: 'Strength',
+    startAt: '2026-12-26T09:00:00.000Z',
+    planVersion: 'v1',
+    afterVersion: 'v2',
+    change: { changes: [{ item: 'i1', action: 'drop' }] },
+    newIds: [],
+    lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
+  },
+}
+
 describe('pending-proposals', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
@@ -114,6 +132,19 @@ describe('pending-proposals', () => {
       const bad = { ...CHECK_IN, checkIn: { ...CHECK_IN.checkIn, eventId: 'elsewhere' } }
       window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad]))
       expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+    })
+
+    it('preserves a plan change and its outcome, and reads nothing back when it is not one', () => {
+      writePendingProposals(CONVERSATION_A, [CHECK_IN, PLAN_CHANGE])
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([CHECK_IN, PLAN_CHANGE])
+      const bad = { ...PLAN_CHANGE, planChange: { ...PLAN_CHANGE.planChange, plan: {} } }
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad]))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([])
+    })
+
+    it('keeps a walk card’s save under its tool call', () => {
+      expect(cardSaveKey(CHECK_IN)).toBe('call-w')
+      expect(cardSaveKey(PLAN_CHANGE)).toBe('call-p')
     })
 
     it('serializes under the conversation-scoped storage key', () => {

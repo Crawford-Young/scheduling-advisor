@@ -18,6 +18,12 @@ import {
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { changeProposalSummaries } from '@/lib/chat/change-proposal'
+import {
+  parsePlanChangeProposal,
+  PLAN_CHANGE_TOOL_NAME,
+  planChangeCardDetail,
+  planChangeCardSummary,
+} from '@/lib/chat/plan-change'
 
 // cybond-specs#52: a proposal card is Cy's answer for the turn. The person
 // confirms or declines it next, so a model step after it only restates the
@@ -122,15 +128,21 @@ function proposalSummaries(toolName: string, output: unknown): string[] {
   return measure === null ? [] : [measureCardSummary(measure, false)]
 }
 
-/** The `Proposed:` lines for one tool output; a check-in's also holds each item's numbers. */
+/** The `Proposed:` lines for one tool output; a walk card's also holds all it shows. */
 function proposalLines(toolName: string, output: unknown): string[] {
-  if (toolName !== CHECK_IN_PROPOSAL_TOOL_NAME) {
-    return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
+  if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
+    const checkIn = parseCheckInProposal(output)
+    return checkIn === null
+      ? []
+      : [proposedLine(checkInCardSummary(checkIn, false), checkInCardDetail(checkIn))]
   }
-  const checkIn = parseCheckInProposal(output)
-  return checkIn === null
-    ? []
-    : [proposedLine(checkInCardSummary(checkIn, false), checkInCardDetail(checkIn))]
+  if (toolName === PLAN_CHANGE_TOOL_NAME) {
+    const change = parsePlanChangeProposal(output)
+    return change === null
+      ? []
+      : [proposedLine(planChangeCardSummary(change, false), planChangeCardDetail(change))]
+  }
+  return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
 }
 
 /**

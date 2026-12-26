@@ -5,14 +5,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatSurface, type ChatSurfaceProps } from './chat-surface'
 import { CHECK_IN_PROPOSAL_TOOL_NAME, type CheckInProposal } from '@/lib/chat/check-in-proposal'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
+import { PLAN_CHANGE_TOOL_NAME, type PlanChangeProposal } from '@/lib/chat/plan-change'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
-import { saveWalkCheckIn } from '@/server/actions/session-walk'
+import { saveWalkCheckIn, saveWalkPlanChange } from '@/server/actions/session-walk'
 
 // cybond-specs#5: a walk-through's chat, left and opened again. Real useChat,
 // panel and card; the fetch stub draws the card and ends the turn.
 
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
-vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({
+  saveWalkCheckIn: vi.fn(),
+  saveWalkPlanChange: vi.fn(),
+}))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
@@ -36,6 +40,16 @@ const PROPOSAL: CheckInProposal = {
   results: [{ itemId: 'jog', status: 'skipped' }],
   lines: [{ name: 'Jog', planned: '20 min' }],
 }
+const PLAN_CHANGE: PlanChangeProposal = {
+  eventId: '11111111-1111-4111-8111-111111111111',
+  title: 'Strength',
+  startAt: '2026-12-26T09:00:00.000Z',
+  planVersion: 'v1',
+  afterVersion: 'v2',
+  change: { changes: [{ item: 'i1', action: 'drop' }] },
+  newIds: [],
+  lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
+}
 const CARD = 'Check-in for Strength'
 const CONFIRM = 'Confirm: Check in Strength: 1 skipped'
 const DENY = 'Deny: Check in Strength: 1 skipped'
@@ -47,7 +61,7 @@ const saveMock = vi.mocked(saveWalkCheckIn)
 const SAVED = { data: { savedAt: '2026-12-26T10:00:00.000Z' } }
 
 interface Turn {
-  readonly draw: () => void
+  readonly draw: (toolName?: string, output?: object) => void
   readonly end: (failed?: boolean) => void
 }
 let turns: Turn[] = []
@@ -71,10 +85,9 @@ function stubRoute(): void {
     })
     const toolCallId = `card-${turns.length}`
     turns.push({
-      draw: () => {
-        const toolName = CHECK_IN_PROPOSAL_TOOL_NAME
+      draw: (toolName = CHECK_IN_PROPOSAL_TOOL_NAME, output = PROPOSAL) => {
         send({ type: 'tool-input-available', toolCallId, toolName, input: {} })
-        send({ type: 'tool-output-available', toolCallId, output: PROPOSAL })
+        send({ type: 'tool-output-available', toolCallId, output })
       },
       end: (failed = false) => {
         send(
@@ -118,10 +131,10 @@ function surface(props: Partial<ChatSurfaceProps> = {}): React.JSX.Element {
 }
 
 /** Tell Cy how it went, up to the drawn card. */
-async function drawCard(): Promise<void> {
+async function drawCard(...card: Parameters<Turn['draw']>): Promise<void> {
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'skipped the jog' } })
   await press('Send')
-  await act(async () => turns.at(-1)!.draw())
+  await act(async () => turns.at(-1)!.draw(...card))
   await settle()
 }
 
@@ -272,6 +285,50 @@ describe('A check-in card as its chat is left and opened again', () => {
     render(surface({ initialMessages: [HISTORY[0]] }))
     await settle()
     expect(screen.queryByText(CARD)).toBeNull()
+  })
+})
+
+describe('A plan change as its chat is left and opened again', () => {
+  const PLAN_CARD = 'Plan change for Strength'
+  const PLAN_CONFIRM = 'Confirm: Change the plan of Strength: drop Jog'
+  const drawPlanChange = async (): Promise<void> => {
+    await drawCard(PLAN_CHANGE_TOOL_NAME, PLAN_CHANGE)
+    await endTurn()
+  }
+
+  beforeEach(() => {
+    vi.mocked(saveWalkPlanChange).mockReset()
+    vi.mocked(saveWalkPlanChange).mockResolvedValue({ data: { success: true } })
+  })
+
+  it('is still there to decide, then stays Saved with no second save', async () => {
+    render(surface())
+    await drawPlanChange()
+    await leaveAndReturn(false)
+    expect(screen.getAllByText(PLAN_CARD)).toHaveLength(1)
+    await press(PLAN_CONFIRM)
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+    await leaveAndReturn(false)
+    expect(screen.getAllByText(PLAN_CARD)).toHaveLength(1)
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: PLAN_CONFIRM })).toBeNull()
+    expect(saveWalkPlanChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no Confirm once its session is checked in, and does not hide that line', async () => {
+    render(surface())
+    await drawPlanChange()
+    await press(PLAN_CONFIRM)
+    await leaveAndReturn(true)
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+    expect(screen.getByText(CHECKED_IN)).toBeInTheDocument()
+    cleanup()
+    forgetOpenCards()
+    render(surface())
+    await drawPlanChange()
+    await leaveAndReturn(true)
+    expect(screen.getByText(PLAN_CARD)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: PLAN_CONFIRM })).toBeNull()
   })
 })
 

@@ -41,3 +41,26 @@ describe('rendersToolResult: proposeCheckIn', () => {
     }
   })
 })
+
+describe('rendersToolResult: proposePlanChange', () => {
+  const CARD = {
+    eventId: '11111111-1111-4111-8111-111111111111',
+    title: 'Strength',
+    startAt: '2026-12-26T09:00:00.000Z',
+    planVersion: 'v1',
+    afterVersion: 'v2',
+    change: { changes: [{ item: 'i1', action: 'drop' }] },
+    newIds: [],
+    lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
+  }
+
+  it('draws a plan change', () => {
+    expect(rendersToolResult('proposePlanChange', CARD)).toBe(true)
+  })
+
+  it('draws nothing for a refusal, a missing result or one it cannot read', () => {
+    for (const result of [{ error: 'Harder than planned.' }, undefined, { ...CARD, lines: [] }]) {
+      expect(rendersToolResult('proposePlanChange', result)).toBe(false)
+    }
+  })
+})

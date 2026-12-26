@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { parseCheckInProposal, type CheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
+import { parsePlanChangeProposal, type PlanChangeProposal } from '@/lib/chat/plan-change'
 import { dayOfWeekSchema, recurrenceFrequencySchema } from '@/lib/chat/weekdays'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
@@ -64,11 +65,31 @@ const pendingCheckInSchema = z.object({
   ...marksShape,
 })
 
+const pendingPlanChangeSchema = z.object({
+  toolCallId: z.string(),
+  planChange: z.unknown().transform((value, ctx): PlanChangeProposal => {
+    const planChange = parsePlanChangeProposal(value)
+    if (planChange !== null) return planChange
+    ctx.addIssue('Not a plan change')
+    return z.NEVER
+  }),
+  ...marksShape,
+})
+
 /** A walk-through's check-in card (cybond-specs#5). */
 export interface PendingCheckIn {
   readonly toolCallId: string
   readonly checkIn: CheckInProposal
 }
+
+/** A walk-through's plan change card (cybond-specs#2). */
+export interface PendingPlanChange {
+  readonly toolCallId: string
+  readonly planChange: PlanChangeProposal
+}
+
+/** Either card of a walk-through. */
+export type PendingWalkCard = PendingCheckIn | PendingPlanChange
 
 /** An undecided habit card, with the id its series is made under. */
 export interface PendingHabit {
@@ -97,7 +118,8 @@ interface CarriedMarks {
 export interface CarriedEvent extends EventProposal, CarriedMarks {}
 export interface CarriedHabit extends PendingHabit, CarriedMarks {}
 export interface CarriedCheckIn extends PendingCheckIn, CarriedMarks {}
-export type CarriedProposal = CarriedEvent | CarriedHabit | CarriedCheckIn
+export interface CarriedPlanChange extends PendingPlanChange, CarriedMarks {}
+export type CarriedProposal = CarriedEvent | CarriedHabit | CarriedCheckIn | CarriedPlanChange
 
 export function isHabitCard(card: CarriedProposal): card is CarriedHabit {
   return 'proposal' in card
@@ -107,8 +129,19 @@ export function isCheckInCard(card: CarriedProposal): card is CarriedCheckIn {
   return 'checkIn' in card
 }
 
+export function isPlanChangeCard(card: CarriedProposal): card is CarriedPlanChange {
+  return 'planChange' in card
+}
+
 const pendingProposalsSchema = z
-  .array(z.union([pendingHabitSchema, pendingCheckInSchema, pendingProposalSchema]))
+  .array(
+    z.union([
+      pendingHabitSchema,
+      pendingCheckInSchema,
+      pendingPlanChangeSchema,
+      pendingProposalSchema,
+    ]),
+  )
   .readonly()
 
 function storageKey(conversationId: string): string {
@@ -154,5 +187,6 @@ export function clearPendingProposals(conversationId: string): void {
 /** What a card's save state is kept under: the id its create is made under, or its tool call. */
 export function cardSaveKey(card: CarriedProposal): string {
   if (isHabitCard(card)) return card.seriesId
-  return isCheckInCard(card) ? card.toolCallId : (card.createId ?? card.toolCallId)
+  if (isCheckInCard(card) || isPlanChangeCard(card)) return card.toolCallId
+  return card.createId ?? card.toolCallId
 }

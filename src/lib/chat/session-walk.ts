@@ -51,6 +51,9 @@ export function readyWalk(walk: SessionWalk | null): ReadyWalk | WalkRefused {
   return { error: walk.startAt === null ? WALK_REFUSALS.untimed : WALK_REFUSALS.noPlan }
 }
 
+/** The longest ref a tool of the walk takes. */
+export const MAX_ITEM_REF_LENGTH = 8
+
 /** One plan item under the short ref Cy names it by. */
 export interface WalkItem {
   readonly ref: string

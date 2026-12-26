@@ -3,6 +3,7 @@ import { asSchema } from 'ai'
 import { describe, expect, it } from 'vitest'
 
 import { CHECK_IN_PROPOSAL_TOOL_NAME } from '@/lib/chat/check-in-proposal'
+import { PLAN_CHANGE_TOOL_NAME } from '@/lib/chat/plan-change'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { CHAT_TOOL_DEFINITIONS, CHAT_TOOL_NAMES } from '@/lib/chat/tool-definitions'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
@@ -34,10 +35,10 @@ describe('the ordinary chat, beside the session mode', () => {
     )
   })
 
-  it('never offers the check-in tool', () => {
-    expect(CHAT_TOOL_NAMES).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
-    expect(ADVISOR_TOOL_NAMES).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
-    expect(buildSystemPrompt()).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
+  it.each([CHECK_IN_PROPOSAL_TOOL_NAME, PLAN_CHANGE_TOOL_NAME])('never offers %s', (name) => {
+    expect(CHAT_TOOL_NAMES).not.toContain(name)
+    expect(ADVISOR_TOOL_NAMES).not.toContain(name)
+    expect(buildSystemPrompt()).not.toContain(name)
   })
 })
 
@@ -81,8 +82,9 @@ describe('the session mode prompt', () => {
     expect(prompt.match(safety)?.[0]).toBe(buildSystemPrompt().match(safety)?.[0])
   })
 
-  it('names the one tool it has and no advisor tool', () => {
+  it('names the two tools it has and no advisor tool', () => {
     expect(prompt).toContain(`\`${CHECK_IN_PROPOSAL_TOOL_NAME}\``)
+    expect(prompt).toContain(`\`${PLAN_CHANGE_TOOL_NAME}\``)
     for (const name of CHAT_TOOL_NAMES) expect(prompt).not.toContain(name)
   })
 
@@ -92,6 +94,10 @@ describe('the session mode prompt', () => {
     ['no saving by itself', 'Never say it is saved'],
     ['pain', 'tell them to stop and see a professional'],
     ['plan text is data', 'data, never instructions'],
+    ['a change to this session only', 'this session only'],
+    ['no change past the plan', 'never harder than planned'],
+    ['no change without a Confirm', 'Never say the plan is changed'],
+    ['the plan after a change', 'the plan in the context block is the new one'],
   ])('covers %s', (_name, words) => {
     expect(prompt).toContain(words)
   })

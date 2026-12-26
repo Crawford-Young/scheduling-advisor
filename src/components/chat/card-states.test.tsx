@@ -4,18 +4,20 @@ import {
   ProposeCheckInResult,
   ProposeEventResult,
   ProposeHabitResult,
+  ProposePlanChangeResult,
 } from './tool-result-renderer'
 import { MeasureProposalCard } from './measure-proposal-card'
 import { ProposalCardShell } from './proposal-card-shell'
 import { updateCardSaveState } from '@/lib/chat/card-saves-state'
 import { CheckInProposalCard } from './check-in-proposal-card'
 import type { CheckInProposal } from '@/lib/chat/check-in-proposal'
+import type { PlanChangeProposal } from '@/lib/chat/plan-change'
 import type { HabitProposal } from '@/lib/chat/habit-proposal'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { logMeasureEntry } from '@/server/actions/measures'
-import { saveWalkCheckIn } from '@/server/actions/session-walk'
+import { saveWalkCheckIn, saveWalkPlanChange } from '@/server/actions/session-walk'
 
 vi.mock('@/server/actions/day-events', () => ({
   getDayEvents: vi.fn(async () => ({ data: [] })),
@@ -33,7 +35,10 @@ vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
-vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({
+  saveWalkCheckIn: vi.fn(),
+  saveWalkPlanChange: vi.fn(),
+}))
 
 const CHECK_IN: CheckInProposal = {
   eventId: '11111111-1111-4111-8111-111111111111',
@@ -43,6 +48,16 @@ const CHECK_IN: CheckInProposal = {
   routeId: 'main',
   results: [{ itemId: 'jog', status: 'skipped' }],
   lines: [{ name: 'Jog', planned: '20 min' }],
+}
+const PLAN_CHANGE: PlanChangeProposal = {
+  eventId: '11111111-1111-4111-8111-111111111111',
+  title: 'Strength',
+  startAt: '2026-12-26T09:00:00.000Z',
+  planVersion: 'v1',
+  afterVersion: 'v2',
+  change: { changes: [{ item: 'i1', action: 'drop' }] },
+  newIds: [],
+  lines: [{ action: 'drop', name: 'Jog', before: 'Jog: 20 min' }],
 }
 const HABIT: HabitProposal = {
   title: 'Run',
@@ -96,6 +111,9 @@ const habit = (): React.JSX.Element => (
 const checkIn = (): React.JSX.Element => (
   <ProposeCheckInResult toolCallId="check-in-call" proposal={CHECK_IN} />
 )
+const planChange = (): React.JSX.Element => (
+  <ProposePlanChangeResult toolCallId="plan-call" proposal={PLAN_CHANGE} />
+)
 
 beforeEach(() => {
   forgetOpenCards()
@@ -103,6 +121,7 @@ beforeEach(() => {
   vi.mocked(createSeries).mockReset()
   vi.mocked(logMeasureEntry).mockReset()
   vi.mocked(saveWalkCheckIn).mockReset()
+  vi.mocked(saveWalkPlanChange).mockReset()
 })
 
 describe.each([
@@ -175,13 +194,16 @@ describe('an event card drawn again during a save that succeeds', () => {
   })
 })
 
-describe('a check-in card', () => {
+describe.each([
+  ['check-in', checkIn, saveWalkCheckIn],
+  ['plan change', planChange, saveWalkPlanChange],
+] as const)('a %s card', (_, card, action) => {
   it('keeps a refusal for good when drawn again', async () => {
-    vi.mocked(saveWalkCheckIn).mockResolvedValue({ error: 'It moved.', refused: 'changed' })
-    const first = render(checkIn())
+    vi.mocked(action).mockResolvedValue({ error: 'It moved.', refused: 'changed' })
+    const first = render(card())
     await press(/^Confirm/)
     first.unmount()
-    render(checkIn())
+    render(card())
     expect(screen.getByRole('alert')).toHaveTextContent('It moved.')
     expect(screen.getByRole('link', { name: 'Open the session' })).toBeInTheDocument()
     gone(/^Confirm/)
@@ -190,23 +212,23 @@ describe('a check-in card', () => {
 
   it('shows as saving when drawn again, then the failure', async () => {
     const save = held<{ error: string }>()
-    vi.mocked(saveWalkCheckIn).mockReturnValue(save.promise as never)
-    const first = render(checkIn())
+    vi.mocked(action).mockReturnValue(save.promise as never)
+    const first = render(card())
     await press(/^Confirm/)
     first.unmount()
-    render(checkIn())
+    render(card())
     expect(screen.getByText('Saving…')).toBeInTheDocument()
     gone(/^Confirm/)
     await save.answer({ error: 'No luck.' })
     expect(screen.getByRole('alert')).toHaveTextContent('No luck.')
     expect(button(/^Confirm/)).toBeEnabled()
   })
+})
 
-  it('offers no Confirm once its session is checked in', () => {
-    render(<CheckInProposalCard proposal={CHECK_IN} checkedIn />)
-    gone(/^Confirm/)
-    expect(button(/^Deny/)).toBeEnabled()
-  })
+it('offers no Confirm for a check-in once its session is checked in', () => {
+  render(<CheckInProposalCard proposal={CHECK_IN} checkedIn />)
+  gone(/^Confirm/)
+  expect(button(/^Deny/)).toBeEnabled()
 })
 
 describe('a measure card', () => {

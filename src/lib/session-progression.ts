@@ -2,7 +2,13 @@
 // its planned dose and what was recorded. Pure and client-safe; the write to
 // the series and its sessions is src/server/session-progression.ts. The rules
 // are stated in docs/agents/sessions-and-check-ins.md.
-import { areNeighbours, nextRung, previousRung, type LadderRung } from '@/lib/bodyweight-ladders'
+import {
+  areNeighbours,
+  isHigherRung,
+  nextRung,
+  previousRung,
+  type LadderRung,
+} from '@/lib/bodyweight-ladders'
 import { sameContent } from '@/lib/edited-marks'
 import {
   MAX_HOLD_SEC,
@@ -457,4 +463,57 @@ export function isWithinOneStep(a: SessionItem, b: SessionItem): boolean {
   if (a.name !== b.name) return false
   if (a.variant === b.variant) return areDosesWithinOneStep(a.dose, b.dose)
   return sameContent(a.dose, b.dose) && areNeighbours(a.variant ?? a.name, b.variant ?? b.name)
+}
+
+// ── A change asked for in the middle of a session ────────────────────────────
+
+/** The planned weight text with `amount` for its number; null when it has none to change. */
+export function weightWithAmount(planned: string | undefined, amount: number): string | null {
+  const weight = parseWeight(planned)
+  const next = weight && plus({ ...weight, amount: 0 }, amount)
+  return next === null || next.amount === 0 ? null : `${next.before}${next.amount}${next.after}`
+}
+
+/** The numbers that make a dose harder as they grow; a weight is compared apart. */
+function workOf(dose: Dose): Readonly<Record<string, number>> {
+  switch (dose.kind) {
+    case 'sets':
+      return { sets: dose.sets, repsMin: dose.repsMin, repsMax: dose.repsMax }
+    case 'hold':
+      return { holds: dose.holds, holdSec: dose.holdSec }
+    case 'duration':
+      return { minutes: dose.minutes }
+    case 'intervals':
+      return { rounds: dose.rounds, workSec: dose.workSec }
+    case 'circuit':
+      return { rounds: dose.rounds }
+  }
+}
+
+function isWeightNoHeavier(planned: string | undefined, proposed: string | undefined): boolean {
+  const [from, to] = [loadOf(planned), loadOf(proposed)]
+  if (to === undefined || to === from) return true
+  const [x, y] = [parseWeight(from), parseWeight(to)]
+  return x !== null && y !== null && !isHeavier(y, x)
+}
+
+/**
+ * Whether `proposed` is no harder than the plan of the same place in a session.
+ * A step up is `progressItem`'s alone, after a check-in that met the plan: what
+ * is planned already is that step, so until then no number, weight or rung may
+ * go past it. Rest, pace, sides and a circuit's parts have no order, so they
+ * must be the same.
+ */
+export function isNoHarder(planned: SessionItem, proposed: SessionItem): boolean {
+  if (isHigherRung(proposed.variant ?? proposed.name, planned.variant ?? planned.name)) return false
+  const [from, to] = [planned.dose, proposed.dose]
+  const [limit, work] = [workOf(from), workOf(to)]
+  const isSameOtherwise = sameContent(
+    { ...from, ...work, weight: undefined },
+    { ...to, weight: undefined },
+  )
+  if (!isSameOtherwise || Object.entries(work).some(([field, value]) => value > limit[field]!)) {
+    return false
+  }
+  return from.kind !== 'sets' || to.kind !== 'sets' || isWeightNoHeavier(from.weight, to.weight)
 }
