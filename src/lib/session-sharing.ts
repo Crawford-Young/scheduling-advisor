@@ -31,17 +31,23 @@ export interface SharingLevel {
 }
 
 /**
- * A session a choice holds as a neighbour: when no session was left on the
- * original's date, the ones one to six days either side (monthly or yearly, the
- * nearest on each side).
+ * A session a choice holds besides the one at its original start. Without
+ * `moved`, a neighbour: when no session was left on the original's date, the
+ * ones one to six days either side (monthly or yearly, the nearest on each
+ * side). With it, the chosen session itself, where it last stood.
  */
 export interface HeldDate {
   /** The held session's start, an ISO instant. */
   readonly startAt: string
   /** The series' zone at the time, which its date is read in. */
   readonly timeZone: string
-  /** What the session shares without any choice; null while it has no row, so its series' own. */
+  /**
+   * What the session shares without any choice; null while it has no row, so its series' own.
+   * With `moved`, what it shares held to the choice: only for a reader that takes it for a neighbour.
+   */
   readonly base: SharingLevel | null
+  /** Set where the chosen session itself last stood: it counts as that session, never as a neighbour. */
+  readonly moved?: true
 }
 
 /** The parts a choice made stricter; null, false or empty for one it did not. */
@@ -106,8 +112,10 @@ export interface HeldSession {
   readonly original: boolean
   /** Near it, with no session of the rule on its date. */
   readonly neighbour: boolean
-  /** On the instant or the date of these `heldDates`. */
+  /** On the instant or the date of these `heldDates`, neighbours all. */
   readonly entries: readonly HeldDate[]
+  /** The same for the `moved` ones. */
+  readonly trail: readonly HeldDate[]
 }
 
 interface Session {
@@ -237,11 +245,50 @@ function finder(rule: SharingRule, sessions: readonly Session[], read: ReadClock
   }
 }
 
+/** Whether a held date is a neighbour's, not where the chosen session itself last stood. */
+export function isNeighbour({ moved }: HeldDate): boolean {
+  return moved !== true
+}
+
+/** Whether a choice holds the session only by where its own session last stood. */
+function onlyOnTrail({ original, neighbour, entries }: HeldSession): boolean {
+  return !original && !neighbour && entries.length === 0
+}
+
 /**
- * The sessions each choice holds under `rule`, by choice id and in time order,
- * always worked out from the original start. `stored` adds the places of rows
- * the rule may not have a session at; they are held by instant and date, never
- * as neighbours.
+ * Where the choice's own session stands under the new rule: each session found
+ * from its original start or from where it last stood, with the level it has
+ * there (`baseAt`) held to the choice. A place with no session on its date stays
+ * until one is there again.
+ */
+function trailAfter(
+  choice: SessionSharingChoice,
+  held: readonly HeldSession[],
+  timeZone: string,
+  baseAt: (session: HeldSession) => SharingLevel | null,
+): readonly HeldDate[] {
+  const before = choice.heldDates.filter((entry) => !isNeighbour(entry))
+  const lost = before.filter((entry) => !held.some(({ trail }) => trail.includes(entry)))
+  const places = held
+    .filter(({ original, trail }) => original || trail.length > 0)
+    .filter(({ startAt }) => !isAt(startAt, choice.originalStartAt) || timeZone !== choice.timeZone)
+    .map((session): HeldDate => {
+      const at = session.startAt.toISOString()
+      const same = before.find((entry) => entry.startAt === at && entry.timeZone === timeZone)
+      const level = baseAt(session)
+      const base = level && within(level, choice)
+      if (same && (base === null || (same.base && sameLevel(same.base, base)))) return same
+      return { startAt: at, timeZone, base, moved: true }
+    })
+  return [...new Set([...lost, ...places])]
+}
+
+/**
+ * The sessions each choice holds under `rule`, by choice id and in time order:
+ * its own, looked for from the original start and from where it last stood, and
+ * its neighbours, worked out from the original start only. `stored` adds the
+ * places of rows the rule may not have a session at; they are held by instant
+ * and date, never as neighbours.
  */
 export function mapChoices(
   rule: SharingRule,
@@ -287,13 +334,17 @@ export function mapChoices(
       const all = [...originals, ...neighbours, ...found.flatMap(({ sessions }) => sessions)]
       const held = [...new Map(all.map((session) => [session.at, session])).values()]
         .sort((a, b) => a.at - b.at)
-        .map((session) => ({
-          startAt: new Date(session.at),
-          seriesSlot: session.slot,
-          original: originals.includes(session),
-          neighbour: neighbours.includes(session),
-          entries: found.flatMap((one) => (one.sessions.includes(session) ? [one.entry] : [])),
-        }))
+        .map((session) => {
+          const by = found.flatMap((one) => (one.sessions.includes(session) ? [one.entry] : []))
+          return {
+            startAt: new Date(session.at),
+            seriesSlot: session.slot,
+            original: originals.includes(session),
+            neighbour: neighbours.includes(session),
+            entries: by.filter(isNeighbour),
+            trail: by.filter((entry) => !isNeighbour(entry)),
+          }
+        })
       return [choice.id, held]
     }),
   )
@@ -315,7 +366,10 @@ export interface AppliedChoices<T> {
   readonly rows: readonly T[]
   /** The new `heldDates` by choice id, for the choices whose dates changed only. */
   readonly heldDates: ReadonlyMap<string, readonly HeldDate[]>
-  /** The starts (epoch ms) any choice maps to, with a row or not. */
+  /**
+   * The starts (epoch ms) any choice maps to, with a row or not, other than only
+   * by where its session last stood.
+   */
   readonly mapped: ReadonlySet<number>
 }
 
@@ -330,10 +384,12 @@ export function applyChoices<T extends PlannedSession>({
   if (choices.length === 0) return { rows, heldDates: new Map(), mapped: new Set() }
   const sessions = mapChoices(rule, choices)
   const partsAt = new Map<number, ChosenParts>()
+  const mapped = new Set<number>()
   for (const choice of choices) {
-    for (const { startAt } of sessions.get(choice.id)!) {
-      const at = startAt.getTime()
+    for (const session of sessions.get(choice.id)!) {
+      const at = session.startAt.getTime()
       partsAt.set(at, joinParts(partsAt.get(at) ?? NOTHING_CHOSEN, choice))
+      if (!onlyOnTrail(session)) mapped.add(at)
     }
   }
   const writtenAt = new Map<number, SharingLevel>()
@@ -357,7 +413,8 @@ export function applyChoices<T extends PlannedSession>({
   const heldDates = new Map<string, readonly HeldDate[]>()
   for (const choice of choices) {
     const held = sessions.get(choice.id)!
-    const earlier = choice.heldDates.map((entry) => {
+    const before = choice.heldDates.filter(isNeighbour)
+    const earlier = before.map((entry) => {
       const written = held.flatMap(({ startAt, entries }) =>
         entries.includes(entry) ? (writtenAt.get(startAt.getTime()) ?? []) : [],
       )
@@ -365,7 +422,7 @@ export function applyChoices<T extends PlannedSession>({
       const base = written.reduce(stricterLevel)
       return entry.base !== null && sameLevel(entry.base, base) ? entry : { ...entry, base }
     })
-    const known = new Set(choice.heldDates.map(({ startAt }) => Date.parse(startAt)))
+    const known = new Set(before.map(({ startAt }) => Date.parse(startAt)))
     const added = held
       .filter(({ startAt, neighbour }) => neighbour && !known.has(startAt.getTime()))
       .map((session) => ({
@@ -373,8 +430,12 @@ export function applyChoices<T extends PlannedSession>({
         timeZone,
         base: baseAt(session),
       }))
-    if (added.length > 0 || earlier.some((entry, index) => entry !== choice.heldDates[index])) {
-      heldDates.set(choice.id, [...earlier, ...added])
+    const settled = [...earlier, ...added, ...trailAfter(choice, held, timeZone, baseAt)]
+    if (
+      settled.length !== choice.heldDates.length ||
+      settled.some((entry) => !choice.heldDates.includes(entry))
+    ) {
+      heldDates.set(choice.id, settled)
     }
   }
 
@@ -384,7 +445,7 @@ export function applyChoices<T extends PlannedSession>({
       return parts ? heldTo(row, parts) : row
     }),
     heldDates,
-    mapped: new Set(partsAt.keys()),
+    mapped,
   }
 }
 
@@ -400,7 +461,7 @@ export interface ContributionArgs {
 export interface Contribution {
   /** What the row counts as. */
   readonly level: SharingLevel
-  /** The choices with an entry for the row. */
+  /** The choices that hold the row as a neighbour by an entry. */
   readonly heldBy: readonly string[]
 }
 
@@ -419,9 +480,9 @@ export function contributions({
   return rows.map(({ originalStartAt, level }) => {
     const holders = choices.flatMap((choice) => {
       const session = sessionAt(sessions.get(choice.id)!, originalStartAt)
-      return session && (session.original || session.entries.length > 0)
-        ? [{ choice, entries: session.entries }]
-        : []
+      if (session === undefined) return []
+      const { original, entries, trail } = session
+      return original || entries.length > 0 || trail.length > 0 ? [{ choice, entries }] : []
     })
     const byEntry = holders.filter(({ entries }) => entries.length > 0)
     if (byEntry.length === 0) return { level, heldBy: [] }
@@ -503,6 +564,8 @@ interface AddedChoice {
  * choice still asks of its other sessions stays: on the choice while its own
  * original session is upcoming, else as a choice of its own on each upcoming
  * session it held. A session is upcoming with a row, or past the filled part.
+ * One held only by where the choice's session last stood leaves the choice as it
+ * is: opened, it takes that place off it.
  */
 export function loosenChoices({
   rule,
@@ -535,24 +598,28 @@ export function loosenChoices({
       return [{ row, session, asks: openParts(choice, row.opens ?? {}) }]
     })
     if (held.every(({ asks }) => covers(asks, choice))) return choice
-    const own = held.find(({ session }) => isAt(session.startAt, choice.originalStartAt))
+    const others = held.filter(({ session }) => !onlyOnTrail(session))
+    const own = others.every(({ asks }) => covers(asks, choice))
+      ? undefined
+      : others.find(({ session }) => isAt(session.startAt, choice.originalStartAt))
     const parts = own
       ? own.asks
-      : held.reduce<ChosenParts>((left, { row }) => openParts(left, row.opens ?? {}), choice)
+      : others.reduce<ChosenParts>((left, { row }) => openParts(left, row.opens ?? {}), choice)
     // The choice keeps all its parts for its own session, so it lets go of the others that opened.
-    const heldDates = own
-      ? choice.heldDates.filter((entry) =>
-          held.every(
-            ({ session, asks }) => !session.entries.includes(entry) || covers(asks, parts),
-          ),
-        )
-      : choice.heldDates
+    const heldDates = choice.heldDates.filter((entry) =>
+      held.every(
+        ({ session: { entries, trail }, asks }) =>
+          ![...entries, ...trail].includes(entry) || covers(asks, parts),
+      ),
+    )
     for (const { row, session, asks } of held) {
-      const { entries, original } = session
       if (row === own?.row || asksNothing(asks)) continue
-      const stays = own === undefined || entries.some((entry) => heldDates.includes(entry))
+      const moved = onlyOnTrail(session)
+      const entries = moved ? session.trail : session.entries
+      const stays =
+        (own === undefined && !moved) || entries.some((entry) => heldDates.includes(entry))
       if (stays && covers(parts, asks)) continue
-      const itself = original && entries.length === 0
+      const itself = moved || (session.original && entries.length === 0)
       const base = entries
         .map((entry) => entry.base ?? seriesLevel)
         .reduce(stricterLevel, entries[0]?.base ?? seriesLevel)

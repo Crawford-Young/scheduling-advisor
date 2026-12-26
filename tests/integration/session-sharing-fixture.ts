@@ -67,6 +67,22 @@ export function weekly(days: readonly number[], rest: Partial<Rule> = {}): Rule 
   return { ...RULE, ...rest, days }
 }
 
+export type Random = () => number
+
+/** The same numbers for the same seed. */
+export function seeded(seed: number): Random {
+  let state = Math.imul(seed, 2654435761) >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
+  }
+}
+
+export const pick = <T>(random: Random, from: readonly T[]): T =>
+  from[Math.floor(random() * from.length)]!
+
 /** The clock every call below runs at. */
 export const clock = { now: START }
 
