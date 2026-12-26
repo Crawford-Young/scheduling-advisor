@@ -3815,7 +3815,7 @@ describe('CalendarClient — session plan on the chip and in the popover', () =>
     )
   })
 
-  it('follows a plan that changes while the events stay the same', () => {
+  it('hands the library a changed plan’s line while the events stay the same', () => {
     const client = (line: string): React.JSX.Element => (
       <CalendarClient
         date={WEEK_START}
@@ -3831,6 +3831,85 @@ describe('CalendarClient — session plan on the chip and in the popover', () =>
     const { rerender } = render(client('Squat'))
     rerender(client('Deadlift'))
     expect(screen.getByTestId('week-calendar-view').dataset.subtitles).toMatch(/^Deadlift\|/)
+  })
+
+  // The library draws from its own copy, so a changed line shows only once the
+  // resync token is bumped: these assert the bump, never the prop alone.
+  describe('re-seeding the grid when a plan changes elsewhere', () => {
+    const client = (summaries: Readonly<Record<string, string>>): React.JSX.Element => (
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        sessionSummaries={summaries}
+      />
+    )
+    const token = (): string | undefined =>
+      screen.getByTestId('week-calendar-view').dataset.resyncToken
+    const settled = (): Promise<void> =>
+      act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    it('bumps once for a refresh it did not start, on the same grid', () => {
+      const { rerender } = render(client({ 'evt-1': 'Squat' }))
+      const grid = screen.getByTestId('week-calendar-view')
+      expect(token()).toBe('0')
+      rerender(client({ 'evt-1': 'Deadlift' }))
+      expect(token()).toBe('1')
+      expect(screen.getByTestId('week-calendar-view')).toBe(grid)
+    })
+
+    it('leaves the grid alone when a refresh brings the same lines', () => {
+      const { rerender } = render(client({ 'evt-1': 'Squat' }))
+      rerender(client({ 'evt-1': 'Squat' }))
+      expect(token()).toBe('0')
+    })
+
+    it('waits for a save under way, whose own bump brings the line too', async () => {
+      let resolveSave: (value: unknown) => void = () => undefined
+      createDaySeriesMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSave = resolve
+        }),
+      )
+      const user = userEvent.setup()
+      const { rerender } = render(client({ 'evt-1': 'Squat' }))
+      await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+      await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+
+      rerender(client({ 'evt-1': 'Deadlift' }))
+      await settled()
+      // The library's optimistic chips stay on the grid.
+      expect(token()).toBe('0')
+
+      resolveSave({ data: { id: 'series-2' } })
+      await waitFor(() => expect(token()).toBe('1'))
+      await settled()
+      expect(token()).toBe('1')
+    })
+
+    it('adds no second bump to a refresh of its own that brings a new line', async () => {
+      let deliver: () => void = () => undefined
+      function Page(): React.JSX.Element {
+        const [line, setLine] = React.useState('Squat')
+        deliver = () => setLine('Deadlift')
+        return client({ 'evt-1': line })
+      }
+      createDaySeriesMock.mockResolvedValueOnce({ data: { id: 'series-2' } })
+      refreshMock.mockImplementationOnce(() => deliver())
+      const user = userEvent.setup()
+      render(<Page />)
+      await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('week-calendar-view').dataset.subtitles).toMatch(/^Deadlift/),
+      )
+      await waitFor(() => expect(token()).toBe('1'))
+      await settled()
+      expect(token()).toBe('1')
+    })
   })
 
   it('links to the session of an event with a plan, without repeating the chip line', () => {

@@ -476,13 +476,14 @@ function FixedPopoverRow(): React.JSX.Element {
   )
 }
 
-// resyncToken interaction: none needed. The popover's rows here read the
+// resyncToken interaction: none for these rows. They read the
 // `sessionSummaries` / `detailViews` PROPS keyed by event id, and the series
 // line the `seriesInfo` PROP through the persisted `events`, not the library's
 // internal `localEvents`, so every router.refresh() delivers fresh links, blocks
 // and words without a token bump. An optimistically created event has none until
 // the refresh lands. The plan's line is not here: it is the event's `subtitle`,
-// which the library's popover shows and which re-seeds with the title.
+// which the library's popover draws from `localEvents`, so it needs a bump: see
+// `sessionLines` in CalendarClient.
 function SessionPopoverBlock({ eventId }: { readonly eventId: string }): React.JSX.Element {
   return (
     <div className="border-border border-t px-3 py-2">
@@ -642,6 +643,21 @@ export function CalendarClient({
     }
     return byEvent
   }, [events, seriesInfo])
+
+  // A refresh this component did not start (`ViewerTimeZoneSync`'s) can bring a
+  // plan changed elsewhere, and its line is on the library's own copy of the
+  // event: a line that really changed re-seeds the grid, never a remount. The
+  // library holds a bump back while a drag is under way. A save under way or a
+  // refresh of our own ends in its own bump, so this adds none: one here would
+  // drop the save's optimistic chips early. It runs before the effect below,
+  // which clears `refreshQueuedRef`.
+  const sessionLines = JSON.stringify(sessionSummaries)
+  const seenLinesRef = React.useRef(sessionLines)
+  React.useEffect(() => {
+    if (seenLinesRef.current === sessionLines) return
+    seenLinesRef.current = sessionLines
+    if (!isPending && !refreshQueuedRef.current) setResyncToken((t) => t + 1)
+  }, [sessionLines, isPending])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.

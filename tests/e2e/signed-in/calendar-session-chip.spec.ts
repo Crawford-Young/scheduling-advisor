@@ -162,7 +162,7 @@ function chips(region: Locator, title: string): Locator {
   return region.getByRole('button', { name: new RegExp(`^${title}\\b`) })
 }
 
-/** The title's own box sits inside its chip, whole in height and with room to read it. */
+/** The title is drawn, between its chip's top and bottom edges. A cut in its width is not checked. */
 async function expectTitleReadable(chip: Locator, title: string): Promise<void> {
   const outer = (await chip.boundingBox())!
   const words = chip.getByText(title, { exact: true })
@@ -170,7 +170,7 @@ async function expectTitleReadable(chip: Locator, title: string): Promise<void> 
   const inner = (await words.boundingBox())!
   expect(inner.y).toBeGreaterThanOrEqual(outer.y - 1)
   expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height + 1)
-  // Nothing in the chip runs past its bottom edge.
+  // The chip's content is no taller than the chip.
   expect(await chip.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1)
 }
 

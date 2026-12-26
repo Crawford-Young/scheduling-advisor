@@ -1,10 +1,14 @@
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // cybond-specs#2: the owner's calendar shows a planned session's exercises on
 // its chip. This pins that nobody else is sent them: the profile page runs with
 // the REAL profile query over stored rows that hold a plan, and the test reads
-// the props it hands the client week view, which is what the RSC payload carries.
+// everything it returns: the props of every element (what the RSC payload
+// carries to the client ones) and the markup the header and the rest draw.
 
 const OWNER = 'owner-1'
 const VIEWER = 'viewer-1'
@@ -12,14 +16,18 @@ const VIEWER = 'viewer-1'
 const state = vi.hoisted(() => ({
   viewer: 'viewer-1',
   friends: false,
-  rows: [] as unknown[],
+  rows: [] as Record<string, unknown>[],
 }))
 
 vi.mock('@/db', () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => {
+        where: (condition: SQL) => {
+          // The query leaves `private` rows to SQL, so the stand-in does what its WHERE says.
+          const { sql, params } = new PgDialect().sqlToQuery(condition)
+          const hidesPrivate = sql.includes('"visibility" <> ') && params.includes('private')
+          const rows = state.rows.filter((row) => !hidesPrivate || row.visibility !== 'private')
           // Only the username lookup limits its rows; the week's events are awaited as they are.
           const identity = {
             id: 'owner-1',
@@ -29,7 +37,7 @@ vi.mock('@/db', () => ({
             bio: null,
             createdAt: new Date('2026-01-01T00:00:00Z'),
           }
-          return Object.assign(Promise.resolve(state.rows), {
+          return Object.assign(Promise.resolve(rows), {
             limit: async () => [identity],
           })
         },
@@ -48,7 +56,10 @@ vi.mock('react', async (importOriginal) => {
     ViewTransition: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
   }
 })
-vi.mock('@/lib/ui', () => ({ StaggerReveal: () => null }))
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  StaggerReveal: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
+}))
 vi.mock('@/server/queries/friends', () => ({
   getFriendshipBetween: async () =>
     state.friends
@@ -59,11 +70,8 @@ vi.mock('@/server/queries/friend-goals', () => ({
   getFriendGoalProgress: async () => [],
   getFriendGoalPreview: async () => [],
 }))
-vi.mock('@/components/profile/profile-header', () => ({ ProfileHeader: () => null }))
 vi.mock('@/components/profile/friend-button', () => ({ FriendButton: () => null }))
-vi.mock('@/components/profile/friend-goals', () => ({ FriendGoals: () => null }))
 vi.mock('@/components/profile/profile-week-view', () => ({ ProfileWeekView: () => null }))
-vi.mock('@/components/profile/friend-preview-banner', () => ({ FriendPreviewBanner: () => null }))
 
 import { ProfileWeekView } from '@/components/profile/profile-week-view'
 import ProfilePage from './page'
@@ -120,6 +128,14 @@ function stored(visibility: string, shared = false): Record<string, unknown> {
   }
 }
 
+/** Every prop value in the page's tree, elements nested in props included. */
+function propsIn(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(propsIn)
+  if (node instanceof Date || typeof node !== 'object' || node === null) return node
+  const values = React.isValidElement(node) ? (node.props as object) : node
+  return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, propsIn(value)]))
+}
+
 function weekViewProps(node: unknown): Record<string, unknown> | null {
   if (Array.isArray(node)) {
     for (const child of node) {
@@ -133,7 +149,7 @@ function weekViewProps(node: unknown): Record<string, unknown> | null {
   return weekViewProps((node.props as { children?: unknown }).children)
 }
 
-/** What the page sends the client week view, as text, and its event list. */
+/** All the page sends, as text: every prop in it and the markup it draws. Plus its event list. */
 async function sent(as?: string): Promise<{ payload: string; events: unknown }> {
   const page = await ProfilePage({
     params: Promise.resolve({ username: 'ada' }),
@@ -141,8 +157,12 @@ async function sent(as?: string): Promise<{ payload: string; events: unknown }> 
   })
   const props = weekViewProps(page)
   expect(props).not.toBeNull()
-  const payload = JSON.stringify(props)
-  return { payload, events: JSON.parse(payload).events }
+  const markup = renderToStaticMarkup(page)
+  // The header is really in what is read, not only the week view.
+  expect(markup).toContain('@ada')
+  const payload = `${JSON.stringify(propsIn(page))}\n${markup}`
+  expect(payload).toContain('"identity"')
+  return { payload, events: JSON.parse(JSON.stringify(props)).events }
 }
 
 function expectNoPlan(payload: string): void {
@@ -191,9 +211,41 @@ describe('the profile page payload for a planned session', () => {
     },
   )
 
+  it.each([
+    ['a stranger', false],
+    ['a friend', true],
+  ])('a private session, to %s: nothing at all', async (_name, friends) => {
+    state.friends = friends
+    state.rows = [stored('private', true)]
+    const { payload, events } = await sent()
+    expect(events).toEqual([])
+    expect(payload).not.toContain(TITLE)
+    expectNoPlan(payload)
+  })
+
+  it.each([
+    ['a public session, to a stranger', 'public', false],
+    ['a friends-only session, to a friend', 'friends', true],
+  ])(
+    '%s with its details hidden: neither them nor its exercises',
+    async (_n, visibility, friends) => {
+      state.friends = friends
+      state.rows = [
+        { ...stored(visibility), location: 'Place marker', description: 'Words marker' },
+      ]
+      const { payload, events } = await sent()
+      expect(events).toEqual([
+        expect.objectContaining({ title: TITLE, location: null, description: null, details: [] }),
+      ])
+      expect(payload).not.toContain('Place marker')
+      expect(payload).not.toContain('Words marker')
+      expectNoPlan(payload)
+    },
+  )
+
   it('the owner previewing as a friend is sent what a friend is', async () => {
     state.viewer = OWNER
-    state.rows = [stored('friends'), stored('busy', true)]
+    state.rows = [stored('friends'), stored('busy', true), stored('private', true)]
     const { payload, events } = await sent('friend')
     expect(events).toEqual([
       expect.objectContaining({ kind: 'public', title: TITLE, details: [] }),

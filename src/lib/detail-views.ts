@@ -1,7 +1,7 @@
 // Read-only views of an event's detail blocks for the calendar chip popover.
 // Pure, client-safe. The calendar page builds them server-side, field by
-// field, keyed by event id; the exercise block is not here — the popover's
-// session block (`buildSessionSummaries`) shows it.
+// field, keyed by event id; the exercise block is not here — its line is the
+// event's subtitle (`buildSessionSummaries`), which the library's popover draws.
 
 import { isHttpsUrl, type DetailBlock } from '@/lib/schemas/detail-blocks'
 

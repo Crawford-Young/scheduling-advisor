@@ -327,6 +327,13 @@ describe('buildSessionSummaries', () => {
     expect(line(route(item('a', 'Squat'), finisher))).toBe('Squat, Swing, Plank +1 more')
   })
 
+  it('leaves no empty slot for a blank name, and does not count it', () => {
+    const blank = item('b', '  ')
+    expect(line(route(item('a', 'Squat '), blank, item('c', 'Row')))).toBe('Squat, Row')
+    const four = ['Squat', 'Push-up', 'Row', 'Plank'].map((name) => item(name, name))
+    expect(line(route(blank, ...four))).toBe('Squat, Push-up, Row +1 more')
+  })
+
   it('keeps a long name whole, for the popover (the chip cuts it)', () => {
     const long = 'Single-leg Romanian deadlift with a slow three second lower'
     expect(line(route(item('a', long), item('b', 'Row')))).toBe(`${long}, Row`)

@@ -30,6 +30,17 @@ const NO_LINE_AREAS = [
 
 const LINE_NAMES = /^(?:buildSessionSummaries|sessionSummaries)$/
 
+/** The other one-line summary of a plan names its exercises too: the same rule, its own list. */
+const PLAN_SUMMARY = 'summarizeSessionPlan'
+const PLAN_SUMMARY_READERS = [
+  // The owner's own editor.
+  'src/components/forms/details-editor.tsx',
+  // The owner's own events, as their chat request describes them.
+  'src/lib/chat/detail-summary.ts',
+  // Defines it.
+  'src/lib/session-plan-format.ts',
+]
+
 function names(file: string): string[] {
   const nodes = descendants(parse(file, readFileSync(path.join(ROOT, file), 'utf8')))
   return nodes
@@ -43,6 +54,11 @@ describe('a session line reaches only its owner', () => {
   it('is built and passed on by the calendar page alone', () => {
     const readers = FILES.filter((file) => names(file).some((name) => LINE_NAMES.test(name)))
     expect(readers.sort()).toEqual([...LINE_READERS].sort())
+  })
+
+  it('has its longer form read by the owner’s editor and chat request alone', () => {
+    const readers = FILES.filter((file) => names(file).includes(PLAN_SUMMARY))
+    expect(readers.sort()).toEqual([...PLAN_SUMMARY_READERS].sort())
   })
 
   it.each(NO_LINE_AREAS)('%s gives no event a subtitle', (area) => {

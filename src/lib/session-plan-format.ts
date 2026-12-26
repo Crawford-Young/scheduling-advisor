@@ -120,7 +120,10 @@ function exerciseNames({ name, dose }: SessionItem): string[] {
  * since a narrow chip cuts the end; the first route's where a plan offers more.
  */
 function chipLine(plan: SessionPlan): string {
+  // sessionPlanSchema guarantees at least one route.
   const names = plan.routes[0]!.items.flatMap(exerciseNames)
+    .map((name) => name.trim())
+    .filter((name) => name !== '')
   const more = names.length - SUMMARY_NAME_COUNT
   const shown = names.slice(0, SUMMARY_NAME_COUNT).join(', ')
   return more > 0 ? `${shown} +${more} more` : shown
