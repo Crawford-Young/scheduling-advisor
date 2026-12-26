@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   daySlots,
+  distinctDays,
   nextSlotNumber,
   slotDays,
   ruleWeekdays,
@@ -202,5 +203,74 @@ describe('titleDropped', () => {
       slots: [{ ...untitled, weekdays: [MONDAY, WEDNESDAY] }],
       dayVariants: [{ weekday: WEDNESDAY, slot: 1, title: 'Evening' }],
     })
+  })
+})
+
+describe('distinctDays', () => {
+  const rule: SlotRule = {
+    freq: 'weekly',
+    weekdays: [MONDAY, WEDNESDAY],
+    title: 'Swim',
+    startMinutes: NINE,
+    durationMin: 30,
+    slots: [],
+    dayVariants: [],
+  }
+
+  it('says nothing when every day has the title and times of the series', () => {
+    expect(distinctDays(rule)).toEqual([])
+    expect(
+      distinctDays({ ...rule, slots: [{ slot: 1, startMinutes: SIX_PM, durationMin: 45 }] }),
+    ).toEqual([])
+    // A variant that restates the series' own values changes no line.
+    expect(
+      distinctDays({
+        ...rule,
+        dayVariants: [{ weekday: MONDAY, title: 'Swim', startMinutes: NINE }],
+      }),
+    ).toEqual([])
+  })
+
+  it.each([
+    ['title', { title: 'Drills' }],
+    ['start', { startMinutes: NOON }],
+    ['length', { durationMin: 45 }],
+  ])('lists every day once one has its own %s, Sunday first', (_, own) => {
+    const days = distinctDays({ ...rule, dayVariants: [{ weekday: WEDNESDAY, ...own }] })
+
+    expect(days).toEqual([
+      { weekday: MONDAY, slot: 0, title: 'Swim', startMinutes: NINE, durationMin: 30 },
+      { weekday: WEDNESDAY, slot: 0, title: 'Swim', startMinutes: NINE, durationMin: 30, ...own },
+    ])
+  })
+
+  it('lists both times of a day, in time order, when an extra time has its own title', () => {
+    const days = distinctDays({
+      ...rule,
+      slots: [
+        { slot: 1, startMinutes: SIX_PM, durationMin: 45, title: 'Drills', weekdays: [MONDAY] },
+      ],
+    })
+
+    expect(days.map(({ weekday, title }) => [weekday, title])).toEqual([
+      [MONDAY, 'Swim'],
+      [MONDAY, 'Drills'],
+      [WEDNESDAY, 'Swim'],
+    ])
+  })
+
+  it('covers all seven days of a daily rule', () => {
+    const days = distinctDays({
+      ...rule,
+      freq: 'daily',
+      weekdays: null,
+      dayVariants: [{ weekday: MONDAY, title: 'Drills' }],
+    })
+
+    expect(days.map((day) => day.weekday)).toEqual([0, 1, 2, 3, 4, 5, 6])
+  })
+
+  it.each(['monthly', 'yearly'] as const)('has no days for a %s rule', (freq) => {
+    expect(distinctDays({ ...rule, freq, weekdays: null })).toEqual([])
   })
 })

@@ -53,6 +53,8 @@ interface FakeData {
   readonly upcoming?: readonly EventValues[]
   readonly past?: readonly EventValues[]
   readonly checkIns?: readonly CheckInValues[]
+  /** The series' per-day overrides. */
+  readonly dayVariants?: readonly unknown[]
 }
 
 const isUpcomingRows = (call: Call): boolean => call.sql.includes('"start_at" asc')
@@ -61,7 +63,9 @@ const isPastRows = (call: Call): boolean => call.sql.includes('"start_at" desc')
 function serve(data: FakeData): void {
   proxy.respond = (call) => {
     if (call.sql.includes('from "event_series" where')) {
-      return data.owned === false ? [] : [[SERIES_ID, SERIES_TITLE]]
+      // `[id, title, freq, weekdays, startMinutes, durationMin, slots, dayVariants]`: Tuesdays 9:00.
+      const row = [SERIES_ID, SERIES_TITLE, 'weekly', [2], 540, 30, [], data.dayVariants ?? []]
+      return data.owned === false ? [] : [row]
     }
     if (call.sql.includes('count(*)')) {
       const [upcoming, past] = data.counts ?? [0, 0]
@@ -260,6 +264,7 @@ describe('getSeriesEvents', () => {
     expect(await getSeriesEvents(OPEN, NOW)).toEqual({
       seriesId: SERIES_ID,
       title: SERIES_TITLE,
+      days: [],
       upcoming: {
         count: 7,
         events: [
@@ -312,10 +317,22 @@ describe('getSeriesEvents', () => {
     expect(await getSeriesEvents(OPEN, NOW)).toEqual({
       seriesId: SERIES_ID,
       title: SERIES_TITLE,
+      days: [],
       upcoming: { count: 0, events: [] },
       past: { count: 0, events: [] },
     })
     expect(proxy.calls.some((call) => call.sql.includes('"check_ins"'))).toBe(false)
+  })
+
+  it("reads the series' days when one says more than the series does", async () => {
+    serve({ dayVariants: [{ weekday: 2, title: 'Hill run' }] })
+    const { getSeriesEvents } = await import('./series-events')
+
+    const data = await getSeriesEvents(OPEN, NOW)
+
+    expect(data?.days).toEqual([
+      { weekday: 2, slot: 0, title: 'Hill run', startMinutes: 540, durationMin: 30 },
+    ])
   })
 
   it('reports a stored check-in that no longer reads, and shows the event unanswered', async () => {
