@@ -1,0 +1,60 @@
+name: Session sharing count
+# Manual only: Actions → Session sharing count → Run workflow, from the default branch.
+# Counts upcoming sessions of Google-linked series that share less than their series. Reads only,
+# and takes nothing from the person who starts it: the script and lockfile come from the default branch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-sharing-count
+  cancel-in-progress: false
+
+jobs:
+  # A job-level `if` skips the job silently, so a wrong dispatch branch fails here instead.
+  wrong-branch:
+    if: github.ref_name != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refuse a dispatch from a non-default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          msg="Run this from $DEFAULT_BRANCH."
+          echo "::error::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+  count:
+    if: github.ref_name == github.event.repository.default_branch
+    # The secret is an ENVIRONMENT secret, limited to the default branch (README, Run migrations).
+    environment: production-db
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require the MIGRATE_DATABASE_URL secret
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATE_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            msg="MIGRATE_DATABASE_URL is not set in the production-db environment. Nothing ran."
+            echo "::error::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      # No dependency cache, as in migrate.yml: this job holds the production secret.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with: { node-version: 24 }
+      - run: pnpm install --frozen-lockfile
+      - name: Count
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATE_DATABASE_URL }}
+        run: node scripts/db/session-sharing-count.mjs
