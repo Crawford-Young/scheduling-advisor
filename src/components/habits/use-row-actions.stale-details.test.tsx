@@ -22,6 +22,10 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn(),
 }))
 
+// Asked when a series' delete question opens: nothing was added in these cases.
+vi.mock('@/server/actions/series-added', () => ({
+  countAddedEvents: () => Promise.resolve({ data: { count: 0, deletable: 0, kept: [] } }),
+}))
 vi.mock('@/server/actions/series', () => ({
   updateSeries: updateSeriesMock,
   deleteSeries: vi.fn(),

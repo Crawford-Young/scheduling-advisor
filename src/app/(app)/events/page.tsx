@@ -15,6 +15,7 @@ import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { importedTargets } from '@/server/google-import/links'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { getMyGearNames } from '@/server/queries/gear'
+import { getAddChoices } from '@/server/queries/series-added'
 import { getUndoableMerges } from '@/server/queries/series-merges'
 import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
@@ -23,6 +24,7 @@ import { NewSeriesButton } from '@/components/habits/new-series-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
 import { EventTemplatesProvider } from '@/components/events/event-templates-context'
 import { EventsList } from '@/components/events/events-list'
+import { AddToSeriesButton, AddToSeriesProvider } from '@/components/events/add-to-series'
 import { MergeSeriesButton } from '@/components/events/merge-series'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
 import { SeriesEventsPanel } from '@/components/events/series-events-panel'
@@ -76,7 +78,7 @@ export default async function EventsPage({
   // one boolean from them.
   // ?open=<seriesId> (cybond-specs#57): that series' own events, read only
   // when it is one of the user's (null otherwise, so nothing opens).
-  const [prefs, data, editSeries, goalLabels, imported, seriesEvents, myTemplates] =
+  const [prefs, data, editSeries, goalLabels, imported, seriesEvents, myTemplates, addChoices] =
     await Promise.all([
       getCalendarPrefs(),
       getEventTable(view, now, timeZone),
@@ -87,6 +89,8 @@ export default async function EventsPage({
       // A one-off's editor offers them, as the calendar's does (#799), each
       // with only the gear it is missing.
       getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
+      // What "Add to series" offers (cybond-specs#46), whatever the list shows.
+      getAddChoices(now),
     ])
   const listed = [data.recurring, data.upcoming, data.past].flatMap((group) =>
     group.entries.flatMap((entry) => (entry.kind === 'series' ? [entry.series] : [])),
@@ -104,12 +108,13 @@ export default async function EventsPage({
   const total = data.upcoming.count + data.recurring.count + data.past.count
 
   return (
-    <>
+    <AddToSeriesProvider choices={addChoices} use24h={use24h} timeZone={timeZone}>
       <ViewTransition enter="reveal-enter" default="none">
         <StaggerReveal className="mx-auto max-w-5xl space-y-6">
           <section className="space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h1 className="flex-1 text-lg font-semibold">Events</h1>
+              <AddToSeriesButton />
               <MergeSeriesButton series={mergeCandidates} use24h={use24h} />
               <NewSeriesButton
                 use24h={use24h}
@@ -161,6 +166,6 @@ export default async function EventsPage({
       )}
       {/* Free members only (#129); outside the stagger so no-ad leaves no gap. */}
       <MemberAd />
-    </>
+    </AddToSeriesProvider>
   )
 }

@@ -5,6 +5,7 @@ import { DEFAULT_EVENTS_VIEW } from '@/lib/events-view'
 import EventsLoading from './loading'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }))
+vi.mock('@/server/actions/series-added', () => ({ countAddedEvents: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn(), deleteSeries: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn(), deleteEvent: vi.fn() }))
 vi.mock('@/server/actions/series-merge', () => ({ undoSeriesMerge: vi.fn() }))

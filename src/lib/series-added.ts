@@ -24,6 +24,24 @@ export interface AddedAtDeleteCount {
 
 export const NONE_ADDED: AddedAtDeleteCount = { count: 0, deletable: 0, kept: [] }
 
+const NAMED_KEPT = 3
+
+/** "You added 2 events to this series.", for its delete question. */
+export function addedCountLine(count: number): string {
+  return `You added ${count === 1 ? '1 event' : `${count} events`} to this series.`
+}
+
+/** "“Race day” and “Swim meet” stay either way.": the added events a delete keeps; null for none. */
+export function addedKeptLine(kept: readonly string[]): string | null {
+  if (kept.length === 0) return null
+  const named = kept.slice(0, NAMED_KEPT).map((title) => `“${title}”`)
+  const left = kept.length - named.length
+  const parts = left > 0 ? [...named, `${left} more`] : named
+  const last = parts.at(-1)!
+  if (parts.length === 1) return `${last} stays either way.`
+  return `${parts.slice(0, -1).join(', ')} and ${last} stay either way.`
+}
+
 /** What decides whether an event can be added to a series. */
 export interface AddCandidate {
   readonly title: string

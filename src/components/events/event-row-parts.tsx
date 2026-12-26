@@ -5,7 +5,7 @@
 // so the card only decides where each one sits.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { Check, Pencil, Trash2 } from 'lucide-react'
+import { Check, ListPlus, Pencil, Trash2 } from 'lucide-react'
 import { Badge, Button, Progress, Switch, eventColorVariants, toast } from '@/lib/ui'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
+import { useAddToSeries } from './add-to-series-context'
 import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
 const PERCENT_MAX = 100
@@ -50,7 +51,8 @@ export interface EntryDisplayProps {
   readonly timeZone: string
 }
 
-function formatDateTime(iso: string, use24h: boolean, timeZone: string): string {
+/** "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start. */
+export function formatDateTime(iso: string, use24h: boolean, timeZone: string): string {
   return new Date(iso).toLocaleString('en-US', {
     month: 'short',
     day: 'numeric',
@@ -164,6 +166,8 @@ export interface OneOffEntry extends EntryActions {
   readonly completeLabel: string
   readonly isPending: boolean
   readonly handleComplete: () => void
+  /** Opens "Add to series" for this event; null when it can't be added to one. */
+  readonly addToSeries: (() => void) | null
 }
 
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
@@ -172,6 +176,7 @@ export function useOneOffEntry(
   { use24h, shareDetailsByDefault, timeZone }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
+  const add = useAddToSeries()
   const [tracked, toggleTracked] = useTrackToggle(event.title, row.tracked, (next) =>
     updateEvent({ id: event.id, tracked: next }),
   )
@@ -185,6 +190,7 @@ export function useOneOffEntry(
     completeLabel,
     isPending,
     handleComplete,
+    addToSeries: add?.addable.has(event.id) ? () => add.openAdd(event.id) : null,
     openEdit,
     openDelete,
     dialogs,
@@ -447,7 +453,7 @@ export function SeriesActions({
   )
 }
 
-/** Complete, edit and delete for a one-off, with its dialogs. */
+/** Add to series (when it can be), complete, edit and delete for a one-off, with its dialogs. */
 export function OneOffActions({
   title,
   entry,
@@ -455,6 +461,15 @@ export function OneOffActions({
 }: ActionsProps & { readonly entry: OneOffEntry }): React.JSX.Element {
   return (
     <div className={cn('flex justify-end', className)}>
+      {entry.addToSeries !== null && (
+        <IconAction
+          tooltip="Add to series"
+          label={`Add to series: ${title}`}
+          onClick={entry.addToSeries}
+        >
+          <ListPlus className="h-4 w-4" aria-hidden />
+        </IconAction>
+      )}
       <IconAction
         tooltip={entry.completeLabel}
         label={`${entry.completeLabel}: ${title}`}

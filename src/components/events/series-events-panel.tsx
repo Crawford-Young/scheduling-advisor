@@ -5,7 +5,7 @@
 // `events-view.ts`), so "Show more" is a plain link and needs no client code.
 import * as React from 'react'
 import Link from 'next/link'
-import { Button } from '@/lib/ui'
+import { Badge, Button } from '@/lib/ui'
 import { DAY_DID_LABEL, DAY_DIDNT_LABEL, type DayAnswer } from '@/lib/day-check-in'
 import {
   SERIES_EVENTS_MAX,
@@ -14,6 +14,7 @@ import {
   type EventsView,
   type SeriesOpen,
 } from '@/lib/events-view'
+import { TakeOutOfSeriesButton } from './take-out-of-series'
 import type {
   SeriesEventItem,
   SeriesEventsData,
@@ -110,6 +111,12 @@ function EventLine({
       <span className={META_CLASS}>
         {event.checkIn === null ? NO_CHECK_IN : CHECK_IN_LABELS[event.checkIn]}
       </span>
+      {event.added && (
+        <>
+          <Badge variant="outline">Added</Badge>
+          <TakeOutOfSeriesButton eventId={event.id} title={event.title} seriesTitle={seriesTitle} />
+        </>
+      )}
     </li>
   )
 }

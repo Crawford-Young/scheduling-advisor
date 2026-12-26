@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   addRefusalOf,
+  addedCountLine,
+  addedKeptLine,
   addToSeriesSchema,
   takeOutOfSeriesSchema,
   undoAddToSeriesSchema,
@@ -49,5 +51,22 @@ describe('the inputs', () => {
     expect(undoAddToSeriesSchema.safeParse({ mergeId: ID, userId: 'x' }).success).toBe(false)
     expect(takeOutOfSeriesSchema.safeParse({ eventId: ID }).success).toBe(true)
     expect(takeOutOfSeriesSchema.safeParse({ eventId: 'x' }).success).toBe(false)
+  })
+})
+
+describe('the delete question’s lines', () => {
+  it('counts the added events', () => {
+    expect(addedCountLine(1)).toBe('You added 1 event to this series.')
+    expect(addedCountLine(3)).toBe('You added 3 events to this series.')
+  })
+
+  it.each([
+    [[], null],
+    [['A'], '“A” stays either way.'],
+    [['A', 'B'], '“A” and “B” stay either way.'],
+    [['A', 'B', 'C'], '“A”, “B” and “C” stay either way.'],
+    [['A', 'B', 'C', 'D', 'E'], '“A”, “B”, “C” and 2 more stay either way.'],
+  ])('names the ones kept: %j', (kept, line) => {
+    expect(addedKeptLine(kept)).toBe(line)
   })
 })

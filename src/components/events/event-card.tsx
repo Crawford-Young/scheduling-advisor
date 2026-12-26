@@ -109,7 +109,7 @@ function CardShell({
       </div>
       <div
         data-part="actions"
-        className="col-start-2 row-start-3 shrink-0 lg:col-start-5 lg:row-start-1 lg:w-33"
+        className="col-start-2 row-start-3 shrink-0 lg:col-start-5 lg:row-start-1 lg:w-44"
       >
         {actions}
       </div>

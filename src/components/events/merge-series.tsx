@@ -42,6 +42,7 @@ import { weekdayName } from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
+import { focusFell } from './focus-fell'
 
 /** A series the person can pick to merge. */
 export interface MergeCandidate {
@@ -90,11 +91,6 @@ function sharingLine(sharing: MergedSharing): string {
       : ''
   const why = sharing.mixed ? 'the strictest of the series merged' : 'as in each series'
   return `Sharing: ${label}${details}, ${why}.`
-}
-
-/** Whether nothing on the page has focus, as when the focused control left it. */
-function focusFell(): boolean {
-  return document.activeElement === null || document.activeElement === document.body
 }
 
 interface UndoMerge {
