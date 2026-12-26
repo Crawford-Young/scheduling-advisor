@@ -25,7 +25,13 @@ import {
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { applyChoices, levelOf, sameLevel, type SharingLevel } from '@/lib/session-sharing'
+import {
+  applyChoices,
+  isNeighbour,
+  levelOf,
+  sameLevel,
+  type SharingLevel,
+} from '@/lib/session-sharing'
 import {
   DEFAULT_TIME_ZONE,
   HORIZON_WEEKS,
@@ -887,14 +893,10 @@ function heldToChoices(
     const dates = heldDates.get(id)
     return dates ? [{ id, seriesId, version, heldDates: dates }] : []
   })
-  const known = new Set(
-    choices.flatMap((choice) => choice.heldDates.map(({ startAt }) => Date.parse(startAt))),
-  )
-  const added = new Set(
-    settled.flatMap((one) =>
-      one.heldDates.map(({ startAt }) => Date.parse(startAt)).filter((at) => !known.has(at)),
-    ),
-  )
+  const startsOf = ({ heldDates: dates }: SettledChoice): number[] =>
+    dates.filter(isNeighbour).map(({ startAt }) => Date.parse(startAt))
+  const known = new Set(choices.flatMap(startsOf))
+  const added = new Set(settled.flatMap(startsOf).filter((at) => !known.has(at)))
   return {
     rows: applied.rows,
     settled,

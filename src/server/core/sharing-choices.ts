@@ -7,6 +7,7 @@ import { storedBlockShares, type DetailBlock } from '@/lib/schemas/detail-blocks
 import type { Visibility } from '@/lib/schemas/visibility'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import {
+  isNeighbour,
   levelOf,
   loosenChoices,
   mapChoices,
@@ -351,7 +352,9 @@ function settled(
       locationHidden: parts.locationHidden || held?.locationHidden === true,
       descriptionHidden: parts.descriptionHidden || held?.descriptionHidden === true,
       hiddenBlockIds: [...new Set([...(held?.hiddenBlockIds ?? []), ...parts.hiddenBlockIds])],
-      heldDates: (held?.heldDates ?? []).filter(({ startAt }) => Date.parse(startAt) !== itself),
+      heldDates: (held?.heldDates ?? []).filter(
+        (entry) => !isNeighbour(entry) || Date.parse(entry.startAt) !== itself,
+      ),
     })
   }
   const taken = read.filter((choice) => written.has(placeKey(choice))).map(({ id }) => id)
