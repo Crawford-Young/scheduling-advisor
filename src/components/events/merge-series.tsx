@@ -59,6 +59,8 @@ const PREVIEW_FAILED = 'Could not preview this merge.'
 const MERGE_FAILED = 'Could not merge these series.'
 const UNDO_FAILED = 'Could not undo the merge.'
 const TARGET_CLASS = 'min-h-11'
+// The preview grows with the week, so the dialog scrolls inside the screen.
+const DIALOG_CLASS = `${DIALOG_GUTTER_CLASS} max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md`
 /** Marks "Merge series", for a row's Undo merge to hand focus to. */
 const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 /** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
@@ -255,6 +257,11 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
           {preview.days.map((day) => (
             <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
               {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
+              {day.description?.trim() && (
+                <p className="text-muted-foreground line-clamp-2 wrap-anywhere whitespace-pre-line">
+                  {day.description}
+                </p>
+              )}
             </li>
           ))}
         </ul>
@@ -452,7 +459,7 @@ export function MergeSeriesButton({
         Merge series
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogContent className={DIALOG_CLASS} onCloseAutoFocus={onCloseAutoFocus}>
           {open && (
             <MergeFlow
               series={series}

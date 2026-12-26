@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, not, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, not, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries } from '@/db/schema'
@@ -6,7 +6,7 @@ import { reportMessage } from '@/lib/report-error'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { storedCheckInAnswer, type DayAnswer } from '@/lib/day-check-in'
 import { SERIES_EVENTS_FIRST, SERIES_EVENTS_MAX, type SeriesOpen } from '@/lib/events-view'
-import { seriesFamilyOf } from '@/server/queries/series-family'
+import { seriesFamilyOf, stillUpcoming } from '@/server/queries/series-family'
 
 // Plain module, not `'use server'`: called from the Events page only, never
 // client-reachable. Owner-only (cybond-specs#57): identity comes from `auth()`,
@@ -68,14 +68,9 @@ export async function getSeriesEvents(
     eq(events.userId, userId),
     sql`${events.seriesId} in ${seriesFamilyOf([open.seriesId], userId)}`,
   )
-  // Upcoming is not over yet (it ends after now, or starts after now with no
-  // end, so one under way counts), or has no time (a to-do kept in the
-  // series); everything else is past. Unlike the page's Upcoming group, a
-  // completed event that is not over yet stays upcoming here.
-  const upcoming = or(
-    sql`coalesce(${events.endAt}, ${events.startAt}) > ${now.toISOString()}::timestamptz`,
-    isNull(events.startAt),
-  )!
+  // Unlike the page's Upcoming group, a completed event that is not over yet
+  // stays upcoming here (`stillUpcoming`); everything else is past.
+  const upcoming = stillUpcoming(now)
   const over = not(upcoming)
   const fields = {
     id: events.id,
