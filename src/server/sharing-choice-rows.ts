@@ -5,6 +5,7 @@ import { storedBlockShares } from '@/lib/schemas/detail-blocks'
 import {
   contributions,
   levelOf,
+  type Contribution,
   type HeldDate,
   type SessionSharingChoice,
   type SharingLevel,
@@ -48,6 +49,9 @@ type SharedSeries = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 export interface StoredSessionRow extends StoredSession {
   readonly eventId: string
 }
+
+/** A stored row at what it counts as, and the choices that hold it beside their own session. */
+export type CountedSession<Row extends StoredSession> = Row & Partial<Pick<Contribution, 'heldBy'>>
 
 const daysBefore = (now: Date, days: number): Date => new Date(now.getTime() - days * DAY_MS)
 
@@ -162,11 +166,11 @@ export function countedSessions<Row extends StoredSession>(
   series: SharedSeries,
   choices: readonly SessionSharingChoice[],
   rows: readonly Row[],
-): readonly Row[] {
+): readonly CountedSession<Row>[] {
   if (choices.length === 0) return rows
   const seriesLevel = storedLevelOf(series)
   const counted = contributions({ rule: series, choices, rows, seriesLevel })
-  return rows.map((row, index) => ({ ...row, level: counted[index]!.level }))
+  return rows.map((row, index) => ({ ...row, ...counted[index]! }))
 }
 
 /** What a stored series or event row shares. */

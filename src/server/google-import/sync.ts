@@ -74,6 +74,7 @@ import {
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
+  type SeriesSharing,
   type SyncPlan,
   type SyncState,
   type TargetEvent,
@@ -86,6 +87,12 @@ import { lockPerson } from '@/server/person-lock'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import {
+  countedSessions,
+  sharingChoicesOf,
+  storedSessionsOf,
+  storeReadDates,
+} from '@/server/sharing-choice-rows'
 import {
   getGoogleEvent,
   listGoogleCalendars,
@@ -1355,6 +1362,33 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 }
 
 /**
+ * The sharing chosen for sessions of the series the plan rebuilds
+ * (cybond-specs#64), by series: one read for them all, and one of their rows'
+ * levels only when a series has a choice.
+ */
+async function readSharing(
+  userId: string,
+  plan: SyncPlan,
+  stored: SyncState['series'],
+  now: Date,
+): Promise<ReadonlyMap<string, SeriesSharing>> {
+  const rebuilt = plan.generations.flatMap(({ rebuild, series }) => (rebuild ? [series] : []))
+  const choicesRead = await sharingChoicesOf(userId, rebuilt, now)
+  const rowsRead = await storedSessionsOf(
+    userId,
+    rebuilt.filter(({ id }) => choicesRead.has(id)),
+    now,
+  )
+  return new Map(
+    [...choicesRead].map(([id, choices]) => [
+      id,
+      // Non-null: a rebuild is always of a stored series.
+      { choices, rows: countedSessions(stored.get(id)!, choices, rowsRead.get(id) ?? []) },
+    ]),
+  )
+}
+
+/**
  * The instant the batch runs at, on the run's clock (#421): its `now` carried
  * on by the time since its claim (`lease` less its length, `leaseMs`), which the
  * database measures at write time (`now()` stands still for the batch, one
@@ -1438,7 +1472,7 @@ function batchOf(
   },
   leaseMs: number,
   /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
-  readSeries: ReadonlyMap<string, SeriesRule>,
+  readSeries: ReadonlyMap<string, SeriesRule & Pick<typeof eventSeries.$inferSelect, 'updatedAt'>>,
   /** The rebuilt rows written over the stored row at their start, so a reminder sent stays sent. */
   kept: readonly KeptRow[],
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
@@ -1548,10 +1582,19 @@ function batchOf(
             eq(eventSeries.id, id),
             eq(eventSeries.userId, userId),
             eq(eventSeries.fixed, false),
+            // A rebuilt series' rows also rest on the sharing read with it, and
+            // every save of a session's sharing stamps its series
+            // (cybond-specs#64). To the millisecond, as the sweep's claim compares.
+            plan.seriesClears.includes(id)
+              ? sql`date_trunc('milliseconds', ${eventSeries.updatedAt}) = ${sql.param(read.updatedAt, eventSeries.updatedAt)}`
+              : undefined,
             ruleAsRead(read),
           ),
         ),
     )
+  }
+  if (plan.settledChoices && plan.settledChoices.length > 0) {
+    writes.push(storeReadDates(userId, plan.settledChoices))
   }
   // Neither a rebuild's clear nor an end deletes a row a check-in names (#771,
   // #876). A rebuilt series keeps it: generation's own read sees it kept and puts
@@ -2131,7 +2174,10 @@ async function run(
     }),
   )
   const generated = await at('generate', () => generate(planned, now))
-  const merged = await at('plan', async () => withGenerations(planned, generated))
+  // After the series rows: a save that stores a choice stamps its series, so the
+  // batch takes nothing planned from a choice read before it.
+  const sharing = await at('read', () => readSharing(userId, planned, state.series, now))
+  const merged = await at('plan', async () => withGenerations(planned, generated, sharing))
   const { kept, inserts } = await at('read', () =>
     splitReminded(userId, merged, now, lease, leaseMs),
   )

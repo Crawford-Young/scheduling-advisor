@@ -19,6 +19,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import {
   addDays,
+  beforeRequest,
   choices,
   clock,
   closed,
@@ -43,6 +44,7 @@ import {
   remove,
   restoreFetch,
   rowOn,
+  type Rule,
   RULE,
   SA,
   saveSeries,
@@ -59,8 +61,6 @@ import {
   WE,
   WEEK,
   weekly,
-  beforeRequest,
-  type Rule,
 } from './session-sharing-fixture'
 import { updateEventFor } from '@/server/core/events'
 
@@ -113,7 +113,10 @@ describe('case 2: hidden, cancelled by the organiser, then the series is retimed
     expect(await closed(next.zone)).toEqual(hidden)
   })
 
-  it.each(CHANGES)('a new %s in the same sync', async (_, to, hidden) => {
+  // The cancelled row still stands when this run reads the series, so on a new
+  // weekday its level counts for every date that had no session, as a rebuild's
+  // floors always have it.
+  it.each(CHANGES)('a new %s in the same sync', async (kind, to, hidden) => {
     await importShared(RULE)
     await hide(HIDDEN)
 
@@ -121,7 +124,8 @@ describe('case 2: hidden, cancelled by the organiser, then the series is retimed
     await sync([master(next), exception(RULE, HIDDEN, null)])
     await change(retitled(next), true)
 
-    expect(await closed(next.zone)).toEqual(hidden)
+    const all = (await upcoming()).map(({ at }) => dateIn(next.zone, at))
+    expect(await closed(next.zone)).toEqual(kind === 'weekday' ? all : hidden)
   })
 })
 

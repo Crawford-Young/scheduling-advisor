@@ -5,10 +5,12 @@ import page2 from '../../../tests/fixtures/google/events.first-sync.page-2.json'
 import incremental from '../../../tests/fixtures/google/events.incremental.json'
 import type { eventSeries } from '@/db/schema'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import type { SharingLevel } from '@/lib/session-sharing'
 import { DESELECTED_ETAG, GOOGLE_LINK_KINDS, GOOGLE_LINK_STATES } from '@/lib/google-import'
 import { generateSeriesSeeds, localDayKeys, ruleEditWindow } from '@/lib/series-generation'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import type { ReadSharingChoice } from '@/server/sharing-choice-rows'
 import {
   RDATE_ETAG,
   UNTITLED,
@@ -34,6 +36,7 @@ import {
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
+  type SeriesSharing,
   type SyncPlan,
   type SyncState,
   type TargetEvent,
@@ -6774,5 +6777,222 @@ describe('listedWhole (#756)', () => {
     expect(looked(GYM)).toBe(true)
     expect(looked(DENTIST)).toBe(false)
     expect(looked({ ...GYM, iCalUID: undefined })).toBe(false)
+  })
+})
+
+describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', () => {
+  const OPEN: SharingLevel = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    sharedBlockIds: [],
+  }
+  const PRIVATE: SharingLevel = { ...OPEN, visibility: 'private' }
+  const MONDAY = '2027-01-11T12:00:00.000Z'
+  const WEDNESDAY = '2027-01-13T12:00:00.000Z'
+  const NEXT_WEDNESDAY = '2027-01-20T12:00:00.000Z'
+  const FAR_MONDAY = '2027-02-01T12:00:00.000Z'
+  const mark = { generatedThrough: new Date('2027-03-02T00:00:00Z') }
+
+  const stored = (id: string, iso: string, level: SharingLevel): [string, TargetEvent] => {
+    const { sharedBlockIds, ...sharing } = level
+    expect(sharedBlockIds).toEqual([])
+    return [
+      id,
+      event(id, {
+        seriesId: 's1',
+        startAt: new Date(iso),
+        endAt: new Date(iso),
+        details: [],
+        ...sharing,
+      }),
+    ]
+  }
+  const planned = (...rows: [string, TargetEvent][]): SyncPlan =>
+    planSync(
+      state({
+        firstSync: false,
+        items: [{ ...GYM, etag: '"new"' }],
+        links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', seriesRow('s1')]]),
+        events: new Map(rows),
+      }),
+    )
+  const generated = (iso: string) => ({
+    userId: 'u1',
+    seriesId: 's1',
+    seriesSlot: 0,
+    title: 'Gym',
+    startAt: new Date(iso),
+    endAt: new Date(iso),
+    visibility: 'public' as const,
+    locationVisible: true,
+    descriptionVisible: true,
+    details: [],
+  })
+  const choice = (rest: Partial<ReadSharingChoice> = {}): ReadSharingChoice => ({
+    id: 'c1',
+    seriesId: 's1',
+    version: '7',
+    originalStartAt: new Date(FAR_MONDAY),
+    timeZone: TZ,
+    seriesSlot: 0,
+    onRule: true,
+    visibility: 'private',
+    locationHidden: false,
+    descriptionHidden: false,
+    hiddenBlockIds: [],
+    heldDates: [],
+    ...rest,
+  })
+  const counted = (
+    eventId: string,
+    iso: string,
+    level: SharingLevel,
+    heldBy: readonly string[] = [],
+  ): SeriesSharing['rows'][number] => ({
+    eventId,
+    originalStartAt: new Date(iso),
+    seriesSlot: 0,
+    level,
+    heldBy,
+  })
+  const run = (plan: SyncPlan, starts: readonly string[], sharing?: SeriesSharing): SyncPlan =>
+    withGenerations(
+      plan,
+      new Map([['s1', { rows: starts.map(generated), ...mark }]]),
+      sharing && new Map([['s1', sharing]]),
+    )
+  const levels = (plan: SyncPlan) => plan.eventInserts.map((row) => row.visibility)
+
+  it('leaves a session held beside its own out of the strictest level of the series', () => {
+    const plan = planned(stored('held', MONDAY, PRIVATE), stored('open', WEDNESDAY, OPEN))
+    const starts = [MONDAY, WEDNESDAY, NEXT_WEDNESDAY]
+    // Without a choice the private row counts for a day no row stood on.
+    expect(levels(run(plan, starts))).toEqual(['private', 'public', 'private'])
+
+    const out = run(plan, starts, {
+      choices: [choice()],
+      rows: [counted('held', MONDAY, OPEN, ['c1']), counted('open', WEDNESDAY, OPEN)],
+    })
+
+    expect(levels(out)).toEqual(['private', 'public', 'public'])
+    // No choice maps to Monday, so the one that held its row holds the new one by its date.
+    expect(out.settledChoices).toEqual([
+      {
+        id: 'c1',
+        seriesId: 's1',
+        version: '7',
+        heldDates: [{ startAt: MONDAY, timeZone: TZ, base: OPEN }],
+      },
+    ])
+    expect(out.summary.heldNearby).toBe(1)
+  })
+
+  it('adds the date to those a choice settled in the same run', () => {
+    // Tuesday the 19th is off the rule: every session within six days either side holds it.
+    const plan = planned(stored('held', MONDAY, PRIVATE), stored('open', WEDNESDAY, OPEN))
+    const nextMonday = '2027-01-18T12:00:00.000Z'
+    const out = run(plan, [MONDAY, nextMonday, NEXT_WEDNESDAY], {
+      choices: [
+        choice({ originalStartAt: new Date('2027-01-19T12:00:00Z') }),
+        choice({ id: 'c2', version: '8' }),
+      ],
+      rows: [counted('held', MONDAY, OPEN, ['c1']), counted('open', WEDNESDAY, OPEN)],
+    })
+
+    expect(levels(out)).toEqual(['private', 'private', 'private'])
+    expect(out.settledChoices).toHaveLength(1)
+    expect(out.settledChoices![0]).toMatchObject({ id: 'c1', version: '7' })
+    const dates = new Map(
+      out.settledChoices![0]!.heldDates.map(({ startAt, base }) => [startAt, base]),
+    )
+    expect([...dates.keys()].sort()).toEqual([
+      MONDAY,
+      WEDNESDAY,
+      '2027-01-15T12:00:00.000Z',
+      nextMonday,
+      NEXT_WEDNESDAY,
+      '2027-01-22T12:00:00.000Z',
+      '2027-01-25T12:00:00.000Z',
+    ])
+    for (const written of [MONDAY, nextMonday, NEXT_WEDNESDAY]) {
+      expect(dates.get(written)).toEqual(OPEN)
+    }
+    // Only the ones with a session this run writes.
+    expect(out.summary.heldNearby).toBe(3)
+  })
+
+  it('holds a new session to a choice where no upcoming row of the series is left', () => {
+    const out = run(planned(), [MONDAY, WEDNESDAY], {
+      choices: [choice({ originalStartAt: new Date(MONDAY), locationHidden: true })],
+      rows: [],
+    })
+
+    expect(out.eventInserts.map((row) => [row.visibility, row.locationVisible])).toEqual([
+      ['private', false],
+      ['public', true],
+    ])
+    // Its own session: no date to settle, and nothing nearby.
+    expect(out.settledChoices).toEqual([])
+    expect(out.summary).not.toHaveProperty('heldNearby')
+  })
+
+  it('counts a row the read of the stored levels no longer has as it stands', () => {
+    const plan = planned(stored('gone', MONDAY, PRIVATE), stored('open', WEDNESDAY, OPEN))
+    const out = run(plan, [MONDAY, NEXT_WEDNESDAY], {
+      choices: [choice()],
+      rows: [counted('open', WEDNESDAY, OPEN)],
+    })
+
+    expect(levels(out)).toEqual(['private', 'private'])
+    expect(out.settledChoices).toEqual([])
+  })
+
+  it('holds a session on a day two zones read apart by the choice that held the row there', () => {
+    // 21:00 in New York on Monday is Tuesday in UTC, the series' new zone.
+    const plan = planSync(
+      state({
+        firstSync: false,
+        items: [
+          {
+            ...GYM,
+            etag: '"new"',
+            start: { dateTime: '2026-11-03T02:00:00Z', timeZone: 'UTC' },
+            end: { dateTime: '2026-11-03T03:00:00Z', timeZone: 'UTC' },
+            recurrence: ['RRULE:FREQ=DAILY'],
+          },
+        ],
+        links: map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]]),
+        series: map([['s1', seriesRow('s1')]]),
+        events: new Map([
+          stored('held', '2027-01-12T02:00:00Z', PRIVATE),
+          stored('open', WEDNESDAY, OPEN),
+        ]),
+      }),
+    )
+    const starts = ['2027-01-11T14:00:00.000Z', '2027-01-12T10:00:00.000Z']
+    const out = run(plan, starts, {
+      choices: [choice()],
+      rows: [
+        counted('held', '2027-01-12T02:00:00Z', OPEN, ['c1']),
+        counted('open', WEDNESDAY, OPEN),
+      ],
+    })
+
+    expect(levels(out)).toEqual(['private', 'private'])
+    expect(out.settledChoices![0]!.heldDates.map(({ startAt }) => startAt)).toEqual(starts)
+  })
+
+  it('leaves a series with no choice as it is', () => {
+    const plan = planned(stored('held', MONDAY, PRIVATE), stored('open', WEDNESDAY, OPEN))
+    const rows = [MONDAY, WEDNESDAY, NEXT_WEDNESDAY].map(generated)
+    const results = new Map([['s1', { rows, ...mark }]])
+
+    const out = withGenerations(plan, results, new Map())
+
+    expect(out).toEqual(withGenerations(plan, results))
+    expect(out.settledChoices).toEqual([])
+    expect(out.summary).toEqual(plan.summary)
   })
 })

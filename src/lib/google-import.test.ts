@@ -190,6 +190,13 @@ describe('importSummaryText', () => {
         fallbackMasters: 1,
       }),
     ).toBe("1 event from 1 repeating item Cybond can't repeat yet")
+    const update = { created: 0, updated: 1, removed: 0, fallbackEvents: 0, fallbackMasters: 0 }
+    expect(importSummaryText({ ...update, heldNearby: 2 })).toBe(
+      '1 updated, 2 nearby sessions kept less visible',
+    )
+    expect(importSummaryText({ ...update, heldNearby: 1 })).toBe(
+      '1 updated, 1 nearby session kept less visible',
+    )
     expect(
       importSummaryText({
         created: 0,

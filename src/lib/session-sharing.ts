@@ -703,7 +703,8 @@ function stricterLevel(a: SharingLevel, b: SharingLevel): SharingLevel {
   }
 }
 
-function sameLevel(a: SharingLevel, b: SharingLevel): boolean {
+/** Whether both share the same. */
+export function sameLevel(a: SharingLevel, b: SharingLevel): boolean {
   return (
     a.visibility === b.visibility &&
     a.locationVisible === b.locationVisible &&
