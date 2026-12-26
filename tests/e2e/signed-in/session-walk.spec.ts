@@ -34,6 +34,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 import { createPushDevice, startFakePushService, type PushDevice } from '../support/push-device'
+import { settle } from '../support/settle'
 
 // cybond-specs#5, "Cy at session time", from end to end: a due session, the
 // real sender route, a push received and decrypted as a browser would, the
@@ -175,6 +176,8 @@ async function walkToCard(page: Page, walker: Walker): Promise<string[]> {
 
 async function expectSound(page: Page, shot: string): Promise<void> {
   await page.waitForLoadState('networkidle')
+  // The sidebar's active item fades in after a move: axe and the shot read the end of it.
+  await settle(page)
   if (SCREENSHOT_DIR) await page.screenshot({ path: `${SCREENSHOT_DIR}/${shot}.png` })
   expect(await axeViolations(page)).toEqual([])
   const overflow = await page.evaluate(
