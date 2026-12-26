@@ -48,7 +48,7 @@ function one(group: string, sessions = 1, series = 1): Record<string, number> {
 
 let linkNumber = 0
 
-/** Noon UTC, two or three days on: the same weekday in every zone within 12 hours of UTC. */
+/** Noon UTC, 36 to 60 hours on: the same weekday in every zone less than 12 hours from UTC. */
 function noon(): Date {
   const at = new Date(soon(48))
   at.setUTCHours(12, 0, 0, 0)
@@ -194,6 +194,11 @@ describe('the sorts, at the import default and not', () => {
       { kind: 'override', etag: RDATE_ETAG, originalStartAt: soon(72) },
     ],
     ['extraDate', 'a single instance', { kind: 'instance', originalStartAt: at }],
+    [
+      'extraDate',
+      'a single instance of a calendar since deselected',
+      { kind: 'instance', etag: DESELECTED_ETAG, originalStartAt: at },
+    ],
     [
       'deselected',
       'an override of a calendar since deselected',
