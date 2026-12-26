@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
@@ -308,5 +309,35 @@ describe('when it did not work', () => {
     mockDelete.mockReturnValue(new Promise(() => undefined))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete account' }))
     await waitFor(() => expect(within(dialog).queryByRole('alert')).toBeNull())
+  })
+})
+
+/** The buttons as the server sends them, before any script has run. */
+function served(element: React.JSX.Element): HTMLButtonElement[] {
+  const container = document.createElement('div')
+  container.innerHTML = renderToString(element)
+  return [...container.querySelectorAll('button')]
+}
+
+describe('DeleteAccountSection before the page is running', () => {
+  it('holds its button', () => {
+    const [button] = served(
+      <DeleteAccountSection
+        username="ada_1"
+        subscription="none"
+        credits={0}
+        googleCalendarLinked={false}
+      />,
+    )
+
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('releases it once running', () => {
+    renderSection()
+
+    expect(screen.getByRole('button', { name: 'Delete account' })).not.toHaveAttribute(
+      'aria-disabled',
+    )
   })
 })

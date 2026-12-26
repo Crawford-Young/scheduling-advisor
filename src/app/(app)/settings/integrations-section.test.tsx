@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -446,4 +447,65 @@ describe('IntegrationsSection', () => {
       expect(await axe(container)).toHaveNoViolations()
     })
   })
+})
+
+/** The buttons as the server sends them, before any script has run. */
+function served(element: React.JSX.Element): HTMLButtonElement[] {
+  const container = document.createElement('div')
+  container.innerHTML = renderToString(element)
+  return [...container.querySelectorAll('button')]
+}
+
+/** The name of a button: its label, else its words. */
+const nameOf = (button: HTMLElement): string =>
+  button.getAttribute('aria-label') ?? button.textContent ?? ''
+
+describe('IntegrationsSection before the page is running', () => {
+  it.each([
+    ['not connected', { status: 'not_connected' }, ['Connect']],
+    ['connected', { status: 'connected' }, ['Disconnect']],
+    ['connected, importing', { status: 'connected', hasImportedCalendars: true }, ['Disconnect']],
+    ['needing a reconnect', { status: 'reconnect_needed' }, ['Reconnect', 'Disconnect']],
+    [
+      'importing without a connection',
+      { status: 'not_connected', importWithoutConnection: true },
+      ['Reconnect', 'Stop the import'],
+    ],
+  ] as const)('holds its buttons when %s', (_state, props, names) => {
+    const buttons = served(<IntegrationsSection {...PROPS} {...props} />)
+
+    for (const name of names) {
+      const button = buttons.find((each) => nameOf(each) === name)
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+    }
+  })
+
+  it.each([
+    ['Connect', { status: 'not_connected' }],
+    ['Reconnect', { status: 'reconnect_needed' }],
+    ['Reconnect', { status: 'not_connected', importWithoutConnection: true }],
+  ] as const)('makes %s look unavailable too, and no other button', (name, props) => {
+    const buttons = served(<IntegrationsSection {...PROPS} {...props} />)
+
+    expect(buttons.filter((each) => each.disabled).map(nameOf)).toEqual([name])
+  })
+
+  it('leaves a connected calendar looking as it will once running', () => {
+    const buttons = served(<IntegrationsSection {...PROPS} status="connected" />)
+
+    expect(buttons.map(nameOf)).toContain('Disconnect')
+    expect(buttons.filter((each) => each.disabled)).toEqual([])
+  })
+
+  it.each(['not_connected', 'connected', 'reconnect_needed'] as const)(
+    'releases them once running (%s)',
+    (status) => {
+      render(<IntegrationsSection {...PROPS} status={status} />)
+
+      for (const button of screen.getAllByRole('button')) {
+        expect(button).not.toHaveAttribute('aria-disabled')
+        expect(button).toBeEnabled()
+      }
+    },
+  )
 })

@@ -2,7 +2,8 @@
 import * as React from 'react'
 import { useId, useOptimistic, useState, useTransition } from 'react'
 import { unstable_rethrow, useRouter } from 'next/navigation'
-import { Button, Checkbox } from '@/lib/ui'
+import { Checkbox } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import {
   canImportCalendar,
@@ -163,9 +164,9 @@ export function GoogleImportSection({
           label="Calendar import"
           description="Google asks you to let Cybond read your calendars and their events."
           trailing={
-            <Button onClick={allowImport} disabled={isPending}>
+            <HeldButton onClick={allowImport} disabled={isPending}>
               Allow import
-            </Button>
+            </HeldButton>
           }
         />
       ) : calendars.length === 0 ? (
@@ -173,9 +174,9 @@ export function GoogleImportSection({
           label="Your calendars"
           description="Load the list of your Google calendars to pick what to import."
           trailing={
-            <Button onClick={refreshList} disabled={isPending}>
+            <HeldButton onClick={refreshList} disabled={isPending}>
               Load calendars
-            </Button>
+            </HeldButton>
           }
         />
       ) : (
@@ -207,12 +208,15 @@ export function GoogleImportSection({
             ))}
           </ul>
           <div className="flex flex-wrap gap-2 pt-2">
-            <Button variant="outline" onClick={refreshList} disabled={isPending}>
+            <HeldButton variant="outline" onClick={refreshList} disabled={isPending}>
               Refresh list
-            </Button>
-            <Button onClick={() => run(syncGoogleImportNow, syncTallyText)} disabled={isPending}>
+            </HeldButton>
+            <HeldButton
+              onClick={() => run(syncGoogleImportNow, syncTallyText)}
+              disabled={isPending}
+            >
               Sync now
-            </Button>
+            </HeldButton>
           </div>
         </>
       )}
@@ -264,7 +268,7 @@ function CalendarRow({
         }
         trailing={
           calendar.lastSyncedAt ? (
-            <Button
+            <HeldButton
               variant="ghost"
               size="sm"
               className="min-h-11"
@@ -273,7 +277,7 @@ function CalendarRow({
               aria-label={`Restore removed events from ${calendar.summary}`}
             >
               Restore
-            </Button>
+            </HeldButton>
           ) : null
         }
       />

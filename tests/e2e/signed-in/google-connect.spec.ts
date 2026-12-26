@@ -115,6 +115,27 @@ test('connects a calendar of another Google account, and disconnecting keeps the
   await openSettings(page)
 })
 
+test('Connect is unavailable until the page is running, then connects', async ({ page }) => {
+  test.setTimeout(TEST_TIMEOUT_MS)
+  let release = (): void => {}
+  const held = new Promise<void>((done) => (release = done))
+  await page.route('**/_next/**/*.js*', async (route) => {
+    await held
+    await route.continue()
+  })
+  await page.goto('/settings#integrations', { waitUntil: 'commit' })
+  const connect = integrations(page).getByRole('button', { name: 'Connect', exact: true })
+  await expect(connect).toBeVisible()
+  await expect(connect).toBeDisabled()
+
+  const pressed = connect.click()
+  release()
+  await pressed
+  await expect(integrations(page).getByText(/^Connected\./)).toBeVisible({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
+})
+
 test.describe('a calendar whose access was taken away', () => {
   test.use({ seed: REVOKED })
 
