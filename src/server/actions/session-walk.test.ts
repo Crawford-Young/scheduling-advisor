@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockBatch = vi.hoisted(() => vi.fn())
+const mockUpdate = vi.hoisted(() => vi.fn())
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/rate-limit-guard', () => ({
   checkRateLimit: vi.fn(),
@@ -10,15 +11,20 @@ vi.mock('@/lib/rate-limit-guard', () => ({
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn() }))
-vi.mock('@/server/session-walk', () => ({ readSessionWalk: vi.fn() }))
+vi.mock('@/server/session-walk', () => ({ readSessionWalk: vi.fn(), findWalkChat: vi.fn() }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
     insert: (table: unknown) => ({ values: (row: unknown) => ({ table, row }) }),
     batch: mockBatch,
+    update: (table: unknown) => ({
+      set: (set: object) => ({ where: (where: SQL) => mockUpdate({ table, set, where }) }),
+    }),
   },
 }))
 
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { auth } from '@/auth'
 import { conversations, messages } from '@/db/schema'
 import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
@@ -26,7 +32,7 @@ import { WALK_REFUSALS, type SessionWalk } from '@/lib/chat/session-walk'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { saveCheckIn } from '@/server/actions/check-ins'
 import { getTokenBalance } from '@/server/queries/tokens'
-import { readSessionWalk } from '@/server/session-walk'
+import { findWalkChat, readSessionWalk } from '@/server/session-walk'
 import { saveWalkCheckIn, startSessionWalk } from './session-walk'
 
 const USER = 'user-1'
@@ -64,6 +70,8 @@ beforeEach(() => {
   vi.mocked(getTokenBalance).mockResolvedValue(5)
   vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: START } })
   mockBatch.mockResolvedValue([])
+  mockUpdate.mockResolvedValue([])
+  vi.mocked(findWalkChat).mockResolvedValue(null)
   walkIs({})
 })
 
@@ -115,6 +123,36 @@ describe('startSessionWalk', () => {
     expect(conversation.row.title).toHaveLength(60)
   })
 
+  it('goes back to the walk this person already wrote in', async () => {
+    vi.mocked(findWalkChat).mockResolvedValue({ id: 'conv-1', used: true })
+    expect(await startSessionWalk(EVENT)).toEqual({ data: { id: 'conv-1' } })
+    expect(findWalkChat).toHaveBeenCalledWith(USER, EVENT)
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('opens an unused one again as a new chat would be, instead of a second one', async () => {
+    vi.mocked(findWalkChat).mockResolvedValue({ id: 'conv-1', used: false })
+    const before = Date.now()
+    expect(await startSessionWalk(EVENT)).toEqual({ data: { id: 'conv-1' } })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    const { table, set, where } = mockUpdate.mock.calls[0]![0] as {
+      table: unknown
+      set: { title: string; expiresAt: Date; updatedAt: Date; model: SQL }
+      where: SQL
+    }
+    expect(table).toBe(conversations)
+    expect(set.title).toBe('Walk-through: Strength')
+    expect(set.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 29 * DAY_MS)
+    expect(set.updatedAt.getTime()).toBeGreaterThanOrEqual(before)
+    expect(new PgDialect().sqlToQuery(set.model).sql).toBe('default')
+    expect(new PgDialect().sqlToQuery(where)).toMatchObject({
+      sql: '("conversations"."id" = $1 and "conversations"."user_id" = $2)',
+      params: ['conv-1', USER],
+    })
+  })
+
   it('refuses a signed-out caller', async () => {
     vi.mocked(auth).mockResolvedValue(null as never)
     await startFailsWith('Unauthorized')
@@ -151,9 +189,11 @@ describe('startSessionWalk', () => {
     ['checked in', { checkedIn: true }, WALK_REFUSALS.checkedIn],
     ['without a time', { startAt: null }, WALK_REFUSALS.untimed],
     ['without a plan', { plan: null }, WALK_REFUSALS.noPlan],
-  ])('refuses a session that is %s', async (_, over, error) => {
+  ])('refuses a session that is %s, an earlier walk or not', async (_, over, error) => {
+    vi.mocked(findWalkChat).mockResolvedValue({ id: 'conv-1', used: true })
     walkIs(over)
     await startFailsWith(error)
+    expect(findWalkChat).not.toHaveBeenCalled()
   })
 
   it('says so when a read or the write fails', async () => {
@@ -175,8 +215,8 @@ describe('saveWalkCheckIn', () => {
     routeId: 'main',
     results: RESULTS,
   }
-  const refusesWith = async (error: unknown, input: unknown = CARD): Promise<void> => {
-    expect(await saveWalkCheckIn(input)).toEqual({ error })
+  const refusesWith = async (refusal: object, input: unknown = CARD): Promise<void> => {
+    expect(await saveWalkCheckIn(input)).toEqual(refusal)
     expect(saveCheckIn).not.toHaveBeenCalled()
   }
 
@@ -197,7 +237,7 @@ describe('saveWalkCheckIn', () => {
 
   it('refuses a signed-out caller', async () => {
     vi.mocked(auth).mockResolvedValue(null as never)
-    await refusesWith('Unauthorized')
+    await refusesWith({ error: 'Unauthorized' })
     expect(readSessionWalk).not.toHaveBeenCalled()
   })
 
@@ -207,32 +247,39 @@ describe('saveWalkCheckIn', () => {
     ['a start that is no instant', { ...CARD, startAt: 'today' }],
     ['no input', null],
   ])('refuses %s', async (_, input) => {
-    await refusesWith('This card is not valid. Ask Cy to check it in again.', input)
+    await refusesWith(
+      { error: 'This card is not valid. Ask Cy to check it in again.', refused: 'changed' },
+      input,
+    )
     expect(readSessionWalk).not.toHaveBeenCalled()
   })
 
+  // `refused` tells the card that trying again can't help, and whether there is
+  // still a session to open.
   it.each([
-    ['deleted, or not theirs', null, WALK_REFUSALS.gone],
-    ['checked in since', { checkedIn: true }, WALK_REFUSALS.checkedIn],
-    ['off the calendar’s times', { startAt: null }, WALK_REFUSALS.untimed],
-    ['without its plan', { plan: null }, WALK_REFUSALS.noPlan],
+    ['deleted, or not theirs', null, WALK_REFUSALS.gone, 'gone'],
+    ['checked in since', { checkedIn: true }, WALK_REFUSALS.checkedIn, 'changed'],
+    ['off the calendar’s times', { startAt: null }, WALK_REFUSALS.untimed, 'changed'],
+    ['without its plan', { plan: null }, WALK_REFUSALS.noPlan, 'changed'],
     [
       'moved',
       { startAt: new Date('2026-12-27T09:00:00.000Z') },
       'This session has moved since Cy made this card. Ask Cy to check it in again.',
+      'changed',
     ],
     [
       'on an edited plan',
       { planVersion: 'v2' },
       'The plan has changed since Cy made this card. Ask Cy to check it in again.',
+      'changed',
     ],
-  ])('saves nothing for a session that is %s', async (_, over, error) => {
+  ])('saves nothing for a session that is %s', async (_, over, error, refused) => {
     walkIs(over)
-    await refusesWith(error)
+    await refusesWith({ error, refused })
   })
 
   it('says so when the session cannot be read', async () => {
     vi.mocked(readSessionWalk).mockRejectedValue(new Error('down'))
-    await refusesWith('Failed to save check-in')
+    await refusesWith({ error: 'Failed to save check-in' })
   })
 })

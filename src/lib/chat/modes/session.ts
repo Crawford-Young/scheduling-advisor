@@ -1,7 +1,23 @@
 import { CHECK_IN_PROPOSAL_TOOL_NAME } from '@/lib/chat/check-in-proposal'
-import { ADVISOR_HISTORY_WINDOW, ADVISOR_MAX_STEPS } from '@/lib/chat/modes/advisor-core'
+import { ADVISOR_MAX_STEPS } from '@/lib/chat/modes/advisor-core'
 import type { HistoryWindow } from '@/lib/chat/request-parts'
 import { SAFETY_PROMPT } from '@/lib/chat/system-prompt'
+import { MAX_ITEMS_PER_ROUTE } from '@/lib/schemas/session-plan'
+
+/** A few exchanges on one item, each the person's row and Cy's. */
+const HISTORY_ROWS_PER_ITEM = 8
+
+/**
+ * A walk needs its first answers at its end: the card reports every item. So
+ * the window holds a walk over the longest route a plan can have, where the
+ * ordinary chat's 30 rows would drop item 1 after a dozen or so exchanges. The
+ * cut moves a tenth of the window at a time.
+ */
+const SESSION_HISTORY_ROWS = MAX_ITEMS_PER_ROUTE * HISTORY_ROWS_PER_ITEM
+const SESSION_HISTORY_WINDOW: HistoryWindow = {
+  rows: SESSION_HISTORY_ROWS,
+  block: SESSION_HISTORY_ROWS / 10,
+}
 
 /**
  * The mode of a chat opened with "Walk me through it" (cybond-specs#5). Kept
@@ -59,6 +75,6 @@ Warm, plain and brief, like someone standing next to them.
 export const SESSION_MODE: SessionMode = {
   name: 'session',
   maxSteps: ADVISOR_MAX_STEPS,
-  historyWindow: ADVISOR_HISTORY_WINDOW,
+  historyWindow: SESSION_HISTORY_WINDOW,
   buildSystem: buildSessionPrompt,
 }

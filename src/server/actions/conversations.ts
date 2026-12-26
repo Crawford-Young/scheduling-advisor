@@ -3,11 +3,12 @@ import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, asc, desc, sql } from 'drizzle-orm'
+import { eq, and, isNull, gt, asc, desc, not, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getConversationMessages, type ConversationMessage } from '@/server/queries/conversations'
 import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
 import { getNewestTurn } from '@/server/queries/chat-turns'
+import { isWalkChat } from '@/server/queries/walk-chats'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
 import { CONVERSATION_TITLE_MAX_LENGTH } from '@/lib/chat/conversation-title'
@@ -217,6 +218,11 @@ export async function setConversationModel(
     .where(eq(conversations.id, conversationId))
 }
 
+/**
+ * The chat the popup opens on: the caller's newest live one. Never a
+ * walk-through (cybond-specs#5): that is opened from its session page or the
+ * chat list, and must not take the place of the person's ordinary chat.
+ */
 export async function getLatestConversation(): Promise<LatestConversation | null> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
@@ -229,6 +235,7 @@ export async function getLatestConversation(): Promise<LatestConversation | null
         eq(conversations.userId, session.user.id),
         isNull(conversations.deletedAt),
         gt(conversations.expiresAt, new Date()),
+        not(isWalkChat()),
       ),
     )
     .orderBy(desc(conversations.updatedAt))

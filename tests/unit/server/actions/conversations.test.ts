@@ -455,6 +455,21 @@ describe('getLatestConversation', () => {
     expect(getNewestTurn).not.toHaveBeenCalled()
   })
 
+  // cybond-specs#5: a walk-through is opened from its session page. The popup
+  // stays on the person's ordinary chat.
+  it('never picks a walk-through', async () => {
+    mockDbSelectReturning([])
+    await getLatestConversation()
+    const [condition] = mockSelectWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toContain('"conversations"."user_id" = $1')
+    expect(sql).toContain(
+      'and not exists (select 1 from messages marker' +
+        ' where marker.conversation_id = conversations.id and marker.role = $3)',
+    )
+    expect(params).toEqual(['user-1', expect.any(String), 'session'])
+  })
+
   it('orders by updatedAt desc and limits to 1', async () => {
     mockDbSelectReturning([{ id: 'c1', title: 'Newest', model: 'sonnet' }])
     await getLatestConversation()

@@ -191,8 +191,9 @@ describe('readResentTurn (#48)', () => {
   })
 
   // #894: a cut-off marker is no turn, so the Retry of a cut turn finds the
-  // cut question as the newest row, `stored`, and runs it.
-  it('reads the two newest rows of the caller’s own live conversation, past any cut-off marker', async () => {
+  // cut question as the newest row, `stored`, and runs it. The row tying a
+  // walk-through to its session (cybond-specs#5) is no turn either.
+  it('reads the two newest rows of the caller’s own live conversation, past any marker row', async () => {
     chain.limit.mockResolvedValueOnce([])
     await readResentTurn(OWNER, CONVO, TEXT)
     expect(chain.select).toHaveBeenCalledWith({
@@ -205,17 +206,17 @@ describe('readResentTurn (#48)', () => {
     const where = query((chain.where.mock.calls[0] as unknown[])[0])
     expect(where.sql).toBe(
       '(("messages"."conversation_id" = $1 and "conversations"."user_id" = $2 and ' +
-        '"conversations"."deleted_at" is null) and "messages"."role" <> $3)',
+        '"conversations"."deleted_at" is null) and "messages"."role" not in ($3, $4))',
     )
-    expect(where.params).toEqual([CONVO, OWNER, 'cut_off'])
+    expect(where.params).toEqual([CONVO, OWNER, 'cut_off', 'session'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
   })
 })
 
-// #898, cybond-specs#52: the route's history read. Neither a cut-off marker
-// nor an empty reply row counts toward the window; the window rule, the json
-// text read and the order on a real Postgres are held in
+// #898, cybond-specs#52: the route's history read. Neither a marker row (a cut
+// turn's, a walk-through's) nor an empty reply row counts toward the window; the
+// window rule, the json text read and the order on a real Postgres are held in
 // tests/integration/chat-turns.pg.test.ts.
 describe('readReplayHistory (#898, cybond-specs#52)', () => {
   const WINDOW = { rows: 6, block: 4 }
@@ -224,9 +225,9 @@ describe('readReplayHistory (#898, cybond-specs#52)', () => {
     vi.clearAllMocks()
   })
 
-  const REPLAYABLE = '("messages"."conversation_id" = $1 and "messages"."role" <> $2)'
+  const REPLAYABLE = '("messages"."conversation_id" = $1 and "messages"."role" not in ($2, $3))'
   const WITH_TEXT =
-    '(("messages"."conversation_id" = $9 and "messages"."role" <> $10) and ' +
+    '(("messages"."conversation_id" = $10 and "messages"."role" not in ($11, $12)) and ' +
     `"messages"."content" #>> '{}' <> '')`
   const TEXT_ROWS =
     'select "messages"."created_at" as created_at, "messages"."role" as role, ' +
@@ -234,12 +235,12 @@ describe('readReplayHistory (#898, cybond-specs#52)', () => {
     'row_number() over (order by "messages"."created_at") as idx, count(*) over () as total ' +
     `from "messages" where ${WITH_TEXT}`
   const BEFORE_CUT =
-    'text_rows.idx <= greatest(ceil((text_rows.total - $3)::numeric / $4), 0) * $5 + 1'
+    'text_rows.idx <= greatest(ceil((text_rows.total - $4)::numeric / $5), 0) * $6 + 1'
   const QUESTION =
-    "text_rows.role = 'user' and not starts_with(text_rows.line, $6) and " +
-    'not starts_with(text_rows.line, $7) and not starts_with(text_rows.line, $8)'
+    "text_rows.role = 'user' and not starts_with(text_rows.line, $7) and " +
+    'not starts_with(text_rows.line, $8) and not starts_with(text_rows.line, $9)'
 
-  it('reads every row from the window’s first question on, in one statement, past any cut-off marker', async () => {
+  it('reads every row from the window’s first question on, in one statement, past any marker row', async () => {
     chain.ordered.mockResolvedValueOnce([])
     await readReplayHistory(CONVO, WINDOW)
     expect(chain.select).toHaveBeenCalledTimes(1)
@@ -255,6 +256,7 @@ describe('readReplayHistory (#898, cybond-specs#52)', () => {
     expect(where.params).toEqual([
       CONVO,
       'cut_off',
+      'session',
       WINDOW.rows,
       WINDOW.block,
       WINDOW.block,
@@ -263,6 +265,7 @@ describe('readReplayHistory (#898, cybond-specs#52)', () => {
       '[DENY]',
       CONVO,
       'cut_off',
+      'session',
     ])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" asc')

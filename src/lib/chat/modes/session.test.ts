@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest'
 import { CHECK_IN_PROPOSAL_TOOL_NAME } from '@/lib/chat/check-in-proposal'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { CHAT_TOOL_DEFINITIONS, CHAT_TOOL_NAMES } from '@/lib/chat/tool-definitions'
-import { ADVISOR_TOOL_NAMES } from './advisor-core'
+import { MAX_ITEMS_PER_ROUTE } from '@/lib/schemas/session-plan'
+import { ADVISOR_HISTORY_WINDOW, ADVISOR_TOOL_NAMES } from './advisor-core'
 import { SESSION_MODE } from './session'
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
@@ -36,6 +37,23 @@ describe('the ordinary chat, beside the session mode', () => {
     expect(CHAT_TOOL_NAMES).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
     expect(ADVISOR_TOOL_NAMES).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
     expect(buildSystemPrompt()).not.toContain(CHECK_IN_PROPOSAL_TOOL_NAME)
+  })
+})
+
+describe('the history a turn replays', () => {
+  // A walk is one route of a plan, item by item: what they said of item 1 is
+  // still needed for the card at the end.
+  it('keeps the start of a walk over the longest route, at four exchanges an item', () => {
+    const rowsPerExchange = 2
+    const exchangesPerItem = 4
+    expect(SESSION_MODE.historyWindow.rows).toBeGreaterThanOrEqual(
+      MAX_ITEMS_PER_ROUTE * exchangesPerItem * rowsPerExchange,
+    )
+    expect(SESSION_MODE.historyWindow.block).toBeLessThan(SESSION_MODE.historyWindow.rows)
+  })
+
+  it('leaves the ordinary chat’s own window as it was', () => {
+    expect(ADVISOR_HISTORY_WINDOW).toEqual({ rows: 30, block: 15 })
   })
 })
 

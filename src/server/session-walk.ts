@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { and, eq, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNull, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
-import { checkIns, events } from '@/db/schema'
+import { checkIns, conversations, events } from '@/db/schema'
 import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
 import type { SessionWalk } from '@/lib/chat/session-walk'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
+import { isUsedChat } from '@/server/queries/walk-chats'
 
 // The reads behind "Walk me through it" (cybond-specs#5). Plain server module,
 // never 'use server': each function takes the userId its caller got from
@@ -58,8 +59,36 @@ export async function readSessionWalk(
  * columns are written out because a single-table select prints a column with
  * no table, and `id` would then name the inner table's.
  */
-export function sessionLinkOf(conversationId: string): SQL<string | null> {
+export function sessionLinkOf(conversationId: string | SQL): SQL<string | null> {
   return sql<
     string | null
   >`(select link.content #>> '{}' from messages link where link.conversation_id = ${conversationId} and link.role = ${SESSION_LINK_ROLE} order by link.created_at limit 1)`
+}
+
+/** A walk-through the caller already has for a session. */
+export interface WalkChat {
+  readonly id: string
+  /** Whether anyone wrote in it yet. */
+  readonly used: boolean
+}
+
+/**
+ * The caller's own live walk-through for one session, so a second tap goes back
+ * to it: one they wrote in before an unused one, then the newest.
+ */
+export async function findWalkChat(userId: string, eventId: string): Promise<WalkChat | null> {
+  const [chat] = await db
+    .select({ id: conversations.id, used: isUsedChat() })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.userId, userId),
+        isNull(conversations.deletedAt),
+        gt(conversations.expiresAt, new Date()),
+        sql`${sessionLinkOf(sql`conversations.id`)} = ${eventId}`,
+      ),
+    )
+    .orderBy(desc(isUsedChat()), desc(conversations.updatedAt))
+    .limit(1)
+  return chat ?? null
 }

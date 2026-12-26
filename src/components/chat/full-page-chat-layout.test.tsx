@@ -103,6 +103,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     signupDeal,
     prefill,
     awaitingReply,
+    showStarters,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -127,6 +128,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     signupDeal?: { readonly label: string; readonly tokens: number } | null
     prefill?: string
     awaitingReply?: boolean
+    showStarters?: boolean
   }) => {
     capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
@@ -152,6 +154,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         data-inline-preview={String(inlineDayPreview)}
         data-prefill={prefill ?? 'none'}
         data-awaiting={String(awaitingReply ?? false)}
+        data-starters={String(showStarters ?? false)}
       ></div>
     )
   },
@@ -541,6 +544,23 @@ describe('FullPageChatLayout', () => {
       renderLayout()
       expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-prefill', 'none')
     })
+
+    // cybond-specs#5: a walk-through opens here only (the popup leaves it out),
+    // and "Plan my week" has no place in it, waiting text or not.
+    it.each([[undefined], ['Walk me through it.']])(
+      'never asks for the general starter prompts (prefill %s)',
+      (prefill) => {
+        render(
+          <FullPageChatLayout
+            conversation={conversation}
+            initialMessages={[]}
+            tokenBalance={5}
+            {...(prefill !== undefined && { prefill })}
+          />,
+        )
+        expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-starters', 'false')
+      },
+    )
   })
 
   // No empty "Schedule preview" column: the chat has the full width until Cy

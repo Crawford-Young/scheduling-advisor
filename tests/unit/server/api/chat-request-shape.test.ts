@@ -93,6 +93,7 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn(),
   and: vi.fn(),
   isNull: vi.fn(),
+  notInArray: vi.fn(),
   sql: vi.fn(),
 }))
 vi.mock('@/lib/redis', () => ({

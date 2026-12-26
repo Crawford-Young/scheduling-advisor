@@ -6,11 +6,19 @@ const mockLimit = vi.hoisted(() => vi.fn())
 const mockWhere = vi.hoisted(() => vi.fn(() => ({ limit: mockLimit })))
 
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+const mockChatWhere = vi.hoisted(() =>
+  vi.fn(() => ({ orderBy: (...order: unknown[]) => ({ limit: () => mockFound(order) }) })),
+)
+const mockFound = vi.hoisted(() => vi.fn())
 vi.mock('@/db', () => ({
-  db: { select: () => ({ from: () => ({ leftJoin: () => ({ where: mockWhere }) }) }) },
+  db: {
+    select: () => ({
+      from: () => ({ leftJoin: () => ({ where: mockWhere }), where: mockChatWhere }),
+    }),
+  },
 }))
 
-import { readSessionWalk, sessionLinkOf } from './session-walk'
+import { findWalkChat, readSessionWalk, sessionLinkOf } from './session-walk'
 
 const OWNER = 'user-1'
 const EVENT_ID = '11111111-1111-4111-8111-111111111111'
@@ -94,6 +102,33 @@ describe('readSessionWalk', () => {
     const edited = await readSessionWalk(OWNER, EVENT_ID)
     expect(same?.planVersion).toBe(first?.planVersion)
     expect(edited?.planVersion).not.toBe(first?.planVersion)
+  })
+})
+
+describe('findWalkChat', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockFound.mockResolvedValue([{ id: 'conv-1', used: true }])
+  })
+
+  it("finds the caller's own live walk for this event, one they wrote in first", async () => {
+    expect(await findWalkChat(OWNER, EVENT_ID)).toEqual({ id: 'conv-1', used: true })
+    const where = rendered((mockChatWhere.mock.calls as unknown as unknown[][])[0]?.[0])
+    expect(where.sql).toBe(
+      '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null and "conversations"."expires_at" > $2 and ' +
+        "(select link.content #>> '{}' from messages link where link.conversation_id = conversations.id and link.role = $3 order by link.created_at limit 1) = $4)",
+    )
+    expect(where.params).toEqual([OWNER, expect.any(String), 'session', EVENT_ID])
+    const order = (mockFound.mock.calls[0] as [unknown[]])[0].map((part) => rendered(part).sql)
+    expect(order).toEqual([
+      'exists (select 1 from messages turn where turn.conversation_id = conversations.id and turn.role <> $1) desc',
+      '"conversations"."updated_at" desc',
+    ])
+  })
+
+  it('is null when there is none', async () => {
+    mockFound.mockResolvedValue([])
+    expect(await findWalkChat(OWNER, EVENT_ID)).toBeNull()
   })
 })
 

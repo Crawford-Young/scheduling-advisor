@@ -5,7 +5,7 @@
 
 /**
  * The marker row's `messages.role`. Never 'user' or 'assistant', so
- * `toModelTurns` never replays it; the chat page and the conversation list
- * leave it out by name.
+ * `toModelTurns` never replays it; the replayed history, the chat page and the
+ * conversation list leave it out by name.
  */
 export const SESSION_LINK_ROLE = 'session'

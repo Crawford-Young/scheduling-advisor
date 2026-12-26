@@ -141,8 +141,6 @@ describe('getConversationMessages', () => {
     expect(result.map(({ id }) => id)).toEqual(['client-new'])
   })
 
-  // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
-  // reload shows it under the question until a Retry answers the question.
   it('leaves out the row that ties a walk-through to its session (cybond-specs#5)', async () => {
     mockOrderBy.mockResolvedValueOnce([
       { id: 's1', role: 'session', content: 'an-event-id' },
@@ -154,6 +152,8 @@ describe('getConversationMessages', () => {
     ])
   })
 
+  // #894 ruling: a turn cut by its deadline stores a cut-off marker row; a
+  // reload shows it under the question until a Retry answers the question.
   describe('cut-off markers (#894)', () => {
     const row = (id: string, role: string, content: unknown = '') => ({
       id,
