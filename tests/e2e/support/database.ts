@@ -1,7 +1,7 @@
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { and, asc, eq, like, sql } from 'drizzle-orm'
+import { and, asc, eq, like, ne, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
@@ -2851,6 +2851,48 @@ export async function seedReminderUser(): Promise<{
   return { id, eventId: event.id }
 }
 
+/**
+ * `seedReminderUser` with a plan on the sooner event, one device for the push
+ * and credits for the chat: everything a walk-through from a due reminder needs
+ * (cybond-specs#5). The later event is dropped, so one push is due. Delete it
+ * with `deleteUser`.
+ */
+export async function seedWalkUser(
+  subscription: Readonly<{ endpoint: string; p256dh: string; auth: string }>,
+  plan: SessionPlan,
+): Promise<{ readonly id: string; readonly eventId: string }> {
+  const user = await seedReminderUser()
+  await db.batch([
+    db
+      .delete(schema.events)
+      .where(and(eq(schema.events.userId, user.id), ne(schema.events.id, user.eventId))),
+    db
+      .update(schema.events)
+      .set({ details: [{ id: 'plan', kind: 'exercise', plan, shared: false }] })
+      .where(eq(schema.events.id, user.eventId)),
+    db.insert(schema.pushSubscriptions).values({ userId: user.id, ...subscription }),
+  ])
+  await grantCredits(user.id)
+  return user
+}
+
+/** What `checkInElsewhere` stores: the first exercise done, as another tab would save it. */
+export const ELSEWHERE_RESULTS = [{ itemId: 'squat', status: 'done' }] as const
+
+/** A check-in saved on another tab while a walk-through's card was open. */
+export async function checkInElsewhere(user: {
+  readonly id: string
+  readonly eventId: string
+}): Promise<void> {
+  await db.insert(schema.checkIns).values({
+    userId: user.id,
+    eventId: user.eventId,
+    routeId: 'main',
+    occurredAt: new Date(),
+    results: [...ELSEWHERE_RESULTS],
+  })
+}
+
 /** The one event `seedOvernightUser` makes, the UTC day it starts on and its start. */
 export const OVERNIGHT_EVENT_TITLE = 'Night shift'
 export const OVERNIGHT_EVENT_DAY = '2026-03-11'
@@ -2883,4 +2925,66 @@ export async function seedOvernightUser(): Promise<{ readonly id: string }> {
     ),
   })
   return { id }
+}
+
+const MOVED_FROM_HOUR = 10
+const MOVED_TO_HOUR = 16
+const SESSION_MINUTES = 60
+const A_DAY_MS = 86_400_000
+
+/**
+ * A daily series linked to an imported one, whose only session, tomorrow (UTC),
+ * was moved by the person and still has the import's private level.
+ */
+export async function seedMovedImportedSession(userId: string, title: string): Promise<void> {
+  const day = new Date(Date.now() + A_DAY_MS)
+  const at = (hour: number, minute = 0): Date => {
+    const instant = new Date(day)
+    instant.setUTCHours(hour, minute, 0, 0)
+    return instant
+  }
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({
+      userId,
+      title,
+      freq: 'daily',
+      startMinutes: MOVED_FROM_HOUR * 60,
+      durationMin: SESSION_MINUTES,
+      timeZone: 'UTC',
+      startsAt: at(0),
+      until: at(23, 59),
+      generatedThrough: at(23, 59),
+    })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error(`Could not seed the series ${title}`)
+  const calendarId = 'e2e-imported-calendar'
+  await db
+    .insert(schema.googleImportCalendars)
+    .values({ userId, calendarId, summary: 'Imported', accessRole: 'owner' })
+  await db.insert(schema.googleEventLinks).values({
+    userId,
+    calendarId,
+    googleEventId: `e2e-series-${series.id}`,
+    seriesId: series.id,
+    kind: 'series',
+    etag: '"1"',
+  })
+  await db.insert(schema.events).values({
+    userId,
+    title,
+    seriesId: series.id,
+    startAt: at(MOVED_TO_HOUR),
+    endAt: at(MOVED_TO_HOUR + 1),
+    movedFromAt: at(MOVED_FROM_HOUR),
+  })
+}
+
+/** The levels a user has chosen for single sessions, one per stored choice. */
+export async function sessionLevelsChosenBy(userId: string): Promise<(string | null)[]> {
+  const rows = await db
+    .select({ visibility: schema.sessionSharingChoices.visibility })
+    .from(schema.sessionSharingChoices)
+    .where(eq(schema.sessionSharingChoices.userId, userId))
+  return rows.map((row) => row.visibility)
 }

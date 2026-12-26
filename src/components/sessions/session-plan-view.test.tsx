@@ -22,6 +22,11 @@ const { saveSessionPlan } = vi.hoisted(() => ({
 
 vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan }))
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ startSessionWalk: vi.fn() }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: vi.fn() }),
+}))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -1097,6 +1102,59 @@ describe('SessionPlanView — check-in', () => {
   function stats(): HTMLElement {
     return screen.getByTestId('session-stats')
   }
+
+  // cybond-specs#5: Cy can run a session only while it can still be checked in.
+  describe('Walk me through it', () => {
+    const start = (): HTMLElement | null =>
+      screen.queryByRole('button', { name: 'Walk me through it' })
+
+    function view(props: Partial<React.ComponentProps<typeof SessionPlanView>> = {}): void {
+      render(
+        <SessionPlanView
+          canCheckIn
+          eventId={EVENT_ID}
+          title={TITLE}
+          startAt={START_AT}
+          checkIn={null}
+          plan={ONE_ROUTE}
+          durationMin={30}
+          {...props}
+        />,
+      )
+    }
+
+    it('is offered above the items of a planned session not checked in yet', () => {
+      view()
+      const button = start()
+      expect(button).toHaveClass('h-11')
+      expect(
+        button!.compareDocumentPosition(item('Push-up')) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+    })
+
+    it('is not offered without a plan', () => {
+      view({ plan: null })
+      expect(start()).toBeNull()
+    })
+
+    it('is not offered when the session cannot be checked in', () => {
+      view({ canCheckIn: false })
+      expect(start()).toBeNull()
+    })
+
+    it('is not offered on a session already checked in', () => {
+      view({ checkIn: { routeId: 'main', results: [] } })
+      expect(start()).toBeNull()
+    })
+
+    it('goes away once the check-in is saved here', async () => {
+      view({ plan: TWO_ROUTES })
+      fireEvent.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Done' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+      expect(await within(stats()).findByText('Checked in')).toBeInTheDocument()
+      expect(start()).toBeNull()
+    })
+  })
 
   it('puts each result in its row and the save in the bar, with no badge before a check-in', () => {
     render(

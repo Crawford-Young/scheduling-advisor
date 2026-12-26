@@ -470,6 +470,13 @@
       "when": 1798132540495,
       "tag": "0066_event_template_needs",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798245986580,
+      "tag": "0067_session_sharing_choices",
+      "breakpoints": true
     }
   ]
 }

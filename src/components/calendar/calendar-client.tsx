@@ -51,7 +51,7 @@ import {
   VIEW_DAYS,
   type CalendarView,
 } from '@/lib/calendar-view'
-import { changedDetails, changedSharing } from '@/lib/changed-sharing'
+import { changedDetails, changedSharing, keptPrivate } from '@/lib/changed-sharing'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -201,11 +201,33 @@ interface AppCalendarEvent {
    */
   readonly importLinked?: boolean
   /**
+   * A moved session still at the import's default level with none chosen for
+   * it (the page decides it, owner only): the edit dialog offers "Keep private".
+   */
+  readonly offerKeepPrivate?: boolean
+  /**
    * The Google calendar's colour of an imported event the person has not
    * coloured themselves (`#rrggbb`, #674 C; the page decides it, owner only).
    * The library paints it over `color` and picks black or white text.
    */
   readonly colorHex?: string | null
+}
+
+/** The finished edit's "Keep private"; a move or resize has none. */
+type KeepChoice = Pick<EventFormValues, 'keepPrivate'>
+
+// "Keep private" with a series scope: the level is the session's own, so it
+// goes on the session first. A refusal there writes nothing to the series.
+async function keptFirst<T>(
+  values: KeepChoice,
+  eventId: string,
+  save: () => Promise<T>,
+): Promise<T | Awaited<ReturnType<typeof updateEvent>>> {
+  if (values.keepPrivate === true) {
+    const recorded = await updateEvent({ id: eventId, ...keptPrivate(values) })
+    if ('error' in recorded) return recorded
+  }
+  return save()
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -401,6 +423,17 @@ const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
+/** "Keep private" was recorded, the series write it came with was not. */
+const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+
+/**
+ * The toast for a series write refused with `reason` (null: none worth naming),
+ * after `kept` says whether "Keep private" was already recorded with the session.
+ */
+function seriesRefusalText(kept: boolean, reason: string | null, failure: string): string {
+  if (!kept) return reason ?? failure
+  return reason === null ? KEPT_ONLY : `${KEPT_ONLY}. ${reason}`
+}
 
 /**
  * Collects the items one task hands over and flushes them together in a
@@ -754,18 +787,24 @@ export function CalendarClient({
   // event back in another since, that same refusal says to save again.
   function saveAllInSeries(
     seriesId: string,
-    input: Readonly<Record<string, unknown>>,
+    input: Readonly<Record<string, unknown>> & { readonly eventId: string },
+    values: KeepChoice,
     failure: string,
     keepDraft?: () => void,
   ): void {
+    // Set once the series write is reached: the record, if any, is in by then.
+    let kept = false
     persist(
-      () => updateSeriesOccurrences(input, seriesId),
+      () =>
+        keptFirst(values, input.eventId, () => {
+          kept = values.keepPrivate === true
+          return updateSeriesOccurrences(input, seriesId)
+        }),
       (result) => {
         if ('error' in result) {
           const { error } = result
-          toast.error(
-            typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure,
-          )
+          const reason = typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : null
+          toast.error(seriesRefusalText(kept, reason, failure))
         }
       },
       keepDraft,
@@ -777,32 +816,44 @@ export function CalendarClient({
   // writes the weekday's own title or time. Ends in refreshAndResync() too. One
   // that would remove sessions with an edited plan writes nothing and names
   // them (#1152): a yes sends it again with their ids, a no opens the form it
-  // came from over what was typed.
+  // came from over what was typed. "Keep private" is recorded before the call
+  // that asks, so a no says it stands and reopens the form without the offer,
+  // and a second call (with ids) starts out kept.
   function saveSeriesDay(
-    input: Readonly<Record<string, unknown>>,
+    input: Readonly<Record<string, unknown>> & { readonly eventId: string },
+    values: KeepChoice,
     failure: string,
-    keepDraft?: () => void,
+    keepDraft?: (recorded?: boolean) => void,
     replaceEditedPlans?: readonly string[],
   ): void {
+    let kept = replaceEditedPlans !== undefined && values.keepPrivate === true
     persist(
-      () => updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input),
+      () =>
+        keptFirst(values, input.eventId, () => {
+          kept = values.keepPrivate === true
+          return updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input)
+        }),
       (result) => {
         if (!('error' in result)) return
         const { error } = result
         const sessions = editedPlansOf(result)
         if (sessions === null) {
-          toast.error(
+          const reason =
             isFixedSessionInTheWay(error) ||
-              (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
+            (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
               ? error
-              : failure,
-          )
+              : null
+          toast.error(seriesRefusalText(kept, reason, failure))
           return
         }
         void editedPlans.confirm(sessions).then((ok) => {
           const ids = sessions.map(({ id }) => id)
-          if (ok) saveSeriesDay(input, failure, keepDraft, ids)
-          else keepDraft?.()
+          if (ok) {
+            saveSeriesDay(input, values, failure, keepDraft, ids)
+            return
+          }
+          if (kept) toast.error(KEPT_ONLY)
+          keepDraft?.(kept)
         })
       },
       keepDraft,
@@ -848,7 +899,8 @@ export function CalendarClient({
     setEditTarget(null)
     const seed = editSeed
     const persisted = events.find((e) => e.id === target.id)
-    const keepDraft = (): void => {
+    // A level already `recorded` is offered no more: `false` says so to the dialog.
+    const keepDraft = (recorded?: boolean): void => {
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
@@ -857,7 +909,7 @@ export function CalendarClient({
       // changed is still a change on the next try.
       setEditSeed(seed)
       setEditStoredTime(openingTime(persisted))
-      setEditDraft(values)
+      setEditDraft(recorded ? { ...values, keepPrivate: false } : values)
       setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
@@ -896,6 +948,7 @@ export function CalendarClient({
           const { startAt, endAt, wallClockSlot, fields } = seriesEdit
           saveSeriesDay(
             { eventId: target.id, ...fields, startAt, endAt, wallClockSlot, ...allowFixed },
+            values,
             EDIT_FAILED,
             keepDraft,
           )
@@ -909,6 +962,7 @@ export function CalendarClient({
               ...(Object.keys(fields).length > 0 ? { fields } : {}),
               ...allowFixed,
             },
+            values,
             EDIT_FAILED,
             keepDraft,
           )
@@ -941,6 +995,7 @@ export function CalendarClient({
         location: values.location ?? null,
         description: values.description ?? null,
         ...changedSharing(values, seed),
+        ...keptPrivate(values),
         // Turning Fixed off and moving the event saves both in this ONE call,
         // so updateEvent's fixed guard accepts the time change. A Fixed left as
         // seeded is not sent, so a lock set since the dialog opened stands.
@@ -1054,12 +1109,14 @@ export function CalendarClient({
       else if (scope === 'day')
         saveSeriesDay(
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
+          {},
           MOVE_FAILED,
         )
       else
         saveAllInSeries(
           seriesId,
           { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
+          {},
           MOVE_FAILED,
         )
     })
@@ -1568,6 +1625,7 @@ export function CalendarClient({
           }
           importedFrom={editedEvent?.importedFrom}
           importLinked={editedEvent?.importLinked}
+          offerKeepPrivate={editDraft?.keepPrivate !== false && editedEvent?.offerKeepPrivate}
           seriesOccurrence={editedEvent?.seriesId != null}
           seriesLink={editedEvent === undefined ? undefined : seriesLinkByEvent.get(editedEvent.id)}
         />

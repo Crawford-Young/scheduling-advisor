@@ -839,6 +839,34 @@ describe('exportChats', () => {
     expect(raw).not.toContain('patfriend')
   })
 
+  // cybond-specs#5: a walk-through is a `check_in` chat too, but it ran on
+  // another prompt and one tool, so it is no case for the check-in chats.
+  it('leaves out a walk-through whole, and says how many', async () => {
+    const walk = { grp: '1', type: 'check_in', model: 'sonnet' }
+    const other = { ...walk, grp: '2' }
+    const checkIn = { ...walk, grp: '3' }
+    const h = harness({
+      randomInt: () => FIXED_WEEKS,
+      rows: [
+        { ...walk, role: 'session', content: EVENT_UUID, createdAt: '2026-03-02T09:15:00.000Z' },
+        { ...walk, role: 'user', content: 'Walk me', createdAt: '2026-03-02T09:16:00.000Z' },
+        { ...walk, role: 'assistant', content: 'First up', createdAt: '2026-03-02T09:16:04.000Z' },
+        { ...other, role: 'session', content: EVENT_UUID, createdAt: '2026-03-02T10:00:00.000Z' },
+        { ...checkIn, role: 'user', content: 'Good day', createdAt: '2026-03-03T09:15:00.000Z' },
+      ],
+    })
+    expect(await exportChats(h.deps)).toBe(EXIT_OK)
+    const { conversations } = readExport(h.outFile)
+    expect(conversations.map(({ messages }) => messages.map(({ text }) => text))).toEqual([
+      ['Good day'],
+    ])
+    expect(h.lines).toContain('Conversations: 1')
+    expect(h.lines).toContain('Walk-throughs left out: 2')
+    expect(h.lines).toContain(
+      'Messages: 1 (0 left out: no text, or a role other than user or assistant)',
+    )
+  })
+
   // cybond-specs#48: a charged tool-only turn stores an empty reply row. It
   // carries no text, so it is left out like a tool-only parts row.
   it('leaves out the empty reply row of a tool-only turn', async () => {

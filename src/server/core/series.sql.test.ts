@@ -249,6 +249,7 @@ describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))).toEqual([
       'select "id",',
+      'select "id",',
       BATCH,
       'update "event_series"',
       'select 1',
@@ -270,6 +271,7 @@ describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {
       },
     ])
     expect(proxy.calls.map((call) => shape(call.sql).split(' ')[0])).toEqual([
+      'select',
       'select',
       BATCH.split(' ')[0],
       'update',
@@ -340,6 +342,7 @@ describe('the reminder-changing rule change’s occurrence UPDATE (#480)', () =>
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))).toEqual([
       'select "id",',
+      'select "id",',
       BATCH,
       'update "event_series"',
       'select 1',
@@ -378,28 +381,30 @@ describe('the rule change is one batch (#295)', () => {
 
     expect(result).toHaveProperty('data')
     const sent = proxy.calls.map((call) => shape(call.sql))
-    expect(sent).toHaveLength(8)
+    expect(sent).toHaveLength(9)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
+    // The sharing chosen for its single sessions: none, so nothing else is read or written for them.
+    expect(sent[1]).toMatch(/^select .* "held_dates", .* where /)
     // The rows the DELETE is about to remove, for the sharing set on them by hand.
-    expect(sent[1]).toMatch(/^select .* from "events" where /)
+    expect(sent[2]).toMatch(/^select .* from "events" where /)
     // The series row is written only while it holds the rule, the stamped fields and the sharing
     // it was read with (#851, #898), and the batch's next statement, before any occurrence
     // write, fails it when another transaction wrote the row instead.
-    expect(sent.slice(2, 5)).toEqual([
+    expect(sent.slice(3, 6)).toEqual([
       BATCH,
       expect.stringMatching(
         /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \? and "event_series"\."slots" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."remind_minutes_before" is null\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
-    expect(proxy.calls[4]!.params).toEqual([SERIES, USER])
+    expect(proxy.calls[5]!.params).toEqual([SERIES, USER])
     // The sharing the rebuilt rows were given, checked on the rows the DELETE takes.
-    expect(sent[5]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
-    expect(sent[6]).toMatch(/^delete from "events" where /)
-    expect(sent[7]).toMatch(/^insert into "events" /)
+    expect(sent[6]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
+    expect(sent[7]).toMatch(/^delete from "events" where /)
+    expect(sent[8]).toMatch(/^insert into "events" /)
     // The stored mark is the plan's: where the rows inserted in the same batch end.
-    expect(proxy.calls[3]!.params).toContain(PLANNED_MARK.toISOString())
-    expect(proxy.calls[7]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+    expect(proxy.calls[4]!.params).toContain(PLANNED_MARK.toISOString())
+    expect(proxy.calls[8]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
   // What the steps are and what still refuses the save is held on Postgres:
@@ -514,6 +519,7 @@ describe('the rule change is one batch (#295)', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
 
     expect(proxy.calls.map((call) => shape(call.sql).split(' ')[0])).toEqual([
+      'select',
       'select',
       BATCH.split(' ')[0],
       'update',
@@ -901,6 +907,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     expect(statements()).toEqual([
       'select "id",',
       'select "id",',
+      'select "id",',
       BATCH,
       'update "event_series"',
       'select 1',
@@ -919,10 +926,10 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
   })
 
   it.each([
-    ['a block switched off', { details: [note(false)] }],
-    ['a stricter level with a new time', { visibility: 'private', startMinutes: 600 }],
-    ['a stricter level with a new title', { visibility: 'private', title: 'Swim' }],
-  ])('%s writes nothing to events when the series write is refused', async (_, change) => {
+    ['a block switched off', { details: [note(false)] }, 1],
+    ['a stricter level with a new time', { visibility: 'private', startMinutes: 600 }, 2],
+    ['a stricter level with a new title', { visibility: 'private', title: 'Swim' }, 1],
+  ])('%s writes nothing to events when the series write is refused', async (_, change, reads) => {
     const answer = ruleChangeOf(SHARED)
     proxy.respond = (call) => {
       if (call.sql.startsWith('select 1 /')) throw new Error('division by zero')
@@ -932,7 +939,12 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     const result = await updateSeriesFor(USER, { id: SERIES, ...change })
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    expect(statements()).toEqual(['select "id",', BATCH, 'update "event_series"', 'select 1'])
+    expect(statements()).toEqual([
+      ...Array.from({ length: reads }, () => 'select "id",'),
+      BATCH,
+      'update "event_series"',
+      'select 1',
+    ])
   })
 
   it('a save that drops a block writes no session', async () => {
@@ -977,6 +989,8 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       '"event_series"."visibility" = ? and "event_series"."location_visible" = ? and not "event_series"."details" @> ?::jsonb',
     )
     expect(statements()).toEqual([
+      'select "id",',
+      // The sharing chosen for its sessions: none.
       'select "id",',
       BATCH,
       'update "event_series"',

@@ -18,6 +18,7 @@ import type { ConversationMessage } from '@/server/queries/conversations'
 const actionResolvers = vi.hoisted((): (() => void)[] => [])
 
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(

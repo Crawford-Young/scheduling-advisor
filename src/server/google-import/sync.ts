@@ -45,6 +45,7 @@ import { importErrorFields } from '@/lib/import-error'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import type { KeptSpan } from '@/lib/series-generation'
+import { applyChoices, mapChoices } from '@/lib/session-sharing'
 import { seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import { occurrenceAt, planSeriesGeneration, type GenerationPlan } from '@/server/generation'
 import {
@@ -75,6 +76,7 @@ import {
   type DonorLink,
   type FetchedExpansion,
   type LinkRow,
+  type SeriesSharing,
   type SyncPlan,
   type SyncState,
   type TargetEvent,
@@ -88,6 +90,12 @@ import { lockPerson } from '@/server/person-lock'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { keepRemindedRows, rewrittenRow, type KeptRow, type RowSplit } from '@/server/reminder-rows'
 import { SERIES_STAMP } from '@/server/series-stamp'
+import {
+  countedSessions,
+  sharingChoicesOf,
+  storedSessionsOf,
+  storeReadDates,
+} from '@/server/sharing-choice-rows'
 import type {
   GoogleCalendarListEntry,
   GoogleEvent,
@@ -351,12 +359,17 @@ function withoutLinks<T extends Pick<SyncState, 'links'>>(state: T, ids: Readonl
 
 /**
  * The occurrences the plan puts back in their place, each from its series'
- * rule and never looser than the row it replaces.
+ * rule, never looser than the row it replaces and held to the `sharing` chosen
+ * for it.
  */
-function refillRows(plan: SyncPlan): GenerationPlan['rows'] {
-  return plan.refills.flatMap(({ series, starts, floor }) =>
-    occurrenceAt(series, starts).map((row) => withinFloor(row, floor)),
-  )
+function refillRows(
+  plan: SyncPlan,
+  sharing: ReadonlyMap<string, SeriesSharing>,
+): GenerationPlan['rows'] {
+  return plan.refills.flatMap(({ series, starts, floor }) => {
+    const rows = occurrenceAt(series, starts).map((row) => (floor ? withinFloor(row, floor) : row))
+    return applyChoices({ rule: series, choices: sharing.get(series.id)?.choices ?? [], rows }).rows
+  })
 }
 
 /**
@@ -1397,6 +1410,48 @@ async function generate(plan: SyncPlan, now: Date): Promise<Map<string, Generati
 }
 
 /**
+ * The sharing chosen for sessions of the series the plan rebuilds or puts an
+ * occurrence back in (cybond-specs#64), by series: one read for them all, and one of their rows'
+ * levels only when a series has a choice.
+ */
+async function readSharing(
+  userId: string,
+  plan: SyncPlan,
+  stored: SyncState['series'],
+  now: Date,
+): Promise<ReadonlyMap<string, SeriesSharing>> {
+  const refilled = new Map(plan.refills.map(({ series }) => [series.id, series]))
+  const reached = [
+    ...plan.generations.flatMap(({ rebuild, series }) => (rebuild ? [series] : [])),
+    ...refilled.values(),
+  ]
+  const choicesRead = await sharingChoicesOf(userId, reached, now)
+  const rowsRead = await storedSessionsOf(
+    userId,
+    reached.filter(({ id }) => choicesRead.has(id)),
+    now,
+  )
+  return new Map(
+    [...choicesRead].map(([id, choices]) => {
+      // Non-null: both are always of a stored series.
+      const series = stored.get(id)!
+      const read = rowsRead.get(id) ?? []
+      const held = [...mapChoices(series, choices, read).values()].flat()
+      const places = new Set(held.map(({ startAt }) => startAt.getTime()))
+      const chosen = read.filter(({ originalStartAt }) => places.has(originalStartAt.getTime()))
+      return [
+        id,
+        {
+          choices,
+          rows: countedSessions(series, choices, read),
+          chosen: new Set(chosen.map(({ eventId }) => eventId)),
+        },
+      ]
+    }),
+  )
+}
+
+/**
  * The instant the batch runs at, on the run's clock (#421): its `now` carried
  * on by the time since its claim (`lease` less its length, `leaseMs`), which the
  * database measures at write time (`now()` stands still for the batch, one
@@ -1480,7 +1535,7 @@ function batchOf(
   },
   leaseMs: number,
   /** Each linked series as the run read it: a series update writes only over its rule (#401 m5). */
-  readSeries: ReadonlyMap<string, SeriesRule>,
+  readSeries: ReadonlyMap<string, SeriesRule & Pick<typeof eventSeries.$inferSelect, 'updatedAt'>>,
   /** The rebuilt rows written over the stored row at their start, so a reminder sent stays sent. */
   kept: readonly KeptRow[],
 ): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
@@ -1590,10 +1645,19 @@ function batchOf(
             eq(eventSeries.id, id),
             eq(eventSeries.userId, userId),
             eq(eventSeries.fixed, false),
+            // A rebuilt series' rows also rest on the sharing read with it, and
+            // every save of a session's sharing stamps its series
+            // (cybond-specs#64). To the millisecond, as the sweep's claim compares.
+            plan.seriesClears.includes(id)
+              ? sql`date_trunc('milliseconds', ${eventSeries.updatedAt}) = ${sql.param(read.updatedAt, eventSeries.updatedAt)}`
+              : undefined,
             ruleAsRead(read),
           ),
         ),
     )
+  }
+  if (plan.settledChoices && plan.settledChoices.length > 0) {
+    writes.push(storeReadDates(userId, plan.settledChoices))
   }
   // Neither a rebuild's clear nor an end deletes a row a check-in names (#771,
   // #876). A rebuilt series keeps it: generation's own read sees it kept and puts
@@ -2061,6 +2125,8 @@ async function run(
     readonly lastSummary: GoogleImportSummary | null
     /** What the run before this one failed with, or null when it did not. */
     readonly lastError: string | null
+    /** When the calendar was added. */
+    readonly createdAt: Date
   },
   readCalendarList: CalendarListReader,
   leaseMs: number,
@@ -2130,7 +2196,10 @@ async function run(
   const confirmed = await confirmAbsent(reader, calendarId, listedChanges.items, before, now)
   const changes =
     confirmed.length > 0 ? [...listedChanges.items, ...confirmed] : listedChanges.items
-  const fullReads = reader.confirmAbsent && { revived: revivedLinks(changes, before.links) }
+  const fullReads = reader.confirmAbsent && {
+    revived: revivedLinks(changes, before.links),
+    since: claimed.createdAt,
+  }
   const stored = fullReads ? withoutLinks(before, fullReads.revived) : before
   // A full list holds every copy already, so it looks nothing up, and raises the
   // cursor past every settled release (`fullListCursor`); a delta passes its page's.
@@ -2224,8 +2293,11 @@ async function run(
     }),
   )
   const generated = await at('generate', () => generate(planned, now))
+  // After the series rows: a save that stores a choice stamps its series, so the
+  // batch takes nothing planned from a choice read before it.
+  const sharing = await at('read', () => readSharing(userId, planned, state.series, now))
   const merged = await at('plan', async () =>
-    withGenerations(planned, generated, refillRows(planned)),
+    withGenerations(planned, generated, sharing, refillRows(planned, sharing)),
   )
   const { kept, inserts } = await at('read', () =>
     splitReminded(userId, merged, now, lease, leaseMs),
@@ -2342,6 +2414,7 @@ export async function syncGoogleCalendar(
       adoptCursorLinkId: googleImportCalendars.adoptCursorLinkId,
       lastSummary: googleImportCalendars.lastSummary,
       lastError: googleImportCalendars.lastError,
+      createdAt: googleImportCalendars.createdAt,
     })
   if (!claimed) {
     logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')

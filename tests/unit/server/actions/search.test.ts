@@ -46,6 +46,7 @@ vi.mock('drizzle-orm', () => ({
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
   desc: vi.fn((col: unknown) => ({ op: 'desc', col })),
   sql: vi.fn((strings: TemplateStringsArray, ...vals: unknown[]) => ({ op: 'sql', strings, vals })),
 }))
@@ -55,7 +56,8 @@ vi.mock('@/server/queries/profile', async (importOriginal) => ({
 }))
 
 import { globalSearch, searchUsersGlobal } from '@/server/actions/search'
-import { eq, ilike, isNull, isNotNull, gt } from 'drizzle-orm'
+import { isUnusedWalk } from '@/server/queries/walk-chats'
+import { eq, ilike, isNull, isNotNull, gt, not } from 'drizzle-orm'
 
 const EVENT_ROWS = [
   { id: 'ev-1', title: 'Dinner', startAt: new Date('2026-07-25T00:00:00Z'), location: null },
@@ -137,6 +139,12 @@ describe('globalSearch', () => {
     expect(vi.mocked(gt)).toHaveBeenCalledWith('conversations.expiresAt', expect.any(Date))
     expect(vi.mocked(isNotNull)).toHaveBeenCalledWith('conversations.title')
     expect(vi.mocked(ilike)).toHaveBeenCalledWith('conversations.title', '%50\\%\\_off%')
+  })
+
+  // cybond-specs#5; which chats that is, on Postgres: tests/integration/session-walk.pg.test.ts.
+  it('leaves out a walk-through nobody wrote in', async () => {
+    await globalSearch({ query: 'walk' })
+    expect(vi.mocked(not)).toHaveBeenCalledExactlyOnceWith(isUnusedWalk())
   })
 })
 

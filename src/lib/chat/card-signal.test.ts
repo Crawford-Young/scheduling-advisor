@@ -318,6 +318,17 @@ describe('card lines (cybond-specs#52)', () => {
     expect(isHiddenSignal(proposedLine('Standup'))).toBe(false)
   })
 
+  // cybond-specs#5: after a Deny the model must still see every number it proposed.
+  it('adds a detail whole after the summary, on the same line', () => {
+    const long = `Push-up: ${'8, '.repeat(MAX_CARD_SUMMARY_LENGTH)}8`
+    expect(proposedLine('Check in Strength: 1 done', long)).toBe(
+      `Proposed: Check in Strength: 1 done. ${long}`,
+    )
+    expect(proposedLine('Check in Strength: 1 done', 'Jog: done, note: slow\nday')).toBe(
+      'Proposed: Check in Strength: 1 done. Jog: done, note: slow day',
+    )
+  })
+
   it('clips a proposed line at the cap by code point, as the card lines do', () => {
     const kept = MAX_CARD_SUMMARY_LENGTH - '…'.length
     const across = `${'y'.repeat(kept - 1)}🏋️ then stretch for ten minutes`

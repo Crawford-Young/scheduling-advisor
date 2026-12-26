@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Calendar as CalendarIcon, Lock, LockOpen } from 'lucide-react'
+import { Calendar as CalendarIcon, Check, Lock, LockOpen } from 'lucide-react'
 import {
   Button,
   ColorSwatchPicker,
@@ -42,7 +42,7 @@ import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
 import { FormSheet } from './form-sheet'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS, HIT_AREA_CLASS } from '@/lib/hit-area'
 import { templateEndTime, type MenuTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { useDiscardOnBack } from './discard-changes'
@@ -196,6 +196,12 @@ export interface EventFormValues {
    * lost when the create had already committed names the series it stored.
    */
   readonly seriesId?: string
+  /**
+   * "Keep private" is pressed: the save sends the private level the event
+   * already has, so that it is recorded as the person's choice. Emitted only
+   * while the control shows and Visibility still reads private.
+   */
+  readonly keepPrivate?: boolean
 }
 
 export interface EventFormDialogProps {
@@ -282,6 +288,11 @@ export interface EventFormDialogProps {
   readonly imported?: boolean
   /** Whose calendar an `imported` row came from: the note names it. */
   readonly importedFrom?: CalendarProvider
+  /**
+   * An edit only: the event is a moved session still at the import's default
+   * level with none chosen for it, so Visibility gets "Keep private" beside it.
+   */
+  readonly offerKeepPrivate?: boolean
   /**
    * An edit only (#616): the row is an occurrence of a series, which the
    * calendar's edit dialog cannot tell from its hidden recurrence control. A
@@ -792,6 +803,7 @@ export function EventFormDialog({
   keptFixedCount = 0,
   imported = false,
   importedFrom = 'google',
+  offerKeepPrivate = false,
   seriesOccurrence = false,
   importLinked = false,
   seriesLink,
@@ -819,6 +831,12 @@ export function EventFormDialog({
   const [visibility, setVisibility] = React.useState<Visibility>(
     initialValues?.visibility ?? defaultVisibility ?? DEFAULT_VISIBILITY,
   )
+  const [keepPrivate, setKeepPrivate] = React.useState(initialValues?.keepPrivate ?? false)
+  // Held from the opening, as the select's value is: a refresh under the open
+  // dialog takes neither the control nor a press away. A kept draft that had it
+  // pressed offers it again.
+  const [keepPrivateOffered] = React.useState(offerKeepPrivate || keepPrivate)
+  const keepPrivateShown = keepPrivateOffered && visibility === 'private'
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
   const [allDay, setAllDay] = React.useState(shown.allDay)
@@ -921,6 +939,7 @@ export function EventFormDialog({
     allDay,
     color,
     visibility,
+    keepPrivate,
     location,
     locationVisible,
     description,
@@ -988,6 +1007,7 @@ export function EventFormDialog({
       : 'New event'
 
   const formId = React.useId()
+  const keepPrivateHintId = `${formId}-keep-private`
   const titleId = React.useId()
   const dateFieldId = React.useId()
   const repeatId = React.useId()
@@ -1309,6 +1329,7 @@ export function EventFormDialog({
       fixed,
       color: color === DEFAULT_COLOR ? null : color,
       visibility,
+      ...(keepPrivateShown && keepPrivate ? { keepPrivate: true } : {}),
       location: location.trim() || null,
       description: description.trim() || null,
       locationVisible,
@@ -1798,17 +1819,38 @@ export function EventFormDialog({
         {/* Visibility — who can see this event/series on a profile view. */}
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={visibilityId}>Visibility</Label>
-          <Select value={visibility} onValueChange={(v) => setVisibility(v as Visibility)}>
-            <SelectTrigger id={visibilityId} aria-label="Visibility">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="public">Public</SelectItem>
-              <SelectItem value="friends">Friends</SelectItem>
-              <SelectItem value="busy">Busy (time only)</SelectItem>
-              <SelectItem value="private">Private</SelectItem>
-            </SelectContent>
-          </Select>
+          <div className="flex items-center gap-2">
+            <Select value={visibility} onValueChange={(v) => setVisibility(v as Visibility)}>
+              <SelectTrigger id={visibilityId} aria-label="Visibility" className="flex-1">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="public">Public</SelectItem>
+                <SelectItem value="friends">Friends</SelectItem>
+                <SelectItem value="busy">Busy (time only)</SelectItem>
+                <SelectItem value="private">Private</SelectItem>
+              </SelectContent>
+            </Select>
+            {keepPrivateShown && (
+              <Button
+                type="button"
+                variant={keepPrivate ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={keepPrivate}
+                aria-describedby={keepPrivateHintId}
+                className={cn('shrink-0', HIT_AREA_44_CLASS)}
+                onClick={() => setKeepPrivate((pressed) => !pressed)}
+              >
+                {keepPrivate && <Check aria-hidden="true" className="size-4" />}
+                Keep private
+              </Button>
+            )}
+          </div>
+          {keepPrivateShown && (
+            <p id={keepPrivateHintId} className="text-muted-foreground text-xs">
+              Keep private holds this session private when the series changes.
+            </p>
+          )}
           {sharingDisabledHintId !== null && (
             <p id={sharingDisabledHintId} className="text-muted-foreground text-xs">
               {SHARING_DISABLED_HINT}

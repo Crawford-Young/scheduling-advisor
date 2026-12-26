@@ -18,6 +18,7 @@ import {
 import {
   MAPPER_VERSION,
   mapGoogleRecurrence,
+  providerSlotOn,
   type GoogleEventDateTime,
   type MappedGoogleSeries,
   type RruleUnsupportedReason,
@@ -26,6 +27,14 @@ import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
 import {
+  applyChoices,
+  levelOf,
+  mapChoices,
+  sameLevel,
+  type SharingLevel,
+} from '@/lib/session-sharing'
+import {
+  DEFAULT_TIME_ZONE,
   HORIZON_WEEKS,
   MINUTES_PER_HOUR,
   generateSeriesSeeds,
@@ -44,6 +53,12 @@ import { ruleWeekdays } from '@/lib/series-slots'
 import { movedSeriesStarts, seriesOccurrenceStarts } from '@/lib/wall-clock-shift'
 import type { GenerationOptions, GenerationPlan } from '@/server/generation'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import type {
+  CountedSession,
+  ReadSharingChoice,
+  SettledChoice,
+  StoredSessionRow,
+} from '@/server/sharing-choice-rows'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 /**
@@ -199,12 +214,41 @@ export interface SharingFloor {
   readonly sharedBlockIds: ReadonlySet<string>
 }
 
-/** The floor of a removed row whose own sharing was not read: nothing of it may show. */
+/** The floor of a removed row whose own sharing is not known: nothing of it may show. */
 const HIDDEN_FLOOR: SharingFloor = {
   visibility: 'private',
   locationVisible: false,
   descriptionVisible: false,
   sharedBlockIds: new Set(),
+}
+
+/** An upcoming row a rebuild's floors are made of, and the day and time each holds it under. */
+export interface FloorRow {
+  readonly eventId: string
+  readonly floor: SharingFloor
+  /** Its key in `floors`. */
+  readonly storedKey: string
+  /** Its key in `newZoneFloors`. */
+  readonly newZoneKey: string
+  /**
+   * Where its session stands under the new rule (epoch ms, `placesUnder`), in a
+   * series whose every sharing choice is stored (`fullReads`): one that no
+   * choice holds counts there alone (`heldRows`).
+   */
+  readonly places?: readonly number[]
+}
+
+/**
+ * The sharing chosen for sessions of a series this run rebuilds or puts an
+ * occurrence back in (cybond-specs#64), and its stored rows at what each counts
+ * as without a choice made for the session beside it. Read by sync.ts after the
+ * plan.
+ */
+export interface SeriesSharing {
+  readonly choices: readonly ReadSharingChoice[]
+  readonly rows: readonly CountedSession<StoredSessionRow>[]
+  /** The rows a choice holds, by event id. */
+  readonly chosen: ReadonlySet<string>
 }
 
 /** One fallback master's expansion, fetched by the caller. */
@@ -280,9 +324,11 @@ export interface SyncState {
   /**
    * Set for a provider with no list of changes, read in full on every run
    * (cybond-specs#62). `revived` holds the links the caller has already taken
-   * out of `links` (`revivedLinks`); the plan drops them.
+   * out of `links` (`revivedLinks`); the plan drops them. `since` is when its
+   * calendar was added: every sharing choice made in a series created from then
+   * on is stored (cybond-specs#64).
    */
-  readonly fullReads?: { readonly revived: ReadonlySet<string> }
+  readonly fullReads?: { readonly revived: ReadonlySet<string>; readonly since?: Date }
   readonly newId: () => string
 }
 
@@ -384,6 +430,10 @@ export interface SeriesGeneration {
   readonly storedTimeZone?: string | null
   /** `floors`, keyed by each row's day in the series' NEW zone (`series.timeZone`). */
   readonly newZoneFloors?: ReadonlyMap<string, SharingFloor>
+  /** By start (epoch ms), the floor of each occurrence put back in an undone exception's place. */
+  readonly freedFloors?: ReadonlyMap<number, SharingFloor>
+  /** The rows both are made of, one by one. */
+  readonly floorRows?: readonly FloorRow[]
   /**
    * The NEW-zone days (`skipLocalDays`) of the all-day ones of the upcoming
    * rows a rebuild's clear keeps (completed, checked in or fixed,
@@ -424,8 +474,8 @@ export interface Adoption {
 export interface Refill {
   readonly series: PlannedSeries
   readonly starts: readonly Date[]
-  /** The sharing of the row it replaces, or the strictest when that is not known. */
-  readonly floor: SharingFloor
+  /** The sharing of the row it replaces, the strictest when that is not known; null for none. */
+  readonly floor: SharingFloor | null
 }
 
 /** A row this run rewrites from Google. */
@@ -492,6 +542,8 @@ export interface SyncPlan {
    */
   readonly moves: LinkMove[]
   readonly generations: SeriesGeneration[]
+  /** The dates sharing choices hold from this run on (`withGenerations`), where they changed. */
+  readonly settledChoices?: readonly Required<SettledChoice>[]
   readonly summary: GoogleImportSummary
   /** Links whose stored kind this code does not know: left alone. */
   readonly unknownKinds: number
@@ -649,6 +701,7 @@ export function seriesMatchKey(series: SeriesMatchFields): string {
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
   const { skipStartAtMs, skipLocalDays, keptAllDaySpans, keptStartAtMs } = generation
   const days = {
+    sharingChoices: 'afterwards' as const,
     skipFixedDays: true,
     ...(skipLocalDays && { skipLocalDays }),
     ...(keptAllDaySpans && { keptAllDaySpans }),
@@ -762,12 +815,31 @@ function repeatsOnDayOf(series: PlannedSeries, at: number, slot: number): boolea
  * that day in either zone (a weekday change, or a day past the old mark) takes
  * the strictest floor of the rebuild, kept rows' and every time's included, so
  * a moved rule never loses a level the person set by hand.
+ *
+ * An occurrence put back in the place of an exception undone at the provider is
+ * held to that one's own floor first (`freedFloors`), which no other row takes.
+ *
+ * With a sharing choice (`sharing`, cybond-specs#64) that strictest floor
+ * counts each row as it would be without a choice made for the session beside
+ * it (`countedFloors`); a day's own floor still counts it as it stands. The
+ * choices are applied last (`heldToChoices`).
+ *
+ * Where every choice is stored, a row that none holds has the level an import
+ * gave it. It counts for its own session (`FloorRow.places`), never for others.
  */
-function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[]): EventInsert[] {
-  if (generation?.storedTimeZone === undefined) return rows
-  const { storedTimeZone, series } = generation
-  const floors = generation.floors!
-  const newZoneFloors = generation.newZoneFloors!
+function heldRows(
+  generation: SeriesGeneration | undefined,
+  generated: EventInsert[],
+  sharing: SeriesSharing | undefined,
+): HeldRows {
+  if (generation?.storedTimeZone === undefined) {
+    return { rows: generated, settled: [], nearby: 0 }
+  }
+  const { storedTimeZone, series, freedFloors } = generation
+  const rows = generated.map((row) => {
+    const floor = freedFloors?.get(row.startAt!.getTime())
+    return floor ? withinFloor(row, floor) : row
+  })
   // Non-null: a planned row always has its start and its slot.
   const storedKey = (row: EventInsert): string =>
     dayTimeKey(dayOf(storedTimeZone, row.startAt!.getTime()), row.seriesSlot!)
@@ -781,31 +853,178 @@ function heldRows(generation: SeriesGeneration | undefined, rows: EventInsert[])
       .reduce<EventInsert | null>((a, b) => (a && distance(a) <= distance(b) ? a : b), null)
     if (nearest) heldBack.add(nearest)
   }
-  const strictest = floors.size > 0 ? [...floors.values()].reduce(stricterFloor) : null
-  return rows.flatMap((row) => {
-    if (heldBack.has(row)) return []
-    if (strictest === null) return [row]
-    const newDay = dayOf(series.timeZone, row.startAt!.getTime())
-    const stored = floors.get(storedKey(row))
-    const moved = newZoneFloors.get(dayTimeKey(newDay, row.seriesSlot!))
-    const floor = stored && moved ? stricterFloor(stored, moved) : (stored ?? moved ?? strictest)
-    return [withinFloor(row, floor)]
+  const standing = rows
+    .filter((row) => !heldBack.has(row))
+    .map((row) => ({
+      row,
+      storedKey: storedKey(row),
+      newZoneKey: dayTimeKey(dayOf(series.timeZone, row.startAt!.getTime()), row.seriesSlot!),
+    }))
+  const isAlone = ({ eventId, places }: FloorRow): boolean =>
+    places !== undefined && !sharing?.chosen.has(eventId)
+  const aloneRows = generation.floorRows!.filter(isAlone)
+  const aloneDays = countedFloors(aloneRows)
+  const alone = new Map<number, SharingFloor>()
+  for (const { places, floor } of aloneRows) {
+    for (const place of places!) {
+      const prior = alone.get(place)
+      alone.set(place, prior ? stricterFloor(prior, floor) : floor)
+    }
+  }
+  const spread = generation.floorRows!.filter((row) => !isAlone(row))
+  const floors: DayFloors =
+    aloneRows.length > 0
+      ? countedFloors(spread)
+      : { stored: generation.floors!, newZone: generation.newZoneFloors! }
+  const counted = sharing ? countedFloors(spread, sharing) : floors
+  const strictest =
+    counted.stored.size > 0 ? [...counted.stored.values()].reduce(stricterFloor) : null
+  const floored = standing.map((one): FlooredRow => {
+    const under = ({ stored, newZone }: DayFloors): EventInsert => {
+      const held = [stored.get(one.storedKey), newZone.get(one.newZoneKey)].filter(
+        (floor) => floor !== undefined,
+      )
+      const stood =
+        held.length > 0 ||
+        aloneDays.stored.has(one.storedKey) ||
+        aloneDays.newZone.has(one.newZoneKey)
+      const rest = !stood && strictest ? [strictest] : held
+      const own = alone.get(one.row.startAt!.getTime())
+      return (own ? [...rest, own] : rest).reduce(withinFloor, one.row)
+    }
+    return { ...one, row: under(floors), unchosen: under(counted) }
   })
+  return sharing
+    ? heldToChoices(series, floored, generation.floorRows!, sharing)
+    : { rows: floored.map(({ row }) => row), settled: [], nearby: 0 }
+}
+
+/** A rebuild's floors by day and time, in the stored series' zone and in the new one. */
+interface DayFloors {
+  readonly stored: ReadonlyMap<string, SharingFloor>
+  readonly newZone: ReadonlyMap<string, SharingFloor>
+}
+
+/** A generated row under its day's floor, and as it would be without any sharing choice. */
+interface FlooredRow extends Pick<FloorRow, 'storedKey' | 'newZoneKey'> {
+  readonly row: EventInsert
+  readonly unchosen: EventInsert
+}
+
+/** A series' generated rows as they are written. */
+interface HeldRows {
+  readonly rows: readonly EventInsert[]
+  /** The sharing choices whose held dates changed. */
+  readonly settled: readonly Required<SettledChoice>[]
+  /** How many of the rows a choice newly holds, as made for the session beside them. */
+  readonly nearby: number
+}
+
+/** Adds `floor` to the one under `key`: the stricter of both. */
+function holdFloor(floors: Map<string, SharingFloor>, key: string, floor: SharingFloor): void {
+  const prior = floors.get(key)
+  floors.set(key, prior ? stricterFloor(prior, floor) : floor)
+}
+
+/** The floors with each row at what it counts as; one read no more counts as it stood. */
+function countedFloors(floorRows: readonly FloorRow[], sharing?: SeriesSharing): DayFloors {
+  const levels = new Map(sharing?.rows.map(({ eventId, level }) => [eventId, level]))
+  const stored = new Map<string, SharingFloor>()
+  const newZone = new Map<string, SharingFloor>()
+  for (const { eventId, floor, storedKey, newZoneKey } of floorRows) {
+    const level = levels.get(eventId)
+    const counted = level ? { ...level, sharedBlockIds: new Set(level.sharedBlockIds) } : floor
+    holdFloor(stored, storedKey, counted)
+    holdFloor(newZone, newZoneKey, counted)
+  }
+  return { stored, newZone }
 }
 
 /**
- * The plan with each series' generated rows appended and its mark stored, and
- * the rows of its `refills`, whose series keep their marks.
+ * The floored rows held to the series' sharing choices, and the dates each
+ * choice holds from now on. A row its day's floor made stricter only because
+ * the row before it was held beside a choice's own session, and that no choice
+ * maps to, stays such a session: its date goes to the choices that held that
+ * row.
+ */
+function heldToChoices(
+  series: PlannedSeries,
+  floored: readonly FlooredRow[],
+  floorRows: readonly FloorRow[],
+  { choices, rows: stored }: SeriesSharing,
+): HeldRows {
+  const levels = new Map<EventInsert, SharingLevel>(
+    floored.map(({ row, unchosen }) => [row, levelOf(unchosen)]),
+  )
+  const applied = applyChoices({
+    rule: series,
+    choices,
+    rows: floored.map(({ row }) => row),
+    baseOf: (row) => levels.get(row)!,
+    stored,
+  })
+  const heldDates = new Map(applied.heldDates)
+  const holders = new Map(stored.map(({ eventId, heldBy }) => [eventId, heldBy]))
+  for (const { row, storedKey, newZoneKey } of floored) {
+    const base = levels.get(row)!
+    if (applied.mapped.has(row.startAt!.getTime()) || sameLevel(base, levelOf(row))) continue
+    const heldBy = new Set(
+      floorRows
+        .filter((one) => one.storedKey === storedKey || one.newZoneKey === newZoneKey)
+        .flatMap(({ eventId }) => holders.get(eventId) ?? []),
+    )
+    const startAt = row.startAt!.toISOString()
+    const timeZone = series.timeZone ?? DEFAULT_TIME_ZONE
+    for (const { id, heldDates: before } of choices.filter((one) => heldBy.has(one.id))) {
+      heldDates.set(id, [...(heldDates.get(id) ?? before), { startAt, timeZone, base }])
+    }
+  }
+  const settled = choices.flatMap(({ id, seriesId, version }) => {
+    const dates = heldDates.get(id)
+    return dates ? [{ id, seriesId, version, heldDates: dates }] : []
+  })
+  const known = new Set(
+    choices.flatMap((choice) => choice.heldDates.map(({ startAt }) => Date.parse(startAt))),
+  )
+  const added = new Set(
+    settled.flatMap((one) =>
+      one.heldDates.map(({ startAt }) => Date.parse(startAt)).filter((at) => !known.has(at)),
+    ),
+  )
+  return {
+    rows: applied.rows,
+    settled,
+    nearby: applied.rows.filter(
+      (row, index) =>
+        added.has(row.startAt!.getTime()) &&
+        !sameLevel(levelOf(row), levelOf(floored[index]!.unchosen)),
+    ).length,
+  }
+}
+
+/**
+ * The plan with each series' generated rows appended, held to the `sharing`
+ * chosen for its sessions, and its mark stored.
+ * The rows of its `refills` come as they are: their series keep their marks.
  */
 export function withGenerations(
   plan: SyncPlan,
   results: ReadonlyMap<string, GenerationPlan>,
-  refilled: GenerationPlan['rows'] = [],
+  sharing: ReadonlyMap<string, SeriesSharing> = new Map(),
+  refilled: readonly EventInsert[] = [],
 ): SyncPlan {
   const mark = (id: string): { generatedThrough?: Date } => {
     const result = results.get(id)
     return result ? { generatedThrough: result.generatedThrough } : {}
   }
+  const held = [...results].map(([id, { rows }]) =>
+    heldRows(
+      plan.generations.find((g) => g.series.id === id),
+      rows,
+      sharing.get(id),
+    ),
+  )
+  const heldNearby = held.reduce((total, { nearby }) => total + nearby, 0)
   return {
     ...plan,
     seriesInserts: plan.seriesInserts.map((row): PlannedSeries => ({ ...row, ...mark(row.id) })),
@@ -813,16 +1032,9 @@ export function withGenerations(
       ...u,
       fields: { ...u.fields, ...mark(u.id) },
     })),
-    eventInserts: [
-      ...plan.eventInserts,
-      ...[...results].flatMap(([id, r]) =>
-        heldRows(
-          plan.generations.find((g) => g.series.id === id),
-          r.rows,
-        ),
-      ),
-      ...refilled,
-    ],
+    eventInserts: [...plan.eventInserts, ...held.flatMap(({ rows }) => rows), ...refilled],
+    settledChoices: held.flatMap(({ settled }) => settled),
+    summary: { ...plan.summary, ...(heldNearby > 0 && { heldNearby }) },
   }
 }
 
@@ -1069,24 +1281,51 @@ export function revivedLinks(
 
 interface UndoneChild {
   readonly link: LinkRow
-  /** Its master as listed, and that one's stored link. */
-  readonly item: Item
+  /** Its master's stored link. */
   readonly master: LinkRow
   readonly restored: boolean
 }
 
-/** A series as a run leaves it (`seriesAfter`). */
-interface SeriesAfter {
-  readonly series: SeriesRow
-  /** Its mark (`generatedThrough`), in epoch ms. */
-  readonly through: number
-  readonly rewritten: boolean
-}
-
-/** A slot an undone exception freed, and the floor of the row put back there. */
+/** A slot an undone exception freed, and the floor of the row put back there, if it has one. */
 interface FreedSlot {
   readonly link: LinkRow
-  readonly floor: SharingFloor
+  readonly floor: SharingFloor | null
+}
+
+/**
+ * Where the occurrence that stands at `originalStartAt` in `stored` stands once
+ * a run has changed its series to `next`: at its own instant, else on its own
+ * date, else at the nearest session beside it. Read as a sharing choice for it
+ * is (`mapChoices`), but of the sessions beside its date only one is its own.
+ */
+function placesUnder(
+  stored: PlannedSeries,
+  next: PlannedSeries,
+  originalStartAt: Date,
+  seriesSlot = BASE_SLOT,
+): readonly Date[] {
+  const place = {
+    id: stored.id,
+    visibility: null,
+    locationHidden: false,
+    descriptionHidden: false,
+    hiddenBlockIds: [],
+    originalStartAt,
+    timeZone: stored.timeZone ?? DEFAULT_TIME_ZONE,
+    seriesSlot,
+    onRule: false,
+    heldDates: [],
+  }
+  const startsOf = (onRule: boolean): Date[] =>
+    mapChoices(next, [{ ...place, onRule }])
+      .get(place.id)!
+      .map(({ startAt }) => startAt)
+  const own = startsOf(false)
+  if (own.length > 0) return own
+  const apart = (at: Date): number => Math.abs(at.getTime() - originalStartAt.getTime())
+  return startsOf(true)
+    .sort((a, b) => apart(a) - apart(b))
+    .slice(0, 1)
 }
 
 /**
@@ -1117,10 +1356,10 @@ function undoneChildren(items: readonly Item[], state: SyncState): UndoneChild[]
     if (master.kind === 'fallback' && link.kind === 'override') return []
     // A changed master detaches from a fixed series, which stays whole.
     if (master.etag !== item.etag && state.series.get(master.seriesId!)?.fixed) return []
-    if (link.originalStartAt!.getTime() >= edge) return [{ link, item, master, restored: true }]
+    if (link.originalStartAt!.getTime() >= edge) return [{ link, master, restored: true }]
     const row = link.eventId === null ? undefined : state.events.get(link.eventId)
     const stale = !row?.editedSinceSync && (row?.endAt?.getTime() ?? 0) >= edge
-    return stale ? [{ link, item, master, restored: false }] : []
+    return stale ? [{ link, master, restored: false }] : []
   })
 }
 
@@ -2443,6 +2682,7 @@ export function planSync(input: SyncState): SyncPlan {
     }
     // A fallback master the mapper now reads converts under an unchanged etag (#756).
     if (link && link.etag === item.etag && remappedFallback(item, link, timeZone) === null) return
+    if (link?.kind === 'cancelled' && link.etag === HELD_ETAG && item.status === 'cancelled') return
     if (item.recurringEventId) {
       applyChild(item, item.recurringEventId, link)
     } else if (item.status === 'cancelled') {
@@ -2460,65 +2700,24 @@ export function planSync(input: SyncState): SyncPlan {
   const unfilled: FreedSlot[] = []
   /**
    * The level the exception's own row stood at, which its series' row must not
-   * loosen. The row of a deleted occurrence is gone, and its level with it, so
-   * that one comes back at the strictest.
+   * loosen: the strictest once that row is gone too (`HELD_ETAG`). A deleted
+   * occurrence that was never an exception had its series' own level, less what
+   * its owner chose for it, which the stored choices hold (`readSharing`).
    */
-  const removedFloor = (eventId: string | null): SharingFloor => {
-    const row = eventId === null ? undefined : state.occurrences?.get(eventId)
+  const removedFloor = (link: LinkRow): SharingFloor | null => {
+    if (link.kind === 'cancelled') return link.etag === HELD_ETAG ? HIDDEN_FLOOR : null
+    const row = link.eventId === null ? undefined : state.occurrences?.get(link.eventId)
     return (row && floorOf(row)) ?? HIDDEN_FLOOR
   }
-  /**
-   * Where a series stands once this run has changed it or not: its schedule and
-   * how far it is generated. Null when the master has no series then.
-   */
-  const seriesAfter = (master: LinkRow, item: Item): SeriesAfter | null => {
-    const series = state.series.get(master.seriesId!)
-    if (!series) return null
-    const stored = { series, through: series.generatedThrough?.getTime() ?? 0, rewritten: false }
-    if (master.etag === item.etag) return stored
-    const mapping = mapGoogleRecurrence(item, timeZone)
-    if (mapping.kind !== 'series') return null
-    if (!rewrites(master, series, item, mapping.series)) return stored
-    const next = { ...series, ...seriesFields(item, mapping.series) }
-    // A generation stops short of its window's end.
-    const last = ruleEditWindow(now, next).to.getTime() - 1
-    const through = Math.min(last, next.until?.getTime() ?? last)
-    return { series: next, through, rewritten: true }
-  }
-  /**
-   * The slot of an occurrence put back past the part of its series generated so
-   * far, or null. No row may stand there: whatever becomes of it, the sweep that
-   * gets there would make a second one, and at the series' own level. So the
-   * link holds the slot, which the sweep then passes, and a later run finds it
-   * undone again and fills it. On a rewritten series it holds the new rule's
-   * time that day, as only a slot at the rule's time is passed
-   * (`onGoogleRuleTime`, skip-slots.ts).
-   */
-  const heldSlot = (link: LinkRow, after: SeriesAfter): Date | null => {
-    const starts = seriesOccurrenceStarts(after.series, link.originalStartAt!)
-    if (starts.every((at) => at.getTime() <= after.through)) return null
-    return after.rewritten ? starts.at(-1)! : link.originalStartAt!
-  }
   const undone = state.fullReads ? undoneChildren(items, state) : []
-  for (const { link, item, master, restored } of undone) {
+  for (const { link, restored } of undone) {
     if (!removeEvent(link.eventId)) {
       write(linkWrite(link, { state: 'detached' }))
       continue
     }
-    // Not when the list has another exception of it, which holds the slot itself.
-    const listed = listedSlots(item.id)
-    const after = restored ? seriesAfter(master, item) : null
-    const slot = after && heldSlot(link, after)
-    if (slot && !listed.has(slot.getTime())) {
-      if (link.kind === 'cancelled' && slot.getTime() === link.originalStartAt!.getTime()) continue
-      const held = { kind: 'cancelled', eventId: null, originalStartAt: slot } as const
-      write(linkWrite(link, { ...held, seriesId: master.seriesId }, HELD_ETAG))
-      continue
-    }
-    plan.linkDrops.push(link.googleEventId)
     links.delete(link.googleEventId)
-    if (restored && !listed.has(link.originalStartAt!.getTime()))
-      unfilled.push({ link, floor: removedFloor(link.eventId) })
+    if (restored) unfilled.push({ link, floor: removedFloor(link) })
+    else plan.linkDrops.push(link.googleEventId)
   }
 
   // Masters first, so their children find the link this run writes.
@@ -2679,35 +2878,35 @@ export function planSync(input: SyncState): SyncPlan {
     | 'floors'
     | 'storedTimeZone'
     | 'newZoneFloors'
+    | 'freedFloors'
+    | 'floorRows'
     | 'newZoneKeptDays'
     | 'newZoneKeptSlots'
     | 'offRuleKept'
   > => {
     // A rebuild is always of a stored series (`updateSeries`); a null zone there is UTC.
-    const storedTimeZone = state.series.get(series.id)!.timeZone
+    const stored = state.series.get(series.id)!
+    const storedTimeZone = stored.timeZone
+    const since = state.fullReads?.since
+    const choicesStored = since !== undefined && stored.createdAt >= since
     const floors = new Map<string, SharingFloor>()
     const newZoneFloors = new Map<string, SharingFloor>()
-    const hold = (byDay: Map<string, SharingFloor>, key: string, floor: SharingFloor): void => {
-      const prior = byDay.get(key)
-      byDay.set(key, prior ? stricterFloor(prior, floor) : floor)
-    }
+    const floorRows: FloorRow[] = []
     const slotOf = (row: TargetEvent): number => row.seriesSlot ?? BASE_SLOT
-    for (const { link, floor } of unfilled) {
-      if (current(link.recurringEventId!)?.seriesId !== series.id) continue
-      const stored = state.series.get(series.id)!
-      for (const at of seriesOccurrenceStarts(stored, link.originalStartAt!)) {
-        hold(floors, dayTimeKey(dayOf(storedTimeZone, at.getTime()), BASE_SLOT), floor)
-        hold(newZoneFloors, dayTimeKey(dayOf(series.timeZone, at.getTime()), BASE_SLOT), floor)
-      }
-    }
     for (const row of state.events.values()) {
       if (row.seriesId !== series.id || rowLinks.has(row.id) || row.startAt === null) continue
       const at = row.startAt.getTime()
       if (at <= now.getTime()) continue
       const floor = floorOf(row)
       if (floor === null) continue
-      hold(floors, dayTimeKey(dayOf(storedTimeZone, at), slotOf(row)), floor)
-      hold(newZoneFloors, dayTimeKey(dayOf(series.timeZone, at), slotOf(row)), floor)
+      const storedKey = dayTimeKey(dayOf(storedTimeZone, at), slotOf(row))
+      const newZoneKey = dayTimeKey(dayOf(series.timeZone, at), slotOf(row))
+      holdFloor(floors, storedKey, floor)
+      holdFloor(newZoneFloors, newZoneKey, floor)
+      const places = choicesStored && {
+        places: placesUnder(stored, series, row.startAt, slotOf(row)).map((one) => one.getTime()),
+      }
+      floorRows.push({ eventId: row.id, floor, storedKey, newZoneKey, ...places })
     }
     const kept = clearKeptRows(series.id)
     const held = (row: TargetEvent): KeptSlotStart => ({
@@ -2719,6 +2918,8 @@ export function planSync(input: SyncState): SyncPlan {
       floors,
       storedTimeZone,
       newZoneFloors,
+      freedFloors: freedFloors.get(series.id),
+      floorRows,
       newZoneKeptDays: localDayKeys(series.timeZone, allDay),
       newZoneKeptSlots: kept.filter((row) => !row.allDay).map(held),
       offRuleKept: kept
@@ -2727,16 +2928,13 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
+  /** By rebuilt series, `freedFloors`. */
+  const freedFloors = new Map<string, Map<number, SharingFloor>>()
   /**
-   * Puts back the occurrence of each slot an undone exception freed, in a
-   * series this run does not rebuild: upcoming, and with no row of the series
-   * on it. All are in the part already generated (`heldSlot`).
+   * Puts back the occurrence of a slot an undone exception freed, in a series
+   * this run does not rebuild: upcoming, and with no row of the series on it.
    */
-  const refill = ({ link, floor }: FreedSlot): void => {
-    const master = current(link.recurringEventId!)
-    const series = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
-    if (!series || master!.state !== 'active' || rewrittenSeries.has(series.id)) return
-    const starts = seriesOccurrenceStarts(series, link.originalStartAt!)
+  const refill = (series: SeriesRow, starts: readonly Date[], floor: SharingFloor | null): void => {
     if (starts.some((at) => at.getTime() <= now.getTime())) return
     const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
     const standing = [...state.events.values()]
@@ -2746,9 +2944,82 @@ export function planSync(input: SyncState): SyncPlan {
     const taken = new Set(
       [...standing, ...added.map((row) => row.startAt)].map((at) => at?.getTime()),
     )
-    if (!starts.some((at) => taken.has(at.getTime()))) plan.refills.push({ series, starts, floor })
+    if (starts.some((at) => taken.has(at.getTime()))) return
+    // Two links can have held one slot, as a retimed exception gets a new id.
+    const same = plan.refills.findIndex(
+      (one) => one.series.id === series.id && one.starts[0]!.getTime() === starts[0]!.getTime(),
+    )
+    const prior = same === -1 ? null : plan.refills.splice(same, 1)[0]!.floor
+    plan.refills.push({
+      series,
+      starts,
+      floor: prior && floor ? stricterFloor(prior, floor) : (prior ?? floor),
+    })
   }
-  for (const slot of unfilled) refill(slot)
+  /** Whether this run lists another exception of `slot`, which holds it; a deleted one takes `floor` on. */
+  const heldByAnother = (masterId: string, slot: Date, floor: SharingFloor | null): boolean => {
+    if (!listedSlots(masterId).has(slot.getTime())) return false
+    const others = items.filter(
+      (item) =>
+        item.recurringEventId === masterId &&
+        instantOf(item.originalStartTime, timeZone)?.getTime() === slot.getTime(),
+    )
+    for (const { id } of floor ? others : []) {
+      const other = current(id)
+      if (other?.kind === 'cancelled' && other.etag !== HELD_ETAG) {
+        write(linkWrite(other, {}, HELD_ETAG))
+      }
+    }
+    return true
+  }
+  /**
+   * Fills each freed slot once every item has been applied, on its series as
+   * this run leaves it: by the series' own rebuild, or as a refill. Past the
+   * part generated by then no row may stand, as the sweep that gets there would
+   * make a second one. The sweep fills that slot itself, at the series' level
+   * and the choices stored for it, unless the exception's own level has to hold.
+   * Then the link goes on holding the slot, at the time the provider's rule has
+   * that day: the sweep passes it (skip-slots.ts), and a later run finds it
+   * undone again and fills it. So does the link of a slot with no session near it.
+   */
+  const fill = ({ link, floor }: FreedSlot): void => {
+    const slot = link.originalStartAt!
+    const masterId = link.recurringEventId!
+    const drop = (): void => void plan.linkDrops.push(link.googleEventId)
+    const master = current(masterId)
+    const stored = master?.kind === 'series' ? state.series.get(master.seriesId!) : undefined
+    if (!stored || master!.state !== 'active') return drop()
+    const rebuild = generations.find((one) => one.rebuild && one.series.id === stored.id)
+    const series = rebuild?.series ?? stored
+    const places = placesUnder(stored, series, seriesOccurrenceStarts(stored, slot).at(-1)!)
+    const place = places.at(-1)
+    const own = rebuild && place ? providerSlotOn(series, place) : slot
+    if (heldByAnother(masterId, own, floor)) return drop()
+    // A generation stops short of its window's end, and none goes past the series'.
+    const generated = rebuild
+      ? rebuild.window.to.getTime() - 1
+      : (stored.generatedThrough?.getTime() ?? 0)
+    const through = Math.min(generated, series.until?.getTime() ?? generated)
+    const late = !place || place.getTime() > through
+    if (late && floor && own.getTime() > now.getTime()) {
+      if (link.etag === HELD_ETAG && own.getTime() === slot.getTime()) return
+      const held = { kind: 'cancelled', state: 'active', eventId: null } as const
+      write(linkWrite(link, { ...held, seriesId: stored.id, originalStartAt: own }, HELD_ETAG))
+      return
+    }
+    drop()
+    if (late) return
+    if (!rebuild) refill(stored, seriesOccurrenceStarts(stored, slot), floor)
+    else if (floor) {
+      const floors = freedFloors.get(stored.id) ?? new Map<number, SharingFloor>()
+      for (const at of places) {
+        const prior = floors.get(at.getTime())
+        floors.set(at.getTime(), prior ? stricterFloor(prior, floor) : floor)
+      }
+      freedFloors.set(stored.id, floors)
+    }
+  }
+  for (const slot of unfilled) fill(slot)
 
   const kept = keptStarts()
   plan.links.push(...written.values())

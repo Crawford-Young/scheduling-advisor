@@ -19,6 +19,7 @@ import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
 import { importedColors, importedTargets } from '@/server/google-import/links'
+import { getKeepPrivateOffers } from '@/server/queries/keep-private'
 import { importMark, importedEventColor } from '@/lib/google-import'
 import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -193,21 +194,32 @@ export default async function CalendarPage({
   // session user's own series give each occurrence its "Repeats · …" line
   // (cybond-specs#46): only the words, the link, whether a weekday has its
   // own fields, the series' zone, its rule days and what it shares (its blocks
-  // by id, no content) reach the client.
+  // by id, no content) reach the client. So does, per event, whether the
+  // dialog offers "Keep private" (the session user's own choices).
   const now = new Date()
   const knownTimeZone = await getKnownViewerTimeZone()
   const timeZone = knownTimeZone ?? FALLBACK_TIME_ZONE
-  const [dbEvents, promptDay, myTemplates, imported, colors, series, connection, outlook] =
-    await Promise.all([
-      getUserEvents(),
-      readPromptDay({ userId, timeZone }),
-      getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
-      importedTargets(userId, now),
-      importedColors(userId),
-      getSeriesForUser(userId),
-      getCalendarConnection(userId),
-      getOutlookConnection(userId),
-    ])
+  const [
+    dbEvents,
+    promptDay,
+    myTemplates,
+    imported,
+    colors,
+    series,
+    connection,
+    outlook,
+    keepOffers,
+  ] = await Promise.all([
+    getUserEvents(),
+    readPromptDay({ userId, timeZone }),
+    getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
+    importedTargets(userId, now),
+    importedColors(userId),
+    getSeriesForUser(userId),
+    getCalendarConnection(userId),
+    getOutlookConnection(userId),
+    getKeepPrivateOffers(userId),
+  ])
   const seriesInfo = buildSeriesLinks(
     series.map((s) => ({ ...s, details: parseStoredDetails(s.details, 'series') })),
     { use24h: prefs?.use24h ?? false },
@@ -270,6 +282,7 @@ export default async function CalendarPage({
       // Its Google calendar's colour, only on an imported event the person has
       // not given a colour of their own (#674 C); absent otherwise.
       ...(colorHex === null ? {} : { colorHex }),
+      ...(keepOffers.has(e.id) ? { offerKeepPrivate: true } : {}),
     }
   })
 

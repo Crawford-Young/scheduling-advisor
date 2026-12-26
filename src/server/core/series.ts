@@ -80,6 +80,12 @@ import {
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { SessionPairing } from '@/lib/series-match'
+import {
+  applyChoices,
+  levelOf,
+  type SessionSharingChoice,
+  type SharingLevel,
+} from '@/lib/session-sharing'
 import { ruleDaysOf } from '@/lib/series-pattern-words'
 import {
   daySlots,
@@ -95,6 +101,7 @@ import {
   isStricter,
   keepHandCuts,
   sharingCut,
+  type SharedParts,
   type Sharing,
   type SharingCut,
 } from '@/lib/sharing-strictness'
@@ -113,11 +120,18 @@ import {
   withoutSteppedVariants,
   variantsSql,
 } from '@/server/core/shared-blocks'
+import { openedSharing, withChoices, type ChoiceWrites } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
 import { chunks } from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
+import {
+  countedSessions,
+  sharingChoicesOf,
+  storedSessionsOf,
+  storeReadDates,
+} from '@/server/sharing-choice-rows'
 import {
   importedAllDaySpans,
   importedFixedRows,
@@ -343,6 +357,17 @@ function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id
   }))
 }
 
+/** The rows a series' new sharing is carried to. */
+interface OpeningReach {
+  readonly userId: string
+  readonly seriesId: string
+  readonly upcoming: SQL
+  /** Rows the same save takes out of the series first. */
+  readonly leaving?: readonly SQL[]
+  /** What the choices it stores are settled by, when the save rebuilds sessions too. */
+  readonly settle?: (writes: ChoiceWrites) => ChoiceWrites
+}
+
 /**
  * The statement that carries what a save opens (a looser level, a share
  * switched on) to the series' `upcoming` rows, none of them fixed. Each part
@@ -351,14 +376,16 @@ function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id
  * rows with a part to open are written, so the others keep their stamp. A
  * private row a Google link names is left whole: Google's own private flag is
  * stored as that level alone, so it can't be told from one the row was given
- * with its series (docs/agents/google-import.md).
+ * with its series (docs/agents/google-import.md). A session it opens is no
+ * longer held to a choice on that part (`openedSharing`), read here, before the
+ * save's batch.
  */
-function openingCarry(
-  upcoming: SQL,
+async function openingCarry(
+  { userId, seriesId, upcoming, leaving = [], settle }: OpeningReach,
   { from, to }: SeriesOpening,
   clock: ZoneClock,
   now: Date,
-): BatchItem<'pg'> {
+): Promise<readonly BatchItem<'pg'>[]> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
   const stillUnshared = rowsWithBlock(blocks, clock, (id) => blockUnshared(events.details, id))
@@ -386,17 +413,20 @@ function openingCarry(
     ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
     ...stillUnshared.map(({ rows }) => rows),
   )
-  return db
-    .update(events)
-    .set(set)
-    .where(
-      allOf(
-        upcoming,
-        eq(events.fixed, false),
-        or(sql`${events.visibility} <> 'private'`, notLinked()),
-        toOpen,
-      ),
-    )
+  const rows = allOf(
+    upcoming,
+    eq(events.fixed, false),
+    or(sql`${events.visibility} <> 'private'`, notLinked()),
+    toOpen,
+  )
+  const staying = allOf(rows, ...leaving.map((gone) => sql`(${gone}) is not true`))
+  const choices = await openedSharing(userId, { seriesId, set, rows: staying }, now)
+  // In a list: a statement given back on its own would run when awaited.
+  return [
+    choices === null
+      ? db.update(events).set(set).where(rows)
+      : withChoices(set, rows, settle ? settle(choices) : choices),
+  ]
 }
 
 /**
@@ -1443,6 +1473,8 @@ interface PlannedSharing {
 /** The rows a rule edit inserts, and what was read to plan their sharing. */
 interface PlannedRows {
   readonly rows: readonly EventInsert[]
+  /** What each shares without any choice, where that is not what it shares. */
+  readonly bases: ReadonlyMap<EventInsert, SharingLevel>
   /** The rows on their days, whose sharing they took. */
   readonly read: readonly StandingRow[]
   /** Where every row near them stood: its start in epoch milliseconds, by id. */
@@ -1492,6 +1524,29 @@ function localDayOf(zone: string | null, startAt: Date) {
 }
 
 /**
+ * `kept`, held to what a person made stricter by hand on a stored row than its
+ * series was `before`. A private row a Google link names hands its level on
+ * whatever the series was.
+ */
+function handedOn(
+  old: SharedParts & Pick<StandingRow, 'linked'>,
+  before: Sharing,
+  kept: Sharing,
+): Sharing {
+  const held = keepHandCuts(old, before, kept)
+  return old.linked && old.visibility === 'private' ? { ...held, visibility: old.visibility } : held
+}
+
+/** `old` as it counts without a sharing choice (`counted`). */
+function countedAs(
+  old: SharedParts & Pick<StandingRow, 'linked'>,
+  { sharedBlockIds, ...level }: SharingLevel = levelOf(old),
+): SharedParts & Pick<StandingRow, 'linked'> {
+  const details = old.details.map(({ id }) => ({ id, shared: sharedBlockIds.includes(id) }))
+  return { linked: old.linked, ...level, details }
+}
+
+/**
  * `planned`, each row holding what a person made stricter by hand
  * (`keepHandCuts`) on any of these rows of the series on its day, whatever
  * their status: one the rebuild removes, or one it keeps, which the new row then
@@ -1506,6 +1561,9 @@ function localDayOf(zone: string | null, startAt: Date) {
  * private, for the reason `openingCarry` leaves it. A save changes no zone, so
  * days are read in the series' own on both sides.
  *
+ * `counted` is what a stored row counts as without a sharing choice
+ * (`countedSessions`), by id: `bases` is worked out from it, beside the rows.
+ *
  * `read` holds the rows a planned one took its sharing from. `stood` and `days`
  * tell a row that moves onto a planned day afterwards from one that stood
  * elsewhere all along (`sharingAsRead`).
@@ -1515,9 +1573,13 @@ async function withHandCuts(
   current: SeriesRow,
   next: SeriesRow,
   pairing: SessionPairing | undefined,
+  counted: ReadonlyMap<string, SharingLevel>,
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
-  if (starts.length === 0) return { rows: planned, read: [], stood: {}, days: {}, anyTime: {} }
+  const bases = new Map<EventInsert, SharingLevel>()
+  if (starts.length === 0) {
+    return { rows: planned, bases, read: [], stood: {}, days: {}, anyTime: {} }
+  }
   const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
@@ -1571,16 +1633,12 @@ async function withHandCuts(
           old.id === pairing?.byStart.get(start)?.id ||
           handsOn(old)),
     )
-    const sharing = heeded.reduce(
-      (kept, { row: old, before }) => {
-        read.add(old)
-        const held = keepHandCuts({ ...old, details: storedBlockShares(old.details) }, before, kept)
-        return old.linked && old.visibility === 'private'
-          ? { ...held, visibility: old.visibility }
-          : held
-      },
-      sharingOn(next, { weekday: day.weekday, slot }),
-    )
+    const own = sharingOn(next, { weekday: day.weekday, slot })
+    const cuts = heeded.map(({ row: old, before }) => {
+      read.add(old)
+      return { id: old.id, before, old: { ...old, details: storedBlockShares(old.details) } }
+    })
+    const sharing = cuts.reduce((kept, { old, before }) => handedOn(old, before, kept), own)
     const shared = plannedSharing(sharing)
     const sameDay = anyTime[day.key]
     days[dayTimeKey(day.key, slot)] = shared
@@ -1589,16 +1647,24 @@ async function withHandCuts(
     const { visibility, locationVisible, descriptionVisible, details } = sharing
     // No mark goes along, as in generation: a rebuilt session is nobody's own edit
     // yet, and a marked dose would stand still at every check-in.
-    return {
+    const held = {
       ...row,
       visibility,
       locationVisible,
       descriptionVisible,
       details: dropMarks(details),
     }
+    if (counted.size > 0) {
+      const base = cuts.reduce(
+        (kept, { id, old, before }) => handedOn(countedAs(old, counted.get(id)), before, kept),
+        own,
+      )
+      bases.set(held, levelOf(base))
+    }
+    return held
   })
   const stood = Object.fromEntries(standing.map(({ row, at }) => [row.id, at]))
-  return { rows, read: [...read], stood, days, anyTime }
+  return { rows, bases, read: [...read], stood, days, anyTime }
 }
 
 /** Whether an `events` row shares less in any part than `planned`, a `PlannedSharing` as jsonb. */
@@ -1880,7 +1946,7 @@ async function createAndGenerate(
 
   let series: SeriesRow | undefined
   try {
-    const plan = await planSeriesGeneration(planned, now, window)
+    const plan = await planSeriesGeneration(planned, now, window, { sharingChoices: [] })
     const [[inserted]] = await db.batch([
       db
         .insert(eventSeries)
@@ -2164,11 +2230,13 @@ async function editRule(
         ? null
         : allOf(upcoming, sql`${events.remindMinutesBefore} is distinct from ${lead}`)
     const fixedRows = importedFixedRows(userId)
-    const [skipSlots, keptStartAtMs, spans] = await Promise.all([
+    const [skipSlots, keptStartAtMs, spans, choicesRead] = await Promise.all([
       importedSkipSlots(userId, fixedRows),
       linkedStartsAfter(userId, seriesId, now),
       importedAllDaySpans(fixedRows),
+      sharingChoicesOf(userId, [next], now),
     ])
+    const choices = choicesRead.get(seriesId) ?? []
     // The other weekdays keep their rows, so a scoped rebuild plans through the
     // stored mark, before the horizon or past it, and never moves it back: the
     // sweep still owes every weekday what lies beyond it, and plans this one
@@ -2190,7 +2258,9 @@ async function editRule(
       skipStartAtMs: skipSlots.get(seriesId),
       skipLocalDays: skippedDays(current.timeZone, skipSlots.get(seriesId)),
       keptAllDaySpans: spans.get(seriesId),
-    }
+      // Held to the choices once they have the hand cuts, below.
+      sharingChoices: 'afterwards',
+    } as const
     const plan = await planSeriesGeneration(next, now, window, {
       ...imported,
       skipFixedDays: true,
@@ -2246,7 +2316,30 @@ async function editRule(
               localDayKeys(current.timeZone, [row.startAt.getTime(), edited.startAt.getTime()])
                 .size > 1,
           )
-    const plannedRows = await withHandCuts(planned, current, next, plan.pairing)
+    const sessions =
+      choices.length === 0
+        ? []
+        : ((await storedSessionsOf(userId, [next], now)).get(seriesId) ?? [])
+    const shared = countedSessions(current, choices, sessions)
+    const counted = new Map(shared.map(({ eventId, level }) => [eventId, level]))
+    const plannedRows = await withHandCuts(planned, current, next, plan.pairing, counted)
+    // Last on the new rows, whatever else the save opens: a session keeps the
+    // sharing chosen for it alone (cybond-specs#64).
+    const heldTo = (stored: readonly SessionSharingChoice[]) =>
+      applyChoices({
+        rule: next,
+        choices: stored,
+        rows: [...plannedRows.rows, ...owed.rows],
+        baseOf: (row) => plannedRows.bases.get(row) ?? levelOf(row),
+        stored: shared,
+      })
+    const applied = heldTo(choices)
+    const rebuiltRows = applied.rows.slice(0, plannedRows.rows.length)
+    const owedRows = applied.rows.slice(plannedRows.rows.length)
+    const settled = choices.flatMap(({ id, version }) => {
+      const heldDates = applied.heldDates.get(id)
+      return heldDates === undefined ? [] : [{ id, seriesId, version, heldDates }]
+    })
     // Moved past the end, the edited row leaves the series: detached when a
     // check-in names it, else deleted, as the DELETE takes any such row (#882).
     const editedRow =
@@ -2258,7 +2351,7 @@ async function editRule(
     const agreed = fills.replaceEditedPlans
     const plans = await carryEditedPlans({
       current,
-      planned: plannedRows.rows,
+      planned: rebuiltRows,
       goes,
       removable,
       agreed,
@@ -2309,6 +2402,26 @@ async function editRule(
     const titles = retitled
       ? titleSharing({ ...reach, userId, seriesId, before: current, editedId: edited?.id })
       : NO_TITLE_STEP
+    const leaving = [replaced, ...(detached ? [detached] : [])]
+    // A choice the opening rewrites is stored once, with the dates it holds here.
+    const settledWrites = (writes: ChoiceWrites): ChoiceWrites => {
+      const { heldDates } = heldTo(writes.kept)
+      return {
+        ...writes,
+        kept: writes.kept.map((one) => ({
+          ...one,
+          heldDates: heldDates.get(one.id) ?? one.heldDates,
+        })),
+      }
+    }
+    const opened = fills.opening
+      ? await openingCarry(
+          { userId, seriesId, upcoming, leaving, settle: settledWrites },
+          fills.opening,
+          clock,
+          now,
+        )
+      : []
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -2345,7 +2458,9 @@ async function editRule(
           ]
         : []),
       // Before the `fixed` carry, so a row counts as fixed as it stood.
-      ...(fills.opening ? [openingCarry(upcoming, fills.opening, clock, now)] : []),
+      ...opened,
+      // After the opening, which leaves the choices it wrote out of this one.
+      ...(settled.length > 0 ? [storeReadDates(userId, settled)] : []),
       // After the sharing carries, so they never widen what this writes, and
       // before the `fixed` one, which the condition reads. Under the DELETE's own
       // condition: a row completed, fixed, linked or checked in since the plan's
@@ -2376,7 +2491,7 @@ async function editRule(
       // A far mark plans more rows than one statement binds: they go in runs, in
       // this batch, so the save still lands whole. A row binds at most one value
       // per key.
-      ...chunks([...inserts, ...owed.rows], (row) => Object.keys(row).length).map((run) =>
+      ...chunks([...inserts, ...owedRows], (row) => Object.keys(row).length).map((run) =>
         db.insert(events).values(run),
       ),
       // The edited row moves whatever kept it from the DELETE: fixed (the
@@ -2391,6 +2506,7 @@ async function editRule(
                 startAt: retitled ? edited.startAt : startOnItsDay(reach, edited.startAt),
                 endAt: edited.endAt,
                 reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
+                movedFromAt: null,
                 updatedAt: now,
               })
               .where(
@@ -2523,7 +2639,9 @@ async function carryToOccurrences(
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
     const clock = zoneClock(change.zone)
     const unshared = cut ? sharingCarries(seriesId, userId, cut, clock, now) : []
-    const opened = opening ? [openingCarry(upcoming, opening, clock, now)] : []
+    const opened = opening
+      ? await openingCarry({ userId, seriesId, upcoming }, opening, clock, now)
+      : []
     const filled = fillWrites(upcoming, clock, change.fills, now)
     const titles = renames(change.fills)
       ? titleSharing({

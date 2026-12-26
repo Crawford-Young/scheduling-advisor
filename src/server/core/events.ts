@@ -22,6 +22,7 @@ import {
   deleteEventSchema,
 } from '@/lib/schemas/event'
 import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
+import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -304,7 +305,8 @@ export async function updateEventFor(
   // sibling lookup. Only explicitly-provided keys are written (undefined =
   // "leave unchanged"), so a partial payload from e.g. a fixed toggle never
   // clobbers unrelated fields.
-  const updateValues: PgUpdateSetSource<typeof events> = { updatedAt: new Date() }
+  const now = new Date()
+  const updateValues: PgUpdateSetSource<typeof events> = { updatedAt: now }
   if (fields.title !== undefined) updateValues.title = fields.title
   if (fields.description !== undefined) updateValues.description = fields.description
   if (fields.location !== undefined) updateValues.location = fields.location
@@ -354,12 +356,21 @@ export async function updateEventFor(
     fields.remindMinutesBefore !== undefined &&
     fields.remindMinutesBefore !== current.remindMinutesBefore
   if (startMoved || leadChanged) updateValues.reminderSentAt = null
+  // Where a session of a series began stays known however often it moves.
+  if (startMoved && current.seriesId !== null) {
+    updateValues.movedFromAt = sql`coalesce(${events.movedFromAt}, ${events.startAt})`
+  }
 
-  const [updated] = await db
-    .update(events)
-    .set(updateValues)
-    .where(updatableEvent(userId, id, options))
-    .returning()
+  const [updated] = await saveSessionsFor(
+    userId,
+    {
+      ids: [id],
+      set: updateValues,
+      where: updatableEvent(userId, id, options),
+      sent: current.seriesId === null ? null : fields,
+    },
+    now,
+  )
 
   if (!updated) return { error: await untouchedReason(userId, id, options) }
 

@@ -66,11 +66,11 @@ const LATER_DAYS = 3
 const NEXT_DAY = 1
 const SERIES_COUNTS = [1, 5, 20] as const
 /**
- * Series read, window rows, imported skip slots, kept instance starts, one write,
+ * Series read, window rows, imported skip slots, kept instance starts, sharing choices, one write,
  * and what an ended copy of a meeting still fills: fixed rows (their starts and
  * all-day spans, one read), all rows, override slots.
  */
-const SWEEP_STATEMENTS = 8
+const SWEEP_STATEMENTS = 9
 const MONDAY = 1
 const TUESDAY = 2
 const WEDNESDAY = 3
@@ -354,6 +354,7 @@ async function sweepOneByOne(userId: string): Promise<number> {
     const slots = skipSlots.get(series.id)
     const keptStarts = kept.get(series.id)
     const plan = await planSeriesGeneration(series, now, window, {
+      sharingChoices: [],
       skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
       skipLocalDays: skippedDays(series.timeZone, slots),
       keptAllDaySpans: spans.get(series.id),

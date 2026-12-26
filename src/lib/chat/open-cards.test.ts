@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { closeCard, forgetOpenCards, keepOpenCard, openCards, settleOpenCards } from './open-cards'
+import type { CheckInProposal } from '@/lib/chat/check-in-proposal'
+import {
+  closeCard,
+  decideCheckIn,
+  forgetOpenCards,
+  keepOpenCard,
+  openCards,
+  settleOpenCards,
+} from './open-cards'
 
 const CHAT = 'conv-1'
 const keep = (unfinished: boolean): void =>
@@ -43,6 +51,32 @@ describe('settleOpenCards', () => {
     keep(false)
     settleOpenCards(CHAT, [asked, line])
     expect(marks()).toEqual([false])
+  })
+})
+
+describe('decideCheckIn', () => {
+  const checkIn: CheckInProposal = {
+    eventId: '11111111-1111-4111-8111-111111111111',
+    title: 'Strength',
+    startAt: '2026-12-26T09:00:00.000Z',
+    planVersion: 'v1',
+    routeId: 'main',
+    results: [],
+    lines: [],
+  }
+
+  // cybond-specs#5: a walk-through's card stays, as Saved or Declined.
+  it('keeps the card with its outcome, whatever its reply came to', () => {
+    keepOpenCard(CHAT, { toolCallId: 'walk', checkIn, questionId: 'asked', unfinished: true })
+    keep(false)
+    const other = openCards(CHAT)[1]
+    decideCheckIn(CHAT, 'walk', 'confirmed')
+    settleOpenCards(CHAT, [asked, line])
+    expect(openCards(CHAT)).toEqual([
+      { toolCallId: 'walk', checkIn, questionId: 'asked', unfinished: false, outcome: 'confirmed' },
+      other,
+    ])
+    closeCard(CHAT, 'walk')
   })
 })
 

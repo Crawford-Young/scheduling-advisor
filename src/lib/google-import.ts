@@ -268,6 +268,11 @@ export interface GoogleImportSummary {
   readonly fallbackEvents: number
   /** The repeating items those single events came from. */
   readonly fallbackMasters: number
+  /**
+   * New sessions of a changed series a sharing choice holds because they stand beside
+   * the one it was made for (cybond-specs#64); absent when there are none.
+   */
+  readonly heldNearby?: number
   /** The mapper version of the run that stored it (`MAPPER_VERSION`); absent before #756. */
   readonly mapperVersion?: number
   /**
@@ -313,6 +318,11 @@ export function importSummaryText(summary: GoogleImportSummary): string {
   if (summary.fallbackMasters > 0) {
     parts.push(
       `${plural(summary.fallbackEvents, 'event', 'events')} from ${plural(summary.fallbackMasters, 'repeating item', 'repeating items')} Cybond can't repeat yet`,
+    )
+  }
+  if (summary.heldNearby) {
+    parts.push(
+      `${plural(summary.heldNearby, 'nearby session', 'nearby sessions')} kept less visible`,
     )
   }
   return parts.length > 0 ? parts.join(', ') : 'No changes'

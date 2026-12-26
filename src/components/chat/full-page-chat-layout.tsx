@@ -15,6 +15,7 @@ import {
   readPendingProposals,
   type CarriedProposal,
 } from '@/lib/chat/pending-proposals'
+import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { Sheet, SheetContent, SheetTitle, type CalendarEvent } from '@/lib/ui'
@@ -99,6 +100,8 @@ export interface FullPageChatLayoutProps {
   readonly replyPending?: boolean
   /** The caller's other conversations for the list (#801), newest first. */
   readonly conversations?: readonly ConversationTitle[]
+  /** The session a walk-through is for (cybond-specs#5). */
+  readonly walk?: WalkOfChat
 }
 
 export function FullPageChatLayout({
@@ -109,6 +112,7 @@ export function FullPageChatLayout({
   prefill,
   replyPending = false,
   conversations = [],
+  walk,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   // #48: only a reply pending when the page loaded is waited for, and only
@@ -318,6 +322,7 @@ export function FullPageChatLayout({
                 signupDeal={signupDeal}
                 prefill={prefill}
                 awaitingReply={awaitingReply}
+                walk={walk}
               />
             </div>
           </Panel>

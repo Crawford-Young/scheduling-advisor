@@ -78,6 +78,8 @@ describe('planSeriesGeneration — sharing fill fields', () => {
     const { rows } = await planSeriesGeneration(
       seriesRow({ locationVisible: loc, descriptionVisible: desc }),
       new Date('2026-01-05T00:00:00.000Z'),
+      undefined,
+      { sharingChoices: [] },
     )
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) {
@@ -90,6 +92,8 @@ describe('planSeriesGeneration — sharing fill fields', () => {
     const { rows } = await planSeriesGeneration(
       seriesRow({ locationVisible: false, descriptionVisible: false, details }),
       new Date('2026-01-05T00:00:00.000Z'),
+      undefined,
+      { sharingChoices: [] },
     )
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row.details).toEqual(details)
@@ -103,6 +107,8 @@ describe('planSeriesGeneration — fixed fill field (cybond-specs#9)', () => {
     const { rows } = await planSeriesGeneration(
       seriesRow({ fixed }),
       new Date('2026-01-05T00:00:00.000Z'),
+      undefined,
+      { sharingChoices: [] },
     )
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(row).toMatchObject({ fixed })

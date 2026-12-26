@@ -28,6 +28,7 @@ const openSave = vi.hoisted(
 )
 
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn(openSave) }))
+vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn(openSave) }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockSelectWhere = vi.hoisted(() => vi.fn().mockResolvedValue([]))
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
@@ -64,13 +64,29 @@ vi.mock('@/server/google-import/skip-slots', () => ({
 // The check-in condition is pinned as text in its own test (src/server/check-in-kept.test.ts).
 vi.mock('@/server/check-in-kept', () => ({ hasCheckIn: () => 'hasCheckIn' }))
 
-import { generateEvents, occurrenceAt, planSeriesGeneration } from '@/server/generation'
+// The sharing choices of single sessions (cybond-specs#64): their queries are
+// pinned in src/server/sharing-choice-rows.test.ts.
+const choiceRows = vi.hoisted(() => ({
+  sharingChoicesOf: vi.fn(),
+  storedSessionsOf: vi.fn(),
+  countedSessions: vi.fn((_series: unknown, _choices: unknown, rows: unknown) => rows),
+}))
+vi.mock('@/server/sharing-choice-rows', () => choiceRows)
+
+import {
+  generateEvents,
+  occurrenceAt,
+  planSeriesGeneration as planGeneration,
+  type GenerationOptions,
+  type GenerationPlan,
+} from '@/server/generation'
 import { localDayKeys, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
 import { seriesFamilyOf } from '@/server/queries/series-family'
+import type { SessionSharingChoice } from '@/lib/session-sharing'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
@@ -161,6 +177,21 @@ const SERIES_1_FAMILY = {
   col: 'events.seriesId',
   val: { op: 'family', ids: ['series-1'], userId: 'user-123' },
 }
+
+/** A plan of a series with no sharing choice, unless `options` has some. */
+function planSeriesGeneration(
+  series: Parameters<typeof planGeneration>[0],
+  now: Date,
+  window?: Parameters<typeof planGeneration>[2],
+  options: Partial<GenerationOptions> = {},
+): Promise<GenerationPlan> {
+  return planGeneration(series, now, window, { sharingChoices: [], ...options })
+}
+
+beforeEach(() => {
+  choiceRows.sharingChoicesOf.mockReset().mockResolvedValue(new Map())
+  choiceRows.storedSessionsOf.mockReset().mockResolvedValue(new Map())
+})
 
 describe('planSeriesGeneration — rows and mark', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -1683,5 +1714,162 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       const plan = await planSeriesGeneration(series, monday, day, base)
       expect(planned(plan.rows)).toEqual([])
     })
+  })
+})
+
+describe('the sharing chosen for single sessions (cybond-specs#64)', () => {
+  const NOW = new Date('2026-01-05T00:00:00.000Z')
+  const TUESDAY = '2026-01-13T09:00:00.000Z'
+  const RULE = {
+    freq: 'weekly' as const,
+    weekdays: [2],
+    startMinutes: 540,
+    timeZone: 'UTC',
+    visibility: 'public' as const,
+    locationVisible: true,
+    descriptionVisible: true,
+  }
+  const OPEN = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    sharedBlockIds: [],
+  }
+  const choice = (over: Partial<SessionSharingChoice> = {}): SessionSharingChoice => ({
+    id: 'choice-1',
+    originalStartAt: new Date(TUESDAY),
+    timeZone: 'UTC',
+    seriesSlot: 0,
+    onRule: true,
+    visibility: 'private',
+    locationHidden: false,
+    descriptionHidden: false,
+    hiddenBlockIds: [],
+    heldDates: [],
+    ...over,
+  })
+  const startsAt = (rows: GenerationPlan['rows'], visibility: string) =>
+    rows.filter((row) => row.visibility === visibility).map(({ startAt }) => startAt!.toISOString())
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    claimEverySeries()
+    vi.useFakeTimers({ now: NOW })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('holds the session a choice names, and no other', async () => {
+    const plan = await planSeriesGeneration(makeSeriesRow(RULE), NOW, undefined, {
+      sharingChoices: [choice()],
+    })
+
+    expect(startsAt(plan.rows, 'private')).toEqual([TUESDAY])
+    expect(startsAt(plan.rows, 'public').length).toBeGreaterThan(1)
+    expect(plan).not.toHaveProperty('heldDates')
+  })
+
+  it('holds the sessions around a date the rule no longer has, and settles them', async () => {
+    const wednesday = choice({ originalStartAt: new Date('2026-01-14T09:00:00.000Z') })
+
+    const plan = await planSeriesGeneration(makeSeriesRow(RULE), NOW, undefined, {
+      sharingChoices: [wednesday],
+    })
+
+    const around = [TUESDAY, '2026-01-20T09:00:00.000Z']
+    expect(startsAt(plan.rows, 'private')).toEqual(around)
+    expect(plan.heldDates).toEqual(
+      new Map([['choice-1', around.map((startAt) => ({ startAt, timeZone: 'UTC', base: OPEN }))]]),
+    )
+  })
+
+  it('holds nothing around the date of a session that was off the rule', async () => {
+    const extra = choice({ originalStartAt: new Date('2026-01-14T09:00:00.000Z'), onRule: false })
+
+    const plan = await planSeriesGeneration(makeSeriesRow(RULE), NOW, undefined, {
+      sharingChoices: [extra],
+    })
+
+    expect(startsAt(plan.rows, 'private')).toEqual([])
+    expect(plan).not.toHaveProperty('heldDates')
+  })
+
+  // A save can give a time another number (`renumbered`): a choice keeps the one
+  // its session had, and is found by its start first, then by number or clock time.
+  it.each([
+    ['a time that took another number at the same start', 840, [{ slot: 1, startMinutes: 540 }], 9],
+    ['the time left when its own number is gone', 960, [], 16],
+    ['its own number at a new start', 960, [{ slot: 1, startMinutes: 840 }], 16],
+  ])('with several times a day it holds %s', async (_, startMinutes, slots, hour) => {
+    const series = makeSeriesRow({
+      ...RULE,
+      startMinutes,
+      slots: slots.map((slot) => ({ ...slot, durationMin: 60 })),
+    })
+    const chosen = choice({ seriesSlot: slots.length === 0 ? 1 : 0 })
+
+    const plan = await planSeriesGeneration(series, NOW, undefined, { sharingChoices: [chosen] })
+
+    expect(startsAt(plan.rows, 'private')).toEqual([
+      `2026-01-13T${String(hour).padStart(2, '0')}:00:00.000Z`,
+    ])
+  })
+
+  it('a plan with no choice, or one whose caller applies them afterwards, is the rule’s own', async () => {
+    const plain = await planSeriesGeneration(makeSeriesRow(RULE), NOW)
+    const afterwards = await planSeriesGeneration(makeSeriesRow(RULE), NOW, undefined, {
+      sharingChoices: 'afterwards',
+    })
+
+    expect(startsAt(plain.rows, 'private')).toEqual([])
+    expect(afterwards).toEqual(plain)
+    expect(plain).not.toHaveProperty('heldDates')
+  })
+
+  it('the sweep reads the choices of every series at once, and no session’s sharing without one', async () => {
+    const series = [makeSeriesRow({ ...RULE, id: 's1' }), makeSeriesRow({ ...RULE, id: 's2' })]
+    mockSelectWhere.mockResolvedValueOnce(series)
+
+    await generateEvents('user-123')
+
+    expect(choiceRows.sharingChoicesOf.mock.calls).toEqual([['user-123', series, NOW]])
+    expect(choiceRows.storedSessionsOf.mock.calls).toEqual([['user-123', [], NOW]])
+  })
+
+  it('the sweep holds each series to its own choices, and settles by its stored sessions', async () => {
+    const series = [makeSeriesRow({ ...RULE, id: 's1' }), makeSeriesRow({ ...RULE, id: 's2' })]
+    mockSelectWhere.mockResolvedValueOnce(series)
+    const past = choice({ originalStartAt: new Date('2026-01-07T09:00:00.000Z') })
+    choiceRows.sharingChoicesOf.mockResolvedValueOnce(new Map([['s1', [past]]]))
+    const level = { ...OPEN, visibility: 'busy' }
+    const before = new Date('2026-01-06T09:00:00.000Z')
+    choiceRows.storedSessionsOf.mockResolvedValueOnce(
+      new Map([['s1', [{ originalStartAt: before, seriesSlot: 0, level }]]]),
+    )
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        startAt: before,
+        endAt: new Date('2026-01-06T10:00:00.000Z'),
+        allDay: false,
+        fixed: false,
+        status: 'pending',
+        checkedIn: false,
+        seriesId: 's1',
+        seriesSlot: 0,
+      },
+    ])
+
+    await generateEvents('user-123')
+
+    expect(choiceRows.storedSessionsOf).toHaveBeenCalledWith('user-123', [series[0]], NOW)
+    const [first, second] = [0, 1].map((index) => mockWriteGuarded.mock.calls[0]![0][index].plan)
+    expect(startsAt(first.rows, 'private')).toEqual([TUESDAY])
+    expect(first.heldDates.get('choice-1')).toEqual([
+      { startAt: before.toISOString(), timeZone: 'UTC', base: level },
+      { startAt: TUESDAY, timeZone: 'UTC', base: OPEN },
+    ])
+    expect(startsAt(second.rows, 'private')).toEqual([])
+    expect(second).not.toHaveProperty('heldDates')
   })
 })

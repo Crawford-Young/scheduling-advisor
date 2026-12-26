@@ -1,3 +1,4 @@
+import type * as SharingChoices from '@/server/core/sharing-choices'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // cybond-specs#8: create paths resolve omitted visibility from
@@ -53,6 +54,11 @@ vi.mock('@/db', () => ({
   },
 }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// What a save records beside its write is sharing-choices.test.ts's.
+vi.mock('@/server/core/sharing-choices', async (original) => ({
+  ...(await original<typeof SharingChoices>()),
+  openedSharing: vi.fn(async () => null),
+}))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
   eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },

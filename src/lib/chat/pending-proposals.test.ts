@@ -3,6 +3,7 @@ import {
   writePendingProposals,
   readPendingProposals,
   clearPendingProposals,
+  type CarriedCheckIn,
   type CarriedHabit,
 } from './pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
@@ -63,6 +64,21 @@ const HABIT: CarriedHabit = {
   },
 }
 
+// cybond-specs#5: a walk-through's card, decided or not.
+const CHECK_IN: CarriedCheckIn = {
+  toolCallId: 'call-w',
+  outcome: 'confirmed',
+  checkIn: {
+    eventId: '11111111-1111-4111-8111-111111111111',
+    title: 'Strength',
+    startAt: '2026-12-26T09:00:00.000Z',
+    planVersion: 'v1',
+    routeId: 'main',
+    results: [{ itemId: 'jog', status: 'skipped' }],
+    lines: [{ name: 'Jog', planned: '20 min' }],
+  },
+}
+
 describe('pending-proposals', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
@@ -87,6 +103,17 @@ describe('pending-proposals', () => {
       const marked = [{ ...singleProposal, unfinished: true }, recurringProposal]
       writePendingProposals(CONVERSATION_A, marked)
       expect(readPendingProposals(CONVERSATION_A)).toEqual(marked)
+    })
+
+    it('preserves a check-in card and its outcome', () => {
+      writePendingProposals(CONVERSATION_A, [singleProposal, CHECK_IN])
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([singleProposal, CHECK_IN])
+    })
+
+    it('reads nothing back when the check-in is not one', () => {
+      const bad = { ...CHECK_IN, checkIn: { ...CHECK_IN.checkIn, eventId: 'elsewhere' } }
+      window.sessionStorage.setItem(STORAGE_KEY_A, JSON.stringify([bad]))
+      expect(readPendingProposals(CONVERSATION_A)).toEqual([])
     })
 
     it('serializes under the conversation-scoped storage key', () => {

@@ -315,6 +315,7 @@ interface MockEventFormValues {
   readonly location?: string | null
   readonly description?: string | null
   readonly visibility?: string
+  readonly keepPrivate?: boolean
   readonly recurrence?: MockEventFormRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
@@ -343,6 +344,7 @@ interface MockEventFormDialogProps {
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
   readonly imported?: boolean
   readonly importedFrom?: string
+  readonly offerKeepPrivate?: boolean
   readonly seriesOccurrence?: boolean
   readonly importLinked?: boolean
   readonly seriesLink?: { readonly pattern: string; readonly href: string }
@@ -1119,6 +1121,7 @@ vi.mock('@/components/forms/event-form-dialog', async (importOriginal) => ({
         data-imported-from={props.importedFrom}
         data-series-occurrence={String(props.seriesOccurrence ?? '')}
         data-import-linked={String(props.importLinked ?? '')}
+        data-offer-keep-private={String(props.offerKeepPrivate ?? '')}
         data-series-link={JSON.stringify(props.seriesLink ?? null)}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
@@ -5032,6 +5035,202 @@ describe('CalendarClient — This event / All in series', () => {
       expect(question).toHaveTextContent(MOVE_QUESTION)
       expect(question).not.toHaveTextContent(LINE)
     })
+  })
+})
+
+// "Keep private": the dialog's press sends the level the session already has.
+describe('CalendarClient — Keep private', () => {
+  beforeEach(resetMocks)
+
+  const MOVED = EVENTS.map((e) =>
+    e.id === 'evt-1' ? { ...e, visibility: 'private' as const, offerKeepPrivate: true } : e,
+  )
+  const IN_SERIES = MOVED.map((e) => (e.id === 'evt-1' ? { ...e, seriesId: 'series-1' } : e))
+  const OPENED = {
+    visibility: 'private',
+    locationVisible: true,
+    descriptionVisible: false,
+  } as const
+
+  // A Tuesday and Thursday series with per-day variants, so "Every Tuesday" is offered.
+  const WEEKDAYS: Readonly<Record<string, SeriesPatternLink>> = {
+    'series-1': {
+      pattern: 'Tue, Thu: 1 variant',
+      href: '/events?edit=series-1',
+      hasVariants: true,
+      timeZone: 'UTC',
+      times: [
+        { weekday: 2, slot: 0, startMinutes: 540 },
+        { weekday: 4, slot: 0, startMinutes: 540 },
+      ],
+      sharing: { ...OPENED, locationVisible: false, details: [] },
+    },
+  }
+  // The row holds the sharing the save sends back, so only the title is a change.
+  const TIMED_IN_SERIES = IN_SERIES.map((e) =>
+    e.id === 'evt-1' ? { ...e, ...OPENED, allDay: false } : e,
+  )
+  const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+
+  async function save(
+    events: React.ComponentProps<typeof CalendarClient>['events'],
+    change: Partial<MockEventFormValues>,
+    seriesInfo?: Readonly<Record<string, SeriesPatternLink>>,
+  ): Promise<ReturnType<typeof userEvent.setup>> {
+    changedValues = { ...OPENED, color: null, ...change }
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+        seriesInfo={seriesInfo}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(await screen.findByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-offer-keep-private',
+      'true',
+    )
+    await user.click(screen.getByRole('button', { name: 'event-form-save-changed' }))
+    return user
+  }
+
+  it('sends private on a save that pressed it', async () => {
+    await save(MOVED, { keepPrivate: true })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ visibility: 'private' })
+  })
+
+  it('sends no level on a save that did not', async () => {
+    await save(MOVED, { title: 'Long swim' })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty('visibility')
+  })
+
+  it('on a series session, saves it alone with no question when nothing else changed', async () => {
+    await save(IN_SERIES, { keepPrivate: true })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({ visibility: 'private' })
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+  })
+
+  it('records it for the session before "All in series" writes the other changes', async () => {
+    const user = await save(IN_SERIES, { keepPrivate: true, title: 'Long swim' })
+
+    await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls).toEqual([[{ id: 'evt-1', visibility: 'private' }]])
+    expect(updateEventMock.mock.invocationCallOrder[0]!).toBeLessThan(
+      updateSeriesOccurrencesMock.mock.invocationCallOrder[0]!,
+    )
+    expect(updateSeriesOccurrencesMock.mock.lastCall![0]).not.toHaveProperty('fields.visibility')
+  })
+
+  it('writes nothing to the series when recording it is refused', async () => {
+    updateEventMock.mockResolvedValue({ error: 'nope' })
+    const user = await save(IN_SERIES, { keepPrivate: true, title: 'Long swim' })
+
+    await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+      'Could not save event — calendar restored',
+    )
+  })
+
+  it.each<[string, unknown, string]>([
+    ['for no named reason', { fieldErrors: {} }, KEPT_ONLY],
+    ['for a named reason', SERIES_EDIT_FAILED, `${KEPT_ONLY}. ${SERIES_EDIT_FAILED}`],
+  ])('says it was kept when "All in series" is then refused %s', async (_how, error, message) => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({ error })
+    const user = await save(IN_SERIES, { keepPrivate: true, title: 'Long swim' })
+
+    await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(message))
+  })
+
+  async function everyTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
+    // The row's own times, so only the title is a change and no time goes with it.
+    const stored = {
+      allDay: false,
+      startAt: '2026-01-06T09:00:00.000Z',
+      endAt: '2026-01-06T10:00:00.000Z',
+    }
+    const change = { ...stored, keepPrivate: true, title: 'Long swim' }
+    const user = await save(TIMED_IN_SERIES, change, WEEKDAYS)
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+    return user
+  }
+
+  it('records it for the session before "Every Tuesday" writes the other changes', async () => {
+    await everyTuesday()
+
+    await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls).toEqual([[{ id: 'evt-1', visibility: 'private' }]])
+    expect(updateEventMock.mock.invocationCallOrder[0]!).toBeLessThan(
+      updateSeriesDayMock.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('says it was kept when "Every Tuesday" is then refused', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+    await everyTuesday()
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+  })
+
+  const EDITED = {
+    error: EDITED_PLANS_ERROR,
+    editedPlans: [{ id: 'evt-9', startAt: '2026-01-13T09:00:00.000Z', title: 'Long run' }],
+  }
+
+  it('writes nothing to the weekday when recording it is refused', async () => {
+    updateEventMock.mockResolvedValue({ error: 'nope' })
+    await everyTuesday()
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'Could not save event — calendar restored',
+      ),
+    )
+    expect(updateSeriesDayMock).not.toHaveBeenCalled()
+  })
+
+  it('still says it was kept when recording again on "Save anyway" is refused', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED)
+    updateEventMock.mockResolvedValueOnce({ data: {} }).mockResolvedValueOnce({ error: 'nope' })
+    const user = await everyTuesday()
+
+    await screen.findByText('Edited plans would be lost')
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+    expect(updateEventMock).toHaveBeenCalledTimes(2)
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('says it was kept when the edited-plans question is answered no', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(EDITED)
+    const user = await everyTuesday()
+
+    await screen.findByText('Edited plans would be lost')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
   })
 })
 

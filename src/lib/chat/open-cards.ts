@@ -1,8 +1,9 @@
-// The event and habit cards nobody confirmed or declined yet, by conversation. The stored
+// The event, habit and check-in cards nobody confirmed or declined yet, by
+// conversation. A decided check-in card stays, with its outcome. The stored
 // history is text-only, so a chat that is left and opened again draws them from
 // here, on the popup and on /chat alike. Only this tab's memory: a reload ends
 // it, and another tab has its own.
-import type { CarriedProposal } from '@/lib/chat/pending-proposals'
+import type { CarriedCheckIn, CarriedProposal } from '@/lib/chat/pending-proposals'
 
 const cardsByConversation = new Map<string, readonly CarriedProposal[]>()
 
@@ -22,6 +23,21 @@ export function keepOpenCard(conversationId: string, card: CarriedProposal): voi
 export function closeCard(conversationId: string, toolCallId: string): void {
   const left = openCards(conversationId).filter((card) => card.toolCallId !== toolCallId)
   cardsByConversation.set(conversationId, left)
+}
+
+/**
+ * Keep a check-in card as Saved or Declined (cybond-specs#5): it is where a
+ * walk-through says so. It no longer hangs on its reply.
+ */
+export function decideCheckIn(
+  conversationId: string,
+  toolCallId: string,
+  outcome: NonNullable<CarriedCheckIn['outcome']>,
+): void {
+  const cards = openCards(conversationId).map((card) =>
+    card.toolCallId === toolCallId ? { ...card, outcome, unfinished: false } : card,
+  )
+  cardsByConversation.set(conversationId, cards)
 }
 
 /** Forget every conversation's cards: the person signed out. */

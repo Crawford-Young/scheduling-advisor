@@ -337,10 +337,15 @@ describe('mergeSeriesFor', () => {
     const result = await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })
 
     const { seriesId, mergeId } = (result as { data: { seriesId: string; mergeId: string } }).data
-    expect(planSeriesGeneration).toHaveBeenCalledWith(expect.objectContaining({ id: PULL }), NOW, {
-      from: NOW,
-      to: new Date(MARK.getTime() + 1),
-    })
+    expect(planSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PULL }),
+      NOW,
+      {
+        from: NOW,
+        to: new Date(MARK.getTime() + 1),
+      },
+      { sharingChoices: [] },
+    )
     const [events, records] = batched().slice(-2)
     expect(events!.sql).toMatch(/^insert into "events"/)
     expect(events!.params).toEqual(expect.arrayContaining([USER, seriesId, 'Gym - pull']))
@@ -788,6 +793,7 @@ describe('undoSeriesMergeFor', () => {
       expect.objectContaining({ id: PULL, mergedIntoId: null }),
       NOW,
       { from: MARK, to: new Date(THROUGH.getTime() + 1) },
+      { sharingChoices: [] },
     )
     const { sql, params } = written()!
     expect(sql).toContain('"events"')
@@ -855,10 +861,15 @@ describe('undoSeriesMergeFor', () => {
 
     await undoSeriesMergeFor(USER, { mergeId: MERGE })
 
-    expect(planSeriesGeneration).toHaveBeenCalledWith(expect.objectContaining({ id: PULL }), NOW, {
-      from,
-      to: new Date(THROUGH.getTime() + 1),
-    })
+    expect(planSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: PULL }),
+      NOW,
+      {
+        from,
+        to: new Date(THROUGH.getTime() + 1),
+      },
+      { sharingChoices: [] },
+    )
   })
 
   it.each([

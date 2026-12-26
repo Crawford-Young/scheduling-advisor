@@ -19,6 +19,7 @@ import {
   NEON_SHIM_SQL_URL,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
+  pushServerEnv,
 } from './tests/e2e/support/e2e-config'
 import { chromiumLaunchOptions } from './tests/e2e/support/chromium-launch'
 import { FAKE_MICROSOFT_CLIENT } from './tests/e2e/support/fake-microsoft.mjs'
@@ -41,6 +42,9 @@ const HELPER_SERVER_TIMEOUT_MS = 30000
 const FETCH_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/neon-fetch-redirect.mjs', import.meta.url),
 )
+const PUSH_REDIRECT = fileURLToPath(
+  new URL('./tests/e2e/support/push-redirect.mjs', import.meta.url),
+)
 // In both modes: with no fake named it refuses every Stripe host.
 const STRIPE_REDIRECT = fileURLToPath(
   new URL('./tests/e2e/support/stripe-redirect.mjs', import.meta.url),
@@ -57,9 +61,10 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
       E2E_FAKE_STRIPE_ROOT: FAKE_STRIPE_ROOT,
-      NODE_OPTIONS: `${STRIPE_NODE_OPTIONS} --import="${FETCH_REDIRECT}"`,
+      NODE_OPTIONS: `${STRIPE_NODE_OPTIONS} --import="${FETCH_REDIRECT}" --import="${PUSH_REDIRECT}"`,
       TZ: E2E_TIMEZONE,
       ...FEEDBACK_SERVER_ENV,
+      ...pushServerEnv(),
     }
   : {}
 // Say once, from the main process (workers re-load this file), why the

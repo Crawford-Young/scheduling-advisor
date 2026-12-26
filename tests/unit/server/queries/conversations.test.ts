@@ -71,11 +71,27 @@ describe('listConversations', () => {
         ' and "conversations"."expires_at" > $2' +
         // An opened but never used chat stays off the list (no "Untitled" row).
         ' and exists (select 1 from "messages"' +
-        ' where "messages"."conversation_id" = "conversations"."id"))',
+        ' where "messages"."conversation_id" = "conversations"."id"' +
+        // Nor does a walk-through nobody has said anything in (cybond-specs#5).
+        ' and "messages"."role" <> $3))',
     )
     expect(params[0]).toBe('user-1')
+    expect(params[2]).toBe('session')
     // The expiry cut-off is "now", sent as the column's ISO string.
     expect(Date.parse(String(params[1]))).toBeGreaterThanOrEqual(before)
+  })
+
+  it('tells a walk-through from a day check-in', async () => {
+    mockConvLimit.mockResolvedValueOnce([
+      makeConv({ type: 'check_in', walkThrough: true }),
+      makeConv({ type: 'check_in', walkThrough: false }),
+    ])
+    // One read of the chats, then one preview read for each.
+    mockSelect.mockReturnValueOnce({ from: mockConvFrom } as never)
+    mockSelect.mockReturnValueOnce({ from: mockMsgFrom } as never)
+    mockSelect.mockReturnValueOnce({ from: mockMsgFrom } as never)
+    const result = await listConversations()
+    expect(result.map((row) => row.walkThrough)).toEqual([true, false])
   })
 
   it('includes the model tier', async () => {
@@ -96,7 +112,7 @@ describe('listConversations', () => {
     expect(result[0]!.lastMessagePreview).toHaveLength(80)
   })
 
-  // cybond-specs#48, #50, #52: empty reply rows, cut-off markers and the card
+  // cybond-specs#48, #50, #52, #5: empty reply rows, cut-off and session markers and the card
   // signal lines (the hidden confirm signal, a denial) are not what a preview
   // should show, however many are newest, so the query leaves them out and
   // takes the one newest row left.
@@ -106,12 +122,12 @@ describe('listConversations', () => {
     const { sql, params } = new PgDialect().sqlToQuery(condition)
     const text = `coalesce("messages"."content" #>> '{}', '')`
     expect(sql).toBe(
-      '("messages"."conversation_id" = $1 and "messages"."role" <> $2' +
+      '("messages"."conversation_id" = $1 and "messages"."role" not in ($2, $3)' +
         ` and ${text} <> ''` +
         ` and not ("messages"."role" = 'user'` +
-        ` and (starts_with(${text}, $3) or ${text} = $4 or starts_with(${text}, $5))))`,
+        ` and (starts_with(${text}, $4) or ${text} = $5 or starts_with(${text}, $6))))`,
     )
-    expect(params).toEqual(['conv-1', 'cut_off', '[CONFIRMED] ', '[DENY]', '[DENY] '])
+    expect(params).toEqual(['conv-1', 'cut_off', 'session', '[CONFIRMED] ', '[DENY]', '[DENY] '])
     expect(mockMsgLimit).toHaveBeenCalledWith(1)
   })
 
@@ -177,7 +193,8 @@ describe('listConversationTitles', () => {
       '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null' +
         ' and "conversations"."expires_at" > $2' +
         ' and exists (select 1 from "messages"' +
-        ' where "messages"."conversation_id" = "conversations"."id"))',
+        ' where "messages"."conversation_id" = "conversations"."id"' +
+        ' and "messages"."role" <> $3))',
     )
     expect(params[0]).toBe('user-7')
   })

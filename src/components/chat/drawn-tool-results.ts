@@ -1,3 +1,4 @@
+import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 
@@ -5,7 +6,7 @@ import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
  * The tool outputs `ToolResultRenderer` draws. Every other tool output (the
  * read tools `getWeekSchedule`/`getHabits` and the write tools
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
- * renders as nothing; a `proposeMeasureEntry` or `proposeHabit` output is drawn
+ * renders as nothing; a `proposeMeasureEntry`, `proposeHabit` or `proposeCheckIn` output is drawn
  * only when it is a proposal, never when the tool refused, and a `proposeEvent` or
  * `proposeAction`/`proposeChanges` output that is a tool error (a template that is not the
  * caller's, an event that is fixed or not found) is not drawn. A plain
@@ -51,6 +52,7 @@ export function isToolError(result: unknown): boolean {
 export function rendersToolResult(toolName: string, result?: unknown): boolean {
   if (toolName === MEASURE_PROPOSAL_TOOL_NAME) return parseMeasureProposal(result) !== null
   if (toolName === HABIT_PROPOSAL_TOOL_NAME) return parseHabitProposal(result) !== null
+  if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) return parseCheckInProposal(result) !== null
   if (REFUSABLE_PROPOSAL_TOOL_NAMES.has(toolName) && isToolError(result)) return false
   return DRAWN_TOOL_NAMES.has(toolName)
 }

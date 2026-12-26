@@ -18,6 +18,7 @@ import {
   type SeriesDayResult,
   type SeriesEditResult,
 } from '@/server/core/series-edit'
+import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { everyRowWritable, moveEventRows } from '@/server/event-moves'
 import { sessionUserId } from '@/server/session-user'
 
@@ -178,11 +179,17 @@ export async function editEvents(input: unknown): Promise<Result<EventRow[]>> {
   const rows = await ownedRows(userId, ids, allowFixed)
   if ('error' in rows) return rows
 
-  const updated = await db
-    .update(events)
-    .set({ ...patch, updatedAt: new Date() })
-    .where(writableRows(userId, ids, allowFixed))
-    .returning()
+  const now = new Date()
+  const updated = await saveSessionsFor(
+    userId,
+    {
+      ids,
+      set: { ...patch, updatedAt: now },
+      where: writableRows(userId, ids, allowFixed),
+      sent: patch,
+    },
+    now,
+  )
   if (updated.length !== ids.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
