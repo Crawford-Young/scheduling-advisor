@@ -10,6 +10,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
+import { eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
@@ -20,6 +21,7 @@ import {
   type EventTableData,
   type EventTableEntry,
 } from '@/server/queries/event-table'
+import { getSeriesEvents } from '@/server/queries/series-events'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7a000000-0000-4000-8000-00000000007a'
@@ -491,5 +493,48 @@ describe('per-week completions', () => {
     expect(data.weekZone).toBe('UTC')
     expect(weeksOf(data)).toEqual(expectedWeeks('UTC'))
     expect(data.recurring.entries.map(titleOf)).toEqual(['Weekly'])
+  })
+})
+
+describe('getEventTable session counts against Postgres', () => {
+  const COUNTED = '8a000000-0000-4000-8000-00000000008a'
+
+  it('counts each series as its expanded list does, merged members included, one user only', async () => {
+    await db.insert(users).values({
+      id: COUNTED,
+      email: 'pg-event-counts@example.test',
+      name: 'Counted',
+      username: 'pg_eo_counted',
+    })
+    const merged = await series(COUNTED, 'Merged')
+    const middle = await series(COUNTED, 'Middle', at(-DAY_MS))
+    const first = await series(COUNTED, 'First', at(-DAY_MS))
+    await db.update(eventSeries).set({ mergedIntoId: merged }).where(eq(eventSeries.id, middle))
+    await db.update(eventSeries).set({ mergedIntoId: middle }).where(eq(eventSeries.id, first))
+    const one = async (seriesId: string, startAt: Date | null): Promise<void> =>
+      event({ userId: COUNTED, seriesId, title: 'x', startAt })
+    await one(merged, at(DAY_MS))
+    await one(merged, at(2 * DAY_MS))
+    await one(merged, at(-MINUTE_MS)) // under way: still upcoming
+    await one(merged, null)
+    await one(middle, at(-DAY_MS))
+    await one(first, at(-2 * DAY_MS))
+    await one(first, at(-3 * DAY_MS))
+    await event({ userId: STRANGER, seriesId: merged, title: 'Planted', startAt: at(DAY_MS) })
+
+    const data = await read(COUNTED)
+    const totals = data.sessionCounts.reduce(
+      (sum, row) => ({
+        seriesIds: sum.seriesIds.add(row.seriesId),
+        upcoming: sum.upcoming + row.upcoming,
+        past: sum.past + row.past,
+      }),
+      { seriesIds: new Set<string>(), upcoming: 0, past: 0 },
+    )
+
+    expect([...totals.seriesIds]).toEqual([merged])
+    expect(totals).toMatchObject({ upcoming: 4, past: 3 })
+    const listed = await getSeriesEvents({ seriesId: merged, upcoming: 5, past: 5 }, NOW)
+    expect([listed!.upcoming.count, listed!.past.count]).toEqual([totals.upcoming, totals.past])
   })
 })

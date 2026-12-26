@@ -96,6 +96,8 @@ export interface MergeDay {
   readonly title: string
   readonly startMinutes: number
   readonly durationMin: number
+  /** The description the merged series keeps on that day; null when it has none. */
+  readonly description: string | null
 }
 
 /**
@@ -541,6 +543,7 @@ export function planSeriesMerge(
         title: values.title,
         startMinutes: values.startMinutes,
         durationMin: values.durationMin,
+        description: values.description,
       }))
       .sort((a, b) => a.weekday - b.weekday || a.startMinutes - b.startMinutes),
     slots,

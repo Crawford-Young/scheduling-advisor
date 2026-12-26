@@ -109,6 +109,8 @@ interface FakeData {
   readonly pastEvents?: readonly Record<string, unknown>[]
   /** `[seriesId, week, count, trackedCount]` rows of the week-count query. */
   readonly weeks?: readonly (readonly [string, string, number, number])[]
+  /** `[seriesId, upcoming, past]` rows of the session-count query. */
+  readonly sessions?: readonly (readonly [string, number, number])[]
   /** A failure of the week-count query. */
   readonly weekFailure?: Error
 }
@@ -134,6 +136,13 @@ function serve(data: FakeData): void {
       return (data.recurring ?? []).map(([row, next]) => [
         ...driverRow(eventSeries, row),
         next?.toISOString() ?? null,
+      ])
+    }
+    if (sql.includes('group by "events"."series_id"')) {
+      return (data.sessions ?? []).map(([id, upcoming, past]) => [
+        id,
+        String(upcoming),
+        String(past),
       ])
     }
     if (sql.includes('to_char(')) {
@@ -201,6 +210,7 @@ const EMPTY = {
   recurring: { entries: [], count: 0 },
   past: { entries: [], count: 0 },
   weekCounts: [],
+  sessionCounts: [],
   weekZone: ZONE,
 }
 
@@ -248,8 +258,8 @@ describe('getEventTable', () => {
 
     await getEventTable(view({ past: true }), NOW, ZONE)
 
-    // Two counts, three group reads, then Past's two row reads and the week counts.
-    expect(proxy.calls).toHaveLength(8)
+    // Two counts, three group reads, then Past's two row reads and the week and session counts.
+    expect(proxy.calls).toHaveLength(9)
     for (const call of proxy.calls) {
       const userParams = [...call.sql.matchAll(/"user_id" = \$(\d+)/g)].map(
         (match) => call.params[Number(match[1]) - 1],
@@ -492,6 +502,41 @@ describe('getEventTable', () => {
       { seriesId: 's2', week: '2025-12-28', count: 1, trackedCount: 0 },
     ])
     expect(result.weekZone).toBe(ZONE)
+  })
+
+  it('counts the shown series’ sessions in one grouped query, merged members under the series shown', async () => {
+    serve({
+      counts: { recurring: 1, seriesPast: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [['series', 's2']],
+      pastSeries: [seriesRow('s2', 'Course')],
+      sessions: [
+        ['s1', 12, 34],
+        ['s2', 0, 3],
+      ],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ past: true }), NOW, ZONE)
+
+    const reads = proxy.calls.filter((c) => c.sql.includes('group by "events"."series_id"'))
+    expect(reads).toHaveLength(1)
+    const [counted] = reads
+    expect(counted!.sql).toMatch(
+      /where \("events"\."user_id" = \$\d+ and "events"\."series_id" in \(with recursive "family"/,
+    )
+    expect(counted!.sql).toMatch(/where "up"\."parent" is null\), count\(\*\) filter \(where/)
+    // Upcoming as the expanded series lists it: not over yet, or with no time.
+    expect(counted!.sql).toMatch(
+      /coalesce\("events"\."end_at", "events"\."start_at"\) > \$\d+::timestamptz or "events"\."start_at" is null/,
+    )
+    expect(counted!.params).toEqual(
+      expect.arrayContaining([USER_ID, 's1', 's2', NOW.toISOString()]),
+    )
+    expect(result.sessionCounts).toEqual([
+      { seriesId: 's1', upcoming: 12, past: 34 },
+      { seriesId: 's2', upcoming: 0, past: 3 },
+    ])
   })
 
   it('no series shown: no week counts read', async () => {

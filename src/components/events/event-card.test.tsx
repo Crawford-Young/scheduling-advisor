@@ -98,6 +98,17 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent(/Next Dec 9/)
   })
 
+  it('says how many sessions the series has, upcoming and past', () => {
+    renderCard(seriesTableRow({ upcomingCount: 12, pastCount: 34 }))
+    expect(within(card()).getByText('12 upcoming · 34 past')).toBeInTheDocument()
+  })
+
+  it('says "No events yet" for a series with no sessions at all', () => {
+    renderCard(seriesTableRow({ upcomingCount: 0, pastCount: 0, nextStartIso: null }))
+    expect(within(card()).getByText('No events yet')).toBeInTheDocument()
+    expect(card()).not.toHaveTextContent('0 upcoming')
+  })
+
   // cybond-specs#46: the pattern in words, linked to the series.
   // In place, like the row's Edit: a link to /events?edit= would drop the list's view.
   it('opens the series from its pattern words, named with its title', async () => {

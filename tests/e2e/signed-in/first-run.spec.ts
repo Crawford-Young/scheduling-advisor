@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from '@playwright/test'
 import { test, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
+import { isFirstLoadRefresh, openAfterFirstLoad } from '../support/first-load'
 import {
   createSession,
   deleteUser,
@@ -52,7 +53,8 @@ async function signInAsNewUser(
 }
 
 async function openFirstRun(page: Page): Promise<void> {
-  await page.goto('/calendar')
+  // A click before the first load has settled can meet a server still busy with it.
+  await openAfterFirstLoad(page, '/calendar')
   await expect(page.getByRole('heading', { level: 1, name: 'Welcome to Cybond' })).toBeVisible()
 }
 
@@ -134,7 +136,13 @@ test.describe('first run', () => {
       // The sharing step never shows over the first run; once it is done the
       // sharing question follows (this user has no prefs row yet).
       await expect(page.getByRole('dialog', { name: 'Share with friends?' })).toHaveCount(0)
+      // The question follows the save and the page refresh: wait for that answer
+      // from the server, then for the dialog.
+      const refreshed = page.waitForResponse((response) =>
+        isFirstLoadRefresh(response, { pathname: '/calendar' }),
+      )
       await page.getByRole('button', { name: 'Skip setup' }).click()
+      await refreshed
       const sharing = page.getByRole('dialog', { name: 'Share with friends?' })
       await expect(sharing).toBeVisible()
       await expect.poll(async () => (await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
