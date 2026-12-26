@@ -42,13 +42,15 @@ const BY_PROVIDER: readonly string[] = [
   'src/server/google-import/stop.ts',
   'src/server/google-import/sync.ts',
 ]
-/** Means the same for every provider: one calendar by its stored id, or all of a person's. */
+/** Means the same for every provider: one calendar, event or series by its stored id, or all of a person's. */
 const EVERY_PROVIDER: readonly string[] = [
   'src/db/schema.ts',
+  'src/server/core/sharing-choices.ts',
   'src/server/google-import/collapse.ts',
   'src/server/google-import/links.ts',
   'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
+  'src/server/sharing-choice-rows.ts',
 ]
 
 describe('whose calendar a stored id is (cybond-specs#62)', () => {
