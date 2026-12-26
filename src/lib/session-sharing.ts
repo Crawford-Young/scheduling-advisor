@@ -41,7 +41,10 @@ export interface HeldDate {
   readonly startAt: string
   /** The series' zone at the time, which its date is read in. */
   readonly timeZone: string
-  /** What the session shares without any choice; null while it has no row, so its series' own. */
+  /**
+   * What the session shares without any choice; null while it has no row, so its series' own.
+   * With `moved`, what it shares held to the choice: only for a reader that takes it for a neighbour.
+   */
   readonly base: SharingLevel | null
   /** Set where the chosen session itself last stood: it counts as that session, never as a neighbour. */
   readonly moved?: true
@@ -254,23 +257,28 @@ function onlyOnTrail({ original, neighbour, entries }: HeldSession): boolean {
 
 /**
  * Where the choice's own session stands under the new rule: each session found
- * from its original start or from where it last stood. A place with no session
- * on its date stays until one is there again.
+ * from its original start or from where it last stood, with the level it has
+ * there (`baseAt`) held to the choice. A place with no session on its date stays
+ * until one is there again.
  */
 function trailAfter(
   choice: SessionSharingChoice,
   held: readonly HeldSession[],
   timeZone: string,
+  baseAt: (session: HeldSession) => SharingLevel | null,
 ): readonly HeldDate[] {
   const before = choice.heldDates.filter((entry) => !isNeighbour(entry))
   const lost = before.filter((entry) => !held.some(({ trail }) => trail.includes(entry)))
   const places = held
     .filter(({ original, trail }) => original || trail.length > 0)
     .filter(({ startAt }) => !isAt(startAt, choice.originalStartAt) || timeZone !== choice.timeZone)
-    .map(({ startAt }): HeldDate => {
-      const at = startAt.toISOString()
+    .map((session): HeldDate => {
+      const at = session.startAt.toISOString()
       const same = before.find((entry) => entry.startAt === at && entry.timeZone === timeZone)
-      return same ?? { startAt: at, timeZone, base: null, moved: true }
+      const level = baseAt(session)
+      const base = level && within(level, choice)
+      if (same && (base === null || (same.base && sameLevel(same.base, base)))) return same
+      return { startAt: at, timeZone, base, moved: true }
     })
   return [...new Set([...lost, ...places])]
 }
@@ -422,7 +430,7 @@ export function applyChoices<T extends PlannedSession>({
         timeZone,
         base: baseAt(session),
       }))
-    const settled = [...earlier, ...added, ...trailAfter(choice, held, timeZone)]
+    const settled = [...earlier, ...added, ...trailAfter(choice, held, timeZone, baseAt)]
     if (
       settled.length !== choice.heldDates.length ||
       settled.some((entry) => !choice.heldDates.includes(entry))

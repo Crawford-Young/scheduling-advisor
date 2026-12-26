@@ -196,7 +196,13 @@ describe('records', () => {
   const lastPlace = {
     startAt: new Date(instant(TOKYO, jan(15), 6)).toISOString(),
     timeZone: TOKYO,
-    base: null,
+    // What `hide` leaves the session.
+    base: {
+      visibility: 'private',
+      locationVisible: false,
+      descriptionVisible: true,
+      sharedBlockIds: [NOTE.id],
+    },
     moved: true,
   }
 
@@ -220,13 +226,18 @@ describe('records', () => {
     expect(await storedDates()).toEqual([lastPlace])
   })
 
-  it('one whose last place carries a level is read as one without', async () => {
-    const base = {
-      visibility: 'public',
-      locationVisible: true,
-      descriptionVisible: true,
-      sharedBlockIds: [NOTE.id],
-    }
+  it.each([
+    ['no level', null],
+    [
+      'an open level',
+      {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: true,
+        sharedBlockIds: [NOTE.id],
+      },
+    ],
+  ])('one whose last place carries %s is held there all the same', async (_, base) => {
     await importShared(chain.first)
     await hide(chain.hidden, chain.first.zone)
     await sync([master(chain.rename)])

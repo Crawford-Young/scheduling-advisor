@@ -10,6 +10,7 @@ import {
   originalSlot,
   type HeldDate,
   type LoosenedRow,
+  type PlannedSession,
   type SessionSharingChoice,
   type SharingLevel,
   type SharingRule,
@@ -85,10 +86,13 @@ function entry(startAt: Date, base: SharingLevel | null = OPEN, timeZone = NEW_Y
   return { startAt: startAt.toISOString(), timeZone, base }
 }
 
-/** Where the hidden session itself last stood. */
-function moved(startAt: Date, timeZone = NEW_YORK): HeldDate {
-  return { ...entry(startAt, null, timeZone), moved: true }
+/** Where the hidden session itself last stood; `base` is what it shares there, once it has a row. */
+function moved(startAt: Date, timeZone = NEW_YORK, base: SharingLevel | null = null): HeldDate {
+  return { ...entry(startAt, base, timeZone), moved: true }
 }
+
+/** What an open session shares once `choice()` holds it. */
+const PRIVATE: SharingLevel = { ...OPEN, visibility: 'private' }
 
 /** The starts one choice holds under `series`. */
 function starts(series: SharingRule, one: SessionSharingChoice): Date[] {
@@ -588,7 +592,7 @@ describe('applyChoices: held dates', () => {
 
   it('adds no neighbour for a session found on its date, only where it stands now', () => {
     expect(change(weekly([TU], 14), choice(), { rows: [planned(on(19, 14))] })).toEqual([
-      moved(on(19, 14)),
+      moved(on(19, 14), NEW_YORK, PRIVATE),
     ])
   })
 
@@ -773,6 +777,29 @@ describe('the last place: keeping it', () => {
       'public',
     ])
     expect(applied.mapped).toEqual(new Set([on(19).getTime()]))
+  })
+
+  it('notes what the session shares there, held to the choice', () => {
+    const one = choice({ visibility: null, locationHidden: true, hiddenBlockIds: ['n2'] })
+    const rows = [planned(on(19, 14))]
+
+    expect(
+      applyChoices({ rule: weekly([TU], 14), choices: [one], rows }).heldDates.get('c1'),
+    ).toEqual([
+      moved(on(19, 14), NEW_YORK, { ...OPEN, locationVisible: false, sharedBlockIds: ['n1'] }),
+    ])
+  })
+
+  it('notes a new level with a row written there, and keeps the last one without', () => {
+    const one = choice({ heldDates: [moved(on(19, 14), NEW_YORK, PRIVATE)] })
+    const changed = (rows: PlannedSession[]) =>
+      applyChoices({ rule: weekly([TU], 14), choices: [one], rows }).heldDates.get('c1')
+
+    expect(changed([])).toBeUndefined()
+    expect(changed([planned(on(19, 14))])).toBeUndefined()
+    expect(changed([{ ...planned(on(19, 14)), locationVisible: false }])).toEqual([
+      moved(on(19, 14), NEW_YORK, { ...PRIVATE, locationVisible: false }),
+    ])
   })
 
   it.each([

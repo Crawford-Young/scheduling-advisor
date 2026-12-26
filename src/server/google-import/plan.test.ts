@@ -6945,12 +6945,13 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     })
 
     expect(levels(out)).toEqual(['private', 'public'])
+    const base = { ...OPEN, visibility: 'private' }
     expect(out.settledChoices).toEqual([
       {
         id: 'c1',
         seriesId: 's1',
         version: '7',
-        heldDates: [{ startAt: MONDAY, timeZone: TZ, base: null, moved: true }],
+        heldDates: [{ startAt: MONDAY, timeZone: TZ, base, moved: true }],
       },
     ])
     expect(out.summary).not.toHaveProperty('heldNearby')
