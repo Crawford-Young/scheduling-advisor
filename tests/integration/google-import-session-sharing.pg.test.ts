@@ -94,8 +94,8 @@ describe('case 1: hidden, moved by the organiser, then the series changes', () =
     await sync([exception(RULE, HIDDEN, instant(NEW_YORK, HIDDEN, 12))])
 
     const next = { ...RULE, ...to }
-    // The retimed series is listed whole, without the old moved session.
-    await change(next, true)
+    // The retimed series drops the moved session in the same sync.
+    await sync([master(next), exception(RULE, HIDDEN, null)])
 
     expect(await closed(next.zone)).toEqual(hidden)
   })
@@ -324,7 +324,8 @@ describe('case 9: a moved session put back, then edited without a sharing change
     await importShared(RULE)
     await sync([exception(RULE, HIDDEN, instant(NEW_YORK, HIDDEN, 12))])
     const later = { ...RULE, hour: 14 }
-    await sync([master(later)], true)
+    // Put back: the retimed series drops the moved session.
+    await sync([master(later), exception(RULE, HIDDEN, null)])
     await edit((await rowOn(HIDDEN)).id, fields)
 
     await change({ ...later, days: [WE] })
@@ -354,7 +355,8 @@ describe('case 11: a session from past the eight-week mark', () => {
     // Already private as imported: choosing private is a choice all the same.
     await hide('2027-02-24')
     const later = { ...RULE, hour: 14 }
-    await sync([master(later)], true)
+    // Put back: the retimed series drops the moved session.
+    await sync([master(later), exception(RULE, far, null)])
 
     clock.now += 2 * WEEK
     await fill()
@@ -440,7 +442,11 @@ describe('N5: a sharing save that lands while an import is writing', () => {
     save: () => Promise<void>,
   ): Promise<{ readonly outcome: object; readonly ran: boolean }> {
     // The sync's writes are the only batch it sends.
-    const ran = beforeRequest((_, batch) => batch, save)
+    const ran = beforeRequest(
+      (statements, batch) =>
+        batch && statements.some((statement) => /^(with|insert|update|delete)/i.test(statement)),
+      save,
+    )
     const outcome = await trySync([master(rule)])
     restoreFetch()
     return { outcome, ran: ran() }
@@ -601,7 +607,7 @@ async function editWithoutSharing(random: Random, step: number): Promise<string>
   const row = pick(random, rows.slice(0, 8))
   const kind = pick(random, OWN_EDITS)
   if (kind === 'title') await edit(row.id, { title: `Mine ${step}` })
-  if (kind === 'reminder') await edit(row.id, { remindMinutesBefore: 15 })
+  if (kind === 'reminder') await edit(row.id, { remindMinutesBefore: 10 })
   if (kind === 'fixed') await edit(row.id, { fixed: true })
   if (kind === 'move') {
     // A fixed session takes a new time only with Fixed turned off.

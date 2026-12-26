@@ -1,0 +1,440 @@
+// What each of the person's write paths stores about the sharing chosen for a
+// session of an imported series (cybond-specs#64), against a real Postgres
+// (`just integration`). The store is read with plain SQL. Google's REST reads
+// and the signed-in session are the only fakes. Every series runs in New York,
+// where 09:00 in January is 14:00 UTC.
+import { eq, sql } from 'drizzle-orm'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+const read = vi.hoisted(() => ({
+  getGoogleEvent: vi.fn(),
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleEventsByUid: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
+
+import { auth } from '@/auth'
+import { db } from '@/db'
+import { events } from '@/db/schema'
+import { editEvents, moveEvents } from '@/server/actions/event-bulk'
+import { updateEventFor } from '@/server/core/events'
+import { createSeriesFor } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import {
+  at,
+  beforeRequest,
+  choices,
+  clock,
+  closed,
+  createOwner,
+  edit,
+  exception,
+  fill,
+  hide,
+  HOUR,
+  importShared,
+  instant,
+  master,
+  MO,
+  NEW_YORK,
+  NOTE,
+  OWNER,
+  remove,
+  reset,
+  restoreFetch,
+  rowOn,
+  RULE,
+  saveSeries,
+  show,
+  sync,
+  TH,
+  TU,
+  upcoming,
+  WE,
+  weekly,
+  type Choice,
+} from './session-sharing-fixture'
+
+const FIRST = '2027-01-12'
+const HIDDEN = '2027-01-19'
+
+/** 09:00 New York on a January or February date, as the store writes an instant. */
+const nineOn = (date: string): string => `${date}T14:00:00Z`
+
+/** The record of a session made private with its place hidden, on its rule's date. */
+function record(date: string, parts: Partial<Choice> = {}): Choice {
+  return {
+    original: nineOn(date),
+    zone: NEW_YORK,
+    slot: 0,
+    onRule: true,
+    visibility: 'private',
+    locationHidden: true,
+    descriptionHidden: false,
+    hiddenBlockIds: [],
+    ...parts,
+  }
+}
+
+async function movedFrom(id: string): Promise<string | null> {
+  const result = await db.execute(sql`
+    select to_char(moved_from_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as "from"
+    from events where id = ${id}`)
+  return (result.rows[0] as { readonly from: string | null }).from
+}
+
+const times = (date: string, hour: number) => {
+  const start = instant(NEW_YORK, date, hour)
+  return {
+    startAt: new Date(start).toISOString(),
+    endAt: new Date(start + HOUR).toISOString(),
+  }
+}
+
+async function change(rule = RULE): Promise<void> {
+  await sync([master(rule)])
+}
+
+beforeAll(createOwner)
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
+})
+afterEach(restoreFetch)
+
+describe('one session’s dialog', () => {
+  it('a hide records the session’s slot, zone and the parts chosen', async () => {
+    await importShared(RULE)
+
+    await hide(HIDDEN)
+
+    expect(await choices()).toEqual([record(HIDDEN)])
+  })
+
+  const parts: readonly (readonly [string, object, Partial<Choice>])[] = [
+    ['visibility', { visibility: 'friends' }, { visibility: 'friends', locationHidden: false }],
+    ['place', { locationVisible: false }, { visibility: null }],
+    [
+      'description',
+      { descriptionVisible: false },
+      { visibility: null, locationHidden: false, descriptionHidden: true },
+    ],
+    [
+      'detail block',
+      { details: [{ ...NOTE, shared: false }], detailsSharedChanged: [NOTE.id] },
+      { visibility: null, locationHidden: false, hiddenBlockIds: [NOTE.id] },
+    ],
+  ]
+  it.each(parts)('records only the %s when only it is sent', async (_, fields, chosen) => {
+    await importShared(RULE)
+
+    await edit((await rowOn(HIDDEN)).id, fields)
+
+    expect(await choices()).toEqual([record(HIDDEN, chosen)])
+  })
+
+  it('sharing it again removes the record', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await show(HIDDEN)
+
+    expect(await choices()).toEqual([])
+  })
+
+  it('private made busy records busy', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await edit((await rowOn(HIDDEN)).id, { visibility: 'busy' })
+
+    expect(await choices()).toEqual([record(HIDDEN, { visibility: 'busy' })])
+  })
+
+  it('a level already stored, sent again, is a choice at the original slot', async () => {
+    await importShared(RULE)
+    await sync([exception(RULE, HIDDEN, instant(NEW_YORK, HIDDEN, 12))])
+
+    await edit((await rowOn(HIDDEN)).id, { visibility: 'private' })
+
+    expect(await choices()).toEqual([record(HIDDEN, { locationHidden: false })])
+  })
+
+  it('a series that was not imported records nothing', async () => {
+    await reset()
+    const created = await at(() =>
+      createSeriesFor(OWNER, {
+        title: 'Run',
+        freq: 'weekly',
+        weekdays: [TU],
+        startMinutes: 540,
+        durationMin: 60,
+        timeZone: NEW_YORK,
+        visibility: 'public',
+      }),
+    )
+    expect(created).not.toHaveProperty('error')
+    await fill()
+
+    await edit((await rowOn(HIDDEN)).id, { visibility: 'private' })
+
+    expect(await choices()).toEqual([])
+  })
+
+  it.each([
+    ['title', { title: 'Mine' }],
+    ['reminder', { remindMinutesBefore: 10 }],
+    ['Fixed', { fixed: true }],
+  ])('a save of the %s alone records nothing', async (_, fields) => {
+    await importShared(RULE)
+    await sync([exception(RULE, HIDDEN, instant(NEW_YORK, HIDDEN, 12))])
+
+    await edit((await rowOn(HIDDEN)).id, fields)
+    await edit((await rowOn(FIRST)).id, fields)
+
+    expect(await choices()).toEqual([])
+  })
+
+  it('deleting the session keeps its record', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await remove(HIDDEN)
+
+    expect(await choices()).toEqual([record(HIDDEN)])
+  })
+
+  it('an import with a new weekday leaves the record as it was', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await change(weekly([WE]))
+
+    expect(await choices()).toMatchObject([record(HIDDEN)])
+  })
+})
+
+describe('moving a session', () => {
+  it('a drag remembers where it began, once, and records no choice', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    expect(await movedFrom(id)).toBeNull()
+
+    for (const hour of [12, 16]) {
+      const moved = await at(() => moveEvents({ moves: [{ id, ...times(HIDDEN, hour) }] }))
+      expect(moved).not.toHaveProperty('error')
+    }
+
+    expect(await movedFrom(id)).toBe(nineOn(HIDDEN))
+    expect(await choices()).toEqual([])
+  })
+
+  it('a new time in the dialog does the same, and a later hide records that slot', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+
+    await edit(id, times(HIDDEN, 12))
+    await edit(id, times('2027-01-20', 16))
+    await edit(id, { visibility: 'private', locationVisible: false })
+
+    expect(await movedFrom(id)).toBe(nineOn(HIDDEN))
+    expect(await choices()).toEqual([record(HIDDEN)])
+  })
+
+  it('a title save leaves where it began unset', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+
+    await edit(id, { title: 'Mine' })
+
+    expect(await movedFrom(id)).toBeNull()
+  })
+})
+
+describe('selected sessions', () => {
+  it('making them private records each, and public removes both', async () => {
+    await importShared(RULE)
+    const ids = [(await rowOn(FIRST)).id, (await rowOn(HIDDEN)).id]
+
+    expect(
+      await at(() => editEvents({ ids, patch: { visibility: 'private' } })),
+    ).not.toHaveProperty('error')
+    expect(await choices()).toEqual([
+      record(FIRST, { locationHidden: false }),
+      record(HIDDEN, { locationHidden: false }),
+    ])
+
+    expect(await at(() => editEvents({ ids, patch: { visibility: 'public' } }))).not.toHaveProperty(
+      'error',
+    )
+    expect(await choices()).toEqual([])
+  })
+
+  it('a colour or Fixed change records nothing', async () => {
+    await importShared(RULE)
+    const ids = [(await rowOn(HIDDEN)).id]
+
+    await at(() => editEvents({ ids, patch: { color: null, fixed: true } }))
+
+    expect(await choices()).toEqual([])
+  })
+})
+
+describe('All in series', () => {
+  it('removes the record of a session it opens and keeps a stricter one', async () => {
+    await importShared(RULE)
+    await hide(FIRST)
+    await hide(HIDDEN)
+    const { id } = await rowOn(FIRST)
+
+    const saved = await at(() =>
+      updateSeriesOccurrencesFor(OWNER, {
+        eventId: id,
+        fields: { visibility: 'public', locationVisible: true },
+      }),
+    )
+
+    expect(saved).not.toHaveProperty('error')
+    expect(await choices()).toEqual([record(HIDDEN)])
+  })
+
+  it('records nothing when it tightens', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(FIRST)
+
+    const saved = await at(() =>
+      updateSeriesOccurrencesFor(OWNER, { eventId: id, fields: { visibility: 'private' } }),
+    )
+
+    expect(saved).not.toHaveProperty('error')
+    expect(await choices()).toEqual([])
+  })
+})
+
+describe('the series page', () => {
+  it('records nothing when it tightens', async () => {
+    await importShared(RULE)
+
+    expect(await saveSeries({ visibility: 'busy' })).not.toHaveProperty('error')
+
+    expect(await choices()).toEqual([])
+  })
+
+  it('opening the series removes only the records of the sessions it opens', async () => {
+    await importShared(RULE)
+    await hide(FIRST)
+    await edit((await rowOn(HIDDEN)).id, { visibility: 'friends' })
+    expect(await saveSeries({ visibility: 'friends' })).not.toHaveProperty('error')
+    expect(await choices()).toHaveLength(2)
+
+    expect(await saveSeries({ visibility: 'public' })).not.toHaveProperty('error')
+
+    expect((await rowOn(HIDDEN)).level).toBe('public')
+    expect(await choices()).toEqual([record(FIRST)])
+  })
+})
+
+/** The first write of a save: every read it makes is before this. */
+const writes = (statements: readonly string[]): boolean =>
+  statements.some((statement) => /^(with|insert|update|delete)/i.test(statement))
+
+describe('N6: a save that is refused records nothing', () => {
+  const sharing = { visibility: 'private', locationVisible: false }
+
+  it('the session deleted before the write', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    const ran = beforeRequest(writes, () => db.delete(events).where(eq(events.id, id)))
+
+    const saved = await at(() => updateEventFor(OWNER, { id, ...sharing }))
+    restoreFetch()
+
+    expect(ran()).toBe(true)
+    expect(saved).toHaveProperty('error')
+    expect(await choices()).toEqual([])
+  })
+
+  it('the session made Fixed before a write that needs it unfixed', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    const ran = beforeRequest(writes, () =>
+      db.update(events).set({ fixed: true }).where(eq(events.id, id)),
+    )
+
+    const saved = await at(() => updateEventFor(OWNER, { id, ...sharing }, { unlessFixed: true }))
+    restoreFetch()
+
+    expect(ran()).toBe(true)
+    expect(saved).toHaveProperty('error')
+    expect(await choices()).toEqual([])
+  })
+
+  it('details that changed since they were read', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+
+    const saved = await at(() => updateEventFor(OWNER, { id, ...sharing }, { ifDetails: [] }))
+
+    expect(saved).toHaveProperty('error')
+    expect(await choices()).toEqual([])
+  })
+
+  it('a new time for a Fixed session, with a sharing change beside it', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    await edit(id, { fixed: true })
+
+    const saved = await at(() => updateEventFor(OWNER, { id, ...sharing, ...times(HIDDEN, 12) }))
+
+    expect(saved).toHaveProperty('error')
+    expect(await choices()).toEqual([])
+  })
+})
+
+describe('opening one of several sessions held for a choice', () => {
+  async function cancelledThenWednesday(): Promise<void> {
+    await importShared(RULE)
+    await hide(HIDDEN)
+    await sync([exception(RULE, HIDDEN, null)])
+    await change(weekly([WE]))
+    expect(await closed()).toEqual(['2027-01-13', '2027-01-20'])
+  }
+
+  it('N7: records the other at its own slot', async () => {
+    await cancelledThenWednesday()
+
+    await show('2027-01-20')
+
+    expect(await choices()).toEqual([record('2027-01-13')])
+  })
+
+  it('N3: records nothing on a past or missing date', async () => {
+    await cancelledThenWednesday()
+    clock.now = Date.parse('2027-01-14T12:00:00Z')
+
+    await show('2027-01-20')
+
+    expect(await choices()).toEqual([])
+    expect((await upcoming()).filter((row) => row.level !== 'public')).toEqual([])
+  })
+
+  it('records only those still to come and still there', async () => {
+    await importShared(weekly([TU, TH]))
+    await hide(HIDDEN)
+    await remove(HIDDEN)
+    await change(weekly([MO, WE]))
+    expect(await closed()).toEqual(['2027-01-13', '2027-01-18', '2027-01-20', '2027-01-25'])
+    await remove('2027-01-25')
+    // Wednesday the 13th is past, Monday the 18th is not.
+    clock.now = Date.parse('2027-01-14T12:00:00Z')
+
+    await show('2027-01-20')
+
+    expect(await choices()).toEqual([record('2027-01-18')])
+  })
+})

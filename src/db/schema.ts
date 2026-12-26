@@ -35,6 +35,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
+import type { HeldDate } from '@/lib/session-sharing'
 import type { McpScope } from '@/server/mcp/actor'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
@@ -438,6 +439,9 @@ export const events = pgTable(
     // The slot of its series this row was generated for (`event_series.slots`);
     // 0 = the series' own time, and every row with no series. Migration 0063.
     seriesSlot: smallint('series_slot').notNull().default(0),
+    // Where a series session began before a person first moved it; null when they
+    // never did, or once its series wrote it anew (cybond-specs#64).
+    movedFromAt: timestamp('moved_from_at', { withTimezone: true, mode: 'date' }),
   },
   // (user_id, start_at) serves the per-user start reads (#373). (user_id, series_id,
   // start_at) serves the series slot reads in generation, series edits and the
@@ -462,6 +466,63 @@ export const events = pgTable(
     index('events_push_due_idx')
       .on(t.startAt)
       .where(sql`not ${t.allDay} and ${t.remindMinutesBefore} is not null`),
+  ],
+)
+
+// ── Session sharing choices (cybond-specs#64) ───────────────────────────────
+// The sharing a person chose for one session of an imported series, only the
+// parts they made stricter, kept by the session's original start (never
+// updated) so a changed rule still finds it. It names no event: rows come and
+// go under it. OWNER-ONLY: no friend, profile, search, Cy or MCP shape reads
+// it. Rules: src/lib/session-sharing.ts.
+export const sessionSharingChoices = pgTable(
+  'session_sharing_choices',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    seriesId: uuid('series_id')
+      .notNull()
+      .references(() => eventSeries.id, { onDelete: 'cascade' }),
+    originalStartAt: timestamp('original_start_at', {
+      withTimezone: true,
+      mode: 'date',
+    }).notNull(),
+    // The series' zone when the choice was made, UTC for a series with none.
+    timeZone: text('time_zone').notNull(),
+    seriesSlot: smallint('series_slot').notNull().default(0),
+    // False for an extra date, one the rule does not place.
+    onRule: boolean('on_rule').notNull(),
+    // Each part: null, false or empty when the person did not choose it.
+    visibility: text('visibility', { enum: ['friends', 'busy', 'private'] }),
+    locationHidden: boolean('location_hidden').notNull().default(false),
+    descriptionHidden: boolean('description_hidden').notNull().default(false),
+    hiddenBlockIds: jsonb('hidden_block_ids').$type<readonly string[]>().notNull().default([]),
+    heldDates: jsonb('held_dates').$type<readonly HeldDate[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('session_sharing_choices_session_unq').on(
+      t.seriesId,
+      t.originalStartAt,
+      t.seriesSlot,
+    ),
+    index('session_sharing_choices_user_id_idx').on(t.userId),
+    check(
+      'session_sharing_choices_visibility_valid',
+      sql`${t.visibility} IN ('friends','busy','private')`,
+    ),
+    check(
+      'session_sharing_choices_hidden_block_ids_array',
+      sql`jsonb_typeof(${t.hiddenBlockIds}) = 'array'`,
+    ),
+    check('session_sharing_choices_held_dates_array', sql`jsonb_typeof(${t.heldDates}) = 'array'`),
+    check(
+      'session_sharing_choices_part_chosen',
+      sql`${t.visibility} IS NOT NULL OR ${t.locationHidden} OR ${t.descriptionHidden} OR ${t.hiddenBlockIds} <> '[]'::jsonb`,
+    ),
   ],
 )
 

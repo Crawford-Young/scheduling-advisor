@@ -35,6 +35,7 @@ import {
   seriesMergeEvents,
   seriesMerges,
   sessions,
+  sessionSharingChoices,
   tokenLedger,
   userGear,
   users,
@@ -190,6 +191,14 @@ async function seedCalendar(userId: string): Promise<CalendarRows> {
   await db
     .insert(userGear)
     .values({ userId, name: 'Running shoes', nameKey: 'running shoes', seriesId })
+  await db.insert(sessionSharingChoices).values({
+    userId,
+    seriesId,
+    originalStartAt: START,
+    timeZone: 'UTC',
+    onRule: true,
+    visibility: 'private',
+  })
   return { seriesId, eventId }
 }
 
