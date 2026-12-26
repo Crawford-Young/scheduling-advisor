@@ -6938,6 +6938,36 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     expect(out.summary).not.toHaveProperty('heldNearby')
   })
 
+  it('stores where its own session stands now, and does not count that as nearby', () => {
+    const out = run(planned(), [MONDAY, WEDNESDAY], {
+      choices: [choice({ originalStartAt: new Date(Date.parse(MONDAY) - 7_200_000) })],
+      rows: [],
+    })
+
+    expect(levels(out)).toEqual(['private', 'public'])
+    expect(out.settledChoices).toEqual([
+      {
+        id: 'c1',
+        seriesId: 's1',
+        version: '7',
+        heldDates: [{ startAt: MONDAY, timeZone: TZ, base: null, moved: true }],
+      },
+    ])
+    expect(out.summary).not.toHaveProperty('heldNearby')
+  })
+
+  it('counts a session beside the original one where its own last stood', () => {
+    const last = { startAt: WEDNESDAY, timeZone: TZ, base: null, moved: true } as const
+    const out = run(planned(), [MONDAY, WEDNESDAY], {
+      // Tuesday the 12th is off the rule.
+      choices: [choice({ originalStartAt: new Date('2027-01-12T12:00:00Z'), heldDates: [last] })],
+      rows: [],
+    })
+
+    expect(levels(out)).toEqual(['private', 'private'])
+    expect(out.summary.heldNearby).toBe(2)
+  })
+
   it('counts a row the read of the stored levels no longer has as it stands', () => {
     const plan = planned(stored('gone', MONDAY, PRIVATE), stored('open', WEDNESDAY, OPEN))
     const out = run(plan, [MONDAY, NEXT_WEDNESDAY], {
@@ -6981,7 +7011,14 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     })
 
     expect(levels(out)).toEqual(['private', 'private'])
-    expect(out.settledChoices![0]!.heldDates.map(({ startAt }) => startAt)).toEqual(starts)
+    // The choice's own Monday stands on two dates in the new zone, stored as its last places.
+    expect(out.settledChoices![0]!.heldDates.map(({ startAt, moved }) => [startAt, moved])).toEqual(
+      [
+        ['2027-02-01T02:00:00.000Z', true],
+        ['2027-02-02T02:00:00.000Z', true],
+        ...starts.map((startAt) => [startAt, undefined]),
+      ],
+    )
   })
 
   it('leaves a series with no choice as it is', () => {

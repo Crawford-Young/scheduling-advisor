@@ -22,6 +22,7 @@ const UTC = 'UTC'
 const NEW_YORK = 'America/New_York'
 const TOKYO = 'Asia/Tokyo'
 const PARIS = 'Europe/Paris'
+const LOS_ANGELES = 'America/Los_Angeles'
 const [SU, MO, TU, WE, TH, FR, SA] = [0, 1, 2, 3, 4, 5, 6] as const
 const HOUR = 60
 
@@ -84,6 +85,11 @@ function entry(startAt: Date, base: SharingLevel | null = OPEN, timeZone = NEW_Y
   return { startAt: startAt.toISOString(), timeZone, base }
 }
 
+/** Where the hidden session itself last stood. */
+function moved(startAt: Date, timeZone = NEW_YORK): HeldDate {
+  return { ...entry(startAt, null, timeZone), moved: true }
+}
+
 /** The starts one choice holds under `series`. */
 function starts(series: SharingRule, one: SessionSharingChoice): Date[] {
   return mapChoices(series, [one])
@@ -98,7 +104,7 @@ beforeEach(() => {
 describe('mapChoices: the same instant', () => {
   it('holds only the session at the original start', () => {
     expect(mapChoices(weekly([TU, WE]), [choice()]).get('c1')).toEqual([
-      { startAt: on(19), seriesSlot: 0, original: true, neighbour: false, entries: [] },
+      { startAt: on(19), seriesSlot: 0, original: true, neighbour: false, entries: [], trail: [] },
     ])
   })
 
@@ -305,8 +311,15 @@ describe('mapChoices: held dates', () => {
     const held = entry(on(20))
 
     expect(mapChoices(weekly([TU, WE]), [choice({ heldDates: [held] })]).get('c1')).toEqual([
-      { startAt: on(19), seriesSlot: 0, original: true, neighbour: false, entries: [] },
-      { startAt: on(20), seriesSlot: 0, original: false, neighbour: false, entries: [held] },
+      { startAt: on(19), seriesSlot: 0, original: true, neighbour: false, entries: [], trail: [] },
+      {
+        startAt: on(20),
+        seriesSlot: 0,
+        original: false,
+        neighbour: false,
+        entries: [held],
+        trail: [],
+      },
     ])
   })
 
@@ -327,8 +340,15 @@ describe('mapChoices: held dates', () => {
     const held = entry(on(20))
 
     expect(mapChoices(weekly([WE]), [choice({ heldDates: [held] })]).get('c1')).toEqual([
-      { startAt: on(13), seriesSlot: 0, original: false, neighbour: true, entries: [] },
-      { startAt: on(20), seriesSlot: 0, original: false, neighbour: true, entries: [held] },
+      { startAt: on(13), seriesSlot: 0, original: false, neighbour: true, entries: [], trail: [] },
+      {
+        startAt: on(20),
+        seriesSlot: 0,
+        original: false,
+        neighbour: true,
+        entries: [held],
+        trail: [],
+      },
     ])
   })
 })
@@ -531,6 +551,7 @@ describe('applyChoices: held dates', () => {
     expect(change(weekly([TU, WE], 14), one, { rows: [planned(on(20, 14))] })).toEqual([
       entry(on(20), OPEN),
       entry(on(13), null),
+      moved(on(19, 14)),
     ])
   })
 
@@ -551,6 +572,7 @@ describe('applyChoices: held dates', () => {
           sharedBlockIds: ['n2'],
         },
       },
+      moved(on(19, 20)),
     ])
   })
 
@@ -564,8 +586,10 @@ describe('applyChoices: held dates', () => {
     expect([...applied.heldDates.keys()]).toEqual(['c2'])
   })
 
-  it('adds none for a session found on its date', () => {
-    expect(change(weekly([TU], 14), choice(), { rows: [planned(on(19, 14))] })).toBeUndefined()
+  it('adds no neighbour for a session found on its date, only where it stands now', () => {
+    expect(change(weekly([TU], 14), choice(), { rows: [planned(on(19, 14))] })).toEqual([
+      moved(on(19, 14)),
+    ])
   })
 
   it('writes the entry’s zone as UTC for a series with none', () => {
@@ -603,6 +627,252 @@ describe('applyChoices: one weekday change after another', () => {
 
   it('still holds a neighbour once the original’s weekday is back', () => {
     expect(run([weekly([WE]), weekly([TU, WE])])[1]).toEqual([on(13), on(19), on(20)])
+  })
+})
+
+describe('the last place: finding it', () => {
+  // Tuesday 22:00 in Paris is Wednesday 06:00 in Tokyo.
+  const last = moved(on(20, 6, TOKYO), TOKYO)
+  const paris = choice({ originalStartAt: on(19, 22, PARIS), timeZone: PARIS })
+
+  it('holds the session of the last place beside the one of the original', () => {
+    const one = { ...paris, heldDates: [last] }
+    const at = { seriesSlot: 0, neighbour: false, entries: [] }
+
+    expect(mapChoices(daily(0, NEW_YORK), [one]).get('c1')).toEqual([
+      { ...at, startAt: on(19, 0), original: true, trail: [last] },
+      { ...at, startAt: on(20, 0), original: false, trail: [last] },
+    ])
+  })
+
+  it('says when a session is on both', () => {
+    const one = choice({ heldDates: [moved(on(19, 14))] })
+
+    expect(mapChoices(weekly([TU], 10), [one]).get('c1')).toEqual([
+      {
+        startAt: on(19, 10),
+        seriesSlot: 0,
+        original: true,
+        neighbour: false,
+        entries: [],
+        trail: one.heldDates,
+      },
+    ])
+  })
+
+  it('reads a record stored without one, and one with a level on it, as they are', () => {
+    const stored = JSON.parse(
+      `[{"startAt":"2027-01-19T21:00:00.000Z","timeZone":"Asia/Tokyo","base":null,"moved":true},
+        {"startAt":"2027-01-19T21:00:00.000Z","timeZone":"Asia/Tokyo","base":{"visibility":"public","locationVisible":true,"descriptionVisible":true,"sharedBlockIds":[]},"moved":true},
+        {"startAt":"2027-01-20T05:00:00.000Z","timeZone":"America/New_York","base":null}]`,
+    ) as readonly HeldDate[]
+    const roles = (heldDates: readonly HeldDate[]) =>
+      mapChoices(daily(0, NEW_YORK), [{ ...paris, heldDates }])
+        .get('c1')!
+        .map(({ startAt, entries, trail }) => [startAt, entries.length, trail.length])
+
+    // Its date is the 20th in Tokyo and the 19th in New York.
+    expect(roles([stored[0]!])).toEqual([
+      [on(19, 0), 0, 1],
+      [on(20, 0), 0, 1],
+    ])
+    expect(roles([stored[1]!])).toEqual(roles([stored[0]!]))
+    expect(roles([stored[2]!])).toEqual([
+      [on(19, 0), 0, 0],
+      [on(20, 0), 1, 0],
+    ])
+  })
+})
+
+describe('the last place: keeping it', () => {
+  /** Runs `rules` one after the other, no row standing: the days held and the dates stored each time. */
+  function run(rules: readonly SharingRule[], first: SessionSharingChoice) {
+    let one = first
+    return rules.map((series) => {
+      const { heldDates } = applyChoices({ rule: series, choices: [one], rows: [] })
+      const held = starts(series, one)
+      one = { ...one, heldDates: heldDates.get('c1') ?? one.heldDates }
+      return { held, dates: one.heldDates, stored: heldDates.has('c1') }
+    })
+  }
+
+  it('follows a session renamed to another date by a new zone', () => {
+    const late = choice({ originalStartAt: on(14, 22, PARIS), timeZone: PARIS })
+    const [renamed, retimed] = run([daily(6, TOKYO), daily(0, LOS_ANGELES)], late)
+
+    expect(renamed).toEqual({
+      held: [on(15, 6, TOKYO)],
+      dates: [moved(on(15, 6, TOKYO), TOKYO)],
+      stored: true,
+    })
+    expect(retimed!.held).toEqual([on(14, 0, LOS_ANGELES), on(15, 0, LOS_ANGELES)])
+  })
+
+  it('follows it over a new zone and hour after a rename past midnight', () => {
+    const late = choice({ originalStartAt: on(15, 23) })
+    const held = run([daily(13, TOKYO), daily(23, LOS_ANGELES)], late).at(-1)!.held
+
+    expect(held).toContainEqual(on(16, 23, LOS_ANGELES))
+  })
+
+  it('replaces the last place with the next', () => {
+    const steps = run([daily(14, NEW_YORK), daily(16, NEW_YORK), daily(18, NEW_YORK)], choice())
+
+    expect(steps.map(({ dates }) => dates)).toEqual([
+      [moved(on(19, 14))],
+      [moved(on(19, 16))],
+      [moved(on(19, 18))],
+    ])
+  })
+
+  it('stores nothing for a session still at its own start, and once for the same place', () => {
+    const steps = run([daily(9, NEW_YORK), daily(14, NEW_YORK), daily(14, NEW_YORK)], choice())
+
+    expect(steps.map(({ stored: written }) => written)).toEqual([false, true, false])
+  })
+
+  it('stores the original start read in another zone, and drops it once back in its own', () => {
+    const steps = run([daily(14, UTC), daily(9, NEW_YORK)], choice())
+
+    expect(steps.map(({ dates }) => dates)).toEqual([[moved(on(19), UTC)], []])
+  })
+
+  it('stays where it was while the rule has no session on its date', () => {
+    const steps = run([daily(14, NEW_YORK), weekly([WE], 14), daily(9, NEW_YORK)], choice())
+
+    expect(steps[1]!.dates).toEqual([
+      entry(on(13, 14), null),
+      entry(on(20, 14), null),
+      moved(on(19, 14)),
+    ])
+    expect(steps[2]!.held).toContainEqual(on(19))
+  })
+
+  it('looks for no neighbour of the last place', () => {
+    const extra = choice({ onRule: false })
+    const [, gone] = run([daily(14, NEW_YORK), weekly([WE], 14)], extra)
+
+    expect(gone).toMatchObject({ held: [], dates: [moved(on(19, 14))] })
+  })
+
+  it('adds a neighbour at the last place too', () => {
+    const one = choice({ heldDates: [moved(on(20))] })
+    const { heldDates } = applyChoices({ rule: weekly([WE]), choices: [one], rows: [] })
+
+    expect(heldDates.get('c1')).toEqual([entry(on(13), null), entry(on(20), null), moved(on(20))])
+  })
+
+  it('holds the row there, and leaves it out of the starts a choice maps to', () => {
+    const one = choice({ originalStartAt: on(19, 22, PARIS), heldDates: [moved(on(20))] })
+    const rows = [planned(on(19)), planned(on(20)), planned(on(21))]
+    const applied = applyChoices({ rule: daily(9, NEW_YORK), choices: [one], rows })
+
+    expect(applied.rows.map(({ visibility }) => visibility)).toEqual([
+      'private',
+      'private',
+      'public',
+    ])
+    expect(applied.mapped).toEqual(new Set([on(19).getTime()]))
+  })
+
+  it.each([
+    ['place', { visibility: null, locationHidden: true }, { locationVisible: false }],
+    ['description', { visibility: null, descriptionHidden: true }, { descriptionVisible: false }],
+    [
+      'one block',
+      { visibility: null, hiddenBlockIds: ['n2'] },
+      { details: [NOTES[0], { ...NOTES[1], shared: false }] },
+    ],
+  ] as const)('holds only the %s when only that was hidden', (_, parts, hidden) => {
+    const late = choice({ ...parts, originalStartAt: on(14, 22, PARIS), timeZone: PARIS })
+    const [renamed] = run([daily(6, TOKYO)], late)
+    const at = on(15, 0, LOS_ANGELES)
+    const [row] = applyChoices({
+      rule: daily(0, LOS_ANGELES),
+      choices: [{ ...late, heldDates: renamed!.dates }],
+      rows: [planned(at)],
+    }).rows
+
+    expect(row).toEqual({ ...planned(at), ...hidden })
+  })
+})
+
+describe('the last place: counting and sharing again', () => {
+  const HIDDEN: SharingLevel = { ...OPEN, visibility: 'private' }
+  // Hidden on the 18th, last standing on the 20th.
+  const one = choice({ originalStartAt: on(18), heldDates: [moved(on(20))] })
+  const every = daily(9, NEW_YORK)
+  const place = (startAt: Date) => ({
+    originalStartAt: startAt,
+    startAt,
+    seriesSlot: 0,
+    onRule: true,
+  })
+  const loosen = (choices: readonly SessionSharingChoice[], rows: readonly LoosenedRow[]) =>
+    loosenChoices({
+      rule: every,
+      choices,
+      rows,
+      seriesLevel: OPEN,
+      filledThrough: null,
+      now: on(12),
+    })
+  const shown = { visibility: 'public' } as const
+
+  it('counts the session there as the hidden one, at its own level', () => {
+    const count = (choices: readonly SessionSharingChoice[]) =>
+      contributions({
+        rule: every,
+        choices,
+        rows: [stored(on(20), HIDDEN)],
+        seriesLevel: OPEN,
+      })
+
+    expect(count([one])).toEqual([{ level: HIDDEN, heldBy: [] }])
+    // Another choice's entry explains the level only without this one.
+    const other = choice({ id: 'c2', originalStartAt: on(25), heldDates: [entry(on(20))] })
+    expect(count([one, other])).toEqual([{ level: HIDDEN, heldBy: ['c2'] }])
+    expect(count([other])).toEqual([{ level: OPEN, heldBy: ['c2'] }])
+  })
+
+  it('forgets the last place once the session there is shown, and keeps the choice', () => {
+    const changes = { updates: [{ ...one, heldDates: [] }], inserts: [], deletes: [] }
+    const opened = { ...place(on(20)), opens: shown }
+
+    expect(loosen([one], [place(on(18)), opened, place(on(21))])).toEqual(changes)
+    // With no row at the original start either.
+    expect(loosen([one], [opened, place(on(21))])).toEqual(changes)
+  })
+
+  it('keeps what stays hidden of the session shown there as its own choice', () => {
+    const both = { ...one, locationHidden: true }
+    const { updates, inserts } = loosen([both], [{ ...place(on(20)), opens: shown }])
+
+    expect(updates).toEqual([{ ...both, heldDates: [] }])
+    expect(inserts).toEqual([
+      {
+        ...choice({ originalStartAt: on(20), visibility: null, locationHidden: true }),
+        id: undefined,
+      },
+    ])
+  })
+
+  it('gives the session there its own choice when the one at the original start is shown', () => {
+    const { deletes, inserts } = loosen([one], [{ ...place(on(18)), opens: shown }, place(on(20))])
+
+    expect(deletes).toEqual(['c1'])
+    expect(inserts).toEqual([{ ...choice({ originalStartAt: on(20) }), id: undefined }])
+  })
+
+  it('leaves the place of a session that was not shown', () => {
+    const two = { ...one, heldDates: [moved(on(20)), moved(on(22))] }
+
+    expect(loosen([two], [{ ...place(on(20)), opens: shown }, place(on(22))]).updates).toEqual([
+      { ...two, heldDates: [moved(on(22))] },
+    ])
+    expect(
+      loosen([two], [place(on(20)), place(on(22)), { ...place(on(23)), opens: shown }]),
+    ).toEqual({ updates: [], inserts: [], deletes: [] })
   })
 })
 
