@@ -21,7 +21,9 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { editEvents, moveEvents } from '@/server/actions/event-bulk'
+import { confirmChatAction, eventVersion, readChatTarget } from '@/server/chat-action-writes'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -570,5 +572,36 @@ describe('a choice another save stores meanwhile', () => {
 
     expect(ran()).toBe(true)
     expect(await choices()).toEqual([record(HIDDEN, { descriptionHidden: true })])
+  })
+})
+
+describe('a plan Cy adds to a session', () => {
+  const add = async (block: DetailBlock) => {
+    const { id } = await rowOn(HIDDEN)
+    const target = await readChatTarget(OWNER, id)
+    return at(() =>
+      confirmChatAction(OWNER, {
+        operation: 'update',
+        entityId: id,
+        version: eventVersion(target!),
+        changes: { addDetails: [block] },
+      }),
+    )
+  }
+
+  it.each([true, false])('leaves a block there as shared as it was: %s', async (shared) => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    await edit(id, { details: [{ ...NOTE, shared }], detailsSharedChanged: [NOTE.id] })
+    const before = await choices()
+
+    expect(await add({ ...NOTE, id: 'added', shared: !shared })).not.toHaveProperty('refused')
+    // One with the id of a block already there is refused.
+    expect(await add({ ...NOTE, shared: !shared })).toHaveProperty('refused')
+
+    const [row] = await db.select().from(events).where(eq(events.id, id))
+    expect(row!.details.map((block) => block.id)).toEqual([NOTE.id, 'added'])
+    expect(row!.details[0]!.shared).toBe(shared)
+    expect(await choices()).toEqual(before)
   })
 })
