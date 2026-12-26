@@ -478,6 +478,8 @@ describe('proposalTrace (cybond-specs#52)', () => {
           { toolName: 'proposeEvent', output: { title: 'Standup' } },
           { toolName: 'proposeAction', output: { entityType: 'event' } },
           { toolName: 'proposeHabit', output: { title: 'Walk' } },
+          { toolName: 'proposeCheckIn', output: { title: 'Strength' } },
+          { toolName: 'proposePlanChange', output: { title: 'Strength' } },
           { toolName: 'proposeMeasureEntry', output: MEASURE },
         ),
       ),
