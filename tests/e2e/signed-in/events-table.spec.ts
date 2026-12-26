@@ -70,6 +70,8 @@ const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
 // A phone width, short enough that the merge picks scroll inside the dialog.
 const SHORT_PHONE = { width: 390, height: 400 } as const
+// The least space between two buttons stacked in a dialog's footer on a phone.
+const STACKED_BUTTON_GAP_PX = 8
 const TABLET = { width: 834, height: 1112 } as const
 const SMALL_LAPTOP = { width: 1024, height: 768 } as const
 const MIN_TITLE_PX = 120
@@ -1125,6 +1127,11 @@ test.describe('the merge dialog on a 375px phone', () => {
     for (const name of ['Back', 'Merge']) {
       await expectTapTargetInView(page, dialog.getByRole('button', { name, exact: true }))
     }
+    const back = await dialog.getByRole('button', { name: 'Back', exact: true }).boundingBox()
+    const merge = await dialog.getByRole('button', { name: 'Merge', exact: true }).boundingBox()
+    if (!back || !merge) throw new Error('The merge buttons have no box')
+    const [upper, lower] = back.y < merge.y ? [back, merge] : [merge, back]
+    expect(lower.y - (upper.y + upper.height)).toBeGreaterThanOrEqual(STACKED_BUTTON_GAP_PX)
   })
 })
 

@@ -217,7 +217,9 @@ describe('MergeSeriesButton', () => {
           'its number of days. Events already planned keep their own tracking and fixed settings.',
       ),
     ).toBeInTheDocument()
-    expect(screen.getByText('Sharing: Private, as in each series.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Sharing of upcoming sessions: Private, as in each series.'),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -315,7 +317,9 @@ describe('MergeSeriesButton', () => {
     const user = renderButton()
     await preview(user)
     expect(
-      screen.getByText('Sharing: Private, the strictest of the series merged.'),
+      screen.getByText(
+        'Sharing of upcoming sessions: Private, the strictest of the series merged.',
+      ),
     ).toBeInTheDocument()
 
     vi.mocked(previewSeriesMerge).mockResolvedValueOnce({
@@ -333,7 +337,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        'Sharing: Friends (place hidden, description shown), the strictest of the series merged.',
+        'Sharing of upcoming sessions: Friends (place hidden, description shown), the strictest of the series merged.',
       ),
     ).toBeInTheDocument()
 
@@ -352,7 +356,7 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
       await screen.findByText(
-        'Sharing: Public (place shown, description hidden), as in each series.',
+        'Sharing of upcoming sessions: Public (place shown, description hidden), as in each series.',
       ),
     ).toBeInTheDocument()
 
@@ -362,7 +366,9 @@ describe('MergeSeriesButton', () => {
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await user.click(screen.getByRole('button', { name: 'Preview' }))
     expect(
-      await screen.findByText('Sharing: Busy (time only), the strictest of the series merged.'),
+      await screen.findByText(
+        'Sharing of upcoming sessions: Busy (time only), the strictest of the series merged.',
+      ),
     ).toBeInTheDocument()
   })
 

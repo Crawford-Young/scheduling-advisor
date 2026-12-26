@@ -16,7 +16,7 @@ export const takeOutOfSeriesSchema = z.strictObject({ eventId: z.uuid() })
 /** The events added to a series, as its delete question tells them. */
 export interface AddedAtDeleteCount {
   readonly count: number
-  /** How many "Delete them too" takes: upcoming, not done, not fixed and with no check-in. */
+  /** How many "Delete the added events too" takes: upcoming, not done, not fixed and with no check-in. */
   readonly deletable: number
   /** The titles of the others, which stay whatever is chosen. */
   readonly kept: readonly string[]

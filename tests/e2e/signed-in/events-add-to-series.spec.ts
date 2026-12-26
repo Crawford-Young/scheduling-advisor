@@ -172,7 +172,7 @@ for (const viewport of VIEWPORTS) {
         await page.getByRole('button', { name: `Delete series: ${SERIES}`, exact: true }).click()
         const question = deleteQuestion(page)
         await expect(question).toContainText('You added 1 event to this series.')
-        await expect(question.getByRole('radio', { name: 'Keep it' })).toBeChecked()
+        await expect(question.getByRole('radio', { name: 'Keep the added event' })).toBeChecked()
         await expectInsidePadding(question)
         expect(await axeViolations(page)).toEqual([])
         await question.getByRole('button', { name: 'Keep its events' }).click()
@@ -235,7 +235,7 @@ for (const viewport of VIEWPORTS) {
       await addFromRow(page, FIRST)
       await page.getByRole('button', { name: `Delete series: ${SERIES}`, exact: true }).click()
       const question = deleteQuestion(page)
-      await question.getByRole('radio', { name: 'Delete it too' }).click()
+      await question.getByRole('radio', { name: 'Delete the added event too' }).click()
       await question.getByRole('button', { name: 'Keep its events' }).click()
       await expect(question).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
       await expect

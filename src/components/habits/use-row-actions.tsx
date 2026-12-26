@@ -781,13 +781,13 @@ function AddedEventsChoice({
             <div className="flex items-center gap-3">
               <RadioGroupItem id={`${id}-keep`} value="keep" />
               <Label htmlFor={`${id}-keep`} className="flex min-h-11 flex-1 items-center">
-                {one ? 'Keep it' : 'Keep them'}
+                {one ? 'Keep the added event' : 'Keep the added events'}
               </Label>
             </div>
             <div className="flex items-center gap-3">
               <RadioGroupItem id={`${id}-delete`} value="delete" />
               <Label htmlFor={`${id}-delete`} className="flex min-h-11 flex-1 items-center">
-                {one ? 'Delete it too' : 'Delete them too'}
+                {one ? 'Delete the added event too' : 'Delete the added events too'}
               </Label>
             </div>
           </RadioGroup>
