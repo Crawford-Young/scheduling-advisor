@@ -21,6 +21,7 @@ import {
   deleteUser,
   eventsWithDetailsOf,
   fixEventOf,
+  moveToNoon,
   readEventTimes,
   seedWalkUser,
   setPlanOf,
@@ -140,6 +141,7 @@ async function cardFor(walker: Walker): Promise<PlanChangeProposal> {
       allDay: false,
       plan,
       planVersion: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
+      ownPlan: true,
       checkedIn: false,
     },
     CHANGE,
@@ -305,11 +307,13 @@ test('a fixed session has no Move link', async ({ page, walker }) => {
   await expect(moveLink(page)).toHaveCount(0)
 })
 
-test("Move with someone else's event opens the day and says nothing about it", async ({ page }) => {
+test("Move with someone else's event opens the day and says nothing about it", async ({
+  page,
+  walker,
+}) => {
   const other = await seedWalkUser(createPushDevice(randomUUID()).subscription, PLAN)
   try {
-    const { startAt } = (await readEventTimes(other.eventId))!
-    const day = startAt!.toISOString().slice(0, DAY_LENGTH)
+    const day = await moveToNoon(walker.eventId, other.eventId)
     const url = `/calendar?date=${day}&event=${other.eventId}`
     // The person's own session is there; two of that title would be the other's too.
     await page.goto(url)

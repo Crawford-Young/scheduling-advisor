@@ -1,7 +1,7 @@
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { and, asc, eq, like, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, like, ne, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
@@ -2772,6 +2772,19 @@ export async function fixEventOf(userId: string, eventId: string): Promise<void>
     .update(schema.events)
     .set({ fixed: true })
     .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
+}
+
+/**
+ * Puts events at noon UTC today, for an hour, and returns the day. A walk's session is
+ * seeded relative to now, and the calendar folds away what falls in the asleep hours.
+ */
+export async function moveToNoon(...eventIds: readonly string[]): Promise<string> {
+  const day = new Date().toISOString().slice(0, 'YYYY-MM-DD'.length)
+  await db
+    .update(schema.events)
+    .set({ startAt: new Date(`${day}T12:00:00Z`), endAt: new Date(`${day}T13:00:00Z`) })
+    .where(inArray(schema.events.id, [...eventIds]))
+  return day
 }
 
 /** The titles of the two events `seedReminderUser` makes due, earliest first. */

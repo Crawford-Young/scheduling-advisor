@@ -140,6 +140,7 @@ async function cardFor({ id, eventId }: Walker): Promise<CheckInProposal> {
       allDay: false,
       plan,
       planVersion: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
+      ownPlan: true,
       checkedIn: false,
     },
     {
