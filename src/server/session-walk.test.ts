@@ -7,9 +7,13 @@ const mockWhere = vi.hoisted(() => vi.fn(() => ({ limit: mockLimit })))
 
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 const mockChatWhere = vi.hoisted(() =>
-  vi.fn(() => ({ orderBy: (...order: unknown[]) => ({ limit: () => mockFound(order) }) })),
+  vi.fn(() => ({
+    orderBy: (...order: unknown[]) => ({ limit: () => mockFound(order) }),
+    limit: () => mockLinked(),
+  })),
 )
 const mockFound = vi.hoisted(() => vi.fn())
+const mockLinked = vi.hoisted(() => vi.fn())
 vi.mock('@/db', () => ({
   db: {
     select: () => ({
@@ -18,7 +22,7 @@ vi.mock('@/db', () => ({
   },
 }))
 
-import { findWalkChat, readSessionWalk, sessionLinkOf } from './session-walk'
+import { findWalkChat, readSessionWalk, readWalkOfChat, sessionLinkOf } from './session-walk'
 
 const OWNER = 'user-1'
 const EVENT_ID = '11111111-1111-4111-8111-111111111111'
@@ -129,6 +133,36 @@ describe('findWalkChat', () => {
   it('is null when there is none', async () => {
     mockFound.mockResolvedValue([])
     expect(await findWalkChat(OWNER, EVENT_ID)).toBeNull()
+  })
+})
+
+describe('readWalkOfChat', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockLinked.mockResolvedValue([{ eventId: EVENT_ID }])
+    mockLimit.mockResolvedValue([row({ checkInId: 'c1' })])
+  })
+
+  it("names the session of the caller's own chat and whether it is checked in", async () => {
+    expect(await readWalkOfChat(OWNER, 'conv-1')).toEqual({ eventId: EVENT_ID, checkedIn: true })
+    const where = rendered((mockChatWhere.mock.calls as unknown as unknown[][])[0]?.[0])
+    expect(where.sql).toBe('("conversations"."id" = $1 and "conversations"."user_id" = $2)')
+    expect(where.params).toEqual(['conv-1', OWNER])
+    const session = rendered((mockWhere.mock.calls as unknown as unknown[][])[0]?.[0])
+    expect(session.params).toEqual([EVENT_ID, OWNER])
+  })
+
+  it('is null for a chat opened for no session, and for none of theirs', async () => {
+    mockLinked.mockResolvedValue([{ eventId: null }])
+    expect(await readWalkOfChat(OWNER, 'conv-1')).toBeNull()
+    mockLinked.mockResolvedValue([])
+    expect(await readWalkOfChat(OWNER, 'conv-1')).toBeNull()
+    expect(mockLimit).not.toHaveBeenCalled()
+  })
+
+  it('is null once the session is gone', async () => {
+    mockLimit.mockResolvedValue([])
+    expect(await readWalkOfChat(OWNER, 'conv-1')).toBeNull()
   })
 })
 

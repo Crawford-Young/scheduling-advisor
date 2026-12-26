@@ -30,7 +30,12 @@ import { saveWalkCheckIn } from '@/server/actions/session-walk'
 export interface CheckInProposalCardProps {
   readonly proposal: CheckInProposal
   readonly append?: (message: ChatAppendMessage) => void
+  /** Set on a card decided before its chat was left and opened again. */
+  readonly outcome?: CheckInOutcome
+  readonly onDecided?: (outcome: CheckInOutcome) => void
 }
+
+type CheckInOutcome = 'confirmed' | 'denied'
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 
@@ -58,9 +63,11 @@ function errorText(error: unknown): string {
 export function CheckInProposalCard({
   proposal,
   append,
+  outcome,
+  onDecided,
 }: CheckInProposalCardProps): React.JSX.Element {
   const { eventId, title, startAt, planVersion, routeId, routeName, results, lines } = proposal
-  const [state, setState] = React.useState<CardState>('pending')
+  const [state, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<CardError | null>(null)
@@ -119,6 +126,7 @@ export function CheckInProposalCard({
       setState('error')
       return
     }
+    onDecided?.('confirmed')
     setError(null)
     setState('confirmed')
     append?.({ role: 'user', content: confirmedLine(checkInCardSummary(proposal, true)) })
@@ -136,6 +144,7 @@ export function CheckInProposalCard({
 
   function handleSend(): void {
     notePress(denyRef)
+    onDecided?.('denied')
     setState('denied')
     append?.({ role: 'user', content: denyLine(summary, reason), reason })
   }

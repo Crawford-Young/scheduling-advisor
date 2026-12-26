@@ -47,6 +47,10 @@ vi.mock('@/server/queries/chat-turns', () => ({
 vi.mock('@/server/chat-turn-lock', () => ({
   getChatTurnInFlight: (userId: string) => inFlightMock(userId),
 }))
+const walkMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/session-walk', () => ({
+  readWalkOfChat: (userId: string, conversationId: string) => walkMock(userId, conversationId),
+}))
 vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
 // Counts the layout's mounts: a server re-render must reach a mounted chat as new props.
 const layoutMounts = vi.hoisted(() => ({ count: 0 }))
@@ -65,12 +69,14 @@ vi.mock('@/components/chat/full-page-chat-layout', async () => {
       prefill,
       replyPending,
       conversations,
+      walk,
     }: {
       readonly conversation: { readonly id: string; readonly type: string }
       readonly tokenBalance: number
       readonly prefill?: string
       readonly replyPending?: boolean
       readonly conversations?: readonly { readonly id: string }[]
+      readonly walk?: { readonly eventId: string; readonly checkedIn: boolean }
     }) => (
       <div
         data-testid="layout"
@@ -79,6 +85,7 @@ vi.mock('@/components/chat/full-page-chat-layout', async () => {
         data-balance={tokenBalance}
         data-prefill={prefill ?? 'none'}
         data-reply-pending={String(replyPending)}
+        data-walk={walk === undefined ? 'none' : `${walk.eventId}:${walk.checkedIn}`}
         data-conversations={conversations?.map((c) => c.id).join(',') ?? 'none'}
       >
         <MountCounter />
@@ -146,6 +153,7 @@ describe('ChatPage', () => {
     newestTurnMock.mockReset().mockResolvedValue(undefined)
     inFlightMock.mockReset().mockResolvedValue(null)
     titlesMock.mockReset().mockResolvedValue([])
+    walkMock.mockReset().mockResolvedValue(null)
     layoutMounts.count = 0
   })
 
@@ -187,6 +195,23 @@ describe('ChatPage', () => {
     expect(balanceMock).toHaveBeenCalledWith('user-1')
     expect(prefill()).toBe('none')
     expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#5: a walk-through says after a reload whether its session is checked in.
+  it('hands the layout the session a walk-through is for, read for the caller', async () => {
+    walkMock.mockResolvedValue({ eventId: 'event-1', checkedIn: true })
+    await renderPage()
+    expect(walkMock).toHaveBeenCalledWith('user-1', CONVO_ID)
+    expect(screen.getByTestId('layout')).toHaveAttribute('data-walk', 'event-1:true')
+  })
+
+  it('hands it none for a day check-in, and looks for none in a general chat', async () => {
+    await renderPage()
+    expect(screen.getByTestId('layout')).toHaveAttribute('data-walk', 'none')
+    walkMock.mockClear()
+    whereMock.mockResolvedValue([row('general')])
+    await renderPage()
+    expect(walkMock).not.toHaveBeenCalled()
   })
 
   // #801: the page lists the caller's conversations beside the chat.

@@ -9,6 +9,7 @@ import { getConversationMessages, listConversationTitles } from '@/server/querie
 import { getNewestTurnAndBalance } from '@/server/queries/chat-turns'
 import { getChatTurnInFlight } from '@/server/chat-turn-lock'
 import { isReplyPending } from '@/lib/chat/reply-pending'
+import { readWalkOfChat } from '@/server/session-walk'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { buildReflectionPrompt } from '@/lib/day-check-in'
@@ -79,13 +80,16 @@ export default async function ChatPage({
   const inFlightConversation = await getChatTurnInFlight(session.user.id)
   // The newest turn and the balance are one read, so one snapshot (#871): a
   // reply that lands mid-load is shown with its charge, or neither is.
-  const [initialMessages, signupDeal, { newestTurn, tokenBalance }, listed] = await Promise.all([
-    getConversationMessages(conversationId),
-    getActiveSignupDeal(),
-    getNewestTurnAndBalance(session.user.id, conversationId),
-    // The conversation list beside the chat (#801): the caller's own rows only.
-    listConversationTitles(session.user.id),
-  ])
+  const [initialMessages, signupDeal, { newestTurn, tokenBalance }, listed, walk] =
+    await Promise.all([
+      getConversationMessages(conversationId),
+      getActiveSignupDeal(),
+      getNewestTurnAndBalance(session.user.id, conversationId),
+      // The conversation list beside the chat (#801): the caller's own rows only.
+      listConversationTitles(session.user.id),
+      // A walk-through (cybond-specs#5) says whether its session is checked in.
+      conversation.type === 'check_in' ? readWalkOfChat(session.user.id, conversationId) : null,
+    ])
   // cybond-specs#48: a reload mid-reply. The turn runs on at the server; the
   // layout shows Cy still replying and re-reads the page until the reply lands.
   const replyPending = isReplyPending(newestTurn, inFlightConversation === conversationId)
@@ -117,6 +121,7 @@ export default async function ChatPage({
         prefill={prefill}
         replyPending={replyPending}
         conversations={listed}
+        walk={walk ?? undefined}
       />
     </FreshChat>
   )

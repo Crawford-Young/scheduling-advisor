@@ -7,11 +7,19 @@ import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
 import {
+  ProposeCheckInResult,
   ProposeEventResult,
   ProposeHabitResult,
   ToolResultRenderer,
 } from '@/components/chat/tool-result-renderer'
-import { isHabitCard, type CarriedProposal, type PendingHabit } from '@/lib/chat/pending-proposals'
+import {
+  isCheckInCard,
+  isHabitCard,
+  type CarriedProposal,
+  type PendingCheckIn,
+  type PendingHabit,
+} from '@/lib/chat/pending-proposals'
+import type { WalkOfChat } from '@/lib/chat/session-walk'
 import type {
   AppEvent,
   CreatedEvent,
@@ -242,6 +250,9 @@ function LiveNote({ text }: LiveNoteProps): React.JSX.Element {
   )
 }
 
+/** For a walk-through opened on a session that has its check-in (cybond-specs#5). */
+const CHECKED_IN_NOTE = 'This session is checked in.'
+
 export interface ChatMessagesPanelProps {
   readonly messages: readonly UIMessage[]
   readonly input: string
@@ -266,6 +277,8 @@ export interface ChatMessagesPanelProps {
     time?: string,
   ) => void
   readonly onHabitProposed?: (habit: PendingHabit) => void
+  readonly onCheckInProposed?: (card: PendingCheckIn) => void
+  readonly onCheckInDecided?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly onEventProposed?: (proposal: EventProposal) => void
   readonly onEventResolved?: (
     toolCallId: string,
@@ -276,6 +289,8 @@ export interface ChatMessagesPanelProps {
   // fully-actionable ✓/✗ cards outside the message loop (history is text-only).
   readonly carriedProposals?: readonly CarriedProposal[]
   readonly inlineDayPreview?: boolean
+  /** The session a walk-through is for, as it was when the chat opened (cybond-specs#5). */
+  readonly walk?: WalkOfChat
   /** Offers prompts to start from in an empty chat (the popup; /chat has none). */
   readonly showStarters?: boolean
   readonly inputReplacement?: React.ReactNode
@@ -307,10 +322,13 @@ export function ChatMessagesPanel({
   onScheduleUpdate,
   onItemConfirmed,
   onHabitProposed,
+  onCheckInProposed,
+  onCheckInDecided,
   onEventProposed,
   onEventResolved,
   carriedProposals,
   inlineDayPreview,
+  walk,
   showStarters = false,
   inputReplacement,
   error,
@@ -323,6 +341,12 @@ export function ChatMessagesPanel({
   const counterId = React.useId()
   const composerErrorId = React.useId()
   const recovery = error === undefined ? undefined : recoveryFor(error)
+  // Only the text of a card is stored, so after a reload "Proposed:" would read as
+  // not saved. A Saved card on screen says it already.
+  const saysCheckedIn =
+    walk?.checkedIn === true &&
+    messages.length > 0 &&
+    !carriedProposals?.some((p) => isCheckInCard(p) && p.outcome === 'confirmed')
   const showCounter = input.length >= COUNTER_FROM_LENGTH
   const atLimit = input.length >= MAX_CHAT_MESSAGE_LENGTH
   const tooLong = composerError !== undefined && input.trim().length > MAX_CHAT_MESSAGE_LENGTH
@@ -469,7 +493,9 @@ export function ChatMessagesPanel({
               <div className="flex flex-col items-center gap-3 pt-8">
                 <CyAvatar size="md" />
                 <p className="text-muted-foreground text-center text-sm">
-                  Ask me anything about your schedule.
+                  {walk === undefined
+                    ? 'Ask me anything about your schedule.'
+                    : "Let's go through this session."}
                 </p>
                 {startersShown && <StarterPrompts onPick={pickStarter} />}
               </div>
@@ -551,6 +577,8 @@ export function ChatMessagesPanel({
                             onScheduleUpdate={onScheduleUpdate}
                             onItemConfirmed={onItemConfirmed}
                             onHabitProposed={onHabitProposed}
+                            onCheckInProposed={onCheckInProposed}
+                            onCheckInDecided={onCheckInDecided}
                             onEventProposed={onEventProposed}
                             onEventResolved={onEventResolved}
                             inlineDayPreview={inlineDayPreview}
@@ -574,6 +602,15 @@ export function ChatMessagesPanel({
                       append={append}
                       onHabitProposed={onHabitProposed}
                       onEventResolved={onEventResolved}
+                    />
+                  ) : isCheckInCard(p) ? (
+                    <ProposeCheckInResult
+                      toolCallId={p.toolCallId}
+                      proposal={p.checkIn}
+                      outcome={p.outcome}
+                      append={append}
+                      onCheckInProposed={onCheckInProposed}
+                      onCheckInDecided={onCheckInDecided}
                     />
                   ) : (
                     <ProposeEventResult
@@ -601,6 +638,17 @@ export function ChatMessagesPanel({
                 </div>
               </div>
             ))}
+            {saysCheckedIn && (
+              <div className="flex justify-start gap-2">
+                <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+                <div className="bg-surface-raised flex flex-wrap items-center gap-2 rounded-lg px-3 py-2">
+                  <p className="text-foreground text-sm">{CHECKED_IN_NOTE}</p>
+                  <Button asChild variant="outline" size="sm">
+                    <Link href={`/sessions/${walk.eventId}`}>Open the session</Link>
+                  </Button>
+                </div>
+              </div>
+            )}
             {recovery ? (
               <div className="flex justify-start gap-2">
                 <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
@@ -693,7 +741,9 @@ export function ChatMessagesPanel({
               aria-describedby={composerNoteIds.join(' ') || undefined}
               aria-invalid={tooLong || undefined}
               maxLength={MAX_CHAT_MESSAGE_LENGTH}
-              placeholder="Ask about your schedule..."
+              placeholder={
+                walk === undefined ? 'Ask about your schedule...' : 'Say how this session went...'
+              }
               rows={1}
               className="max-h-32 min-h-11 flex-1 resize-none"
             />

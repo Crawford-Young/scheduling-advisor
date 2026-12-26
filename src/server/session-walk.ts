@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { db } from '@/db'
 import { checkIns, conversations, events } from '@/db/schema'
 import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
-import type { SessionWalk } from '@/lib/chat/session-walk'
+import type { SessionWalk, WalkOfChat } from '@/lib/chat/session-walk'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { isUsedChat } from '@/server/queries/walk-chats'
 
@@ -63,6 +63,24 @@ export function sessionLinkOf(conversationId: string | SQL): SQL<string | null> 
   return sql<
     string | null
   >`(select link.content #>> '{}' from messages link where link.conversation_id = ${conversationId} and link.role = ${SESSION_LINK_ROLE} order by link.created_at limit 1)`
+}
+
+/**
+ * The session one of the caller's own chats was opened for, and whether it is
+ * checked in now; null for any other chat, or once the session is gone.
+ */
+export async function readWalkOfChat(
+  userId: string,
+  conversationId: string,
+): Promise<WalkOfChat | null> {
+  const [chat] = await db
+    .select({ eventId: sessionLinkOf(conversationId) })
+    .from(conversations)
+    .where(and(eq(conversations.id, conversationId), eq(conversations.userId, userId)))
+    .limit(1)
+  if (chat === undefined || chat.eventId === null) return null
+  const walk = await readSessionWalk(userId, chat.eventId)
+  return walk && { eventId: walk.eventId, checkedIn: walk.checkedIn }
 }
 
 /** A walk-through the caller already has for a session. */

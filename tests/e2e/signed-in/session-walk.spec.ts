@@ -102,6 +102,8 @@ const OPENER = 'Walk me through it.'
 const WORDS = 'did 3 of 8 on the last set, last one hard. skipped the jog'
 const SUMMARY = `Check in ${REMINDER_EVENT_TITLE}: 1 partly, 1 skipped`
 const STARTER = 'Plan my week'
+const PROPOSED = `Proposed: ${SUMMARY}`
+const CHECKED_IN = 'This session is checked in.'
 const SAVED_RESULTS = [
   {
     itemId: 'squat',
@@ -270,6 +272,8 @@ test('a second tap goes back to the same walk, and the popup never opens it', as
   // A session's chat, with the waiting text or without it: no general prompts.
   await composer(page).fill('')
   await expect(page.getByRole('button', { name: STARTER })).toHaveCount(0)
+  await expect(page.getByText("Let's go through this session.")).toBeVisible()
+  await expect(composer(page)).toHaveAttribute('placeholder', 'Say how this session went...')
 
   // Never used: the same chat, waiting text and all.
   await page.goto(`/sessions/${walker.eventId}`)
@@ -284,6 +288,11 @@ test('a second tap goes back to the same walk, and the popup never opens it', as
   await expect(composer(page)).toHaveValue('')
   await expect(page.getByRole('button', { name: STARTER })).toHaveCount(0)
 
+  // Its own name in the list of chats, not the daily check-in's.
+  await page.goto('/reflections')
+  await expect(page.getByRole('cell', { name: 'Walk-through', exact: true })).toBeVisible()
+  await expect(page.getByText('Daily Check-in', { exact: true })).toHaveCount(0)
+
   // Elsewhere Cy starts with their ordinary chats: here there is none yet.
   await page.goto('/events')
   const popup = page.getByRole('dialog', { name: 'Cy assistant' })
@@ -293,6 +302,21 @@ test('a second tap goes back to the same walk, and the popup never opens it', as
   }).toPass()
   await expect(popup.getByRole('button', { name: STARTER, exact: true })).toBeVisible()
   await expect(popup.getByText(WORDS, { exact: true })).toHaveCount(0)
+})
+
+test('an undecided card is still there on the way back to the chat', async ({ page, walker }) => {
+  await page.goto(`/sessions/${walker.eventId}`)
+  await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
+  await walkToCard(page, walker)
+  await recordChatExchange(new URL(page.url()).pathname.split('/').at(-1)!, WORDS, PROPOSED)
+  await page.goBack()
+  await page.waitForURL(`**/sessions/${walker.eventId}`)
+  await page.goForward()
+  await expect(page.getByText(PROPOSED, { exact: true })).toBeVisible()
+  await expect(confirmButton(page)).toHaveCount(1)
+  await confirmButton(page).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  expect(await checkInsOf(walker.id)).toHaveLength(1)
 })
 
 for (const theme of THEMES) {
@@ -314,9 +338,28 @@ for (const theme of THEMES) {
       await walkToCard(page, walker)
       await expectSound(page, `2-card-${name}`)
 
+      // The server stores the exchange before the card can be tapped.
+      await recordChatExchange(new URL(page.url()).pathname.split('/').at(-1)!, WORDS, PROPOSED)
       await confirmButton(page).click()
       await expect(page.getByText('Saved', { exact: true })).toBeVisible()
       await expectSound(page, `3-saved-${name}`)
+
+      // Another page and back: the same card, still Saved, and only once.
+      await sessionLink(page).click()
+      await page.waitForURL(`**/sessions/${walker.eventId}`)
+      await page.goBack()
+      await expect(page.getByText(PROPOSED, { exact: true })).toBeVisible()
+      await expect(page.getByText('Saved', { exact: true })).toHaveCount(1)
+      await expect(sessionLink(page)).toHaveCount(1)
+      await expect(confirmButton(page)).toHaveCount(0)
+      await expectSound(page, `5-returned-${name}`)
+
+      // A reload keeps the text only, which must not read as unsaved.
+      await page.reload()
+      await expect(page.getByText(CHECKED_IN, { exact: true })).toBeVisible()
+      await expect(page.getByText('Saved', { exact: true })).toHaveCount(0)
+      await expect(sessionLink(page)).toHaveAttribute('href', `/sessions/${walker.eventId}`)
+      await expectSound(page, `6-reloaded-${name}`)
     })
 
     test(`a card for a session checked in elsewhere says so and is sound at ${name}`, async ({

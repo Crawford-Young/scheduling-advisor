@@ -85,6 +85,7 @@ let capturedCarriedProposals: readonly CarriedProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
 let capturedSignupDeal: { readonly label: string; readonly tokens: number } | null | undefined
+let capturedWalk: { readonly eventId: string; readonly checkedIn: boolean } | undefined
 let chatSurfaceMounts = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
@@ -104,6 +105,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     prefill,
     awaitingReply,
     showStarters,
+    walk,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -129,7 +131,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
     prefill?: string
     awaitingReply?: boolean
     showStarters?: boolean
+    walk?: { readonly eventId: string; readonly checkedIn: boolean }
   }) => {
+    capturedWalk = walk
     capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
     capturedOnEnsureConversation = onEnsureConversation
@@ -538,6 +542,22 @@ describe('FullPageChatLayout', () => {
         'data-prefill',
         'Here is how my day went',
       )
+    })
+
+    // cybond-specs#5: the chat says which session it is about and whether it is checked in.
+    it('hands ChatSurface the session of a walk-through', () => {
+      const walk = { eventId: 'event-1', checkedIn: true }
+      render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={[]}
+          tokenBalance={5}
+          walk={walk}
+        />,
+      )
+      expect(capturedWalk).toEqual(walk)
+      renderLayout()
+      expect(capturedWalk).toBeUndefined()
     })
 
     it('passes no prefill by default', () => {

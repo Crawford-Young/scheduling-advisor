@@ -15,6 +15,12 @@ export interface SessionWalk {
   readonly checkedIn: boolean
 }
 
+/** What a walk-through's page shows of the session it is for. */
+export interface WalkOfChat {
+  readonly eventId: string
+  readonly checkedIn: boolean
+}
+
 /** A session that can be walked through and checked in. */
 export interface ReadyWalk extends SessionWalk {
   readonly startAt: Date

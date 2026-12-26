@@ -32,7 +32,7 @@ import { globalSearch } from '@/server/actions/search'
 import { saveWalkCheckIn, startSessionWalk } from '@/server/actions/session-walk'
 import { readReplayHistory } from '@/server/queries/chat-turns'
 import { listConversationTitles } from '@/server/queries/conversations'
-import { readSessionWalk, sessionLinkOf } from '@/server/session-walk'
+import { readSessionWalk, readWalkOfChat, sessionLinkOf } from '@/server/session-walk'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '6a000000-0000-4000-8000-00000000006a'
@@ -153,7 +153,11 @@ describe('a walk-through on Postgres', () => {
     expect(await listConversationTitles(OWNER)).toEqual([])
 
     expect(await savedFor(eventId)).toEqual([])
+    expect(await readWalkOfChat(OWNER, id)).toEqual({ eventId, checkedIn: false })
     expect(await saveCard(await cardFor(eventId))).toHaveProperty('data')
+    // What the chat says after a reload, when its card is gone.
+    expect(await readWalkOfChat(OWNER, id)).toEqual({ eventId, checkedIn: true })
+    expect(await readWalkOfChat(OTHER, id)).toBeNull()
     expect(await savedFor(eventId)).toEqual([
       expect.objectContaining({
         userId: OWNER,
@@ -184,6 +188,7 @@ describe('a walk-through on Postgres', () => {
       .from(conversations)
       .where(eq(conversations.id, chat!.id))
     expect(row).toEqual({ sessionEventId: null })
+    expect(await readWalkOfChat(OWNER, chat!.id)).toBeNull()
   })
 
   it("never opens, reads or saves someone else's session", async () => {
