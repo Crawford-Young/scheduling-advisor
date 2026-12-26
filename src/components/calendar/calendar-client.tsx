@@ -650,8 +650,9 @@ export function CalendarClient({
   // library holds a bump back while a drag is under way. A save under way or a
   // refresh of our own ends in its own bump, so this adds none: one here would
   // drop the save's optimistic chips early. It runs before the effect below,
-  // which clears `refreshQueuedRef`.
-  const sessionLines = JSON.stringify(sessionSummaries)
+  // which clears `refreshQueuedRef`. Sorted, since the order of the rows says
+  // nothing about a line.
+  const sessionLines = JSON.stringify(Object.entries(sessionSummaries).sort())
   const seenLinesRef = React.useRef(sessionLines)
   React.useEffect(() => {
     if (seenLinesRef.current === sessionLines) return
@@ -898,7 +899,8 @@ export function CalendarClient({
   // Persists the finished edit. A save that changes a series occurrence asks
   // "This event / All in series" first; an unchanged one (or a one-off) saves
   // as before. resyncToken interaction: while the question is open the grid
-  // keeps the library's optimistic copy; Cancel re-seeds it at once
+  // keeps the library's optimistic copy, unless a background refresh brings a
+  // changed plan line (`sessionLines` above); Cancel re-seeds it at once
   // (resyncNow(), nothing was stored), and both scopes bump only after their
   // pending call settles (refreshAndResync()). editSavedRef is already set, so
   // the edit dialog's close never adds a bump of its own. A time typed in a

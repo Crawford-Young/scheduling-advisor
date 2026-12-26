@@ -3868,6 +3868,19 @@ describe('CalendarClient — session plan on the chip and in the popover', () =>
       expect(token()).toBe('0')
     })
 
+    it('leaves the grid alone when the same lines come back in another order', () => {
+      const { rerender } = render(client({ 'evt-1': 'Squat', 'evt-2': 'Row' }))
+      rerender(client({ 'evt-2': 'Row', 'evt-1': 'Squat' }))
+      expect(token()).toBe('0')
+    })
+
+    it('bumps once more when a line changes back', () => {
+      const { rerender } = render(client({ 'evt-1': 'Squat' }))
+      rerender(client({ 'evt-1': 'Deadlift' }))
+      rerender(client({ 'evt-1': 'Squat' }))
+      expect(token()).toBe('2')
+    })
+
     it('waits for a save under way, whose own bump brings the line too', async () => {
       let resolveSave: (value: unknown) => void = () => undefined
       createDaySeriesMock.mockReturnValueOnce(
