@@ -1,3 +1,5 @@
+import { createECDH } from 'node:crypto'
+
 /**
  * Settings shared by playwright.config.ts, the signed-in setup and the
  * signed-in fixture. Nothing here reaches the app bundle.
@@ -29,6 +31,7 @@ const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 const DEFAULT_FAKE_GOOGLE_PORT = 4602
 const DEFAULT_FAKE_STRIPE_PORT = 4603
+const DEFAULT_FAKE_PUSH_PORT = 4604
 
 export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
 export const FAKE_UPSTASH_PORT = Number(
@@ -48,6 +51,30 @@ export const FAKE_STRIPE_PORT = Number(process.env.E2E_FAKE_STRIPE_PORT ?? DEFAU
 
 /** The fake Stripe API (support/fake-stripe.mjs), which stripe-redirect.mjs sends the app to. */
 export const FAKE_STRIPE_ROOT = `http://127.0.0.1:${FAKE_STRIPE_PORT}/`
+
+/** Where push-redirect.mjs sends the app's pushes; a spec listens there (push-device.ts). */
+export const FAKE_PUSH_PORT = Number(process.env.E2E_FAKE_PUSH_PORT ?? DEFAULT_FAKE_PUSH_PORT)
+
+/** The bearer the reminder sender's route takes in signed-in mode. */
+export const E2E_CRON_SECRET = 'e2e-cron-secret'
+
+const VAPID_KEY_BYTES = 32
+
+/**
+ * What the reminder sender needs in signed-in mode. web-push refuses the
+ * placeholder keys as it loads, so these are a real pair, worked out from a
+ * fixed number: they sign for nobody.
+ */
+export function pushServerEnv(): Readonly<Record<string, string>> {
+  const keys = createECDH('prime256v1')
+  keys.setPrivateKey(Buffer.alloc(VAPID_KEY_BYTES, 1))
+  return {
+    CRON_SECRET: E2E_CRON_SECRET,
+    E2E_FAKE_PUSH_PORT: String(FAKE_PUSH_PORT),
+    VAPID_PRIVATE_KEY: keys.getPrivateKey('base64url'),
+    NEXT_PUBLIC_VAPID_PUBLIC_KEY: keys.getPublicKey('base64url'),
+  }
+}
 
 /** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
 export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`
