@@ -33,7 +33,10 @@ export function SessionBreadcrumb({ startAt, title }: SessionBreadcrumbProps): R
     <Breadcrumb aria-label="Breadcrumb">
       <BreadcrumbList>
         <BreadcrumbItem>
-          <Link href={href} className="hover:text-foreground transition-colors duration-150">
+          <Link
+            href={href}
+            className="hover:text-foreground inline-flex min-h-11 min-w-11 items-center transition-colors duration-150"
+          >
             Calendar
           </Link>
         </BreadcrumbItem>

@@ -840,6 +840,7 @@ describe('SessionPlanView — timers', () => {
     )
     const mute = screen.getByRole('button', { name: 'Mute timer sounds' })
     expect(mute).toHaveAttribute('aria-pressed', 'false')
+    expect(mute).toHaveClass('min-w-11')
 
     fireEvent.click(mute)
     expect(mute).toHaveAttribute('aria-pressed', 'true')

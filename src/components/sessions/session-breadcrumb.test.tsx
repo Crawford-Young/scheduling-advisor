@@ -32,4 +32,9 @@ describe('SessionBreadcrumb', () => {
     expect(html).not.toContain('date=')
     expect(html).not.toContain('week=')
   })
+
+  it('gives the calendar link a 44px touch target (#1167)', () => {
+    render(<SessionBreadcrumb startAt={START} title="Strength" />)
+    expect(screen.getByRole('link', { name: 'Calendar' })).toHaveClass('min-h-11', 'min-w-11')
+  })
 })
