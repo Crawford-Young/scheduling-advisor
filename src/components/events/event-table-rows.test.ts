@@ -20,6 +20,7 @@ function tableData(patch: Partial<EventTableData> = {}): EventTableData {
     recurring: { entries: [], count: 0 },
     past: { entries: [], count: 0 },
     weekCounts: [],
+    sessionCounts: [],
     weekZone: 'UTC',
     ...patch,
   }
@@ -44,6 +45,31 @@ function week(
 ): SeriesWeekCount {
   return { seriesId, week: weekKey, count, trackedCount }
 }
+
+describe('session counts', () => {
+  it('adds up each series’ counts, its merged members’ included, and none is zero', () => {
+    const data = tableData({
+      past: {
+        entries: [
+          { kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null },
+          { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+        ],
+        count: 2,
+      },
+      sessionCounts: [
+        { seriesId: 'ser-1', upcoming: 3, past: 4 },
+        { seriesId: 'ser-1', upcoming: 0, past: 5 },
+      ],
+    })
+
+    const rows = toEventGroups(data, NOW, {}, NO_IMPORT).past.rows
+
+    expect(rows).toMatchObject([
+      { upcomingCount: 3, pastCount: 9 },
+      { upcomingCount: 0, pastCount: 0 },
+    ])
+  })
+})
 
 describe('toSeriesActionsRow', () => {
   it('serializes the series for the edit dialog: ISO until, parsed details', () => {

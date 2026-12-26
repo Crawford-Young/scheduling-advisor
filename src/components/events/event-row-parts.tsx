@@ -26,6 +26,7 @@ import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 const PERCENT_MAX = 100
 const NO_TIME_SET = 'No time set'
 const NOT_TRACKED = 'Not tracked'
+const NO_EVENTS_YET = 'No events yet'
 const SINGLE_WEEK = 1
 
 const SERIES_TYPE_LABEL = 'Repeating'
@@ -197,6 +198,11 @@ export function nextStartLabel(
   timeZone: string,
 ): string | null {
   return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h, timeZone)}`
+}
+
+/** "12 upcoming · 34 past": the sessions a series' expanded list holds in each direction. */
+export function sessionCountLabel(upcoming: number, past: number): string {
+  return upcoming + past === 0 ? NO_EVENTS_YET : `${upcoming} upcoming · ${past} past`
 }
 
 interface SeriesPatternLineProps {

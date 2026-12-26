@@ -139,6 +139,8 @@ export function seriesTableRow(
     nextStartIso: '2026-12-09T07:00:00.000Z',
     completedThisWeek: 2,
     streak: 4,
+    upcomingCount: 12,
+    pastCount: 34,
     goals: [],
     undoMergeId: null,
     ...overrides,

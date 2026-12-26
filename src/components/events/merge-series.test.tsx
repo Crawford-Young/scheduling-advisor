@@ -52,6 +52,7 @@ const PREVIEW: SeriesMergePreview = {
       title: 'Gym push',
       startMinutes: SIX_PM,
       durationMin: 60,
+      description: null,
     },
     {
       weekday: WEDNESDAY,
@@ -60,6 +61,7 @@ const PREVIEW: SeriesMergePreview = {
       title: 'Gym pull',
       startMinutes: HALF_PAST_SEVEN,
       durationMin: 45,
+      description: null,
     },
   ],
   moving: 3,
@@ -217,6 +219,67 @@ describe('MergeSeriesButton', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('Sharing: Private, as in each series.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows under a day the description it keeps, clamped, and nothing for a day with none', async () => {
+    const [push, pull] = PREVIEW.days
+    const long = `Bench\n${'x'.repeat(300)}`
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: {
+        ...PREVIEW,
+        days: [
+          { ...push!, description: long },
+          { ...pull!, description: '  ' },
+        ],
+      },
+    })
+    const user = renderButton()
+    await preview(user)
+    const [first, second] = within(
+      screen.getByRole('list', { name: 'The merged week' }),
+    ).getAllByRole('listitem')
+    const shown = within(first!).getByText(long, { normalizer: (text) => text })
+    expect(shown).toHaveClass('line-clamp-2', 'text-muted-foreground')
+    expect(second!.children).toHaveLength(0)
+    expect(second).toHaveTextContent('Wednesday: Gym pull, 7:30 AM · 45m')
+  })
+
+  it('shows a description without the blank lines around it', async () => {
+    const [push, pull] = PREVIEW.days
+    vi.mocked(previewSeriesMerge).mockResolvedValue({
+      data: { ...PREVIEW, days: [{ ...push!, description: '\n\n\n  Warm up first\n' }, pull!] },
+    })
+    const user = renderButton()
+    await preview(user)
+    const [first] = within(screen.getByRole('list', { name: 'The merged week' })).getAllByRole(
+      'listitem',
+    )
+    expect(first!.querySelector('p')!.textContent).toBe('Warm up first')
+  })
+
+  it('opens each step at its top, however far the last one was scrolled', async () => {
+    const user = renderButton()
+    await pick(user, 'Gym push', 'Gym pull')
+    dialog().scrollTop = 200
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    await screen.findByRole('textbox', { name: 'Name' })
+    expect(dialog().scrollTop).toBe(0)
+    expect(dialog()).toHaveFocus()
+    dialog().scrollTop = 150
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(dialog().scrollTop).toBe(0)
+    expect(dialog()).toHaveFocus()
+  })
+
+  it('keeps a long preview inside the screen: it scrolls, with the phone gutter', async () => {
+    const user = renderButton()
+    await preview(user)
+    expect(screen.getByRole('dialog')).toHaveClass(
+      'max-w-[calc(100vw-2rem)]',
+      'max-h-[calc(100dvh-2rem)]',
+      'overflow-y-auto',
+      'sm:max-w-md',
+    )
   })
 
   it('lists two series on one weekday apart', async () => {

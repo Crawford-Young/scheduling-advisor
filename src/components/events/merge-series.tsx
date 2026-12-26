@@ -59,6 +59,8 @@ const PREVIEW_FAILED = 'Could not preview this merge.'
 const MERGE_FAILED = 'Could not merge these series.'
 const UNDO_FAILED = 'Could not undo the merge.'
 const TARGET_CLASS = 'min-h-11'
+// The preview grows with the week, so the dialog scrolls inside the screen.
+const DIALOG_CLASS = `${DIALOG_GUTTER_CLASS} max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md`
 /** Marks "Merge series", for a row's Undo merge to hand focus to. */
 const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 /** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
@@ -168,7 +170,7 @@ export function UndoMergeButton({
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
-          <AlertDialogTitle>{`Undo merge of “${title}”?`}</AlertDialogTitle>
+          <AlertDialogTitle className="wrap-anywhere">{`Undo merge of “${title}”?`}</AlertDialogTitle>
           <AlertDialogDescription>
             The series you merged come back. Sessions moved in the merge go back to their own
             series, changes included. Upcoming sessions the merged series made are made again, so
@@ -237,7 +239,7 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
   const nameId = React.useId()
   const weekId = React.useId()
   return (
-    <div className="space-y-4 text-sm">
+    <div className="space-y-4 text-sm wrap-anywhere">
       <div className="space-y-1">
         <Label htmlFor={nameId}>Name</Label>
         <Input
@@ -252,11 +254,20 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
           The merged week
         </p>
         <ul aria-labelledby={weekId} className="space-y-1">
-          {preview.days.map((day) => (
-            <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
-              {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
-            </li>
-          ))}
+          {preview.days.map((day) => {
+            // Blank lines around the text would fill the two clamped ones.
+            const description = day.description?.trim()
+            return (
+              <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
+                {`${weekdayName(day.weekday)}: ${day.title}, ${formatSeriesTiming({ ...day, until: null }, use24h)}`}
+                {description && (
+                  <p className="text-muted-foreground line-clamp-2 whitespace-pre-line">
+                    {description}
+                  </p>
+                )}
+              </li>
+            )
+          })}
         </ul>
       </div>
       <div className="space-y-1">
@@ -299,6 +310,20 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const [pending, startTransition] = React.useTransition()
   const seriesIds = series.filter((row) => picked.has(row.id)).map((row) => row.id)
   const title = name.trim()
+  const headingRef = React.useRef<HTMLHeadingElement>(null)
+  const step = preview === null ? 'pick' : 'preview'
+
+  const shownStep = React.useRef(step)
+
+  // Both steps share the dialog's scroll and buttons: each opens at its top,
+  // with focus on the dialog and not on a button further down.
+  React.useLayoutEffect(() => {
+    if (shownStep.current === step) return
+    shownStep.current = step
+    const dialog = headingRef.current!.closest<HTMLElement>('[role="dialog"]')!
+    dialog.scrollTop = 0
+    dialog.focus({ preventScroll: true })
+  }, [step])
 
   const onPick = (id: string, checked: boolean): void => {
     setPicked((prev) => {
@@ -344,7 +369,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Merge series</DialogTitle>
+        <DialogTitle ref={headingRef}>Merge series</DialogTitle>
         <DialogDescription>
           {preview === null
             ? 'Pick two or more series. Each one’s days become days of one series.'
@@ -452,7 +477,7 @@ export function MergeSeriesButton({
         Merge series
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
+        <DialogContent className={DIALOG_CLASS} onCloseAutoFocus={onCloseAutoFocus}>
           {open && (
             <MergeFlow
               series={series}

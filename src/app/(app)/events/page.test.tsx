@@ -200,6 +200,7 @@ function table(patch: Partial<EventTableData> = {}): EventTableData {
     },
     past: EMPTY_GROUP,
     weekCounts: [],
+    sessionCounts: [],
     weekZone: 'UTC',
     ...patch,
   }
