@@ -6,8 +6,8 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
 import type { GoogleLinkState } from '@/lib/google-import'
-import { atRuleTime, ruleStartMinutes } from '@/lib/google-rrule'
-import type { KeptSpan } from '@/lib/series-generation'
+import { atRuleTime } from '@/lib/google-rrule'
+import { zonedWallClock, type KeptSpan } from '@/lib/series-generation'
 import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
 import {
   addStarts,
@@ -59,7 +59,11 @@ export interface SkipSlotRow extends MovedSeries {
 function onGoogleRuleTime(row: SkipSlotRow, slot: Date): boolean {
   if (row.startsAt === null) return true
   const timeZone = row.timeZone ?? DEFAULT_SERIES_TIME_ZONE
-  const minutes = ruleStartMinutes(row) - row.importOffsetMin
+  const start = zonedWallClock(timeZone, row.startsAt)
+  const startMinutes = atRuleTime(row.startsAt, timeZone, row.startMinutes)
+    ? row.startMinutes
+    : start.hour * MINUTES_PER_HOUR + start.minute
+  const minutes = startMinutes - row.importOffsetMin
   const ruleMinutes = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
   return atRuleTime(slot, timeZone, ruleMinutes)
 }

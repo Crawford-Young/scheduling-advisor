@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   mapGoogleRecurrence,
-  providerSlotOn,
   type GoogleRecurringMaster,
   type GoogleRruleMapping,
   type MappedGoogleSeries,
@@ -646,30 +645,5 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
     expect(reasonOf(mapGoogleRecurrence(master(['RRULE:FREQ=DAILY'], overrides), NY))).toBe(
       'malformed',
     )
-  })
-})
-
-describe('providerSlotOn', () => {
-  const RULE = { timeZone: NY, startsAt: null, startMinutes: 540, importOffsetMin: 0 }
-  const on = new Date('2027-03-15T20:00:00Z')
-
-  it.each([
-    ['the rule time on the local day', RULE, '2027-03-15T13:00:00Z'],
-    [
-      'the first start’s own time when a rule edit moved the rule off it',
-      { ...RULE, startsAt: new Date('2027-01-04T12:30:00Z') },
-      '2027-03-15T11:30:00Z',
-    ],
-    [
-      'the rule time when the first start stands at it',
-      { ...RULE, startsAt: new Date('2027-01-04T14:00:00Z') },
-      '2027-03-15T13:00:00Z',
-    ],
-    ['the time before a move of the series', { ...RULE, importOffsetMin: 60 }, '2027-03-15T12:00Z'],
-    // The day before, on which clocks change.
-    ['the day before a move over midnight', { ...RULE, importOffsetMin: 600 }, '2027-03-15T03:00Z'],
-    ['UTC for a series with no zone', { ...RULE, timeZone: null }, '2027-03-15T09:00:00Z'],
-  ])('gives %s', (_name, rule, expected) => {
-    expect(providerSlotOn(rule, on)).toEqual(new Date(expected))
   })
 })

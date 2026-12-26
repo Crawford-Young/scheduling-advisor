@@ -218,7 +218,6 @@ function seriesColumns(overrides: Record<string, unknown> = {}): unknown[] {
     startMinutes: 540,
     durationMin: 30,
     slots: [],
-    dayVariants: [],
     createdAt: STAMP,
     updatedAt: STAMP,
     ...overrides,

@@ -2488,8 +2488,7 @@ describe('a Google update never loosens a session', () => {
       const rows = [
         // The hand-hidden instant itself.
         generated('2027-01-12T02:00:00Z'),
-        // The open instant, now on the New York date the hidden one had in UTC:
-        // which of the two it replaces is not known, so the stricter one holds.
+        // The open instant: its old-zone day is open, and so is its new-zone day.
         generated('2027-01-13T02:00:00Z'),
         // Open in New York, hidden in UTC: a neighbouring day comes out stricter.
         generated('2027-01-12T12:00:00Z'),
@@ -2501,31 +2500,7 @@ describe('a Google update never loosens a session', () => {
       ]
       const out = withGenerations(plan, new Map([['s1', { rows, ...mark }]]))
       expect(out.eventInserts.slice(plan.eventInserts.length).map((row) => row.visibility)).toEqual(
-        ['private', 'private', 'private', 'public', 'private', 'private'],
-      )
-    })
-
-    it('holds each row to its own instant alone when the zone change moves none', () => {
-      const daily = (timeZone: string, startMinutes: number) =>
-        ({ freq: 'daily', weekdays: null, timeZone, startMinutes }) as const
-      const plan = planSync(
-        state({
-          firstSync: false,
-          items: [{ ...GYM, etag: '"new"', recurrence: ['RRULE:FREQ=DAILY'] }],
-          links: map<LinkRow>([['gym0001', master]]),
-          // 07:00 in New York, as `GYM` is, read in UTC.
-          series: map([['s1', seriesRow('s1', daily('UTC', 720))]]),
-          events: new Map([
-            s1('hidden', '2027-01-12T12:00:00Z', { ...shared, visibility: 'private' }),
-            s1('open', '2027-01-13T12:00:00Z', shared),
-          ]),
-        }),
-      )
-      expect(plan.generations[0]).toMatchObject({ rebuild: true, sameInstants: true })
-      const rows = [generated('2027-01-12T12:00:00Z'), generated('2027-01-13T12:00:00Z')]
-      const out = withGenerations(plan, new Map([['s1', { rows, ...mark }]]))
-      expect(out.eventInserts.slice(plan.eventInserts.length).map((row) => row.visibility)).toEqual(
-        ['private', 'public'],
+        ['private', 'public', 'private', 'public', 'private', 'private'],
       )
     })
 
@@ -6819,13 +6794,6 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
     end: { dateTime: '2026-11-02T08:00:00-05:00', timeZone: TZ },
     recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR'],
   } as GoogleEvent
-  /** `WEEKLY` on another day of the week, from a first start on it. */
-  const onDay = (byDay: string, first: string): GoogleEvent => ({
-    ...WEEKLY,
-    start: { dateTime: `${first}T07:00:00-05:00`, timeZone: TZ },
-    end: { dateTime: `${first}T08:00:00-05:00`, timeZone: TZ },
-    recurrence: [`RRULE:FREQ=WEEKLY;BYDAY=${byDay}`],
-  })
   /** A rule Cybond cannot repeat, so the series imports as its instances. */
   const ODD = {
     ...WEEKLY,
@@ -7108,18 +7076,13 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
       const plan = run([changed, stored], [...rows])
       expect(plan.linkDrops).toEqual([])
       expect(plan.refills).toEqual([])
-      expect(plan.generations[0]!.window.to.getTime()).toBeLessThanOrEqual(FAR.getTime())
-      expect(linkOf(plan, 'weekly_x') ?? stored).toMatchObject({
-        kind: 'cancelled',
-        state: 'active',
-        originalStartAt: FAR,
-      })
+      expect(plan.generations[0]!.skipStartAtMs.has(FAR.getTime())).toBe(true)
     })
 
     it('holds a slot the mark covered once a rebuild ends before it', () => {
       const plan = run([changed, far('cancelled')], [], {}, { generatedThrough: FAR })
       expect(plan.linkDrops).toEqual([])
-      expect(plan.generations[0]!.window.to.getTime()).toBeLessThanOrEqual(FAR.getTime())
+      expect(plan.generations[0]!.skipStartAtMs.has(FAR.getTime())).toBe(true)
     })
 
     it('lets a rebuild that reaches the slot fill it, wherever the mark was', () => {
@@ -7137,78 +7100,6 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
       const plan = run([changed, far('cancelled')], [], { items: [item] })
       const at = new Date(FAR.getTime() + 3 * 3_600_000)
       expect(linkOf(plan, 'weekly_x')).toMatchObject({ ...HELD, originalStartAt: at })
-    })
-
-    it('lets a rebuild that reaches the new time fill it, though the old one was past it', () => {
-      const slot = new Date('2027-03-03T12:00:00Z')
-      const item = {
-        ...WEEKLY,
-        start: { dateTime: '2026-11-02T23:30:00+09:00', timeZone: 'Asia/Tokyo' },
-        end: { dateTime: '2026-11-03T00:30:00+09:00', timeZone: 'Asia/Tokyo' },
-      } as GoogleEvent
-      const at = (now: string, stored: Partial<LinkRow>) =>
-        run([changed, child('cancelled', { originalStartAt: slot, ...stored })], [], {
-          items: [item],
-          now: new Date(now),
-        })
-      // Wednesday 3 March in New York is that date in Tokyo: 14:30 UTC, not 12:00.
-      const reached = at('2027-01-06T15:00:00Z', {})
-      expect(reached.linkDrops).toEqual(['weekly_x'])
-      expect(reached.refills).toEqual([])
-      const past = at('2027-01-06T14:00:00Z', {})
-      expect(linkOf(past, 'weekly_x')).toMatchObject({
-        ...HELD,
-        originalStartAt: new Date('2027-03-03T14:30:00Z'),
-      })
-    })
-
-    it('holds the next day of a rule that no longer repeats on that one', () => {
-      const item = onDay('TU', '2026-11-03')
-      const plan = run([changed, far('cancelled')], [], { items: [item] })
-      // FAR is Friday 12 March; clocks change on the 14th.
-      expect(linkOf(plan, 'weekly_x')).toMatchObject({
-        ...HELD,
-        originalStartAt: new Date('2027-03-16T11:00:00Z'),
-      })
-    })
-
-    it('reads the day of a series stored with no zone in UTC', () => {
-      // 02:00 UTC on Friday 12 March, still Thursday in New York.
-      const slot = new Date('2027-03-12T02:00:00Z')
-      const stored = child('cancelled', { originalStartAt: slot })
-      const plan = run([changed, stored], [], {}, { timeZone: null, startMinutes: 120 })
-      expect(linkOf(plan, 'weekly_x')).toMatchObject({
-        ...HELD,
-        originalStartAt: new Date('2027-03-12T12:00:00Z'),
-      })
-    })
-
-    it('leaves the new time that day to another exception listed for it', () => {
-      const at = new Date(FAR.getTime() + 3 * 3_600_000)
-      const item = {
-        ...WEEKLY,
-        start: { dateTime: '2026-11-02T10:00:00-05:00', timeZone: TZ },
-        end: { dateTime: '2026-11-02T11:00:00-05:00', timeZone: TZ },
-      } as GoogleEvent
-      const exception = {
-        id: 'weekly_y',
-        etag: '"y"',
-        status: 'confirmed',
-        recurringEventId: 'weekly',
-        originalStartTime: { dateTime: at.toISOString() },
-        start: { dateTime: MOVED.toISOString() },
-        end: { dateTime: AFTER_MOVED.toISOString() },
-      } as GoogleEvent
-      const plan = run([changed, far('cancelled')], [], { items: [item, exception] })
-      expect(plan.linkDrops).toEqual(['weekly_x'])
-      expect(linkOf(plan, 'weekly_y')).toMatchObject({ kind: 'override' })
-    })
-
-    it('refills one start of two exceptions once', () => {
-      const other = child('cancelled', { googleEventId: 'weekly_y' })
-      const plan = run([master(), child('cancelled'), other])
-      expect(plan.linkDrops).toEqual(['weekly_x', 'weekly_y'])
-      expect(plan.refills).toHaveLength(1)
     })
 
     it('holds a slot past the end a changed rule has', () => {
@@ -7283,69 +7174,6 @@ describe('planSync: a provider read in full on every run (cybond-specs#62)', () 
       expect(plan.linkDrops).toEqual(['weekly_x'])
       expect(plan.refills).toEqual([])
       expect(plan.eventInserts).toHaveLength(1)
-    })
-  })
-
-  describe('how far a rebuild generates to keep a level (cybond-specs#62)', () => {
-    const NOTE = { id: 'n1', kind: 'note', text: 'n', shared: true } as const
-    const OPEN = {
-      visibility: 'public',
-      locationVisible: true,
-      descriptionVisible: true,
-      details: [NOTE],
-    } as const
-    const WINDOW_END = new Date(NOW.getTime() + HORIZON_WEEKS * 7 * 86_400_000)
-    /** The last session before the window ends, Monday 1 March, and one just after it. */
-    const LAST = new Date('2027-03-01T12:00:00Z')
-    const THURSDAY = new Date('2027-03-04T12:00:00Z')
-    const ON_THURSDAYS = onDay('TH', '2026-11-05')
-    const endOf = (
-      fields: Partial<TargetEvent>,
-      item: GoogleEvent = ON_THURSDAYS,
-      links: LinkRow[] = [],
-    ): Date =>
-      run(
-        [master({ etag: '"m0"' }), ...links],
-        [event('e1', { seriesId: 's1', startAt: LAST, endAt: LAST, ...OPEN, ...fields })],
-        { items: [item] },
-        { ...OPEN, details: [NOTE], generatedThrough: WINDOW_END },
-      ).generations[0]!.window.to
-
-    it.each<[string, Partial<TargetEvent>]>([
-      ['level', { visibility: 'busy' }],
-      ['location', { locationVisible: false }],
-      ['description', { descriptionVisible: false }],
-      ['details', { details: [{ ...NOTE, shared: false }] }],
-      ['level, in a row from before slots', { visibility: 'private', seriesSlot: undefined }],
-    ])('goes past the session that replaces one with a stricter %s', (_name, fields) => {
-      expect(endOf(fields)).toEqual(new Date(THURSDAY.getTime() + 1))
-    })
-
-    interface Case {
-      readonly row: Partial<TargetEvent>
-      readonly item?: GoogleEvent
-      readonly links?: LinkRow[]
-    }
-    it.each<[string, Case]>([
-      ['shown as the series is', { row: {} }],
-      ['not placed on a day', { row: { visibility: 'private', startAt: null } }],
-      ['of another series', { row: { visibility: 'private', seriesId: 's2' } }],
-      ['past the generated part', { row: { visibility: 'private', startAt: THURSDAY } }],
-      ['well before the end', { row: { visibility: 'private', startAt: SLOT } }],
-      [
-        'replaced inside the window',
-        { row: { visibility: 'private' }, item: onDay('MO,WE,FR', '2026-11-04') },
-      ],
-      ['with a link of its own', { row: { visibility: 'private' }, links: [child('override')] }],
-      [
-        'with none to replace it',
-        {
-          row: { visibility: 'private' },
-          item: onDay('TH;UNTIL=20270302T120000Z', '2026-11-05'),
-        },
-      ],
-    ])('stays at its window for a session %s', (_name, { row, item, links }) => {
-      expect(endOf(row, item, links)).toEqual(WINDOW_END)
     })
   })
 

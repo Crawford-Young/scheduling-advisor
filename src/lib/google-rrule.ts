@@ -6,7 +6,6 @@
 // events on days Google has none, so anything doubtful falls back.
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import {
-  DEFAULT_TIME_ZONE,
   addCalendarDays,
   localWeekday,
   nthWeekdayDate,
@@ -520,52 +519,6 @@ export function atRuleTime(instant: Date, timeZone: string, startMinutes: number
   const minute = startMinutes % MINUTES_PER_HOUR
   const slot = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
   return slot.getTime() === instant.getTime()
-}
-
-/** What `ruleStartMinutes` and `providerSlotOn` read of an imported series. */
-export interface ImportedRule {
-  /** Null is UTC. */
-  readonly timeZone: string | null
-  readonly startsAt: Date | null
-  readonly startMinutes: number
-  /** Minutes "All in series" moved the series since the provider last wrote it (#474). */
-  readonly importOffsetMin: number
-}
-
-/**
- * The time of day the provider's own rule stands at, as moved by the series'
- * offset: the series' rule time when that resolves to its first start on its
- * day, else that start's own wall clock, as a rule edit in Cybond moves the
- * rule's time but never that start (#518).
- */
-export function ruleStartMinutes({ timeZone, startsAt, startMinutes }: ImportedRule): number {
-  const zone = timeZone ?? DEFAULT_TIME_ZONE
-  if (startsAt === null || atRuleTime(startsAt, zone, startMinutes)) return startMinutes
-  const start = zonedWallClock(zone, startsAt)
-  return start.hour * MINUTES_PER_HOUR + start.minute
-}
-
-/**
- * The provider's own slot of the occurrence the series has on the local day of
- * `instant`: the inverse, by day, of `movedSeriesSlot`
- * (src/lib/wall-clock-shift.ts), at the provider's rule time.
- */
-export function providerSlotOn(series: ImportedRule, instant: Date): Date {
-  const zone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const day = zonedWallClock(zone, instant)
-  const minutes = ruleStartMinutes(series) - series.importOffsetMin
-  // Normalized first: a moved series' slot can lie on another day.
-  const wall = new Date(Date.UTC(day.year, day.month, day.day, 0, minutes))
-  return wallClockToUtc(
-    zone,
-    wall.getUTCFullYear(),
-    wall.getUTCMonth(),
-    wall.getUTCDate(),
-    wall.getUTCHours(),
-    wall.getUTCMinutes(),
-    0,
-    0,
-  )
 }
 
 /** Whether `instant` is the rule's own occurrence: on a rule day, at the series' start time. */
