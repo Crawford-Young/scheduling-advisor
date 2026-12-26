@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The ownership/fixed read: select({ id, fixed }).from(events).where(...)
 const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSaveSessions = vi.hoisted(() => vi.fn())
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
@@ -41,16 +42,20 @@ vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
-vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
-vi.mock('@/db/schema', async (original) => ({
-  ...(await original<object>()),
+// Runs the save it is given; what it records beside it is sharing-choices.test.ts's.
+vi.mock('@/server/core/sharing-choices', () => ({
+  saveSessionsFor: (userId: string, save: { set: unknown; where: unknown }) => {
+    mockSaveSessions(userId, save)
+    return mockUpdate('events').set(save.set).where(save.where).returning()
+  },
+}))
+vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),
-  exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
 }))
 
 import { moveEvents, deleteEvents, editEvents } from '@/server/actions/event-bulk'
@@ -267,8 +272,6 @@ describe('editEvents', () => {
   })
 
   it('applies only the shared fields given, to every id', async () => {
-    // The rows named, then no series of theirs that Google knows.
-    mockSelectWhere.mockResolvedValueOnce([stored(A), stored(B)]).mockResolvedValue([])
     mockUpdateReturning.mockResolvedValueOnce([{ id: A }, { id: B }])
     const result = await editEvents({
       ids: [A, B],
@@ -283,6 +286,14 @@ describe('editEvents', () => {
     })
     expect(mockUpdateWhere).toHaveBeenCalledWith(guardedBy([A, B]))
     expect(mockUpdate).toHaveBeenCalledTimes(1)
+    // The person's patch is what it may record.
+    expect(mockSaveSessions).toHaveBeenCalledWith(
+      'user-123',
+      expect.objectContaining({
+        ids: [A, B],
+        sent: { color: null, visibility: 'friends', fixed: true },
+      }),
+    )
   })
 
   it('un-fixes stored-fixed rows only with allowFixed', async () => {

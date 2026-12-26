@@ -738,6 +738,21 @@ describe('updateEvent', () => {
       expect(setOf()).toMatchObject({ reminderSentAt: null })
     })
 
+    it.each([
+      ['a session of a series', '550e8400-e29b-41d4-a716-446655440099', 19, true],
+      ['one whose start is sent unchanged', '550e8400-e29b-41d4-a716-446655440099', 18, false],
+      ['an event of no series', null, 19, false],
+    ])('for %s, stores where it began: %#', async (_, seriesId, hour, stores) => {
+      mockSelectLimit.mockResolvedValue([eventRow({ seriesId })])
+      await updateEvent({
+        id: VALID_ID,
+        startAt: `2026-01-05T${hour}:00:00.000Z`,
+        endAt: '2026-01-05T20:00:00.000Z',
+      })
+
+      expect('movedFromAt' in setOf()).toBe(stores)
+    })
+
     it('keeps the sent stamp when the start is resent unchanged (an end-only resize)', async () => {
       mockSelectLimit.mockResolvedValue([
         eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),

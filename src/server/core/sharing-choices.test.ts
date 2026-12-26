@@ -149,6 +149,7 @@ function kept(): Record<string, unknown>[] {
 }
 
 beforeEach(() => {
+  vi.resetAllMocks()
   proxy.calls = []
   proxy.respond = () => []
 })
@@ -247,6 +248,31 @@ describe('saveSessionsFor', () => {
 
     expect(kept()).toMatchObject([{ visibility: null, locationHidden: true }])
     expect(recorded()!.params).not.toContain(CHOICE)
+  })
+
+  it('stores a choice for the other session held when one of two is shared again', async () => {
+    const wednesday = '2027-01-13T14:00:00.000Z'
+    const next = '2027-01-20T14:00:00.000Z'
+    stored({
+      series: [seriesRow({ weekdays: [3] })],
+      choices: [
+        choiceRow({
+          originalStartAt: '2027-01-16T14:00:00.000Z',
+          heldDates: [wednesday, next].map((startAt) => ({ startAt, timeZone: 'UTC', base: null })),
+        }),
+      ],
+      sessions: [
+        session({ id: OTHER, startAt: wednesday, reached: false }),
+        session({ startAt: next }),
+      ],
+    })
+
+    await save({ visibility: 'public' })
+
+    expect(kept()).toMatchObject([
+      { id: expect.any(String), originalStartAt: wednesday, visibility: 'private' },
+    ])
+    expect(recorded()!.params).toContain(CHOICE)
   })
 
   it('removes a choice with nothing left', async () => {
