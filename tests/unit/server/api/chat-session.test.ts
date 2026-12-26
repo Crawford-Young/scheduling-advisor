@@ -131,11 +131,8 @@ const calls = (toolName: string, input: unknown): unknown[] => [
   { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage: USAGE },
 ]
 
-async function send(text: string): Promise<string> {
-  history.rows = [
-    { role: 'session', content: EVENT },
-    { role: 'user', content: text },
-  ]
+async function send(text: string, earlier: readonly unknown[] = []): Promise<string> {
+  history.rows = [{ role: 'session', content: EVENT }, ...earlier, { role: 'user', content: text }]
   const response = await POST(
     new NextRequest('http://localhost/api/chat', {
       method: 'POST',
@@ -216,6 +213,37 @@ describe('a chat opened for a session', () => {
     expect(JSON.stringify(call(1).prompt)).not.toContain('Squat')
   })
 
+  describe('with a long history', () => {
+    const exchange = (said: string, reply: string): unknown[] => [
+      { role: 'user', content: said },
+      { role: 'assistant', content: reply },
+    ]
+    const promptOf = (): string => JSON.stringify(call(0).prompt)
+
+    // 200 exchanges, a few hundred characters each: nothing said is left out.
+    it('replays all of a 50-item walk', async () => {
+      const talk = Array.from({ length: 200 }, (_, n) =>
+        exchange(`answer ${n}. ${'w'.repeat(150)}`, `reply ${n}. ${'w'.repeat(300)}`),
+      )
+      model.plan = [says('All set.')]
+      await send("that's everything", talk.flat())
+      expect(call(0).prompt.filter(({ role }) => role !== 'system')).toHaveLength(401)
+      expect(promptOf()).toContain('answer 0.')
+    })
+
+    it('leaves the oldest pastes out before they outgrow the model, never the new message', async () => {
+      const talk = Array.from({ length: 30 }, (_, n) =>
+        exchange(`paste ${n}. ${'w'.repeat(49_000)}`, `reply ${n}.`),
+      )
+      model.plan = [says('Got it.')]
+      await send('and that is all of it', talk.flat())
+      expect(promptOf().length).toBeLessThan(200_000)
+      expect(promptOf()).not.toContain('paste 0.')
+      expect(promptOf()).toContain('paste 29.')
+      expect(promptOf()).toContain('and that is all of it')
+    })
+  })
+
   it('gives the model a refusal to act on, and stores no proposal', async () => {
     model.plan = [
       calls('proposeCheckIn', {
@@ -246,6 +274,18 @@ describe('a chat opened for a session', () => {
 })
 
 describe('an ordinary chat', () => {
+  // Its window is counted in rows alone, as it always was.
+  it('replays every row it read, however long', async () => {
+    conversation.row = { model: 'sonnet', sessionEventId: null }
+    model.plan = [says('Hi.')]
+    const talk = Array.from({ length: 5 }, (_, n) => [
+      { role: 'user', content: `paste ${n}. ${'w'.repeat(49_000)}` },
+      { role: 'assistant', content: `reply ${n}.` },
+    ])
+    await send('Plan my week', talk.flat())
+    expect(JSON.stringify(call(0).prompt)).toContain('paste 0.')
+  })
+
   it.each([
     ['with no session marker', { model: 'sonnet', sessionEventId: null }],
     ['read without the marker', { model: 'sonnet' }],

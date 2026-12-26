@@ -2,22 +2,37 @@ import { CHECK_IN_PROPOSAL_TOOL_NAME } from '@/lib/chat/check-in-proposal'
 import { ADVISOR_MAX_STEPS } from '@/lib/chat/modes/advisor-core'
 import type { HistoryWindow } from '@/lib/chat/request-parts'
 import { SAFETY_PROMPT } from '@/lib/chat/system-prompt'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { MAX_ITEMS_PER_ROUTE } from '@/lib/schemas/session-plan'
 
 /** A few exchanges on one item, each the person's row and Cy's. */
 const HISTORY_ROWS_PER_ITEM = 8
 
+/** The longest walk there is: every item of the longest route a plan can have. */
+const LONGEST_WALK_ROWS = MAX_ITEMS_PER_ROUTE * HISTORY_ROWS_PER_ITEM
+/** The cut moves a tenth of that at a time. */
+const HISTORY_BLOCK_ROWS = LONGEST_WALK_ROWS / 10
+
 /**
  * A walk needs its first answers at its end: the card reports every item. So
- * the window holds a walk over the longest route a plan can have, where the
- * ordinary chat's 30 rows would drop item 1 after a dozen or so exchanges. The
- * cut moves a tenth of the window at a time.
+ * the window holds the longest walk, where the ordinary chat's 30 rows would
+ * drop item 1 after a dozen or so exchanges. And one block more: the turn that
+ * builds the card comes after the last item and its own row is stored before
+ * the read, so a window of exactly the walk would cut a whole block just then.
  */
-const SESSION_HISTORY_ROWS = MAX_ITEMS_PER_ROUTE * HISTORY_ROWS_PER_ITEM
 const SESSION_HISTORY_WINDOW: HistoryWindow = {
-  rows: SESSION_HISTORY_ROWS,
-  block: SESSION_HISTORY_ROWS / 10,
+  rows: LONGEST_WALK_ROWS + HISTORY_BLOCK_ROWS,
+  block: HISTORY_BLOCK_ROWS,
 }
+
+/**
+ * Rows alone don't bound a window this long: a few dozen of the longest messages
+ * would outgrow the model and leave the chat stuck. Three of the longest
+ * messages, or the longest walk at over 300 characters a row, fit in this, and
+ * even at a token a character it is inside a 200,000-token context.
+ */
+const HISTORY_LONGEST_MESSAGES = 3
+const SESSION_HISTORY_CHARS = HISTORY_LONGEST_MESSAGES * MAX_CHAT_MESSAGE_LENGTH
 
 /**
  * The mode of a chat opened with "Walk me through it" (cybond-specs#5). Kept
@@ -28,6 +43,8 @@ export interface SessionMode {
   readonly name: 'session'
   readonly maxSteps: number
   readonly historyWindow: HistoryWindow
+  /** The most text a turn replays, on top of the window: `boundHistory`. */
+  readonly historyChars: number
   buildSystem(): string
 }
 
@@ -76,5 +93,6 @@ export const SESSION_MODE: SessionMode = {
   name: 'session',
   maxSteps: ADVISOR_MAX_STEPS,
   historyWindow: SESSION_HISTORY_WINDOW,
+  historyChars: SESSION_HISTORY_CHARS,
   buildSystem: buildSessionPrompt,
 }

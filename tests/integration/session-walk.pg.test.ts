@@ -238,10 +238,17 @@ describe('a long walk-through on Postgres', () => {
       at: new Date(from + (turn + 1) * MINUTE_MS),
     }))
     for (const { said, at } of turns) await exchange(id, said, at)
+    // The turn that builds the card: its words are stored before the read.
+    await db.insert(messages).values({
+      conversationId: id,
+      role: 'user',
+      content: "that's everything",
+      createdAt: new Date(from + (turns.length + 1) * MINUTE_MS),
+    })
 
     const replayed = await readReplayHistory(id, SESSION_MODE.historyWindow)
     expect(replayed[0]).toMatchObject({ role: 'user', content: 'item 1, turn 0' })
-    expect(replayed).toHaveLength(turns.length * 2)
+    expect(replayed).toHaveLength(turns.length * 2 + 1)
     expect(replayed.map(({ role }) => role)).not.toContain(SESSION_LINK_ROLE)
   })
 

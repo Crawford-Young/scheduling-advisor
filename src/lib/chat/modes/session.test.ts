@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { CHECK_IN_PROPOSAL_TOOL_NAME } from '@/lib/chat/check-in-proposal'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { CHAT_TOOL_DEFINITIONS, CHAT_TOOL_NAMES } from '@/lib/chat/tool-definitions'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { MAX_ITEMS_PER_ROUTE } from '@/lib/schemas/session-plan'
 import { ADVISOR_HISTORY_WINDOW, ADVISOR_TOOL_NAMES } from './advisor-core'
 import { SESSION_MODE } from './session'
@@ -46,10 +47,20 @@ describe('the history a turn replays', () => {
   it('keeps the start of a walk over the longest route, at four exchanges an item', () => {
     const rowsPerExchange = 2
     const exchangesPerItem = 4
-    expect(SESSION_MODE.historyWindow.rows).toBeGreaterThanOrEqual(
+    const { rows, block } = SESSION_MODE.historyWindow
+    // With a block to spare: the turn after the last item is one row more.
+    expect(rows - block).toBeGreaterThanOrEqual(
       MAX_ITEMS_PER_ROUTE * exchangesPerItem * rowsPerExchange,
     )
-    expect(SESSION_MODE.historyWindow.block).toBeLessThan(SESSION_MODE.historyWindow.rows)
+    expect(block).toBeLessThan(rows)
+  })
+
+  it('has room for the longest walk at a paragraph a row, and for three of the longest messages', () => {
+    const paragraph = 300
+    const longestWalkRows = 400
+    expect(SESSION_MODE.historyChars).toBeGreaterThanOrEqual(longestWalkRows * paragraph)
+    // A token is at least a character: far inside what either model takes.
+    expect(SESSION_MODE.historyChars).toBeLessThanOrEqual(3 * MAX_CHAT_MESSAGE_LENGTH)
   })
 
   it('leaves the ordinary chat’s own window as it was', () => {

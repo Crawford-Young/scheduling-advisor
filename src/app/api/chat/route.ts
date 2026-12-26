@@ -39,6 +39,7 @@ import { extractText } from '@/lib/chat/message-content'
 import { confirmedSummaries } from '@/lib/chat/change-proposal'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
 import {
+  boundHistory,
   buildChatInstructions,
   buildChatMessages,
   endsUnanswered,
@@ -408,11 +409,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   // cybond-specs#5: the session is read again for every turn, as the caller's
   // own, so an edited plan or a check-in saved meanwhile shows at once.
   const readSessionInputs = async (eventId: string): Promise<TurnInputs> => {
-    const [history, timeZone, walk] = await Promise.all([
-      readReplayHistory(conversationId, SESSION_MODE.historyWindow),
+    const { historyWindow, historyChars } = SESSION_MODE
+    const [stored, timeZone, walk] = await Promise.all([
+      readReplayHistory(conversationId, historyWindow),
       getViewerTimeZone(),
       readSessionWalk(userId, eventId),
     ])
+    const history = boundHistory(stored, historyChars, historyWindow.block)
     return {
       messages: buildChatMessages(
         toModelTurns(history),

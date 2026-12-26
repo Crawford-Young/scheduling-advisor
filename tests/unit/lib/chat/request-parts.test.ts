@@ -1,11 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { ModelMessage } from 'ai'
 import {
+  boundHistory,
   buildChatInstructions,
   buildChatMessages,
   endsUnanswered,
   toModelTurns,
   withNewestToolResultBreakpoint,
+  type StoredTurn,
 } from '@/lib/chat/request-parts'
 import {
   ADVISOR_HISTORY_WINDOW,
@@ -102,6 +104,61 @@ describe('toModelTurns', () => {
 })
 
 const CACHED = { anthropic: { cacheControl: { type: 'ephemeral' } } }
+
+describe('boundHistory', () => {
+  const row = (index: number, chars: number): StoredTurn => ({
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    content: 'x'.repeat(chars),
+  })
+  const rows = (count: number, chars: number): StoredTurn[] =>
+    Array.from({ length: count }, (_, index) => row(index, chars))
+
+  it('leaves a history within the limit exactly as it is', () => {
+    const history = rows(9, 10)
+    expect(boundHistory(history, 90, 4)).toEqual(history)
+    expect(boundHistory([], 90, 4)).toEqual([])
+  })
+
+  it('drops the oldest rows a whole block at a time, no more than it must', () => {
+    const history = rows(13, 10)
+    // 13 rows of 10: one block off leaves 90, two leave 50.
+    expect(boundHistory(history, 100, 4)).toEqual(history.slice(4))
+    expect(boundHistory(history, 80, 4)).toEqual(history.slice(8))
+  })
+
+  // What the prompt cache reads back: the same first row from turn to turn.
+  it('keeps the cut where it was until the limit is passed again', () => {
+    const history = rows(31, 10)
+    const firsts = [13, 15, 17, 19, 21].map((count) => {
+      const kept = boundHistory(history.slice(0, count), 150, 4)
+      return count - kept.length
+    })
+    expect(firsts).toEqual([0, 0, 4, 4, 8])
+  })
+
+  it('goes row by row only when the last block alone is over the limit', () => {
+    const history = [row(0, 10), row(1, 10), row(2, 90), row(3, 10), row(4, 10)]
+    expect(boundHistory(history, 100, 4)).toEqual(history.slice(4))
+    expect(boundHistory(history, 100, 10)).toEqual(history.slice(3))
+  })
+
+  it('always keeps the newest message of theirs, however long, and what follows it', () => {
+    const history = [row(0, 10), row(1, 10), row(2, 500)]
+    expect(boundHistory(history, 100, 4)).toEqual(history.slice(2))
+    const answered = [...history, row(3, 10)]
+    expect(boundHistory(answered, 100, 1)).toEqual(answered.slice(2))
+  })
+
+  it('measures the text that is replayed, whatever shape the row was stored in', () => {
+    const parts = [
+      { type: 'tool-call', toolName: 'proposeEvent', input: 'x'.repeat(500) },
+      { type: 'text', text: 'x'.repeat(10) },
+    ]
+    const history = [{ role: 'user', content: parts }, row(1, 10), row(2, 10)]
+    expect(boundHistory(history, 30, 1)).toEqual(history)
+    expect(boundHistory(history, 29, 1)).toEqual(history.slice(1))
+  })
+})
 
 describe('buildChatInstructions', () => {
   it('is the stable prefix alone, carrying the cache breakpoint', () => {
