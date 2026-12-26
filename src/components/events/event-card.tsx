@@ -26,6 +26,7 @@ import {
   SeriesTracking,
   TrackSwitch,
   nextStartLabel,
+  sessionCountLabel,
   useOneOffEntry,
   useSeriesEntry,
   type EntryDisplayProps,
@@ -206,6 +207,7 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
         <>
           <SeriesPatternLine title={series.title} entry={entry} className={META_LINE_CLASS} />
           {next !== null && <p className={MUTED_LINE_CLASS}>{next}</p>}
+          <p className={MUTED_LINE_CLASS}>{sessionCountLabel(row.upcomingCount, row.pastCount)}</p>
           {seriesEvents && (
             <SeriesEventsToggle title={series.title} regionId={regionId} slot={seriesEvents} />
           )}
