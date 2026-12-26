@@ -37,6 +37,8 @@ export interface HistoryWindow {
  * so long that its rows alone don't bound it. The oldest rows go first, in
  * whole blocks of `block` rows, so the replayed prefix stays the same until the
  * limit is passed again; row by row when no such cut would leave a whole block.
+ * The limit of that: with messages so long that the limit holds fewer than
+ * `block` rows, the cut can move on every turn, and the prefix isn't reused.
  * The newest user row and what follows it always stay. A stored row is a whole
  * message and replays as text, so no cut can part a tool call from its result.
  */

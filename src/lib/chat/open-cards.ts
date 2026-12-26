@@ -2,6 +2,7 @@
 // stored history is text-only, so a chat that is left and opened again draws them
 // from here, on the popup and on /chat alike. Only this tab's memory: a reload
 // ends it, and another tab has its own.
+import { forgetCardSaveStates } from '@/lib/chat/card-saves-state'
 import type { CardOutcome, CarriedProposal } from '@/lib/chat/pending-proposals'
 
 const cardsByConversation = new Map<string, readonly CarriedProposal[]>()
@@ -35,6 +36,7 @@ export function decideCard(conversationId: string, toolCallId: string, outcome: 
 /** Forget every conversation's cards: the person signed out. */
 export function forgetOpenCards(): void {
   cardsByConversation.clear()
+  forgetCardSaveStates()
 }
 
 interface HistoryRow {

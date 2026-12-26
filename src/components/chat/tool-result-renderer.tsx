@@ -382,6 +382,7 @@ export function ProposeCheckInResult({
   return (
     <CheckInProposalCard
       {...card}
+      cardKey={toolCallId}
       onDecided={(outcome) => onCheckInDecided?.(toolCallId, outcome)}
     />
   )

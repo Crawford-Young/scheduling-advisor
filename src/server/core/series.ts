@@ -125,6 +125,7 @@ import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
 import { chunks } from '@/server/guarded-generation'
+import { lockPerson } from '@/server/person-lock'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   countedSessions,
@@ -3174,15 +3175,20 @@ export async function deleteSeriesFor(
   // unlinks them from the deleted series. `deleteFuture` removes only future
   // pending occurrences before the series row goes, less any fixed on its own
   // and any a check-in names (above, #795), in ONE `db.batch` (one transaction
-  // on neon-http) that first locks the series row (#447). The sweep's guarded
+  // on neon-http) that locks the series row (#447) before either. The sweep's guarded
   // write UPDATEs that row before it inserts (`writeGuardedGenerations`), so it
   // either committed first, and the occurrences' DELETE removes its rows, or it
   // waits for the batch and then finds no row to claim. Two separate DELETEs
   // let a sweep insert between them, and the series row's delete unlinked its
   // rows into one-offs. Past/completed rows are untouched either way.
   const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
+  // Either mode's batch takes the person's lock first (#1153): the delete frees
+  // Google links through the foreign keys, and a disconnect's "remove" writes
+  // the same rows and links in another order.
+  const removeKeeping = async () => (await db.batch([lockPerson(userId), removeSeries()]))[1]
   const removeWithFuture = async () => {
-    const [locked, upcomingRemoved, removed] = await db.batch([
+    const [, locked, upcomingRemoved, removed] = await db.batch([
+      lockPerson(userId),
       db.select({ id: eventSeries.id }).from(eventSeries).where(seriesRow).for('update'),
       db.delete(events).where(occurrences).returning({ id: events.id }),
       removeSeries(),
@@ -3200,7 +3206,7 @@ export async function deleteSeriesFor(
       upcomingRemoved = batch.upcomingRemoved
       deleted = batch.removed
     } else {
-      deleted = await removeSeries()
+      deleted = await removeKeeping()
     }
   } catch (err) {
     // Either mode can meet an import sync in a deadlock (#494): the sync locks

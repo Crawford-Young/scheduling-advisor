@@ -258,7 +258,8 @@ export function FullPageChatLayout({
     created?: CreatedEvent,
   ): void {
     setScheduleState((prev) => {
-      const withoutGhost = prev.events.filter((e) => e.id !== toolCallId)
+      // The real event goes too: a card drawn again can report it a second time.
+      const withoutGhost = prev.events.filter((e) => e.id !== toolCallId && e.id !== created?.id)
       if (outcome === 'confirmed' && created) {
         const real: CalendarEvent = {
           id: created.id,

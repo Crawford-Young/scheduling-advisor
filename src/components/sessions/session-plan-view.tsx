@@ -655,7 +655,7 @@ export function SessionPlanView({
                   <Toggle
                     variant="outline"
                     size="lg"
-                    className="px-3"
+                    className="min-w-11 px-3"
                     pressed={muted}
                     onPressedChange={setMuted}
                     aria-label="Mute timer sounds"

@@ -354,7 +354,7 @@ describe('where a walk-through shows up, on Postgres', () => {
     expect(await getLatestConversation()).toBeNull()
   })
 
-  it('is found by search once used; an unused reflection chat still is', async () => {
+  it('is found by search once used, as a reflection chat is', async () => {
     const id = await walkOf(await seedSession(OWNER))
     const [reflection] = await db
       .insert(conversations)
@@ -365,6 +365,9 @@ describe('where a walk-through shows up, on Postgres', () => {
       if ('error' in result) throw new Error(JSON.stringify(result.error))
       return result.data.reflections.map((row) => row.id).sort()
     }
+    // Opened and never used: left out too (#1167).
+    expect(await found()).toEqual([])
+    await exchange(reflection!.id, 'a long walk', new Date())
     expect(await found()).toEqual([reflection!.id])
     await exchange(id, 'did 3 of 8', new Date())
     expect(await found()).toEqual([id, reflection!.id].sort())

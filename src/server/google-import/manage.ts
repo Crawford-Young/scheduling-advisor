@@ -121,7 +121,9 @@ export async function refreshImportCalendars(
     if (row && !rows.has(row.calendarId)) rows.set(row.calendarId, row)
   }
   if (rows.size === 0) return { calendars: 0, newlySelected: [] }
-  const stored = await db
+  // The person's lock first (#1153): the upsert locks stored rows before a new
+  // row's foreign key reads the person's, the reverse of the account's deletion.
+  const upsert = db
     .insert(googleImportCalendars)
     .values([...rows.values()])
     .onConflictDoUpdate({
@@ -142,6 +144,7 @@ export async function refreshImportCalendars(
       selected: googleImportCalendars.selected,
       inserted: sql<boolean>`xmax = 0`,
     })
+  const [, stored] = await db.batch([lockPerson(userId), upsert])
   return {
     calendars: rows.size,
     newlySelected: stored.filter((row) => row.inserted && row.selected).map((r) => r.calendarId),

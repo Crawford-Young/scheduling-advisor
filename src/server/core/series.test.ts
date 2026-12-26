@@ -65,6 +65,10 @@ vi.mock('@/server/core/edited-plans', () => ({
     editedPlans.refusal === null ? { rows: planned, held: [] } : { refusal: editedPlans.refusal },
 }))
 vi.mock('@/auth', () => ({ auth: mockAuth }))
+// The person's lock, the first statement of a series delete's batch.
+const PERSON_LOCK = vi.hoisted(() => 'person-lock')
+const mockLockPerson = vi.hoisted(() => vi.fn())
+vi.mock('@/server/person-lock', () => ({ lockPerson: mockLockPerson }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -339,6 +343,7 @@ beforeEach(() => {
   mockInsertValues.mockReturnValue({ returning: mockInsertReturning })
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockSelectFor.mockReturnValue(SERIES_ROW_LOCK)
+  mockLockPerson.mockReturnValue(PERSON_LOCK)
   mockSelectRows.mockReturnValue([])
   mockSelectWhere.mockImplementation(selectWhereResult)
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
@@ -3410,26 +3415,29 @@ describe('deleteSeriesFor', () => {
 
   // #447: two separate DELETEs let a sweep insert between them, and the series
   // row's delete then unlinked its rows into one-offs.
-  it('sends "delete future" as ONE batch: the series row’s lock, then the two DELETEs', async () => {
+  it('sends "delete future" as ONE batch: both locks, then the two DELETEs', async () => {
     answerDeletes([{ id: SERIES_ID }])
 
     await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const [queries] = mockBatch.mock.calls[0]!
-    expect(queries).toHaveLength(3)
-    expect(queries[0]).toBe(SERIES_ROW_LOCK)
+    expect(queries).toHaveLength(4)
+    // The person's lock first, then the series row's.
+    expect(mockLockPerson).toHaveBeenCalledExactlyOnceWith(USER_B)
+    expect(queries[0]).toBe(PERSON_LOCK)
+    expect(queries[1]).toBe(SERIES_ROW_LOCK)
     expect(mockSelectFor).toHaveBeenCalledWith('update')
     // The lock is on the caller's own series row, whatever the options.
     expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
     // Then the occurrences' DELETE, answering the ids it took (#281).
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(1, { id: 'events.id' })
-    await expect(queries[1]).resolves.toEqual([])
+    await expect(queries[2]).resolves.toEqual([])
     // Last, the series row's own DELETE, answering the id it took.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     expect(mockDeleteReturning).toHaveBeenCalledTimes(2)
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(2, { id: 'eventSeries.id' })
-    await expect(queries[2]).resolves.toEqual([{ id: SERIES_ID }])
+    await expect(queries[3]).resolves.toEqual([{ id: SERIES_ID }])
   })
 
   it('answers Not found when the batch’s series DELETE took no row', async () => {
@@ -3467,13 +3475,15 @@ describe('deleteSeriesFor', () => {
     expect(result).toEqual({ error: 'Not found' })
   })
 
-  it('"keep" sends the series row’s DELETE alone, with no batch and no lock', async () => {
+  it('"keep" sends the person’s lock and the series row’s DELETE, with no series lock', async () => {
     mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })
 
     expect(result).toEqual({ data: { success: true } })
-    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockLockPerson).toHaveBeenCalledExactlyOnceWith(USER_B)
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toEqual([PERSON_LOCK, expect.anything()])
     expect(mockSelectFor).not.toHaveBeenCalled()
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith(STANDING_OF_B)

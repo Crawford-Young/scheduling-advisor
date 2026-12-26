@@ -29,6 +29,7 @@ vi.mock('@/db/schema', () => ({
     tracked: 'eventSeries.tracked',
     mergedIntoId: 'eventSeries.mergedIntoId',
   },
+  messages: { conversationId: 'messages.conversationId' },
   conversations: {
     id: 'conversations.id',
     userId: 'conversations.userId',

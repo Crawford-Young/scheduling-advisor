@@ -107,6 +107,7 @@ export async function openNewConversation(): Promise<ConversationId> {
   const userId = session.user.id
   if ((await checkRateLimit(userId)) === 'limited') throw new Error('Too many requests')
 
+  const noMessage = sql`not exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`
   const [unused] = await db
     .select({ id: conversations.id })
     .from(conversations)
@@ -117,7 +118,7 @@ export async function openNewConversation(): Promise<ConversationId> {
         isNull(conversations.title),
         isNull(conversations.deletedAt),
         gt(conversations.expiresAt, new Date()),
-        sql`not exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
+        noMessage,
       ),
     )
     // Oldest first, so the pick stays put when a later empty row appears.
@@ -128,11 +129,14 @@ export async function openNewConversation(): Promise<ConversationId> {
 
   // Reopened, so it lives a full term again rather than expiring under the user,
   // and on the default tier, as a new row would be.
-  await db
+  // Only while still unused: a chat first used in another tab meanwhile keeps its
+  // model, and this tap gets a new one (#1167).
+  const reopened = await db
     .update(conversations)
     .set({ expiresAt: conversationExpiryFromNow(), model: sql`default`, updatedAt: new Date() })
-    .where(and(eq(conversations.id, unused.id), eq(conversations.userId, userId)))
-  return { id: unused.id }
+    .where(and(eq(conversations.id, unused.id), eq(conversations.userId, userId), noMessage))
+    .returning({ id: conversations.id })
+  return reopened.length === 0 ? insertConversation(userId, 'general') : { id: unused.id }
 }
 
 interface DeleteConversationResult {

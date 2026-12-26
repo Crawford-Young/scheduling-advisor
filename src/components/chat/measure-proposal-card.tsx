@@ -15,6 +15,7 @@ import { confirmedLine, denyLine, measureCardSummary } from '@/lib/chat/card-sig
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
 // writes nothing. The ONE write is `logMeasureEntry`, called here when the
@@ -31,10 +32,21 @@ export interface MeasureProposalCardProps {
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 
 const GENERIC_ERROR = "Couldn't log the entry. Try again."
+const INVALID_ERROR = "This entry can't be logged as Cy wrote it."
+const NO_RETRY_LINE = "Trying again won't help. Ask Cy again."
+
+// The action's answers that another press can change. FUTURE_ENTRY_ERROR is
+// one: the day arrives. Anything else it names is wrong with the proposal.
+const PASSING_ERRORS: readonly unknown[] = [
+  'Failed to save entry',
+  'Too many requests',
+  'Unauthorized',
+  FUTURE_ENTRY_ERROR,
+]
 
 /** The action's own sentence when it gave one; a plain line for a field-error map. */
 function errorText(error: unknown): string {
-  return typeof error === 'string' && error !== '' ? error : GENERIC_ERROR
+  return typeof error === 'string' && error !== '' ? error : INVALID_ERROR
 }
 
 export function MeasureProposalCard({
@@ -46,6 +58,7 @@ export function MeasureProposalCard({
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  const [refused, setRefused] = React.useState(false)
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
@@ -62,12 +75,17 @@ export function MeasureProposalCard({
       // Signed out or an older build (cybond-specs#49): the shared notice says
       // what to do and the proposal stays open, since a retry here fails again.
       if (noticeActionError(error)) return
-      result = { error: GENERIC_ERROR }
+      setError(GENERIC_ERROR)
+      setState('error')
+      return
     } finally {
       setSubmitting(false)
     }
     if ('error' in result) {
-      setError(errorText(result.error))
+      const forGood = !PASSING_ERRORS.includes(result.error)
+      setRefused(forGood)
+      const text = errorText(result.error)
+      setError(forGood ? `${text.replace(/\.$/, '')}. ${NO_RETRY_LINE}` : text)
       setState('error')
       return
     }
@@ -136,7 +154,7 @@ export function MeasureProposalCard({
             <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
               Declined
             </Badge>
-          ) : (
+          ) : refused ? null : (
             <Button
               variant="outline"
               size="sm"

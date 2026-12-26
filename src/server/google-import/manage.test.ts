@@ -272,7 +272,7 @@ describe('refreshImportCalendars', () => {
     expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 3, newlySelected: [] })
 
     expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
-    const [upsert, ...rest] = proxy.calls
+    const [upsert, ...rest] = batchStatements()
     expect(rest).toEqual([])
     expect(upsert!.sql).toMatch(/^insert into "google_import_calendars" \(/)
     expect(upsert!.sql).toMatch(
@@ -292,7 +292,7 @@ describe('refreshImportCalendars', () => {
       { id: 'b@example.com', summary: 'B', accessRole: 'owner' },
     ])
     await refreshImportCalendars(USER, NOW)
-    const selectedFlags = proxy.calls[0]!.params.filter((value) => typeof value === 'boolean')
+    const selectedFlags = batchStatements()[0]!.params.filter((value) => typeof value === 'boolean')
     // [isPrimary, selected] per row: a reader primary and a non-primary owner stay unselected.
     expect(selectedFlags).toEqual([true, false, false, false])
   })
@@ -307,7 +307,7 @@ describe('refreshImportCalendars', () => {
       { id: CAL, accessRole: 'owner' },
     ])
     expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 1, newlySelected: [] })
-    expect(proxy.calls[0]!.params).toEqual(expect.arrayContaining([CAL, 'Untitled calendar']))
+    expect(batchStatements()[0]!.params).toEqual(expect.arrayContaining([CAL, 'Untitled calendar']))
   })
 
   it('returns the calendars this refresh inserted pre-selected, never one it only updated', async () => {
@@ -317,18 +317,25 @@ describe('refreshImportCalendars', () => {
       { id: team, summary: 'Team', accessRole: 'writer' },
     ])
     // [calendar_id, selected, inserted]: Postgres' xmax is 0 on a row the insert made.
-    proxy.rows.push([
-      [CAL, true, true],
-      [team, false, true],
-    ])
+    // The lock's rows come first.
+    proxy.rows.push(
+      [],
+      [
+        [CAL, true, true],
+        [team, false, true],
+      ],
+    )
     expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 2, newlySelected: [CAL] })
-    expect(proxy.calls[0]!.sql).toMatch(/ returning "calendar_id", "selected", xmax = 0$/)
+    expect(batchStatements()[0]!.sql).toMatch(/ returning "calendar_id", "selected", xmax = 0$/)
 
     // A second refresh updates the same rows: nothing is newly selected.
-    proxy.rows.push([
-      [CAL, true, false],
-      [team, true, false],
-    ])
+    proxy.rows.push(
+      [],
+      [
+        [CAL, true, false],
+        [team, true, false],
+      ],
+    )
     expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 2, newlySelected: [] })
   })
 
@@ -340,7 +347,7 @@ describe('refreshImportCalendars', () => {
       { id: 'none@example.com', summary: 'None', accessRole: 'reader' },
     ])
     await refreshImportCalendars(USER, NOW)
-    const [upsert] = proxy.calls
+    const [upsert] = batchStatements()
     const columns = upsert!.sql.match(/^insert into "google_import_calendars" \(([^)]*)\)/)![1]!
     const names = columns.split(', ').map((name) => name.replaceAll('"', ''))
     const at = names.indexOf('background_color')

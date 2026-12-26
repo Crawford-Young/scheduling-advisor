@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { conversations, eventSeries, events } from '@/db/schema'
+import { conversations, eventSeries, events, messages } from '@/db/schema'
 import { and, desc, eq, gt, ilike, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { globalSearchSchema, type GlobalSearchData } from '@/lib/schemas/search'
@@ -85,6 +85,8 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
           gt(conversations.expiresAt, now),
           isNotNull(conversations.title),
           ilike(conversations.title, pattern),
+          // Opened and never used (a check-in is titled as it opens, #1167).
+          sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
           // As in the chat list: a walk-through nobody wrote in is not shown.
           not(isUnusedWalk()),
         ),
