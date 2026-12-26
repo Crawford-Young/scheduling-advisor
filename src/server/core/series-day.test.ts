@@ -779,7 +779,7 @@ describe('updateSeriesDayFor: a time change', () => {
     const EDITED_UPDATE = [
       'update "events" set "title" = ?, "start_at" = ?, "end_at" = ?, "reminder_sent_at" =',
       ' case when "events"."start_at" is distinct from ? then null else "events"."reminder_sent_at" end,',
-      ' "updated_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
+      ' "updated_at" = ?, "moved_from_at" = ? where ("events"."id" = ? and "events"."user_id" = ?',
       ' and "events"."series_id" = ?)',
     ].join('')
 
@@ -859,6 +859,7 @@ describe('updateSeriesDayFor: a time change', () => {
         MOVED.endAt,
         new Date(MOVED.startAt),
         NOW.toISOString(),
+        null,
         EVENT,
         USER,
         SERIES,

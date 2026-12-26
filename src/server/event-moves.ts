@@ -91,6 +91,8 @@ export async function moveEventRows(db: EventMoveDb, plan: EventMovePlan): Promi
       startAt: moveStart,
       endAt: movesColumn('move_end'),
       reminderSentAt: rearmedReminderSentAt(events.startAt, moveStart),
+      // Where a session of a series began stays known however often it moves.
+      movedFromAt: sql`case when ${events.seriesId} is not null and ${events.startAt} is distinct from ${moveStart} then coalesce(${events.movedFromAt}, ${events.startAt}) else ${events.movedFromAt} end`,
       updatedAt: now,
     })
     .from(movesTable(moves))

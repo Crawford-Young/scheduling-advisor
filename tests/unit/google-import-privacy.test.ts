@@ -34,6 +34,9 @@ const TABLE_READERS = [
   'src/db/schema.ts',
   // The schema's own shape test (its subject is schema.ts, not a sibling file).
   'src/db/schema-google-import.test.ts',
+  // Whether a series is linked, and the original start of its sessions, for
+  // the sharing its owner chooses for one.
+  'src/server/core/sharing-choices.ts',
   // The sync engine: the slots generation skips, and the run. Its plan (plan.ts)
   // is pure and names neither table.
   'src/server/google-import/released-starts.ts',
@@ -62,6 +65,7 @@ const TABLE_READERS = [
 /** The readers the scan must find reading, so it cannot quietly go empty. */
 const KNOWN_READERS = [
   'src/db/schema.ts',
+  'src/server/core/sharing-choices.ts',
   'src/server/google-import/released-starts.ts',
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',

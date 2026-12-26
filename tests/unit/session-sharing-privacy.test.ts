@@ -16,6 +16,8 @@ const TABLE_READERS = [
   'src/db/schema.ts',
   // The table's own shape test (its subject is schema.ts, not a sibling file).
   'src/db/schema-session-sharing.test.ts',
+  // Writes what a person's own save chooses, scoped to them.
+  'src/server/core/sharing-choices.ts',
 ]
 
 /** Cross-user, Cy and MCP areas the scan must be seen to cover. */

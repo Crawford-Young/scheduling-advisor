@@ -43,6 +43,7 @@ vi.mock('@/db', () => ({
   db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 
+vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',

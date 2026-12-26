@@ -130,6 +130,8 @@ export function rewrittenRow(row: PlannedRow, now: Date): PgUpdateSetSource<type
     allDay: false,
     seriesSlot: row.seriesSlot ?? BASE_SLOT,
     reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
+    // It stands where the rule put it.
+    movedFromAt: null,
     updatedAt: now,
   }
 }

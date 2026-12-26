@@ -113,6 +113,7 @@ import {
   withoutSteppedVariants,
   variantsSql,
 } from '@/server/core/shared-blocks'
+import { openedSharing, withChoices } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
@@ -343,6 +344,15 @@ function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id
   }))
 }
 
+/** The rows a series' new sharing is carried to. */
+interface OpeningReach {
+  readonly userId: string
+  readonly seriesId: string
+  readonly upcoming: SQL
+  /** Rows the same save takes out of the series first. */
+  readonly leaving?: readonly SQL[]
+}
+
 /**
  * The statement that carries what a save opens (a looser level, a share
  * switched on) to the series' `upcoming` rows, none of them fixed. Each part
@@ -351,14 +361,16 @@ function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id
  * rows with a part to open are written, so the others keep their stamp. A
  * private row a Google link names is left whole: Google's own private flag is
  * stored as that level alone, so it can't be told from one the row was given
- * with its series (docs/agents/google-import.md).
+ * with its series (docs/agents/google-import.md). A session it opens is no
+ * longer held to a choice on that part (`openedSharing`), read here, before the
+ * save's batch.
  */
-function openingCarry(
-  upcoming: SQL,
+async function openingCarry(
+  { userId, seriesId, upcoming, leaving = [] }: OpeningReach,
   { from, to }: SeriesOpening,
   clock: ZoneClock,
   now: Date,
-): BatchItem<'pg'> {
+): Promise<readonly BatchItem<'pg'>[]> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
   const stillUnshared = rowsWithBlock(blocks, clock, (id) => blockUnshared(events.details, id))
@@ -386,17 +398,18 @@ function openingCarry(
     ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
     ...stillUnshared.map(({ rows }) => rows),
   )
-  return db
-    .update(events)
-    .set(set)
-    .where(
-      allOf(
-        upcoming,
-        eq(events.fixed, false),
-        or(sql`${events.visibility} <> 'private'`, notLinked()),
-        toOpen,
-      ),
-    )
+  const rows = allOf(
+    upcoming,
+    eq(events.fixed, false),
+    or(sql`${events.visibility} <> 'private'`, notLinked()),
+    toOpen,
+  )
+  const staying = allOf(rows, ...leaving.map((gone) => sql`(${gone}) is not true`))
+  const choices = await openedSharing(userId, { seriesId, set, rows: staying }, now)
+  // In a list: a statement given back on its own would run when awaited.
+  return [
+    choices === null ? db.update(events).set(set).where(rows) : withChoices(set, rows, choices),
+  ]
 }
 
 /**
@@ -2309,6 +2322,10 @@ async function editRule(
     const titles = retitled
       ? titleSharing({ ...reach, userId, seriesId, before: current, editedId: edited?.id })
       : NO_TITLE_STEP
+    const leaving = [replaced, ...(detached ? [detached] : [])]
+    const opened = fills.opening
+      ? await openingCarry({ userId, seriesId, upcoming, leaving }, fills.opening, clock, now)
+      : []
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -2345,7 +2362,7 @@ async function editRule(
           ]
         : []),
       // Before the `fixed` carry, so a row counts as fixed as it stood.
-      ...(fills.opening ? [openingCarry(upcoming, fills.opening, clock, now)] : []),
+      ...opened,
       // After the sharing carries, so they never widen what this writes, and
       // before the `fixed` one, which the condition reads. Under the DELETE's own
       // condition: a row completed, fixed, linked or checked in since the plan's
@@ -2391,6 +2408,7 @@ async function editRule(
                 startAt: retitled ? edited.startAt : startOnItsDay(reach, edited.startAt),
                 endAt: edited.endAt,
                 reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
+                movedFromAt: null,
                 updatedAt: now,
               })
               .where(
@@ -2523,7 +2541,9 @@ async function carryToOccurrences(
       change.tracked === undefined ? [] : [trackedCarry(seriesId, userId, change.tracked, now)]
     const clock = zoneClock(change.zone)
     const unshared = cut ? sharingCarries(seriesId, userId, cut, clock, now) : []
-    const opened = opening ? [openingCarry(upcoming, opening, clock, now)] : []
+    const opened = opening
+      ? await openingCarry({ userId, seriesId, upcoming }, opening, clock, now)
+      : []
     const filled = fillWrites(upcoming, clock, change.fills, now)
     const titles = renames(change.fills)
       ? titleSharing({

@@ -758,6 +758,8 @@ describe('"All in series" and what the other sessions keep', () => {
     expect(statements()).toEqual([
       'select "series_id", "start_at",',
       'select "freq", "weekdays",',
+      // The sharing chosen for its sessions: none.
+      'select "id", "user_id",',
       BATCH,
       'update "event_series" set',
       'select 1 /',

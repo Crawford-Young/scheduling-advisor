@@ -20,11 +20,12 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events } from '@/db/schema'
+import { events, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
 import { editEvents, moveEvents } from '@/server/actions/event-bulk'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { setImportCalendarSelected } from '@/server/google-import/manage'
 import {
   at,
   beforeRequest,
@@ -436,5 +437,138 @@ describe('opening one of several sessions held for a choice', () => {
     await show('2027-01-20')
 
     expect(await choices()).toEqual([record('2027-01-18')])
+  })
+})
+
+/** An added date of the person's own: Friday the 22nd, beside the Tuesdays. */
+const EXTRA = '2027-01-22'
+
+async function importWithExtraDate(): Promise<void> {
+  await importShared(RULE)
+  const item = master(RULE)
+  const added = new Date(instant(NEW_YORK, EXTRA, RULE.hour)).toISOString().replace('.000Z', 'Z')
+  const utc = added.replace(/[-:]/g, '')
+  await sync([{ ...item, recurrence: [...item.recurrence!, `RDATE:${utc}`] }])
+}
+
+async function select(selected: boolean): Promise<void> {
+  const [calendar] = await db.select().from(googleImportCalendars)
+  await setImportCalendarSelected(OWNER, calendar!.calendarId, selected, new Date(clock.now))
+}
+
+describe('the slot a choice is stored at', () => {
+  it('an added date is off the rule', async () => {
+    await importWithExtraDate()
+
+    await hide(EXTRA)
+
+    expect(await choices()).toEqual([record(EXTRA, { onRule: false })])
+  })
+
+  it('an added date chosen after its calendar is deselected and selected again is on the rule', async () => {
+    await importWithExtraDate()
+    await select(false)
+    await select(true)
+
+    await hide(EXTRA)
+
+    expect(await choices()).toEqual([record(EXTRA)])
+  })
+
+  it('a series whose calendar is deselected still records', async () => {
+    await importShared(RULE)
+    await select(false)
+
+    await hide(HIDDEN)
+
+    expect(await choices()).toEqual([record(HIDDEN)])
+  })
+})
+
+describe('several at once', () => {
+  it('selected sessions of two series record each on its own series', async () => {
+    await importShared(RULE)
+    await sync([{ ...master(weekly([WE])), id: 'run', iCalUID: 'run@example' }])
+    const ids = [(await rowOn(HIDDEN)).id, (await rowOn('2027-01-20')).id]
+
+    const patch = { visibility: 'private' }
+    expect(await at(() => editEvents({ ids, patch }))).not.toHaveProperty('error')
+
+    expect(await choices()).toEqual([
+      record(HIDDEN, { locationHidden: false }),
+      record('2027-01-20', { locationHidden: false }),
+    ])
+    const stored = await db.select().from(sessionSharingChoices)
+    expect(new Set(stored.map(({ seriesId }) => seriesId)).size).toBe(2)
+  })
+
+  it('one part made stricter and one shared again in one save', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await edit((await rowOn(HIDDEN)).id, { visibility: 'public', descriptionVisible: false })
+
+    expect(await choices()).toEqual([record(HIDDEN, { visibility: null, descriptionHidden: true })])
+  })
+
+  it('a later part joins the ones already chosen', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+
+    await edit((await rowOn(HIDDEN)).id, {
+      details: [{ ...NOTE, shared: false }],
+      detailsSharedChanged: [NOTE.id],
+    })
+
+    expect(await choices()).toEqual([record(HIDDEN, { hiddenBlockIds: [NOTE.id] })])
+  })
+})
+
+describe('a choice another save stores meanwhile', () => {
+  it('takes the stricter of each part', async () => {
+    await importShared(RULE)
+    const { id } = await rowOn(HIDDEN)
+    const ran = beforeRequest(writes, () =>
+      edit(id, {
+        visibility: 'private',
+        descriptionVisible: false,
+        details: [{ ...NOTE, shared: false }],
+        detailsSharedChanged: [NOTE.id],
+      }),
+    )
+
+    await edit(id, { visibility: 'busy', locationVisible: false })
+    restoreFetch()
+
+    expect(ran()).toBe(true)
+    expect(await choices()).toEqual([
+      record(HIDDEN, { descriptionHidden: true, hiddenBlockIds: [NOTE.id] }),
+    ])
+  })
+
+  it('is not removed by a save that shares the session again', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+    const { id } = await rowOn(HIDDEN)
+    const ran = beforeRequest(writes, () => edit(id, { descriptionVisible: false }))
+
+    await edit(id, { visibility: 'public', locationVisible: true })
+    restoreFetch()
+
+    expect(ran()).toBe(true)
+    expect(await choices()).toEqual([record(HIDDEN, { descriptionHidden: true })])
+  })
+
+  it('keeps its parts when a save shares one of them again', async () => {
+    await importShared(RULE)
+    await hide(HIDDEN)
+    const { id } = await rowOn(HIDDEN)
+    const ran = beforeRequest(writes, () => edit(id, { descriptionVisible: false }))
+
+    await edit(id, { visibility: 'public' })
+    restoreFetch()
+
+    expect(ran()).toBe(true)
+    expect(await choices()).toEqual([record(HIDDEN, { descriptionHidden: true })])
   })
 })

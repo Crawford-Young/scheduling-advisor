@@ -41,13 +41,16 @@ vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
-vi.mock('@/db/schema', () => ({
+vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
+vi.mock('@/db/schema', async (original) => ({
+  ...(await original<object>()),
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),
+  exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
 }))
 
 import { moveEvents, deleteEvents, editEvents } from '@/server/actions/event-bulk'
@@ -264,6 +267,8 @@ describe('editEvents', () => {
   })
 
   it('applies only the shared fields given, to every id', async () => {
+    // The rows named, then no series of theirs that Google knows.
+    mockSelectWhere.mockResolvedValueOnce([stored(A), stored(B)]).mockResolvedValue([])
     mockUpdateReturning.mockResolvedValueOnce([{ id: A }, { id: B }])
     const result = await editEvents({
       ids: [A, B],

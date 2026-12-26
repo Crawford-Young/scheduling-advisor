@@ -978,6 +978,8 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     )
     expect(statements()).toEqual([
       'select "id",',
+      // The sharing chosen for its sessions: none.
+      'select "id",',
       BATCH,
       'update "event_series"',
       'select 1',

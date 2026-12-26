@@ -1,3 +1,4 @@
+import type * as SharingChoices from '@/server/core/sharing-choices'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
@@ -72,6 +73,11 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// What a save records beside its write is sharing-choices.test.ts's.
+vi.mock('@/server/core/sharing-choices', async (original) => ({
+  ...(await original<typeof SharingChoices>()),
+  openedSharing: vi.fn(async () => null),
+}))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',

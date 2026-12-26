@@ -96,6 +96,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { openedSharing, sendsOpening, withChoices } from '@/server/core/sharing-choices'
 import {
   CLOCK_CHANGE_REACH_MS,
   movedOnItsDay,
@@ -1219,22 +1220,29 @@ export async function updateSeriesOccurrencesFor(
     ruleAsRead(series, variantsOut.planDays),
     sharingOpensAsRead(series, fields, detailsSharedChanged),
   )
-  const occurrences = db
-    .update(events)
-    .set({
-      ...occurrenceFill(
-        fields,
-        clock,
-        series,
-        sharingFill(fields, eventId, seriesSharing, keptIds, lists),
-        { slot: edited.seriesSlot, renamedOn: dropped?.weekdays ?? [] },
-      ),
-      ...time,
-      ...rearm,
-      updatedAt: now,
-    })
-    .where(writable)
-    .returning({ id: events.id })
+  const occurrenceValues = {
+    ...occurrenceFill(
+      fields,
+      clock,
+      series,
+      sharingFill(fields, eventId, seriesSharing, keptIds, lists),
+      { slot: edited.seriesSlot, renamedOn: dropped?.weekdays ?? [] },
+    ),
+    ...time,
+    ...rearm,
+    updatedAt: now,
+  }
+  const choices = sendsOpening(fields)
+    ? await openedSharing(
+        userId,
+        { seriesId, set: occurrenceValues, rows: writable, named: { eventId, sent: fields } },
+        now,
+      )
+    : null
+  const occurrences =
+    choices === null
+      ? db.update(events).set(occurrenceValues).where(writable).returning({ id: events.id })
+      : withChoices(occurrenceValues, writable, choices)
   const everyDay = cut?.blockIds.length ? [{ blockIds: cut.blockIds, weekdays: WEEKDAYS }] : []
   const seriesValues = {
     ...fields,

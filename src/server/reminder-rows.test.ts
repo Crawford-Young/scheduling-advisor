@@ -155,6 +155,7 @@ describe('rewrittenRow', () => {
       allDay: false,
       seriesSlot: 0,
       reminderSentAt: rearmedReminderSentAt(events.startAt, row.startAt),
+      movedFromAt: null,
       updatedAt: NOW,
     })
   })
