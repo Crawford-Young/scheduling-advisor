@@ -4,6 +4,7 @@ import path from 'node:path'
 import { z } from 'zod'
 import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL } from '@/lib/chat/card-signal'
 import { extractText } from '@/lib/chat/message-content'
+import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
 
 /**
  * The owner-run export behind `just cy-eval-export`: one account's own Cy
@@ -611,13 +612,19 @@ interface Collected {
   readonly conversations: readonly ExportedConversation[]
   readonly messages: number
   readonly leftOut: number
+  readonly walks: number
 }
 
 function isExportedRole(role: string): role is ExportedRole {
   return EXPORTED_ROLES.some((exported) => exported === role)
 }
 
-/** Groups the rows by conversation and builds each exported shape field by field. */
+/**
+ * Groups the rows by conversation and builds each exported shape field by field.
+ * A walk-through (cybond-specs#5) is left out whole: it is stored as a
+ * `check_in` chat but ran on a prompt and a tool of its own, which no case
+ * built from an ordinary chat replays.
+ */
 function collect(rows: readonly MessageRow[], scrubber: Scrubber, deps: ExportDeps): Collected {
   const newKey = deps.randomKey ?? randomUUID
   const pickInt = deps.randomInt ?? randomInt
@@ -628,12 +635,19 @@ function collect(rows: readonly MessageRow[], scrubber: Scrubber, deps: ExportDe
   }
   const conversations: ExportedConversation[] = []
   let messages = 0
+  let leftOut = 0
+  let walks = 0
   for (const group of groups.values()) {
+    if (group.some(({ role }) => role === SESSION_LINK_ROLE)) {
+      walks += 1
+      continue
+    }
     const kept = group.flatMap((row) => {
       // Text parts only: a tool call or result stored in an older row is left out.
       const text = extractText(row.content)
       return isExportedRole(row.role) && text !== '' ? [{ row, role: row.role, text }] : []
     })
+    leftOut += group.length - kept.length
     const [first] = kept
     if (first === undefined) continue
     // Whole weeks, so a weekday named in the text still matches its date.
@@ -650,7 +664,7 @@ function collect(rows: readonly MessageRow[], scrubber: Scrubber, deps: ExportDe
       })),
     })
   }
-  return { conversations, messages, leftOut: rows.length - messages }
+  return { conversations, messages, leftOut, walks }
 }
 
 async function run(deps: ExportDeps): Promise<number> {
@@ -670,7 +684,7 @@ async function run(deps: ExportDeps): Promise<number> {
   const rows = z.array(messageRowSchema).parse(await query(MESSAGES_SQL, [user.id]))
 
   const scrubber = createScrubber(user)
-  const { conversations, messages, leftOut } = collect(rows, scrubber, deps)
+  const { conversations, messages, leftOut, walks } = collect(rows, scrubber, deps)
   const file = { manualPassRequired: true, manualPass: MANUAL_PASS_NOTE, conversations }
   writeFileSync(target, `${JSON.stringify(file, null, JSON_INDENT)}\n`, {
     flag: EXCLUSIVE_CREATE,
@@ -679,6 +693,7 @@ async function run(deps: ExportDeps): Promise<number> {
 
   deps.out('Export written to the output file.')
   deps.out(`Conversations: ${conversations.length}`)
+  deps.out(`Walk-throughs left out: ${walks}`)
   deps.out(
     `Messages: ${messages} (${leftOut} left out: no text, or a role other than user or assistant)`,
   )

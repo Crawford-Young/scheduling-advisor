@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { parseCheckInProposal, type CheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
 import { dayOfWeekSchema, recurrenceFrequencySchema } from '@/lib/chat/weekdays'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
@@ -12,7 +13,7 @@ import type { EventProposal } from '@/components/chat/tool-result-renderer'
 // tool block. Keyed by conversation id; the /chat surface reads then clears once.
 export const PENDING_PROPOSALS_KEY_PREFIX = 'chat-pending-proposals:'
 
-// What `CarriedMarks` adds to either kind of card.
+// What `CarriedMarks` adds to any kind of card.
 const marksShape = {
   unfinished: z.boolean().optional(),
   questionId: z.string().optional(),
@@ -51,6 +52,24 @@ const pendingHabitSchema = z.object({
   ...marksShape,
 })
 
+const pendingCheckInSchema = z.object({
+  toolCallId: z.string(),
+  outcome: z.enum(['confirmed', 'denied']).optional(),
+  checkIn: z.unknown().transform((value, ctx): CheckInProposal => {
+    const checkIn = parseCheckInProposal(value)
+    if (checkIn !== null) return checkIn
+    ctx.addIssue('Not a check-in proposal')
+    return z.NEVER
+  }),
+  ...marksShape,
+})
+
+/** A walk-through's check-in card (cybond-specs#5). */
+export interface PendingCheckIn {
+  readonly toolCallId: string
+  readonly checkIn: CheckInProposal
+}
+
 /** An undecided habit card, with the id its series is made under. */
 export interface PendingHabit {
   readonly toolCallId: string
@@ -72,14 +91,22 @@ interface CarriedMarks {
 
 export interface CarriedEvent extends EventProposal, CarriedMarks {}
 export interface CarriedHabit extends PendingHabit, CarriedMarks {}
-export type CarriedProposal = CarriedEvent | CarriedHabit
+export interface CarriedCheckIn extends PendingCheckIn, CarriedMarks {
+  /** What was pressed. A decided one is kept too, to say Saved or Declined. */
+  readonly outcome?: 'confirmed' | 'denied'
+}
+export type CarriedProposal = CarriedEvent | CarriedHabit | CarriedCheckIn
 
 export function isHabitCard(card: CarriedProposal): card is CarriedHabit {
   return 'proposal' in card
 }
 
+export function isCheckInCard(card: CarriedProposal): card is CarriedCheckIn {
+  return 'checkIn' in card
+}
+
 const pendingProposalsSchema = z
-  .array(z.union([pendingHabitSchema, pendingProposalSchema]))
+  .array(z.union([pendingHabitSchema, pendingCheckInSchema, pendingProposalSchema]))
   .readonly()
 
 function storageKey(conversationId: string): string {

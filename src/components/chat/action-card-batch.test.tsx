@@ -12,6 +12,7 @@ import { ToolResultRenderer } from './tool-result-renderer'
 // cybond-specs#50: "Confirm all" on a message's open action cards, driven
 // through the real renderer and card; only the server action is stubbed.
 vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
 // The other cards the renderer draws are not under test here.
 vi.mock('@/components/chat/event-proposal-card', () => ({ EventProposalCard: () => null }))
 vi.mock('@/components/chat/habit-proposal-card', () => ({ HabitProposalCard: () => null }))

@@ -13,7 +13,8 @@ import {
   CONVERSATION_DELETED_EVENT,
   type ConversationDeletedDetail,
 } from '@/lib/chat/conversation-deleted'
-import type { CarriedProposal, PendingHabit } from '@/lib/chat/pending-proposals'
+import type { CarriedProposal, PendingCheckIn, PendingHabit } from '@/lib/chat/pending-proposals'
+import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
 import { isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
@@ -38,7 +39,13 @@ import {
   subscribeToOpenSaves,
   trackOpenSave,
 } from '@/lib/chat/open-saves'
-import { closeCard, keepOpenCard, openCards, settleOpenCards } from '@/lib/chat/open-cards'
+import {
+  closeCard,
+  decideCheckIn,
+  keepOpenCard,
+  openCards,
+  settleOpenCards,
+} from '@/lib/chat/open-cards'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
 import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
@@ -183,6 +190,8 @@ export interface ChatSurfaceProps {
   // newest user turn (cybond-specs#48). The host re-reads the page until the
   // reply lands, then drops this; the stored history replaces the messages.
   readonly awaitingReply?: boolean
+  /** The session a walk-through is for, and whether it is checked in (cybond-specs#5). */
+  readonly walk?: WalkOfChat
 }
 
 export function ChatSurface({
@@ -203,7 +212,10 @@ export function ChatSurface({
   onTitleGenerated,
   signupDeal,
   awaitingReply = false,
+  walk,
 }: ChatSurfaceProps): React.JSX.Element {
+  // As it was when the chat opened: a check-in saved here is its card's to say.
+  const [walkAtOpen] = React.useState(walk)
   const [tokenBalance, setTokenBalance] = React.useState(initialTokenBalance)
   const [conversationId, setConversationId] = React.useState<string | null>(
     conversation?.id ?? null,
@@ -412,6 +424,8 @@ export function ChatSurface({
   // that fails takes its own with it: they are declined for the host, whose
   // schedule takes the proposed times off.
   const openEventsRef = React.useRef(new Set<string>())
+  // Every card this surface drew, decided ones too: none is drawn a second time.
+  const drawnRef = React.useRef(new Set<string>())
   const declineOpenEvents = React.useCallback(
     (toolCallIds: readonly string[]): void => {
       toolCallIds
@@ -659,9 +673,9 @@ export function ChatSurface({
     }
     if (savingCount > 0) return
     const more = openCards(conversationId).filter(
-      (card) => !card.unfinished && !openEventsRef.current.has(card.toolCallId),
+      (card) => !card.unfinished && !drawnRef.current.has(card.toolCallId),
     )
-
+    more.forEach(({ toolCallId }) => drawnRef.current.add(toolCallId))
     if (more.length > 0) setReopened((current) => [...current, ...more])
   }, [conversationId, inFlight, savingCount, messages])
   const [droppedCarried, setDroppedCarried] = React.useState<readonly string[]>([])
@@ -676,8 +690,9 @@ export function ChatSurface({
     questionIdRef.current = questionId
   }, [questionId])
   const openCard = React.useCallback(
-    (card: EventProposal | PendingHabit): void => {
+    (card: EventProposal | PendingHabit | PendingCheckIn): void => {
       openEventsRef.current.add(card.toolCallId)
+      drawnRef.current.add(card.toolCallId)
       // A card drawn again keeps its own mark and question.
       const known = shownCarried.find((p) => p.toolCallId === card.toolCallId)
       const unfinished = inFlightRef.current
@@ -699,6 +714,14 @@ export function ChatSurface({
       onHabitProposed?.(habit)
     },
     [onHabitProposed, openCard],
+  )
+  // A decided check-in card stays with the chat; the host has no part in it.
+  const decideCheckInCard = React.useCallback(
+    (toolCallId: string, outcome: 'confirmed' | 'denied'): void => {
+      openEventsRef.current.delete(toolCallId)
+      decideCheckIn(conversationIdRef.current!, toolCallId, outcome)
+    },
+    [],
   )
   const resolveEvent = React.useCallback<NonNullable<ChatSurfaceProps['onEventResolved']>>(
     (toolCallId, outcome, created) => {
@@ -996,10 +1019,13 @@ export function ChatSurface({
         onScheduleUpdate={onScheduleUpdate}
         onItemConfirmed={onItemConfirmed}
         onHabitProposed={proposeHabit}
+        onCheckInProposed={openCard}
+        onCheckInDecided={decideCheckInCard}
         onEventProposed={proposeEvent}
         onEventResolved={resolveEvent}
         carriedProposals={shownCarried.length > 0 ? shownCarried : undefined}
         inlineDayPreview={inlineDayPreview}
+        walk={walkAtOpen}
         showStarters={showStarters && prefill === undefined}
         inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
         error={retryHeld ? undefined : (error ?? (refused ? REFUSED_REPLY_ERROR : undefined))}

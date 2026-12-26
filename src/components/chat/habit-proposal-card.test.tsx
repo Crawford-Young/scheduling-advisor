@@ -22,6 +22,7 @@ vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
 
 import { createEvent } from '@/server/actions/events'

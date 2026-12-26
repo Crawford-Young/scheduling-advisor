@@ -53,6 +53,7 @@ import { afterPlanEdit, type RouteEdits } from './plan-edit-drafts'
 import { PlanEditor } from './plan-editor'
 import { CircuitParts, CueList, formatIndex } from './plan-item'
 import { useCheckInSave } from './use-check-in-save'
+import { WalkThroughStart } from './walk-through-start'
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
 const DONE_ANNOUNCEMENT = 'Done'
@@ -569,6 +570,8 @@ export function SessionPlanView({
         )}
 
         <DayCheckInAnswer checkIn={checkIn} />
+
+        {canCheckIn && route !== null && !checkedIn && <WalkThroughStart eventId={eventId} />}
 
         {hasChoice && (
           <div className="space-y-2">

@@ -315,6 +315,34 @@ describe('proposalTrace (cybond-specs#52)', () => {
     )
   })
 
+  // cybond-specs#5: a typed answer to the card ("the last set was 6") changes one
+  // number, so the history must hold them all.
+  it('names a check-in with the numbers of every item, on one line', () => {
+    const checkIn = {
+      eventId: '11111111-1111-4111-8111-111111111111',
+      title: 'Strength',
+      startAt: '2027-01-05T09:00:00.000Z',
+      planVersion: 'v1',
+      routeId: 'main',
+      results: [
+        {
+          itemId: 'push',
+          status: 'partial',
+          actual: { kind: 'sets', reps: [8, 8, 3] },
+          note: 'last one\nhard',
+        },
+        { itemId: 'jog', status: 'skipped' },
+      ],
+      lines: [
+        { name: 'Push-up', planned: '3 sets of 8', actual: 'Reps per set: 8, 8, 3' },
+        { name: 'Jog', planned: '20 min' },
+      ],
+    }
+    expect(traceOf(step('', { toolName: 'proposeCheckIn', output: checkIn }))).toBe(
+      'Proposed: Check in Strength: 1 partly, 1 skipped. Push-up: partly, Reps per set: 8, 8, 3, note: last one hard; Jog: skipped',
+    )
+  })
+
   it('clips a long proposal at the cap', () => {
     const action = { action: 'Move the standup', detail: 'w'.repeat(MAX_CARD_SUMMARY_LENGTH) }
     const trace = traceOf(step('', { toolName: 'proposeAction', output: action }))

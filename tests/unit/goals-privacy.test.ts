@@ -52,9 +52,23 @@ const FRIEND_GOALS_PATH = 'src/server/queries/friend-goals'
 const FRIEND_GOALS_IMPORT =
   "import { getFriendGoalPreview, getFriendGoalProgress } from '@/server/queries/friend-goals'"
 
+// The check-in card of a walk-through (cybond-specs#5) saves through the session
+// page's own `saveCheckIn`, when the PERSON presses Confirm. That action also
+// writes the measure entries a check-in feeds, so it reaches goal modules; it
+// answers with a saved time or an error, never goal data. That single import,
+// in that single file, is taken out before the scan.
+const WALK_ACTION = 'src/server/actions/session-walk.ts'
+const WALK_ACTION_PATH = 'src/server/actions/session-walk'
+const WALK_IMPORT = "import { saveCheckIn } from '@/server/actions/check-ins'"
+const CHECK_IN_CARD = 'src/components/chat/check-in-proposal-card.tsx'
+// "Walk me through it" opens the chat and saves nothing, so it takes one name.
+const WALK_START = 'src/components/sessions/walk-through-start.tsx'
+const WALK_START_IMPORT = "import { startSessionWalk } from '@/server/actions/session-walk'"
+
 /** Each file's one allowed goal import. */
 const ALLOWED_IMPORT: ReadonlyMap<string, string> = new Map([
   [CONFIRM_CARD, CONFIRM_IMPORT],
+  [WALK_ACTION, WALK_IMPORT],
   [PROFILE_PAGE, FRIEND_GOALS_IMPORT],
 ])
 
@@ -8604,6 +8618,49 @@ describe('goals privacy', () => {
         ),
       ),
     ).not.toBeNull()
+  })
+
+  it("the walk-through action's one way to goals is saveCheckIn, imported once", () => {
+    const action = readFileSync(path.join(ROOT, WALK_ACTION), 'utf8')
+    expect(action.split(WALK_IMPORT)).toHaveLength(2)
+    const rest = action.replace(WALK_IMPORT, '')
+    expect(transitiveGoalReach(WALK_ACTION, action, readRepoFile)).not.toBeNull()
+    expect(transitiveGoalReach(WALK_ACTION, rest, readRepoFile)).toBeNull()
+  })
+
+  it('the walk-through exception is one import wide: a second goal import is still caught', () => {
+    const action = readFileSync(path.join(ROOT, WALK_ACTION), 'utf8')
+    const scanned = (source: string) =>
+      transitiveGoalReach(WALK_ACTION, source.replace(WALK_IMPORT, ''), readRepoFile)
+    expect(
+      scanned(`${action}\nimport { logMeasureEntry } from '@/server/actions/measures'`),
+    ).not.toBeNull()
+    // The same module again: another name, a wider import or a dynamic one.
+    expect(
+      scanned(`${action}\nimport { saveCheckIn as again } from '@/server/actions/check-ins'`),
+    ).not.toBeNull()
+    expect(scanned(action.replace('{ saveCheckIn }', '{ saveCheckIn, getCheckIn }'))).not.toBeNull()
+    expect(
+      scanned(`${action}\nconst m = await import('@/server/actions/check-ins')`),
+    ).not.toBeNull()
+  })
+
+  // Another card that saves through this action needs a decision here first.
+  it('the check-in card is the only client module that has saveWalkCheckIn', () => {
+    const importers = sourceFiles('src').filter((file) =>
+      importsPath(readFileSync(file, 'utf8'), WALK_ACTION_PATH, repoPath(file)),
+    )
+    expect(importers.map(repoPath).toSorted()).toEqual([CHECK_IN_CARD, WALK_START])
+    const named = sourceFiles('src')
+      .filter((file) => readFileSync(file, 'utf8').includes('saveWalkCheckIn'))
+      .map(repoPath)
+    expect(named.toSorted()).toEqual([CHECK_IN_CARD, WALK_ACTION])
+    // A namespace import would reach the save without naming it.
+    const start = readFileSync(path.join(ROOT, WALK_START), 'utf8')
+    expect(start.split(WALK_START_IMPORT)).toHaveLength(2)
+    expect(importsPath(start.replace(WALK_START_IMPORT, ''), WALK_ACTION_PATH, WALK_START)).toBe(
+      false,
+    )
   })
 
   it("Cy's one goal read is a plain, session-bound module that takes no user id", () => {

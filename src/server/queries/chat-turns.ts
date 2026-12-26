@@ -1,10 +1,11 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, asc, desc, eq, gte, isNull, ne, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, isNull, notInArray, sql, type SQL } from 'drizzle-orm'
 import { CARD_LINE_PREFIXES } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import type { HistoryWindow } from '@/lib/chat/request-parts'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
+import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
 import { tokenBalanceOf } from '@/server/queries/tokens'
 
 /** What a resent user turn finds stored: see `readResentTurn`. */
@@ -12,6 +13,9 @@ export type ResentTurn = 'stored' | 'answered' | 'unstored'
 
 // The newest row, and the one before it: a reply's own user turn.
 const RESENT_TURN_ROWS = 2
+
+/** The marker rows, which are no turn: a cut-off (#894) and a walk-through's session (cybond-specs#5). */
+const MARKER_ROLES = [CUT_OFF_ROLE, SESSION_LINK_ROLE]
 
 // The user's own live conversation: owner-bound by the userId the caller got
 // from auth(), never by a client value. Shared by both reads below.
@@ -41,7 +45,7 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * from before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
  * Newest by created_at, as the route's history read and the replay order both
- * take it. Cut-off markers are skipped as the history read skips them (#894):
+ * take it. Marker rows are skipped as the history read skips them (#894):
  * a cut turn's Retry finds its question `stored` and runs it.
  * Plain server module: the caller passes the userId it got from auth().
  */
@@ -60,7 +64,9 @@ export async function readResentTurn(
     })
     .from(messages)
     .innerJoin(conversations, eq(conversations.id, messages.conversationId))
-    .where(and(ownLiveConversation(userId, conversationId), ne(messages.role, CUT_OFF_ROLE)))
+    .where(
+      and(ownLiveConversation(userId, conversationId), notInArray(messages.role, MARKER_ROLES)),
+    )
     .orderBy(desc(messages.createdAt))
     .limit(RESENT_TURN_ROWS)
   // Text alone with no id; with one, the row must be stored under it too.
@@ -105,8 +111,8 @@ export type StoredMessage = typeof messages.$inferSelect
  * The turns a new turn replays, oldest first (#898, cybond-specs#52). Only
  * rows with text count: a charged tool-only turn's empty reply row takes no
  * slot, yet is still read inside the window, where it is the reply between two
- * same-text user turns that keeps both (#396). A cut-off marker (#894) is no
- * turn: never read, never counted.
+ * same-text user turns that keeps both (#396). A marker row (`MARKER_ROLES`) is
+ * no turn: never read, never counted.
  *
  * The window: with `n` text rows, the first `cut` are left out, where `cut` is
  * 0 while `n <= rows` and otherwise `ceil((n - rows) / block) * block`. The cut
@@ -134,7 +140,7 @@ export async function readReplayHistory(
 ): Promise<StoredMessage[]> {
   const replayable = and(
     eq(messages.conversationId, conversationId),
-    ne(messages.role, CUT_OFF_ROLE),
+    notInArray(messages.role, MARKER_ROLES),
   )
   const withText = and(replayable, sql`${messages.content} #>> '{}' <> ''`)
   const textRows = sql`select ${messages.createdAt} as created_at, ${messages.role} as role, ${messages.content} #>> '{}' as line, row_number() over (order by ${messages.createdAt}) as idx, count(*) over () as total from ${messages} where ${withText}`

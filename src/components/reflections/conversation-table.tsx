@@ -45,14 +45,14 @@ interface ConversationTableProps {
 
 // Token tones, contrast-checked in both themes: check-ins carry the accent,
 // general chats stay neutral.
-function TypeBadge({ type }: { readonly type: 'check_in' | 'general' }) {
+function TypeBadge({ type, walkThrough }: Pick<ConversationRow, 'type' | 'walkThrough'>) {
   if (type === 'check_in') {
     return (
       <Badge
         variant="outline"
         className="bg-accent-subtle text-accent-subtle-foreground border-transparent"
       >
-        Daily Check-in
+        {walkThrough ? 'Walk-through' : 'Daily Check-in'}
       </Badge>
     )
   }
@@ -169,7 +169,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
               className="cursor-pointer"
             >
               <TableCell className="hidden sm:table-cell">
-                <TypeBadge type={row.type} />
+                <TypeBadge type={row.type} walkThrough={row.walkThrough} />
               </TableCell>
               <TableCell className="max-w-[200px] truncate font-medium">
                 {/* The link is the keyboard and screen-reader path; the row
