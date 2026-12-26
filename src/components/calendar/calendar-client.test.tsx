@@ -5028,9 +5028,30 @@ describe('CalendarClient — Keep private', () => {
     descriptionVisible: false,
   } as const
 
+  // A Tuesday and Thursday series with per-day variants, so "Every Tuesday" is offered.
+  const WEEKDAYS: Readonly<Record<string, SeriesPatternLink>> = {
+    'series-1': {
+      pattern: 'Tue, Thu: 1 variant',
+      href: '/events?edit=series-1',
+      hasVariants: true,
+      timeZone: 'UTC',
+      times: [
+        { weekday: 2, slot: 0, startMinutes: 540 },
+        { weekday: 4, slot: 0, startMinutes: 540 },
+      ],
+      sharing: { ...OPENED, locationVisible: false, details: [] },
+    },
+  }
+  // The row holds the sharing the save sends back, so only the title is a change.
+  const TIMED_IN_SERIES = IN_SERIES.map((e) =>
+    e.id === 'evt-1' ? { ...e, ...OPENED, allDay: false } : e,
+  )
+  const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+
   async function save(
     events: React.ComponentProps<typeof CalendarClient>['events'],
     change: Partial<MockEventFormValues>,
+    seriesInfo?: Readonly<Record<string, SeriesPatternLink>>,
   ): Promise<ReturnType<typeof userEvent.setup>> {
     changedValues = { ...OPENED, color: null, ...change }
     const user = userEvent.setup()
@@ -5044,6 +5065,7 @@ describe('CalendarClient — Keep private', () => {
         use24h={false}
         defaultVisibility="busy"
         shareDetailsByDefault
+        seriesInfo={seriesInfo}
       />,
     )
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
@@ -5099,6 +5121,65 @@ describe('CalendarClient — Keep private', () => {
 
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+      'Could not save event — calendar restored',
+    )
+  })
+
+  it.each<[string, unknown, string]>([
+    ['for no named reason', { fieldErrors: {} }, KEPT_ONLY],
+    ['for a named reason', SERIES_EDIT_FAILED, `${KEPT_ONLY}. ${SERIES_EDIT_FAILED}`],
+  ])('says it was kept when "All in series" is then refused %s', async (_how, error, message) => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({ error })
+    const user = await save(IN_SERIES, { keepPrivate: true, title: 'Long swim' })
+
+    await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(message))
+  })
+
+  async function everyTuesday(): Promise<ReturnType<typeof userEvent.setup>> {
+    // The row's own times, so only the title is a change and no time goes with it.
+    const stored = {
+      allDay: false,
+      startAt: '2026-01-06T09:00:00.000Z',
+      endAt: '2026-01-06T10:00:00.000Z',
+    }
+    const change = { ...stored, keepPrivate: true, title: 'Long swim' }
+    const user = await save(TIMED_IN_SERIES, change, WEEKDAYS)
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+    return user
+  }
+
+  it('records it for the session before "Every Tuesday" writes the other changes', async () => {
+    await everyTuesday()
+
+    await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls).toEqual([[{ id: 'evt-1', visibility: 'private' }]])
+    expect(updateEventMock.mock.invocationCallOrder[0]!).toBeLessThan(
+      updateSeriesDayMock.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('says it was kept when "Every Tuesday" is then refused', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+    await everyTuesday()
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+  })
+
+  it('says it was kept when the edited-plans question is answered no', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce({
+      error: EDITED_PLANS_ERROR,
+      editedPlans: [{ id: 'evt-9', startAt: '2026-01-13T09:00:00.000Z', title: 'Long run' }],
+    })
+    const user = await everyTuesday()
+
+    await screen.findByText('Edited plans would be lost')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(KEPT_ONLY))
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
   })
 })
 

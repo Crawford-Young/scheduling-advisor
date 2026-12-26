@@ -21,7 +21,14 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, eventSeries, googleImportCalendars, sessionSharingChoices } from '@/db/schema'
+import {
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  sessionSharingChoices,
+  users,
+} from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { keptPrivate } from '@/lib/changed-sharing'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
@@ -31,7 +38,7 @@ import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor } from '@/server/core/series'
 import { keepPrivateOffers } from '@/server/core/sharing-choices'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
-import { setImportCalendarSelected } from '@/server/google-import/manage'
+import { disconnectImport, setImportCalendarSelected } from '@/server/google-import/manage'
 import {
   at,
   beforeRequest,
@@ -653,6 +660,58 @@ describe('keeping a moved session private', () => {
     // The moved session, and the one the new time places on its date.
     expect(await closed()).toEqual([`${HIDDEN} private with place`, HIDDEN])
     expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  it('records a choice that holds after a disconnect that keeps events, then a retime', async () => {
+    const id = await importMoved()
+    await edit(id, pressed)
+    const open = { visibility: 'public', locationVisible: true } as const
+    await db.update(eventSeries).set(open).where(eq(eventSeries.userId, OWNER))
+    await db
+      .update(events)
+      .set(open)
+      .where(and(eq(events.userId, OWNER), ne(events.id, id)))
+
+    await at(() => disconnectImport(OWNER, 'keep', new Date(clock.now)))
+    expect(await saveSeries({ startMinutes: 15 * 60 })).not.toHaveProperty('error')
+
+    expect(await choices()).toEqual([record(HIDDEN, { locationHidden: false })])
+    expect(await closed()).toContain(HIDDEN)
+    expect((await rowOn(HIDDEN)).level).toBe('private')
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+  })
+
+  // A link is read as this person's own: another account's link naming the
+  // session makes nothing of it.
+  it('is not offered on the strength of a link another account holds', async () => {
+    await reset()
+    await sync([master(RULE)])
+    const { id } = await rowOn(HIDDEN)
+    const other = '64000000-0000-4000-8000-000000000065'
+    await db.insert(users).values({ id: other, email: 'pg-65@example.test', name: 'Other' })
+    const calendarId = 'other@example.com'
+    await db.insert(googleImportCalendars).values({
+      userId: other,
+      calendarId,
+      summary: 'Other',
+      timeZone: NEW_YORK,
+      accessRole: 'owner',
+      selected: true,
+    })
+
+    await db.insert(googleEventLinks).values({
+      userId: other,
+      calendarId,
+      googleEventId: 'moved-one',
+      recurringEventId: 'series-one',
+      originalStartAt: new Date(nineOn(HIDDEN)),
+      kind: 'override',
+      eventId: id,
+      etag: 'etag-1',
+    })
+
+    expect(await keepPrivateOffers(OWNER)).toEqual(new Set())
+    await db.delete(users).where(eq(users.id, other))
   })
 
   it('a save that leaves sharing alone records nothing', async () => {

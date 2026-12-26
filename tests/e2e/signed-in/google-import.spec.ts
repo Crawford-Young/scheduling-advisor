@@ -286,6 +286,9 @@ for (const theme of THEMES) {
       const edit = await openEditDialog(page, chip, MOVED_TITLE)
       const keep = edit.getByRole('button', { name: 'Keep private', exact: true })
       await expect(keep).toHaveAttribute('aria-pressed', 'false')
+      await expect(keep).toHaveAccessibleDescription(
+        'Keep private holds this session private when the series changes.',
+      )
       await expectNoSidewaysScroll(edit)
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,

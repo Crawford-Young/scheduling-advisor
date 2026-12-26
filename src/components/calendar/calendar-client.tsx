@@ -420,6 +420,17 @@ const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
+/** "Keep private" was recorded, the series write it came with was not. */
+const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+
+/**
+ * The toast for a series write refused with `reason` (null: none worth naming),
+ * after `kept` says whether "Keep private" was already recorded with the session.
+ */
+function seriesRefusalText(kept: boolean, reason: string | null, failure: string): string {
+  if (!kept) return reason ?? failure
+  return reason === null ? KEPT_ONLY : `${KEPT_ONLY}. ${reason}`
+}
 
 /**
  * Collects the items one task hands over and flushes them together in a
@@ -778,14 +789,19 @@ export function CalendarClient({
     failure: string,
     keepDraft?: () => void,
   ): void {
+    // Set once the series write is reached: the record, if any, is in by then.
+    let kept = false
     persist(
-      () => keptFirst(values, input.eventId, () => updateSeriesOccurrences(input, seriesId)),
+      () =>
+        keptFirst(values, input.eventId, () => {
+          kept = values.keepPrivate === true
+          return updateSeriesOccurrences(input, seriesId)
+        }),
       (result) => {
         if ('error' in result) {
           const { error } = result
-          toast.error(
-            typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure,
-          )
+          const reason = typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : null
+          toast.error(seriesRefusalText(kept, reason, failure))
         }
       },
       keepDraft,
@@ -797,7 +813,8 @@ export function CalendarClient({
   // writes the weekday's own title or time. Ends in refreshAndResync() too. One
   // that would remove sessions with an edited plan writes nothing and names
   // them (#1152): a yes sends it again with their ids, a no opens the form it
-  // came from over what was typed.
+  // came from over what was typed. "Keep private" is recorded before the call
+  // that asks, so a no says it stands.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>> & { readonly eventId: string },
     values: KeepChoice,
@@ -805,28 +822,34 @@ export function CalendarClient({
     keepDraft?: () => void,
     replaceEditedPlans?: readonly string[],
   ): void {
+    let kept = false
     persist(
       () =>
-        keptFirst(values, input.eventId, () =>
-          updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input),
-        ),
+        keptFirst(values, input.eventId, () => {
+          kept = values.keepPrivate === true
+          return updateSeriesDay(replaceEditedPlans ? { ...input, replaceEditedPlans } : input)
+        }),
       (result) => {
         if (!('error' in result)) return
         const { error } = result
         const sessions = editedPlansOf(result)
         if (sessions === null) {
-          toast.error(
+          const reason =
             isFixedSessionInTheWay(error) ||
-              (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
+            (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
               ? error
-              : failure,
-          )
+              : null
+          toast.error(seriesRefusalText(kept, reason, failure))
           return
         }
         void editedPlans.confirm(sessions).then((ok) => {
           const ids = sessions.map(({ id }) => id)
-          if (ok) saveSeriesDay(input, values, failure, keepDraft, ids)
-          else keepDraft?.()
+          if (ok) {
+            saveSeriesDay(input, values, failure, keepDraft, ids)
+            return
+          }
+          if (kept) toast.error(KEPT_ONLY)
+          keepDraft?.()
         })
       },
       keepDraft,

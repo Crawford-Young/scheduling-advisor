@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -125,9 +125,48 @@ describe('EventFormDialog: Keep private', () => {
     expect(control()).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it.each(['light', 'dark'])('has no axe violations in the %s theme', async (theme) => {
+  it('keeps a pressed draft offered when the offer is gone', async () => {
+    const props = makeProps({
+      offerKeepPrivate: false,
+      initialValues: { ...TIMED, keepPrivate: true },
+    })
+    render(<EventFormDialog {...props} />)
+
+    expect(control()).toHaveAttribute('aria-pressed', 'true')
+    expect(await saved(props)).toMatchObject({ visibility: 'private', keepPrivate: true })
+  })
+
+  it('says in one line what pressing does, as the control description', () => {
+    render(<EventFormDialog {...makeProps()} />)
+
+    expect(control()).toHaveAccessibleDescription(
+      'Keep private holds this session private when the series changes.',
+    )
+  })
+
+  it('counts a press as a change the browser Back would lose', async () => {
+    const user = userEvent.setup()
+    const props = makeProps()
+    render(<EventFormDialog {...props} />)
+    await user.click(control())
+
+    act(() => window.history.back())
+
+    expect(
+      await screen.findByRole('alertdialog', { name: 'Discard your changes?' }),
+    ).toBeInTheDocument()
+    expect(props.onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { theme: 'light', pressed: false },
+    { theme: 'light', pressed: true },
+    { theme: 'dark', pressed: false },
+    { theme: 'dark', pressed: true },
+  ])('has no axe violations ($theme, pressed: $pressed)', async ({ theme, pressed }) => {
     document.documentElement.className = theme
     const { baseElement } = render(<EventFormDialog {...makeProps()} />)
+    if (pressed) await userEvent.setup().click(control())
 
     expect((await axe(baseElement, DIALOG_AXE_OPTIONS)).violations).toEqual([])
   })

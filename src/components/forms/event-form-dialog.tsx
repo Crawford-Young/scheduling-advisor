@@ -41,7 +41,7 @@ import { loosensSharing } from '@/lib/sharing-strictness'
 import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { cn } from '@/lib/utils'
 import { FormSheet } from './form-sheet'
-import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { HIT_AREA_44_CLASS, HIT_AREA_CLASS } from '@/lib/hit-area'
 import { templateEndTime, type MenuTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { useDiscardOnBack } from './discard-changes'
@@ -829,7 +829,11 @@ export function EventFormDialog({
     initialValues?.visibility ?? defaultVisibility ?? DEFAULT_VISIBILITY,
   )
   const [keepPrivate, setKeepPrivate] = React.useState(initialValues?.keepPrivate ?? false)
-  const keepPrivateShown = offerKeepPrivate && visibility === 'private'
+  // Held from the opening, as the select's value is: a refresh under the open
+  // dialog takes neither the control nor a press away. A kept draft that had it
+  // pressed offers it again.
+  const [keepPrivateOffered] = React.useState(offerKeepPrivate || keepPrivate)
+  const keepPrivateShown = keepPrivateOffered && visibility === 'private'
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
   const [allDay, setAllDay] = React.useState(shown.allDay)
@@ -1000,6 +1004,7 @@ export function EventFormDialog({
       : 'New event'
 
   const formId = React.useId()
+  const keepPrivateHintId = `${formId}-keep-private`
   const titleId = React.useId()
   const dateFieldId = React.useId()
   const repeatId = React.useId()
@@ -1828,7 +1833,8 @@ export function EventFormDialog({
                 variant={keepPrivate ? 'default' : 'outline'}
                 size="sm"
                 aria-pressed={keepPrivate}
-                className={cn('shrink-0', HIT_AREA_CLASS)}
+                aria-describedby={keepPrivateHintId}
+                className={cn('shrink-0', HIT_AREA_44_CLASS)}
                 onClick={() => setKeepPrivate((pressed) => !pressed)}
               >
                 {keepPrivate && <Check aria-hidden="true" className="size-4" />}
@@ -1836,6 +1842,11 @@ export function EventFormDialog({
               </Button>
             )}
           </div>
+          {keepPrivateShown && (
+            <p id={keepPrivateHintId} className="text-muted-foreground text-xs">
+              Keep private holds this session private when the series changes.
+            </p>
+          )}
           {sharingDisabledHintId !== null && (
             <p id={sharingDisabledHintId} className="text-muted-foreground text-xs">
               {SHARING_DISABLED_HINT}
