@@ -126,6 +126,12 @@ describe('the session mode prompt', () => {
       expect(elsewhere).toContain('the session page')
     })
 
+    it('says which sessions have no Move link', () => {
+      expect(section('Everything else')).toContain(
+        'A fixed event and a session with no end time have no Move link',
+      )
+    })
+
     it('never sends a change to this plan to the ordinary chat, which has no tool for it', () => {
       const elsewhere = section('Everything else')
       expect(elsewhere).toContain("An ordinary chat can't change the plan")

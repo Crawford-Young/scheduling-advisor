@@ -18,7 +18,7 @@ export interface PlanChangeCardProps extends WalkCardProps {
 
 const GENERIC_ERROR = "Couldn't save the change. Try again."
 const SCOPE_NOTE = 'This session only. Later sessions keep their plan.'
-const SWAP_NOTE = 'A swapped exercise starts without cues or a weight.'
+const SWAP_NOTE = 'A swapped exercise starts without cues, a picture or a weight.'
 const DROPPED = 'Not in this session'
 
 const ACTION_LABELS: Readonly<Record<PlanChangeLine['action'], string>> = {

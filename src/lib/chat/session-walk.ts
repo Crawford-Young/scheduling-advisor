@@ -12,6 +12,8 @@ export interface SessionWalk {
   readonly plan: SessionPlan | null
   /** Changes with any edit of the plan, so a card can tell it was built from an older one. */
   readonly planVersion: string
+  /** The plan is this session's own, not its series'. */
+  readonly ownPlan: boolean
   readonly checkedIn: boolean
 }
 

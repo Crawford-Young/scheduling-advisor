@@ -187,9 +187,13 @@ export async function saveWalkCheckIn(input: unknown): Promise<WalkCheckInSave> 
   return saveCheckIn({ eventId, routeId, results })
 }
 
-/** Whether the stored plan already has a card's change in it. */
+/**
+ * Whether a card's change is already in the session's own plan. A series plan
+ * that happens to read the same doesn't count: a later series edit would
+ * replace it.
+ */
 function hasChange(walk: SessionWalk | null, { afterVersion }: PlanChangeCard): boolean {
-  return walk !== null && planContentVersion(walk.plan) === afterVersion
+  return walk !== null && walk.ownPlan && planContentVersion(walk.plan) === afterVersion
 }
 
 /**

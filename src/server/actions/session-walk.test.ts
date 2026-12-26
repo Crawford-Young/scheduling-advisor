@@ -62,6 +62,7 @@ const WALK: SessionWalk = {
     ],
   },
   planVersion: 'v1',
+  ownPlan: true,
   checkedIn: false,
 }
 
@@ -318,6 +319,10 @@ describe('saveWalkPlanChange', () => {
     newIds: made.newIds,
   }
   const SAVED = { data: { success: true } }
+  const PLAN_MOVED_ON = {
+    error: 'The plan has changed since Cy made this card. Ask Cy for the change again.',
+    refused: 'changed',
+  }
   const refusesWith = async (refusal: object, input: unknown = CARD): Promise<void> => {
     expect(await saveWalkPlanChange(input)).toEqual(refusal)
     expect(saveSessionPlanFor).not.toHaveBeenCalled()
@@ -354,6 +359,18 @@ describe('saveWalkPlanChange', () => {
       expect(saveSessionPlanFor).not.toHaveBeenCalled()
     },
   )
+
+  // A later save of the series would put its own plan back over this one.
+  it("doesn't take a series' plan that reads the same for the change", async () => {
+    walkIs({ plan: AFTER, planVersion: 'v2', ownPlan: false })
+    await refusesWith(PLAN_MOVED_ON)
+    walkIs({ plan: PLAN })
+    vi.mocked(saveSessionPlanFor).mockImplementation(async () => {
+      walkIs({ plan: AFTER, planVersion: 'v2', ownPlan: false })
+      return { error: PLAN_CHANGED }
+    })
+    expect(await saveWalkPlanChange(CARD)).toEqual(PLAN_MOVED_ON)
+  })
 
   it('refuses a signed-out or limited caller', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)

@@ -206,7 +206,9 @@ function changedItem(
   const next = change.action === 'swap' ? swapped(item, change, newId()) : lowered(item, change)
   if ('error' in next) return next
   if (!isNoHarder(item, next)) return harderThanPlanned(item)
-  return sameItem(item, next)
+  const readsTheSame =
+    fullName(item) === fullName(next) && formatDose(item.dose) === formatDose(next.dose)
+  return sameItem(item, next) || readsTheSame
     ? { error: `${fullName(item)} is already ${formatDose(item.dose)}.` }
     : next
 }

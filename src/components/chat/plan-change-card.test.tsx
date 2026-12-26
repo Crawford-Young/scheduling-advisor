@@ -81,8 +81,8 @@ describe('PlanChangeCard', () => {
     expect(screen.getByText(ONLY_THIS_SESSION)).toBeInTheDocument()
   })
 
-  it('says a swap starts without cues or a weight, and only when there is a swap', () => {
-    const note = 'A swapped exercise starts without cues or a weight.'
+  it('says a swap starts without cues, a picture or a weight, and only when there is a swap', () => {
+    const note = 'A swapped exercise starts without cues, a picture or a weight.'
     const { unmount } = render(<PlanChangeCard proposal={PROPOSAL} />)
     expect(screen.getByText(note)).toBeInTheDocument()
     unmount()

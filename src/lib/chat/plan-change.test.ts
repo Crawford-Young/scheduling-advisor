@@ -212,6 +212,11 @@ describe('applyPlanChange', () => {
       'from different routes',
     ],
     ['the only item', { changes: [{ item: 'i7', action: 'drop' }] }, 'At least one item'],
+    [
+      'numbers that read the same',
+      { changes: [{ item: 'i4', action: 'lower', minutes: 19.9999 }] },
+      'is already 20 min',
+    ],
     ['the same order', { order: ['i1', 'i2', 'i3', 'i4', 'i5', 'i6'] }, 'already in that order'],
     ['part of an order', { order: ['i2', 'i1'] }, 'every item that stays, once: i1, i2, i3'],
     [
