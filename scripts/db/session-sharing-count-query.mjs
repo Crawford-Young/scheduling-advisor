@@ -13,12 +13,15 @@ const entries = (list) =>
  * series with a Google series link, and shares any part less than that series
  * does: its level, its location, its description or a detail. A weekday and time
  * with a detail list of its own is compared with that list; the weekday is read
- * in the series' zone, UTC when it has none. A detail only one of the two has is
+ * from the session's start now, in the series' zone, UTC when it has none. A detail only one of the two has is
  * not compared. A session has one link at most (event_id is unique).
  *
  * `sort` is by the session's own Google link: `ordinary` has none; `extraDate`
- * is an added date (etag 'rdate', `RDATE_ETAG`) or a single instance; `textOnly`
- * is an override at its original time; `moved` is an override at another time.
+ * is an added date (etag 'rdate', `RDATE_ETAG`) or a single instance; `deselected`
+ * is an override whose calendar was deselected (`DESELECTED_ETAG` replaces the etag
+ * and stays, so an added date can't be told from the rest); `textOnly` is an
+ * override at its original time; `moved` is an override at another time, by the
+ * calendar or by a move of the whole series here.
  * `at_default` is what the import stores: private, with nothing shared.
  */
 const SESSIONS = `
@@ -26,6 +29,7 @@ const SESSIONS = `
     case
       when l.id is null then 'ordinary'
       when l.kind <> 'override' or l.etag = 'rdate' then 'extraDate'
+      when l.etag = 'deselected' then 'deselected'
       when l.original_start_at = e.start_at then 'textOnly'
       else 'moved'
     end as sort,
@@ -74,6 +78,7 @@ const SESSIONS = `
 const GROUPS = [
   ['ordinary', 'No Google entry of their own'],
   ['extraDate', 'Extra date or single instance'],
+  ['deselected', 'Own Google entry, its calendar deselected at some time'],
   ['textOnly', 'Own Google entry at the original time'],
   ['moved', 'Own Google entry at another time'],
 ].flatMap(([sort, label]) => [

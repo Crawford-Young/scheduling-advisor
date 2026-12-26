@@ -11,7 +11,7 @@ vi.mock('server-only', () => ({}))
 
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import type { GoogleLinkKind } from '@/lib/google-import'
+import { DESELECTED_ETAG, type GoogleLinkKind } from '@/lib/google-import'
 import { RDATE_ETAG } from '@/server/google-import/plan'
 import { STATEMENTS } from '../../scripts/db/session-sharing-count-query.mjs'
 import { resetDatabase } from '../e2e/support/database'
@@ -30,7 +30,7 @@ const ben = '5d000000-0000-4000-8000-000000000002'
 
 const query = neon(process.env.DATABASE_URL!)
 
-const SORTS = ['ordinary', 'extraDate', 'textOnly', 'moved'] as const
+const SORTS = ['ordinary', 'extraDate', 'deselected', 'textOnly', 'moved'] as const
 const NONE: Record<string, number> = Object.fromEntries([
   ...SORTS.flatMap((sort) =>
     ['Default', 'Other'].flatMap((state) => [
@@ -47,6 +47,13 @@ function one(group: string, sessions = 1, series = 1): Record<string, number> {
 }
 
 let linkNumber = 0
+
+/** Noon UTC, two or three days on: the same weekday in every zone within 12 hours of UTC. */
+function noon(): Date {
+  const at = new Date(soon(48))
+  at.setUTCHours(12, 0, 0, 0)
+  return at
+}
 
 function soon(hours = 24): Date {
   return new Date(Date.now() + hours * HOUR_MS)
@@ -187,6 +194,16 @@ describe('the sorts, at the import default and not', () => {
       { kind: 'override', etag: RDATE_ETAG, originalStartAt: soon(72) },
     ],
     ['extraDate', 'a single instance', { kind: 'instance', originalStartAt: at }],
+    [
+      'deselected',
+      'an override of a calendar since deselected',
+      { kind: 'override', etag: DESELECTED_ETAG, originalStartAt: at },
+    ],
+    [
+      'deselected',
+      'a moved override of a calendar since deselected',
+      { kind: 'override', etag: DESELECTED_ETAG, originalStartAt: soon(72) },
+    ],
     ['textOnly', 'an override at its original time', { kind: 'override', originalStartAt: at }],
     ['moved', 'an override at another time', { kind: 'override', originalStartAt: soon(72) }],
   ]
@@ -254,7 +271,7 @@ describe("a weekday's own list", () => {
     ['is not compared at another time of day', 0, 1, false, 0],
     ['is compared instead of the series list', 0, 0, true, 0],
   ])('%s', async (_, offset, slot, replaces, sessions) => {
-    const startAt = soon()
+    const startAt = noon()
     const series = await addSeries({
       details: replaces ? [note('n1', true)] : [],
       dayVariants: [
@@ -273,11 +290,40 @@ describe("a weekday's own list", () => {
 describe("the weekday of a weekday's own list", () => {
   it("is read in the series' zone", async () => {
     // Noon in UTC is the next day at UTC+14.
-    const startAt = new Date(Math.ceil(Date.now() / (24 * HOUR_MS) + 1) * 24 * HOUR_MS)
-    startAt.setUTCHours(12)
+    const startAt = noon()
     const series = await addSeries({
       timeZone: 'Pacific/Kiritimati',
       dayVariants: [{ weekday: (startAt.getUTCDay() + 1) % 7, details: [note('n1', true)] }],
+    })
+    await addSession(series, { ...SAME, startAt, details: [note('n1', false)] })
+    expect(await counts()).toEqual(one('ordinaryOther'))
+  })
+})
+
+describe("a weekday's own list, on a second time and with none", () => {
+  it('is read for the time it names', async () => {
+    const startAt = noon()
+    const weekday = startAt.getUTCDay()
+    const series = await addSeries({
+      dayVariants: [
+        { weekday, details: [note('n1', false)] },
+        { weekday, slot: 1, details: [note('n1', true)] },
+      ],
+    })
+    const session = { ...SAME, startAt, details: [note('n1', false)] }
+    await addSession(series, session)
+    expect(await counts()).toEqual(NONE)
+    await addSession(series, { ...session, seriesSlot: 1 })
+    expect(await counts()).toEqual(one('ordinaryOther'))
+  })
+
+  it('gives way to the series list when it is null', async () => {
+    const startAt = noon()
+    const series = await addSeries({
+      details: [note('n1', true)],
+      dayVariants: stored([
+        { weekday: startAt.getUTCDay(), details: null },
+      ]) as unknown as NonNullable<SeriesInsert['dayVariants']>,
     })
     await addSession(series, { ...SAME, startAt, details: [note('n1', false)] })
     expect(await counts()).toEqual(one('ordinaryOther'))
@@ -302,6 +348,18 @@ describe('what is left out', () => {
     const overrideOnly = await addSeries({}, null)
     const eventId = await addSession(overrideOnly)
     await addLink('override', { eventId })
+    const cancelledOnly = await addSeries({}, null)
+    await addSession(cancelledOnly)
+    await addLink('cancelled', {
+      seriesId: cancelledOnly,
+      recurringEventId: 'master-1',
+      originalStartAt: soon(),
+    })
+    expect(await counts()).toEqual(NONE)
+  })
+
+  it("leaves out a session of another person's series", async () => {
+    await addSession(await addSeries(), { userId: ben })
     expect(await counts()).toEqual(NONE)
   })
 
@@ -331,7 +389,9 @@ describe('stored details that are not a list', () => {
   })
 
   it('skips entries that are not details', async () => {
-    const series = await addSeries({ details: stored([null, 'n1', ['n1'], { id: 5 }]) })
+    const series = await addSeries({
+      details: stored([null, 'n1', ['n1'], { id: 5, shared: true }]),
+    })
     await addSession(series, { ...SAME, details: stored([7, { id: 5, shared: false }]) })
     expect(await counts()).toEqual(NONE)
   })
@@ -418,11 +478,15 @@ describe('what is printed', () => {
         '2. No Google entry of their own, not at the import default: sessions under 5, series under 5',
         none('3. Extra date or single instance, at the import default'),
         none('4. Extra date or single instance, not at the import default'),
-        none('5. Own Google entry at the original time, at the import default'),
-        none('6. Own Google entry at the original time, not at the import default'),
-        none('7. Own Google entry at another time, at the import default'),
-        none('8. Own Google entry at another time, not at the import default'),
-        '9. People with any of 1 to 8: under 5',
+        none('5. Own Google entry, its calendar deselected at some time, at the import default'),
+        none(
+          '6. Own Google entry, its calendar deselected at some time, not at the import default',
+        ),
+        none('7. Own Google entry at the original time, at the import default'),
+        none('8. Own Google entry at the original time, not at the import default'),
+        none('9. Own Google entry at another time, at the import default'),
+        none('10. Own Google entry at another time, not at the import default'),
+        '11. People with any of 1 to 10: under 5',
         '',
       ].join('\n'),
     })
