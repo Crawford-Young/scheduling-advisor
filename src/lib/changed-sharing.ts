@@ -41,6 +41,18 @@ export function changedSharing(
   }
 }
 
+/**
+ * "Keep private" in the event dialog: the level is sent though it did not
+ * change, so the save records it as the person's choice.
+ */
+export function keptPrivate({
+  keepPrivate,
+}: {
+  readonly keepPrivate?: boolean
+}): Partial<SharingSeed> {
+  return keepPrivate === true ? { visibility: 'private' } : {}
+}
+
 /** What a save sends of its detail blocks. */
 export interface ChangedDetails {
   readonly details?: DetailBlock[]

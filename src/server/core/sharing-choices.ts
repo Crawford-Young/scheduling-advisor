@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, eq, exists, gt, inArray, is, isNotNull, or, sql, SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, is, isNotNull, ne, or, sql, SQL } from 'drizzle-orm'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, sessionSharingChoices } from '@/db/schema'
@@ -9,6 +9,7 @@ import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import {
   levelOf,
   loosenChoices,
+  mapChoices,
   originalSlot,
   type ChosenParts,
   type LoosenedRow,
@@ -168,6 +169,60 @@ async function readChoices(
         inArray(sessionSharingChoices.seriesId, [...seriesIds]),
       ),
     )
+}
+
+/**
+ * The events of `userId`'s that the event dialog offers "Keep private" for: a
+ * private session of a recordable series, moved by Google (an override link) or
+ * by the person (`movedFromAt`), with no level chosen for its original place.
+ * For the owner's own pages only.
+ */
+export async function keepPrivateOffers(userId: string): Promise<ReadonlySet<string>> {
+  const override = and(eq(googleEventLinks.kind, 'override'), ne(googleEventLinks.etag, RDATE_ETAG))
+  const moved = await db
+    .select({
+      id: events.id,
+      seriesId: events.seriesId,
+      startAt: sql<Date>`${events.startAt}`.mapWith(events.startAt),
+      movedFromAt: events.movedFromAt,
+      seriesSlot: events.seriesSlot,
+      linkOriginalStartAt: googleEventLinks.originalStartAt,
+      linkEtag: googleEventLinks.etag,
+    })
+    .from(events)
+    .leftJoin(
+      googleEventLinks,
+      and(eq(googleEventLinks.eventId, events.id), eq(googleEventLinks.userId, events.userId)),
+    )
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.visibility, 'private'),
+        isNotNull(events.seriesId),
+        isNotNull(events.startAt),
+        or(isNotNull(events.movedFromAt), override),
+      ),
+    )
+  if (moved.length === 0) return new Set()
+  const ids = moved.map(({ seriesId }) => seriesId!)
+  const series = await recordableSeries(userId, inArray(eventSeries.id, ids))
+  if (series.length === 0) return new Set()
+  const read = await readChoices(
+    userId,
+    series.map(({ id }) => id),
+  )
+  const offered = series.flatMap((one) => {
+    const places = moved
+      .filter(({ seriesId }) => seriesId === one.id)
+      .map((row) => ({ id: row.id, ...placedRow(one, row) }))
+    const levels = read.flatMap(({ choice }) =>
+      choice.seriesId === one.id && choice.visibility !== null ? [choice] : [],
+    )
+    const held = [...mapChoices(one, levels, places).values()].flat()
+    const chosen = new Set(held.map(({ startAt }) => startAt.getTime()))
+    return places.filter(({ originalStartAt }) => !chosen.has(originalStartAt.getTime()))
+  })
+  return new Set(offered.map(({ id }) => id))
 }
 
 /** The sharing columns of an event, with their types. */

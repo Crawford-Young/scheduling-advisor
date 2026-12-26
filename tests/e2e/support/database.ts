@@ -2885,3 +2885,65 @@ export async function seedOvernightUser(): Promise<{ readonly id: string }> {
   })
   return { id }
 }
+
+const MOVED_FROM_HOUR = 10
+const MOVED_TO_HOUR = 16
+const SESSION_MINUTES = 60
+const A_DAY_MS = 86_400_000
+
+/**
+ * A daily series linked to an imported one, whose only session, tomorrow (UTC),
+ * was moved by the person and still has the import's private level.
+ */
+export async function seedMovedImportedSession(userId: string, title: string): Promise<void> {
+  const day = new Date(Date.now() + A_DAY_MS)
+  const at = (hour: number, minute = 0): Date => {
+    const instant = new Date(day)
+    instant.setUTCHours(hour, minute, 0, 0)
+    return instant
+  }
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({
+      userId,
+      title,
+      freq: 'daily',
+      startMinutes: MOVED_FROM_HOUR * 60,
+      durationMin: SESSION_MINUTES,
+      timeZone: 'UTC',
+      startsAt: at(0),
+      until: at(23, 59),
+      generatedThrough: at(23, 59),
+    })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error(`Could not seed the series ${title}`)
+  const calendarId = 'e2e-imported-calendar'
+  await db
+    .insert(schema.googleImportCalendars)
+    .values({ userId, calendarId, summary: 'Imported', accessRole: 'owner' })
+  await db.insert(schema.googleEventLinks).values({
+    userId,
+    calendarId,
+    googleEventId: `e2e-series-${series.id}`,
+    seriesId: series.id,
+    kind: 'series',
+    etag: '"1"',
+  })
+  await db.insert(schema.events).values({
+    userId,
+    title,
+    seriesId: series.id,
+    startAt: at(MOVED_TO_HOUR),
+    endAt: at(MOVED_TO_HOUR + 1),
+    movedFromAt: at(MOVED_FROM_HOUR),
+  })
+}
+
+/** The levels a user has chosen for single sessions, one per stored choice. */
+export async function sessionLevelsChosenBy(userId: string): Promise<(string | null)[]> {
+  const rows = await db
+    .select({ visibility: schema.sessionSharingChoices.visibility })
+    .from(schema.sessionSharingChoices)
+    .where(eq(schema.sessionSharingChoices.userId, userId))
+  return rows.map((row) => row.visibility)
+}

@@ -31,6 +31,7 @@ vi.mock('@/db', async () => {
 import { eq, getTableColumns, sql } from 'drizzle-orm'
 import { events, eventSeries, sessionSharingChoices } from '@/db/schema'
 import {
+  keepPrivateOffers,
   openedSharing,
   saveSessionsFor,
   sendsOpening,
@@ -394,5 +395,54 @@ describe('sendsOpening', () => {
     [{ details: [note(true)], detailsSharedChanged: ['n1'] }, true],
   ])('%j: %s', (sent, opens) => {
     expect(sendsOpening(sent)).toBe(opens)
+  })
+})
+
+describe('keepPrivateOffers', () => {
+  /** A candidate as its read returns it: a private session of a series that was moved. */
+  const moved = (startAt = START, id = EVENT): unknown[] => [
+    id,
+    SERIES,
+    '2027-01-12T16:00:00.000Z',
+    startAt,
+    0,
+    null,
+    null,
+  ]
+  const offers = async (): Promise<string[]> => [...(await keepPrivateOffers(USER))]
+
+  it('reads once when no private session of a series was moved', async () => {
+    stored({ sessions: [] })
+
+    expect(await offers()).toEqual([])
+    expect(texts()).toHaveLength(1)
+    expect(proxy.calls[0]!.params).toEqual(expect.arrayContaining([USER, 'private', RDATE_ETAG]))
+  })
+
+  it('offers nothing in a series whose choices are not recorded', async () => {
+    stored({ series: [], sessions: [moved()] })
+
+    expect(await offers()).toEqual([])
+  })
+
+  it('offers a session with no choice', async () => {
+    stored({ sessions: [moved()] })
+
+    expect(await offers()).toEqual([EVENT])
+  })
+
+  it('leaves out the session a level is chosen for, and only that one', async () => {
+    stored({ choices: [choiceRow()], sessions: [moved(), moved(LATER, OTHER)] })
+
+    expect(await offers()).toEqual([OTHER])
+  })
+
+  it('offers a session whose choice names no level', async () => {
+    stored({
+      choices: [choiceRow({ visibility: null, locationHidden: true })],
+      sessions: [moved()],
+    })
+
+    expect(await offers()).toEqual([EVENT])
   })
 })
