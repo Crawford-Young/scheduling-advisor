@@ -504,6 +504,15 @@ test.describe('at 1280px', () => {
     await edit.getByLabel('Title').fill(renamed)
     await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)
+    // Cancel stores nothing and gives the edit back as typed, ready to save again.
+    await question(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect(question(page)).toBeHidden()
+    await expect(edit.getByLabel('Title')).toHaveValue(renamed)
+    await expect
+      .poll(() => edit.evaluate((dialog) => dialog.contains(document.activeElement)))
+      .toBe(true)
+    expect((await eventsTitled(prefix)).map((e) => e.title)).not.toContain(renamed)
+    await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await question(page).getByRole('button', { name: 'All in series' }).click()
 
     const titlesById = async (): Promise<Record<string, string>> =>

@@ -913,12 +913,13 @@ export function CalendarClient({
   // as before. resyncToken interaction: while the question is open the grid
   // keeps the library's optimistic copy, unless a background refresh brings a
   // changed plan line (`sessionLines` above); Cancel re-seeds it at once
-  // (resyncNow(), nothing was stored), and both scopes bump only after their
+  // (resyncNow(), nothing was stored) and opens the edit again as typed
+  // (`keepDraft` below), and both scopes bump only after their
   // pending call settles (refreshAndResync()). editSavedRef is already set, so
   // the edit dialog's close never adds a bump of its own. A time typed in a
   // spring-forward gap (#616) is only the series' to store, as its rule's slot:
   // "This event" would store instants up to an hour off, so it is refused like
-  // a one-off's gap time (#615) and re-seeded as a Cancel is, nothing stored.
+  // a one-off's gap time (#615), and the edit opens again as after a Cancel.
   // A save from an older build (#49) opens the dialog again over the edit as
   // typed (`keepDraft`): what the dialog left out (untouched details) it seeds
   // from the event as stored when it opens again, which also stays the dialog's
@@ -967,10 +968,13 @@ export function CalendarClient({
     void seriesScope
       .ask({ title: target.title, action: 'edit', weekday, loosens })
       .then((scope) => {
-        if (scope === null) resyncNow()
-        else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
+        if (scope === null) {
+          resyncNow()
+          keepDraft()
+        } else if (scope === 'one' && seriesEdit.wallClockSlot !== undefined) {
           toast.error(TIME_GAP_ERROR)
           resyncNow()
+          keepDraft()
         } else if (scope === 'one') saveEdit(target, values, seed, persisted, keepDraft)
         else if (scope === 'day') {
           // No allDay: the weekday's write keeps the timed row timed.

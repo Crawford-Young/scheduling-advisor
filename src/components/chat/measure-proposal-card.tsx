@@ -2,7 +2,7 @@
 import * as React from 'react'
 import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
-import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
+import { Badge, Button, Card, CardContent } from '@/lib/ui'
 import { logMeasureEntry } from '@/server/actions/measures'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import {
@@ -16,6 +16,7 @@ import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
+import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
 // writes nothing. The ONE write is `logMeasureEntry`, called here when the
@@ -175,22 +176,12 @@ export function MeasureProposalCard({
         )}
 
         {state === 'denying' && (
-          <div className="mt-3 space-y-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why not? (optional)"
-              aria-label="Why not? (optional)"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" aria-label="Cancel" onClick={handleCancel}>
-                Cancel
-              </Button>
-              <Button size="sm" aria-label="Send" onClick={handleSend}>
-                Send
-              </Button>
-            </div>
-          </div>
+          <DenyReasonForm
+            reason={reason}
+            onReasonChange={setReason}
+            onCancel={handleCancel}
+            onSend={handleSend}
+          />
         )}
       </CardContent>
     </Card>

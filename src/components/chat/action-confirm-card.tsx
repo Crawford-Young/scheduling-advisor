@@ -2,13 +2,14 @@
 import * as React from 'react'
 import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
-import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
+import { Badge, Button, Card, CardContent } from '@/lib/ui'
 import {
   ACCEPTED_BADGE_CLASS,
   CONFIRM_BUTTON_CLASS,
   DECLINED_BADGE_CLASS,
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
+import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 export interface ActionConfirmCardProps {
   readonly action: string
@@ -170,21 +171,12 @@ export function ActionConfirmCard({
         )}
 
         {state === 'denying' && (
-          <div className="mt-3 space-y-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why not? (optional)"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" aria-label="Cancel" onClick={handleCancel}>
-                Cancel
-              </Button>
-              <Button size="sm" aria-label="Send" onClick={handleSend}>
-                Send
-              </Button>
-            </div>
-          </div>
+          <DenyReasonForm
+            reason={reason}
+            onReasonChange={setReason}
+            onCancel={handleCancel}
+            onSend={handleSend}
+          />
         )}
       </CardContent>
     </Card>
