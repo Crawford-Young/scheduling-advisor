@@ -4327,6 +4327,76 @@ describe('the batch', () => {
     expect(callsMatching(/"held_dates"/)).toEqual([])
   })
 
+  it.each([
+    ['one a choice holds counts for a new day', '2026-01-12T09:00:00.000Z', 'private'],
+    ['one no choice holds does not', '2026-01-19T09:00:00.000Z', 'public'],
+  ])('reads which stored sessions a choice holds: %s', async (_name, chosenAt, level) => {
+    const stood = new Date('2026-01-12T09:00:00.000Z')
+    const fresh = new Date('2026-02-02T09:00:00.000Z')
+    const choice: ReadSharingChoice = {
+      id: 'c1',
+      seriesId: SERIES,
+      version: '7',
+      originalStartAt: new Date(chosenAt),
+      timeZone: 'UTC',
+      seriesSlot: 0,
+      onRule: true,
+      visibility: 'private',
+      locationHidden: false,
+      descriptionHidden: false,
+      hiddenBlockIds: [],
+      heldDates: [],
+    }
+    const hidden = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+    vi.mocked(sharingChoicesOf).mockResolvedValueOnce(new Map([[SERIES, [choice]]]))
+    vi.mocked(storedSessionsOf).mockResolvedValueOnce(
+      new Map([
+        [
+          SERIES,
+          [
+            {
+              eventId: EVENT,
+              originalStartAt: stood,
+              seriesSlot: 0,
+              level: { ...hidden, visibility: 'private' as const, sharedBlockIds: [] },
+            },
+          ],
+        ],
+      ]),
+    )
+    const plan = rebuilding()
+    const day = '2026-01-12'
+    const floorRow = {
+      eventId: EVENT,
+      floor: { ...hidden, visibility: 'private' as const, sharedBlockIds: new Set<string>() },
+      storedKey: day,
+      newZoneKey: day,
+      places: [stood.getTime()],
+    }
+    vi.mocked(planSync).mockReturnValueOnce({
+      ...plan,
+      generations: [{ ...plan.generations[0]!, floorRows: [floorRow] }],
+    })
+    const row = {
+      userId: USER,
+      seriesId: SERIES,
+      seriesSlot: 0,
+      title: 'Fresh',
+      startAt: fresh,
+      endAt: fresh,
+      visibility: 'public' as const,
+      details: [],
+    }
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({ rows: [row], generatedThrough: MARK })
+    play({ series: [seriesColumns({ startsAt: '2026-01-01 09:00:00+00', dayVariants: [] })] })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    const inserts = batchCalls().filter((call) => call.sql.startsWith('insert into "events"'))
+    const written = inserts.find((call) => call.params.includes('Fresh'))!
+    expect(written.params).toContain(level)
+  })
+
   it('stores the dates a choice settled on in its own batch, before the commit point', async () => {
     const startAt = new Date('2026-01-12T09:00:00.000Z')
     const hidden: ReadSharingChoice = {
