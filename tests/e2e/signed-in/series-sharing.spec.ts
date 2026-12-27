@@ -244,7 +244,7 @@ async function editSeries(
   edit: (dialog: Locator) => Promise<void>,
 ): Promise<void> {
   await page.goto(`/events?edit=${owner.seriesId}`)
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
   await edit(dialog)
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()

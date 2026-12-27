@@ -1120,6 +1120,7 @@ export function useSeriesActions({
         <EventFormDialog
           open
           mode="edit"
+          editsSeries
           onOpenChange={setEditOpen}
           onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}

@@ -37,6 +37,7 @@ const WALK: SessionWalk = {
   plan: PLAN,
   planVersion: 'a'.repeat(64),
   ownPlan: true,
+  inSeries: false,
   checkedIn: false,
 }
 

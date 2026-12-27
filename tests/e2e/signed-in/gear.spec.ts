@@ -139,7 +139,7 @@ async function openSeriesEdit(page: Page, title: string): Promise<Locator> {
   const label = `Edit series: ${title}`
   await waitForHydration(page, `button[aria-label="${label}"]`, SETTLE_TIMEOUT_MS)
   await page.getByRole('button', { name: label }).click()
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible()
   return dialog
 }

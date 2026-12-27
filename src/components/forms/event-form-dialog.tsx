@@ -246,6 +246,8 @@ export interface EventFormDialogProps {
    * `initialValues` (present → "Edit event"), preserved for back-compat.
    */
   readonly mode?: 'create' | 'edit'
+  /** The edit is of a whole series, so the heading says so. */
+  readonly editsSeries?: boolean
   /**
    * Hides the Repeat section at consumers whose submit path cannot persist a
    * rule — the plain-event edit sites (calendar popover edit, one-off event
@@ -815,6 +817,7 @@ export function EventFormDialog({
   isPending = false,
   use24h = false,
   mode,
+  editsSeries = false,
   showRecurrence = true,
   showTracking = mode === 'create',
   showUsesGear = false,
@@ -1020,8 +1023,9 @@ export function EventFormDialog({
 
   const isEdit = mode ? mode === 'edit' : initialValues !== undefined
   const repeatOnShown = showRepeatOn && !isEdit && showRecurrence && freq === 'none'
+  const editedThing = editsSeries ? 'series' : 'event'
   const dialogTitle = isEdit
-    ? 'Edit event'
+    ? `Edit ${editedThing}`
     : initialValues?.tracked === true
       ? 'New habit'
       : 'New event'
@@ -1374,7 +1378,7 @@ export function EventFormDialog({
       title={dialogTitle}
       description={
         isEdit
-          ? 'Edit event details.'
+          ? `Edit ${editedThing} details.`
           : dialogTitle === 'New habit'
             ? 'A repeating event with a weekly target.'
             : 'Create an event.'

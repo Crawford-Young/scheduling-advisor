@@ -23,6 +23,7 @@ const WALK: SessionWalk = {
   },
   planVersion: 'v1',
   ownPlan: true,
+  inSeries: false,
   checkedIn: false,
 }
 const SWAP = { changes: [{ item: 'i1', action: 'swap' as const, name: 'Swim', minutes: 15 }] }

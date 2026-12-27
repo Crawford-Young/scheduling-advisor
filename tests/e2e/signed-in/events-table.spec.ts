@@ -609,7 +609,7 @@ test('/habits redirects here and ?edit= opens that series’ edit dialog', async
 }) => {
   await page.goto(`/habits?edit=${eventsUser.seriesIds.standup}`)
   await expect(page).toHaveURL(new RegExp(`/events\\?edit=${eventsUser.seriesIds.standup}$`))
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(
     EVENTS_TABLE_TITLES.standup,
@@ -623,7 +623,7 @@ test('closing the ?edit= dialog drops the param, and following the link again re
   const editUrl = new RegExp(`/events\\?edit=${eventsUser.seriesIds.mobility}$`)
   // Wait on the dialog, not the heading: an open modal hides the h1.
   await page.goto(`/events?edit=${eventsUser.seriesIds.mobility}`)
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible()
 
   // Escape is a no-op until hydration; retry until the dialog really closes.

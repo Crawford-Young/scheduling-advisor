@@ -2524,7 +2524,12 @@ async function editRule(
                 startAt: retitled ? edited.startAt : startOnItsDay(reach, edited.startAt),
                 endAt: edited.endAt,
                 reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
-                movedFromAt: null,
+                // A done or past session is still the one of the day it was moved from.
+                movedFromAt: sql`case when ${and(
+                  eq(events.status, 'pending'),
+                  gt(events.startAt, now),
+                  noCheckIn(),
+                )} then null else ${events.movedFromAt} end`,
                 updatedAt: now,
               })
               .where(

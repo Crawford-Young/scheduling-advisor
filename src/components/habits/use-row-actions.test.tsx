@@ -358,6 +358,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     showTracking,
     showUsesGear,
     shareDetailsByDefault,
+    editsSeries,
   }: {
     open: boolean
     onOpenChange: (open: boolean) => void
@@ -369,6 +370,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     showTracking?: boolean
     showUsesGear?: boolean
     shareDetailsByDefault?: boolean
+    editsSeries?: boolean
   }) => {
     React.useEffect(() => {
       eventMountCount += 1
@@ -388,6 +390,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-visibility">{initialValues?.visibility ?? ''}</span>
         <span data-testid="evt-use24h">{String(use24h ?? '')}</span>
         <span data-testid="evt-mode">{mode ?? ''}</span>
+        <span data-testid="evt-edits-series">{String(editsSeries ?? false)}</span>
         <span data-testid="evt-show-recurrence">{String(showRecurrence ?? 'default')}</span>
         <span data-testid="evt-show-tracking">{String(showTracking ?? 'default')}</span>
         <span data-testid="evt-tracked">{String(initialValues?.tracked ?? '')}</span>
@@ -727,6 +730,7 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-visibility')).toHaveTextContent('private')
     expect(screen.getByTestId('evt-use24h')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-mode')).toHaveTextContent('edit')
+    expect(screen.getByTestId('evt-edits-series')).toHaveTextContent('false')
     expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(EVENT_DETAILS)
     expect(screen.getByTestId('evt-remind')).toHaveTextContent('30')
     // One-off event edit site: submit path (updateEvent) discards recurrence.
@@ -1746,6 +1750,7 @@ describe('useSeriesActions', () => {
 
     expect(screen.getByTestId('evt-title')).toHaveTextContent('Stretch')
     expect(screen.getByTestId('evt-mode')).toHaveTextContent('edit')
+    expect(screen.getByTestId('evt-edits-series')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-all-day')).toHaveTextContent('false')
     expect(screen.getByTestId('evt-color')).toHaveTextContent('blue')
     expect(screen.getByTestId('evt-location')).toHaveTextContent('Home')

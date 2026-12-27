@@ -70,6 +70,7 @@ const WALK: SessionWalk = {
   plan: PLAN,
   planVersion: VERSION,
   ownPlan: true,
+  inSeries: false,
   checkedIn: false,
 }
 
@@ -155,6 +156,28 @@ describe('buildCheckInProposal', () => {
     })
     expect(built.lines[0]?.actual).toBe('Reps per set: 8, 8, 8 at 7.5 kg')
     expect(built.lines[2]?.actual).toBe('12.5 min')
+  })
+
+  it.each([
+    ['a weight, in a series', true, '7.5 kg', true],
+    ['a weight, not in a series', false, '7.5 kg', undefined],
+    ['no set done, in a series', true, undefined, undefined],
+  ])('says whether a weight can carry over: %s', (_, inSeries, weight, carries) => {
+    const built = buildCheckInProposal(
+      { ...WALK, inSeries },
+      {
+        items: [
+          weight === undefined
+            ? { item: 'i1', status: 'skipped' }
+            : { item: 'i1', status: 'done', weight },
+          { item: 'i2', status: 'skipped' },
+          { item: 'i3', status: 'skipped' },
+          { item: 'i4', status: 'skipped' },
+        ],
+      },
+    )
+    if ('error' in built) throw new Error(built.error)
+    expect(built.weightCarries).toBe(carries)
   })
 
   it.each([

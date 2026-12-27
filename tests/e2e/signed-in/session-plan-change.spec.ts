@@ -142,6 +142,7 @@ async function cardFor(walker: Walker): Promise<PlanChangeProposal> {
       plan,
       planVersion: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
       ownPlan: true,
+      inSeries: false,
       checkedIn: false,
     },
     CHANGE,

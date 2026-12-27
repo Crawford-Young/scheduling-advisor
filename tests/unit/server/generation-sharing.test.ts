@@ -19,6 +19,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  or: vi.fn(),
   eq: vi.fn(),
   and: vi.fn(),
   gte: vi.fn(),
