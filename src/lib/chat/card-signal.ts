@@ -207,14 +207,18 @@ export function denyLine(summary: string, reason: string): string {
   return reason ? `${named}${DENY_REASON_MARKER}${reason}` : named
 }
 
+/** What a deny line holds. */
+export interface DeniedParts {
+  readonly summary: string
+  readonly reason: string
+}
+
 /**
  * What a deny line names and why, each empty when the line has none; null for
  * any other text. The reason comes last, so the split is at the last marker: a
  * summary holding the marker text stays whole.
  */
-export function deniedParts(
-  text: string,
-): { readonly summary: string; readonly reason: string } | null {
+export function deniedParts(text: string): DeniedParts | null {
   if (text !== DENY_SIGNAL && !text.startsWith(DENY_SIGNAL_PREFIX)) return null
   const marker = text.lastIndexOf(DENY_REASON_MARKER)
   return {
