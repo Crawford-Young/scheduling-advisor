@@ -69,8 +69,9 @@ async function typeHour(user: User, name: 'Start' | 'End', hour: number): Promis
   await user.type(field, `${String(hour)}{Enter}`)
 }
 
-const pressSave = (user: User): Promise<void> =>
-  user.click(screen.getByRole('button', { name: /^save$/i }))
+// A refusal's toast can show a moment before the button reads "Save" again.
+const pressSave = async (user: User): Promise<void> =>
+  user.click(await screen.findByRole('button', { name: /^save$/i }))
 
 // Wednesday 9 December, in UTC.
 const at = (hour: number, day = 9): string => new Date(Date.UTC(2026, 11, day, hour)).toISOString()
