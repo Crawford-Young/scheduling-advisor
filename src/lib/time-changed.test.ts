@@ -96,6 +96,12 @@ describe('timeRefusalText', () => {
     )
   })
 
+  it('says the series was not changed', () => {
+    expect(timeRefusalText(current, 'series-shift', false)).toBe(
+      'The time was changed elsewhere to Thu, Jan 8, 10:00 AM - 11:00 AM, so the series was not changed. Check the time and save again.',
+    )
+  })
+
   it('says an event on another weekday was moved, an all-day one and one with no time too', () => {
     expect(timeRefusalText(current, 'other-weekday', false)).toBe(
       'The event was moved elsewhere to Thu, Jan 8, 10:00 AM - 11:00 AM. Nothing was saved. Check the day and save again.',

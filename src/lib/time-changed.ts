@@ -25,8 +25,9 @@ export interface TimeChangedElsewhere {
 }
 
 /**
- * The stored time an edit form opened over, sent beside a changed time. Only a
- * precondition: it is compared, never written. Absent, the save is as before.
+ * The time an edit form or drag started from, sent beside a changed time and with
+ * every "Every <Weekday>" save. Only a precondition: it is compared, never
+ * written. Absent, the save is as before.
  */
 export const timeSeenSchema = z
   .strictObject({
@@ -78,7 +79,7 @@ function timeWords(time: EventTime, use24h: boolean): string {
 }
 
 /** Why a time edit was not saved over the time stored now. */
-export type TimeRefusalReason = 'ends-before-start' | 'other-weekday'
+export type TimeRefusalReason = 'ends-before-start' | 'other-weekday' | 'series-shift'
 
 /** What the person reads then: the time as stored now, and what is wrong with their change. */
 export function timeRefusalText(
@@ -87,7 +88,12 @@ export function timeRefusalText(
   use24h: boolean,
 ): string {
   const now = timeWords(current, use24h)
-  return reason === 'ends-before-start'
-    ? `The time was changed elsewhere to ${now}. Your change would end before it starts.`
-    : `The event was moved elsewhere to ${now}. Nothing was saved. Check the day and save again.`
+  switch (reason) {
+    case 'ends-before-start':
+      return `The time was changed elsewhere to ${now}. Your change would end before it starts.`
+    case 'other-weekday':
+      return `The event was moved elsewhere to ${now}. Nothing was saved. Check the day and save again.`
+    case 'series-shift':
+      return `The time was changed elsewhere to ${now}, so the series was not changed. Check the time and save again.`
+  }
 }

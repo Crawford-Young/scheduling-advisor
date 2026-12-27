@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { saveOnCurrentTime, timeRefusalOf } from './save-on-current-time'
+import { saveOnCurrentTime, saveOnSeenTime, timeRefusalOf } from './save-on-current-time'
 import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
 
 const at = (day: number, hour: number): string => new Date(2026, 0, day, hour).toISOString()
@@ -83,6 +83,48 @@ describe('saveOnCurrentTime', () => {
       refusedTime: current,
       shownTime: time(8, 9, 12),
       reason: 'other-weekday',
+    })
+  })
+  it('refuses an edit with no time of its own that no longer fits, showing the stored one', async () => {
+    const current = time(8, 9, 10)
+    const send = vi.fn(async (): Promise<object> => changedTo(current))
+
+    const result = await saveOnCurrentTime({
+      values: {},
+      opening: time(7, 9, 10),
+      send,
+      fits: () => false,
+    })
+    expect(send).toHaveBeenCalledExactlyOnceWith({}, time(7, 9, 10))
+    expect(timeRefusalOf(result)).toEqual({
+      refusedTime: current,
+      shownTime: current,
+      reason: 'other-weekday',
+    })
+  })
+})
+
+describe('saveOnSeenTime', () => {
+  const values = time(7, 9, 12)
+  const opening = time(7, 9, 10)
+
+  it('sends the time as typed over the one the form opened on', async () => {
+    const send = vi.fn(async (): Promise<object> => SAVED)
+
+    expect(await saveOnSeenTime({ values, opening, send })).toBe(SAVED)
+    expect(send).toHaveBeenCalledExactlyOnceWith(values, opening)
+  })
+
+  it('sends nothing again when the time was changed elsewhere, and shows that one', async () => {
+    const current = time(7, 14, 15)
+    const send = vi.fn(async (): Promise<object> => changedTo(current))
+
+    const result = await saveOnSeenTime({ values, opening, send })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(timeRefusalOf(result)).toEqual({
+      refusedTime: current,
+      shownTime: current,
+      reason: 'series-shift',
     })
   })
 })

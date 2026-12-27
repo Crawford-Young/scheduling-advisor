@@ -34,6 +34,7 @@ import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
+import { GridSeed, useDrawnRows } from '@/components/calendar/drawn-rows'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
@@ -63,6 +64,7 @@ import {
 } from '@/components/forms/event-form-submit'
 import {
   saveOnCurrentTime,
+  saveOnSeenTime,
   timeRefusalOf,
   type CurrentTimeSave,
   type TimeRefusal,
@@ -158,7 +160,8 @@ function weekdayIn(zone: string, instant: string): number {
  * Whether "Every <Weekday>", asked about the `asked` weekday, still holds a time
  * worked out again over the one stored now (`current`): an event moved to
  * another weekday since would rewrite that weekday's sessions, not the ones the
- * person chose. One with no time left is the server's to answer.
+ * person chose. An edit with no time of its own asks only for that weekday. One
+ * with no time left is the server's to answer.
  */
 function weekdayStillFits(
   zone: string,
@@ -166,11 +169,9 @@ function weekdayStillFits(
   current: EventTime,
   time: TypedTime,
 ): boolean {
-  if (current.startAt === null || !time.startAt) return true
-  return (
-    weekdayIn(zone, current.startAt) === asked &&
-    dayTimeFits(zone, time.startAt, current.startAt, current.allDay)
-  )
+  if (current.startAt === null) return true
+  if (weekdayIn(zone, current.startAt) !== asked) return false
+  return !time.startAt || dayTimeFits(zone, time.startAt, current.startAt, current.allDay)
 }
 
 /**
@@ -249,13 +250,22 @@ interface AppCalendarEvent {
 /** The finished edit's "Keep private"; a move or resize has none. */
 type KeepChoice = Pick<EventFormValues, 'keepPrivate'>
 
-/** A changed time, the stored one it was typed over, and when that still fits. */
-type TimedEdit = Pick<CurrentTimeSave<object>, 'values' | 'opening' | 'fits'>
+/**
+ * A changed time and the one it was typed or dragged over. `values` is empty
+ * when the edit leaves the time alone, or when the write's own fields hold it: a
+ * drag on "All in series" names no allDay, so each session keeps its own.
+ */
+type TimedEdit = Pick<CurrentTimeSave<object>, 'values' | 'opening'>
 
-/** What a series write takes from the edit form it came from; a move or resize has none. */
-interface FormEdit extends KeepChoice {
+/** What "All in series" takes beside its fields. */
+interface AllSeriesEdit extends KeepChoice {
   /** Absent: the edit leaves the time alone. */
   readonly timed?: TimedEdit
+}
+
+/** What "Every <Weekday>" takes beside its fields; it always names the time it saw. */
+interface SeriesDayEdit extends KeepChoice {
+  readonly timed: TimedEdit & Required<Pick<CurrentTimeSave<object>, 'fits'>>
 }
 
 /**
@@ -354,14 +364,39 @@ function toEventFormValues(
 }
 
 /**
- * The library's popover hands its Edit over with what was typed there, which is
- * stored nowhere yet. True when that differs from the stored event.
+ * `opening` with what the library's popover handed over as typed there, which is
+ * how the grid draws the event from then on. A time left alone there stays the
+ * opening's own: the popover re-builds it to the minute.
  */
-function popoverEdited(e: LibraryCalendarEvent, stored: AppCalendarEvent, seed: EditSeed): boolean {
-  const words = (event: LibraryCalendarEvent): string =>
-    JSON.stringify([event.title, event.color, event.location || null, event.description || null])
-  const retimed = editTimeFields(toEventFormValues(e, stored, seed), false, stored)
-  return words(e) !== words(toLibraryEvent(stored)) || Object.keys(retimed).length > 0
+function handedOver(
+  e: LibraryCalendarEvent,
+  opening: AppCalendarEvent,
+  seed: EditSeed,
+): AppCalendarEvent {
+  const { startAt } = editTimeFields(toEventFormValues(e, opening, seed), false, opening)
+  const typed = { startAt: e.start, endAt: e.end, allDay: e.allDay ?? false }
+  return {
+    ...(startAt === undefined ? opening : withTime(opening, typed)),
+    title: e.title,
+    color: e.color,
+    location: e.location,
+    description: e.description,
+  }
+}
+
+/**
+ * The library's popover hands its Edit over with what was typed there, which is
+ * stored nowhere yet. True when that differs from the event as it was `shown`.
+ */
+function popoverEdited(typed: AppCalendarEvent, shown: AppCalendarEvent): boolean {
+  const drawn = (row: AppCalendarEvent): string => {
+    const { title, start, end, allDay, color, location, description } = toLibraryEvent(row)
+    return JSON.stringify([
+      [title, start, end, allDay ?? false, color],
+      [location || null, description || null],
+    ])
+  }
+  return drawn(typed) !== drawn(shown)
 }
 
 // ─── CalendarClient ───────────────────────────────────────────────────────────
@@ -644,10 +679,11 @@ export function CalendarClient({
   // `fixed: false` never lifts updateEvent's fixed guard on an event fixed since
   // then (#945), and sharing saved elsewhere since then stands.
   const [editSeed, setEditSeed] = useState<EditSeed>(() => openingSeed(undefined))
-  // The stored row as the edit dialog opened over it: a save measures every
-  // field and the time against it, so one saved elsewhere since then stands. It
-  // can differ from what the dialog shows, since the popover's own Save may have
-  // changed that already. undefined = no stored row then (a chip still saving).
+  // The row as its chip showed it when the edit dialog opened (`drawnRows`): a
+  // save measures every field and the time against it, so one saved elsewhere
+  // since then stands. It can differ from what the dialog shows only by what the
+  // popover's own Save changed. undefined = no stored row then (a chip still
+  // saving).
   const [editStored, setEditStored] = useState<AppCalendarEvent | undefined>(undefined)
   // What a save from an older build left unsaved (#49): the edit dialog opens
   // again over it, so the typed edit is not lost. null = seed from the event.
@@ -684,6 +720,12 @@ export function CalendarClient({
   const confirmedRef = React.useRef(false)
   // The edit dialog's twin of confirmedRef: a save vs a close without saving.
   const editSavedRef = React.useRef(false)
+  const drawnRows = useDrawnRows()
+  // Whether an edit dialog is open now, for a save that settles later.
+  const editOpenRef = React.useRef(false)
+  React.useEffect(() => {
+    editOpenRef.current = editTarget !== null
+  }, [editTarget])
   const isClient = useIsClient()
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
@@ -837,9 +879,14 @@ export function CalendarClient({
     editSavedRef.current = false
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
+    // Never `stored` as it is: a drag or an earlier popover Save shows on the
+    // chip before its row is refreshed, and a refreshed row can wait for the grid.
+    const opening = stored && drawnRows.shown(stored)
+    const typed = opening && handedOver(libEvent, opening, seed)
+    if (typed) drawnRows.drew(typed)
     setEditSeed(seed)
-    setEditStored(stored)
-    setEditOpenedUnsaved(stored !== undefined && popoverEdited(libEvent, stored, seed))
+    setEditStored(opening)
+    setEditOpenedUnsaved(opening !== undefined && popoverEdited(typed!, opening))
     setEditDraft(null)
     setEditTarget(libEvent)
   }
@@ -888,12 +935,13 @@ export function CalendarClient({
   // (`SERIES_EDIT_FAILED`: nothing changed, save again). `seriesId` is the
   // series the question was asked about: when the Undo of a merge has put the
   // event back in another since, that same refusal says to save again. A form's
-  // changed time is in `edit.timed`, not `input`: it goes over the time stored
-  // now (`saveOnCurrentTime`).
+  // changed time is in `edit.timed`, not `input`. Core shifts every session by
+  // the change from the time stored now, so a time changed elsewhere refuses the
+  // save (`saveOnSeenTime`).
   function saveAllInSeries(
     seriesId: string,
     input: Readonly<Record<string, unknown>> & { readonly eventId: string },
-    edit: FormEdit,
+    edit: AllSeriesEdit,
     failure: string,
     keepDraft?: KeepDraft,
   ): void {
@@ -904,7 +952,7 @@ export function CalendarClient({
         keptFirst(edit, input.eventId, () => {
           kept = edit.keepPrivate === true
           if (edit.timed === undefined) return updateSeriesOccurrences(input, seriesId)
-          return saveOnCurrentTime({
+          return saveOnSeenTime({
             ...edit.timed,
             send: (typed, timeSeen) =>
               updateSeriesOccurrences({ ...input, ...seriesScopeTime(typed), timeSeen }, seriesId),
@@ -929,11 +977,12 @@ export function CalendarClient({
   // them (#1152): a yes sends it again with their ids, a no opens the form it
   // came from over what was typed. "Keep private" is recorded before the call
   // that asks, so a no says it stands and reopens the form without the offer,
-  // and a second call (with ids) starts out kept. A form's changed time is in
-  // `edit.timed`, as for "All in series".
+  // and a second call (with ids) starts out kept. Every call names the time the
+  // edit saw (`edit.timed`, no `values` when it leaves the time alone), so an
+  // event moved to another weekday since is refused, never that weekday changed.
   function saveSeriesDay(
     input: Readonly<Record<string, unknown>> & { readonly eventId: string },
-    edit: FormEdit,
+    edit: SeriesDayEdit,
     failure: string,
     keepDraft?: KeepDraft,
     replaceEditedPlans?: readonly string[],
@@ -944,13 +993,13 @@ export function CalendarClient({
       () =>
         keptFirst(edit, input.eventId, () => {
           kept = edit.keepPrivate === true
-          if (edit.timed === undefined) return updateSeriesDay(sent)
           return saveOnCurrentTime({
             ...edit.timed,
             send: (typed, timeSeen) => {
               // No allDay: the weekday's write keeps the timed row timed.
               const { startAt, endAt, wallClockSlot } = seriesScopeTime(typed) ?? {}
-              return updateSeriesDay({ ...sent, startAt, endAt, wallClockSlot, timeSeen })
+              const time = startAt === undefined ? {} : { startAt, endAt, wallClockSlot }
+              return updateSeriesDay({ ...sent, ...time, timeSeen })
             },
           })
         }),
@@ -985,7 +1034,7 @@ export function CalendarClient({
   // The weekday and time "Every <Weekday>, <time>" names (it adds the choice to
   // the question), else undefined: offered only when the series has per-day
   // variants or several times a day ("All in series" then moves them all), the
-  // edit `fits` the series' zone, and the series runs the stored row's own time
+  // edit `fits` the series' zone, and the series runs the edited row's own time
   // (`seriesSlot`) on its weekday, read in that zone as core reads it.
   function scopeWeekday(
     row: AppCalendarEvent,
@@ -1018,7 +1067,8 @@ export function CalendarClient({
   // from what it first opened with, which also stays the dialog's baseline
   // (`editBaseline`), never the draft. Every field and the time are measured
   // against that opening (`editStored`, `editSeed`), so what was saved elsewhere
-  // since then stands; the live row only says which series and weekday to ask about.
+  // since then stands; the live row only says which series to ask about. "Every
+  // <Weekday>" is the opening's too: the weekday named is the one `timeSeen` is on.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
@@ -1028,7 +1078,10 @@ export function CalendarClient({
     // row now that there is one.
     const opening = editStored ?? persisted
     // A level already `recorded` is offered no more: `false` says so to the dialog.
+    // A refusal comes late: an edit opened since then keeps its typing, and the
+    // message alone says what became of this one.
     const keepDraft: KeepDraft = (recorded, refused) => {
+      if (refused !== undefined && editOpenRef.current) return
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
@@ -1060,13 +1113,10 @@ export function CalendarClient({
       return
     }
     const { fields, ...typedTime } = seriesEdit
-    const weekday = scopeWeekday(persisted, (zone) => fitsOneWeekday(seriesEdit, opening, zone))
-    const edit = (fits?: TimedEdit['fits']): FormEdit => ({
-      keepPrivate: values.keepPrivate,
-      ...(typedTime.startAt === undefined
-        ? {}
-        : { timed: { values, opening: timeOf(opening), fits } }),
-    })
+    const weekday = scopeWeekday(opening, (zone) => fitsOneWeekday(seriesEdit, opening, zone))
+    const { keepPrivate } = values
+    const retimed = typedTime.startAt !== undefined
+    const seen = timeOf(opening)
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
     // Against the series' sharing, as core measures it, never the edited row's:
@@ -1095,10 +1145,17 @@ export function CalendarClient({
         else if (scope === 'day') {
           // Offered only for an occurrence with a link (`scopeWeekday`).
           const zone = seriesLinkByEvent.get(target.id)!.timeZone
-          const asked = weekdayIn(zone, persisted.start)
+          const asked = weekdayIn(zone, opening.start)
           saveSeriesDay(
             { eventId: target.id, ...fields, ...allowFixed },
-            edit((current, time) => weekdayStillFits(zone, asked, current, time)),
+            {
+              keepPrivate,
+              timed: {
+                values: retimed ? values : {},
+                opening: seen,
+                fits: (current, time) => weekdayStillFits(zone, asked, current, time),
+              },
+            },
             EDIT_FAILED,
             keepDraft,
           )
@@ -1110,7 +1167,7 @@ export function CalendarClient({
               ...(Object.keys(fields).length > 0 ? { fields } : {}),
               ...allowFixed,
             },
-            edit(),
+            { keepPrivate, ...(retimed ? { timed: { values, opening: seen } } : {}) },
             EDIT_FAILED,
             keepDraft,
           )
@@ -1229,6 +1286,13 @@ export function CalendarClient({
         },
       )
     }
+    // As the chips were before this drag, which is the time a series write names.
+    const [before] = moves.map(({ id, startAt, endAt }) => {
+      const row = events.find((e) => e.id === id)
+      const shown = row && drawnRows.shown(row)
+      if (shown) drawnRows.drew({ ...shown, start: startAt, end: endAt })
+      return shown
+    })
     const [only] = moves
     const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
     if (persisted?.seriesId == null) {
@@ -1236,27 +1300,36 @@ export function CalendarClient({
       return
     }
     const { seriesId } = persisted
-    const weekday = scopeWeekday(persisted, (zone) =>
-      dayTimeFits(zone, only!.startAt, persisted.start, persisted.allDay === true),
+    const row = before!
+    const weekday = scopeWeekday(row, (zone) =>
+      dayTimeFits(zone, only!.startAt, row.start, row.allDay === true),
     )
+    const { startAt, endAt } = only!
+    const opening = timeOf(row)
     // The question a refused save may ask hands focus back here.
     editedPlans.remember()
     void seriesScope.ask({ title: persisted.title, action: 'move', weekday }).then((scope) => {
       if (scope === null) resyncNow()
       else if (scope === 'one') saveMoves()
-      else if (scope === 'day')
+      else if (scope === 'day') {
+        // Offered only for an occurrence with a link (`scopeWeekday`).
+        const zone = seriesLinkByEvent.get(only!.id)!.timeZone
+        const asked = weekdayIn(zone, row.start)
+        const fits = (current: EventTime, time: TypedTime): boolean =>
+          weekdayStillFits(zone, asked, current, time)
         saveSeriesDay(
-          { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
-          {},
+          { eventId: only!.id, ...allowFixed },
+          { timed: { values: { startAt, endAt }, opening, fits } },
           MOVE_FAILED,
         )
-      else
+      } else {
         saveAllInSeries(
           seriesId,
-          { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
-          {},
+          { eventId: only!.id, startAt, endAt, ...allowFixed },
+          { timed: { values: {}, opening } },
           MOVE_FAILED,
         )
+      }
     })
   })
 
@@ -1552,6 +1625,7 @@ export function CalendarClient({
         className={cn(isWeek && 'md:overflow-x-auto')}
       >
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
+          <GridSeed token={resyncToken} rows={events} onSeed={drawnRows.seeded} />
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[columnView]}
             // The library draws from `date`, the window's first day: 3 days are

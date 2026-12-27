@@ -113,3 +113,19 @@ describe.each(SAVES)('$name with the time its form saw', ({ save }) => {
     })
   })
 })
+
+it('"Every <Weekday>" with no time writes nothing over a time changed since either', async () => {
+  const seriesId = await seedSeries()
+  const { id } = await sessionOn(seriesId, EDITED)
+  await changeElsewhere(id)
+  const sessions = await sessionsOf(seriesId)
+  const series = await seriesRow(seriesId)
+
+  expect(await updateSeriesDayFor(OWNER, { eventId: id, title: TITLE, timeSeen: OPENED })).toEqual({
+    error: TIME_CHANGED_ELSEWHERE,
+    current: ELSEWHERE,
+  })
+
+  expect(await sessionsOf(seriesId)).toEqual(sessions)
+  expect(await seriesRow(seriesId)).toEqual(series)
+})
