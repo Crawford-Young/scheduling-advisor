@@ -4908,7 +4908,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       const dialog = await findKeptDraft('edit')
       expect(action).toHaveBeenCalledTimes(1)
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The time was changed elsewhere to Tue, Jan 6, 1:00 PM - 2:00 PM. ' +
+        'The time is now Tue, Jan 6, 1:00 PM - 2:00 PM. ' +
           'Your change would end before it starts.',
       )
       expect(dialog.dataset.initialTitle).toBe('Mine')
@@ -5011,7 +5011,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       await save(user, change, 'Every Tuesday, 9:00 AM')
       const dialog = await findKeptDraft('edit')
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        `${KEPT_ONLY}. The time was changed elsewhere to Tue, Jan 6, 1:00 PM - 2:00 PM. ` +
+        `${KEPT_ONLY}. The time is now Tue, Jan 6, 1:00 PM - 2:00 PM. ` +
           'Your change would end before it starts.',
       )
       expect(dialog.dataset.offerKeepPrivate).toBe('false')
@@ -5260,7 +5260,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
   describe('"All in series" with a time changed elsewhere', () => {
     const CURRENT = time(6, 14, 15)
     const REFUSED =
-      'The time was changed elsewhere to Tue, Jan 6, 2:00 PM - 3:00 PM, ' +
+      'The time is now Tue, Jan 6, 2:00 PM - 3:00 PM, ' +
       'so the series was not changed. Check the time and save again.'
 
     it('changes nothing and opens again on the time typed, saved from the one stored now', async () => {
@@ -5353,7 +5353,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       await drag(time(6, 9, 11), time(6, 14, 16))
       expect(moveEventsMock).toHaveBeenCalledTimes(1)
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The time was changed elsewhere to Tue, Jan 6, 2:00 PM - 4:00 PM. ' +
+        'The time is now Tue, Jan 6, 2:00 PM - 4:00 PM. ' +
           'Your change would end before it starts.',
       )
     })
@@ -5387,7 +5387,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
     answer(elsewhere(time(6, 13, 14)))
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
-    expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The time was changed elsewhere to Tue/)
+    expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The time is now Tue/)
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     const still = screen.getByRole('dialog', { name: 'event-form' })
     expect(still).toBe(newer)

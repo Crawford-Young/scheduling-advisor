@@ -50,6 +50,7 @@ const RUN: SeriesActionsRow = {
   remindMinutesBefore: null,
   imported: false,
   usesGear: false,
+  updatedAt: '2026-01-05T12:00:00.000Z',
   dayVariants: [],
   slots: [],
 }

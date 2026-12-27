@@ -102,8 +102,10 @@ function writableRows(
  * single statement is all or nothing, so a statement that fails moves no event.
  * The statement checks ownership and `fixed` again (#247), so a row deleted or
  * fixed since the read moves nothing, and the call answers Not found. A move
- * that names the time it started from (`timeSeen`) moves nothing when that
- * changed since. A moved start re-arms the reminder, as updateEvent does.
+ * that names the time it started from (`timeSeen`) moves nothing when the row
+ * as read has another. The statement does not check the time again, so a change
+ * between the read and the write is overwritten. A moved start re-arms the
+ * reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()

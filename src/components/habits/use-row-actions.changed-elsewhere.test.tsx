@@ -204,8 +204,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The time was changed elsewhere to Wed, Dec 9, 13:00 - 14:00. ' +
-          'Your change would end before it starts.',
+        'The time is now Wed, Dec 9, 13:00 - 14:00. ' + 'Your change would end before it starts.',
       ),
     )
     expect(updateEventMock).toHaveBeenCalledTimes(1)
@@ -240,7 +239,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('to Wed, Dec 9, 1:00 PM - 2:00 PM.'),
+        expect.stringContaining('is now Wed, Dec 9, 1:00 PM - 2:00 PM.'),
       ),
     )
   })

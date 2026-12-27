@@ -80,8 +80,9 @@ interface GridSeedProps {
 
 /**
  * Beside a column view: reports the rows the grid's copy starts from, as it
- * mounts and at every bump of its token. In the same commit as the grid draws
- * them, so no press comes between the two.
+ * mounts and at every bump of its token. In the same commit as the grid takes
+ * them, so a press after it reads the rows it was made on. A drag under way when
+ * they land began on the older ones.
  */
 export function GridSeed({ token, rows, onSeed }: GridSeedProps): null {
   const seenRef = React.useRef<number | null>(null)

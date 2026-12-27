@@ -659,6 +659,11 @@ function SeriesHarness(props: {
   )
 }
 
+/** An instant as the viewer's clock reads it, HH:MM. */
+function localClock(instant: string | null): string {
+  return new Date(instant ?? '').toTimeString().slice(0, 5)
+}
+
 function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
   return {
     id: 'series-1',
@@ -685,6 +690,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     remindMinutesBefore: 60,
     imported: false,
     usesGear: false,
+    updatedAt: '2026-01-05T12:00:00.000Z',
     dayVariants: [],
     slots: [],
     ...over,
@@ -1280,6 +1286,82 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     const payload = await saveStale('series-save-new-time')
     const { startMinutes, durationMin } = makeSeries()
     expect(payload).toMatchObject({ expectedTime: { startMinutes, durationMin } })
+  })
+
+  // Saved here and opened again before the page has the saved row.
+  describe('opened again just after a save', () => {
+    const SAVED_AT = '2026-01-05T12:00:01.000Z'
+    const LATER = '2026-01-05T12:00:02.000Z'
+    const WEEKENDS = [0, 6]
+
+    /** Saves `button`, stored as `stored`, and opens the dialog again; `row` lands between. */
+    async function reopenAfterSave(
+      id: string,
+      button: string,
+      stored: Partial<SeriesActionsRow>,
+      row?: Partial<SeriesActionsRow>,
+    ): Promise<ReturnType<typeof userEvent.setup>> {
+      updateSeriesMock.mockResolvedValueOnce({
+        data: { ...makeSeries({ id, ...stored }), updatedAt: new Date(SAVED_AT) },
+      })
+      const user = userEvent.setup()
+      const view = render(<SeriesHarness series={makeSeries({ id, slots: STORED_SLOTS })} />)
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+      if (row) view.rerender(<SeriesHarness series={makeSeries({ id, ...row })} />)
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      return user
+    }
+
+    it('opens on the time just saved, and names it as the one typed over', async () => {
+      const saved = { startMinutes: 660, durationMin: 45 }
+      const user = await reopenAfterSave('series-time-twice', 'series-save-new-time', saved)
+      expect(localClock(screen.getByTestId('evt-start').textContent)).toBe('11:00')
+      expect(localClock(screen.getByTestId('evt-end').textContent)).toBe('11:45')
+      await user.click(screen.getByRole('button', { name: 'series-save-new-time' }))
+      await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesMock.mock.calls[1]![0]).toMatchObject({
+        startMinutes: 720,
+        expectedTime: saved,
+      })
+    })
+
+    it('opens on the days and extra times just saved, and names those times', async () => {
+      const saved = { weekdays: WEEKENDS, slots: EDITED_SLOTS }
+      const user = await reopenAfterSave('series-slots-twice', 'series-save-slots', saved)
+      expect(screen.getByTestId('evt-recur-weekdays')).toHaveTextContent('0,6')
+      expect(screen.getByTestId('evt-slots')).toHaveTextContent(JSON.stringify(EDITED_SLOTS))
+      await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
+      await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesMock.mock.calls[1]![0]).toMatchObject({ expectedSlots: EDITED_SLOTS })
+    })
+
+    it.each([
+      { when: 'has caught up', updatedAt: SAVED_AT },
+      { when: 'was changed again since', updatedAt: LATER },
+    ])('opens on the row once it $when', async ({ updatedAt }) => {
+      const row = { startMinutes: 720, durationMin: 60, updatedAt }
+      const id = `series-row-${updatedAt}`
+      const user = await reopenAfterSave(id, 'series-save-new-time', { startMinutes: 660 }, row)
+      expect(localClock(screen.getByTestId('evt-start').textContent)).toBe('12:00')
+      await user.click(screen.getByRole('button', { name: 'series-save-new-time' }))
+      await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesMock.mock.calls[1]![0]).toMatchObject({
+        expectedTime: { startMinutes: 720, durationMin: 60 },
+      })
+    })
+
+    it('opens on the row after a save that was refused', async () => {
+      updateSeriesMock.mockResolvedValueOnce({ error: SERIES_CHANGED })
+      const user = userEvent.setup()
+      render(<SeriesHarness series={makeSeries({ id: 'series-refused' })} />)
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      await user.click(screen.getByRole('button', { name: 'series-save-new-time' }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_CHANGED))
+      await user.click(screen.getByRole('button', { name: 'edit-series' }))
+      expect(localClock(screen.getByTestId('evt-start').textContent)).toBe('09:00')
+    })
   })
 
   it('sends no opened time with a save that leaves the time alone', async () => {

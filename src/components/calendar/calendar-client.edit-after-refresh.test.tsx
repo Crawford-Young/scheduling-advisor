@@ -347,8 +347,25 @@ describe('CalendarClient: a short form older than its row', () => {
     expect(clock(sheet, 'Start time hour')).toHaveValue('14')
     expect(clock(sheet, 'End time hour')).toHaveValue('15')
     expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
-      'The time was changed elsewhere to Tue, Jan 6, 14:00 - 15:00. Your change would end before it starts.',
+      'The time is now Tue, Jan 6, 14:00 - 15:00. Your change would end before it starts.',
     )
+  })
+
+  it.each([
+    { stored: 'to the end of its day', end: new Date(2026, 0, 6, 23, 59).toISOString() },
+    { stored: 'to the next midnight', end: new Date(2026, 0, 7).toISOString() },
+  ])('opens over a time an all-day event got since, unasked, stored $stored', async ({ end }) => {
+    const user = userEvent.setup()
+    const { rerender } = render(calendar({ ...ROW, start: tuesday(0), end, allDay: true }))
+    const form = await openShortForm(user)
+    await fill(user, within(form).getByRole('textbox', { name: 'Title' }), 'Glazing')
+    rerender(calendar({ ...ROW, start: tuesday(14), end: tuesday(15) }))
+
+    const sheet = await toSheet(user, form)
+    expect(field(sheet, 'Title')).toHaveValue('Glazing')
+    expect(clock(sheet, 'Start time hour')).toHaveValue('14')
+    expect(clock(sheet, 'End time hour')).toHaveValue('15')
+    expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
   it('has nothing to discard when nothing was typed', async () => {

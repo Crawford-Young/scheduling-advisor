@@ -28,6 +28,7 @@ import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
+import { rememberSavedRule, withSavedRule } from '@/components/habits/saved-rules'
 import { useAddedCount } from '@/components/habits/use-added-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
@@ -577,6 +578,8 @@ export interface SeriesActionsRow {
   readonly dayVariants: readonly DayVariant[]
   /** The extra times a day beside its own (cybond-specs#58): the dialog's "Times a day". */
   readonly slots: readonly SeriesSlot[]
+  /** ISO instant of the row's last write: tells a row older than this tab's save. */
+  readonly updatedAt: string
 }
 
 export interface UseSeriesActionsArgs {
@@ -1070,6 +1073,7 @@ export function useSeriesActions({
         }
         return
       }
+      rememberSavedRule(result.data)
       setEditOpen(false)
       router.refresh()
     })
@@ -1148,14 +1152,15 @@ export function useSeriesActions({
     isPending,
     openEdit: () => {
       returnFocus.remember()
-      setSeed(buildSeriesSeed(series))
-      setSeededFlags(seriesFlags(series))
-      setSeededSharing(sharingSeed(series))
-      setSeededDetails(series.details)
-      setSeededVariants(series.dayVariants)
-      setSeededSlots(series.slots)
-      setSeededTarget(shownWeeklyTarget(series))
-      setOpened(series)
+      const latest = withSavedRule(series)
+      setSeed(buildSeriesSeed(latest))
+      setSeededFlags(seriesFlags(latest))
+      setSeededSharing(sharingSeed(latest))
+      setSeededDetails(latest.details)
+      setSeededVariants(latest.dayVariants)
+      setSeededSlots(latest.slots)
+      setSeededTarget(shownWeeklyTarget(latest))
+      setOpened(latest)
       setEditOpen(true)
     },
     openDelete: () => {

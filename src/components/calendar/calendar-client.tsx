@@ -57,6 +57,7 @@ import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
+  localMinuteOfDay,
   newHabitDefaults,
   nextFullHourRange,
   rebaseTime,
@@ -391,6 +392,12 @@ function sameTime(a: AppCalendarEvent, b: AppCalendarEvent): boolean {
   return a.start === b.start && a.end === b.end && (a.allDay ?? false) === (b.allDay ?? false)
 }
 
+/** Whether both read the same start and end clock, whatever their day. */
+function sameClocks(a: AppCalendarEvent, b: AppCalendarEvent): boolean {
+  const minute = (instant: string): number => localMinuteOfDay(new Date(instant))
+  return minute(a.start) === minute(b.start) && minute(a.end) === minute(b.end)
+}
+
 interface TypedOverRow {
   readonly row: AppCalendarEvent
   /** The typed time would end before it starts over the row's: the row's own stays. */
@@ -400,7 +407,8 @@ interface TypedOverRow {
 /**
  * What was typed in the library's popover (`typed` over `opened`, see `handedOver`)
  * put over the event as it is `now`: a refresh can bring it back changed while the
- * popover's form still holds what it opened with.
+ * popover's form still holds what it opened with. Only the two clocks are typed
+ * there: the day and All day it hands over are the event's as drawn now.
  */
 function typedOver(
   typed: AppCalendarEvent,
@@ -408,7 +416,8 @@ function typedOver(
   now: AppCalendarEvent,
 ): TypedOverRow {
   const row = { ...now, ...changedText(typed, opened) }
-  if (sameTime(typed, opened)) return { row, timeRefused: false }
+  const untyped = sameClocks(typed, opened) && (typed.allDay ?? false) === (now.allDay ?? false)
+  if (untyped) return { row, timeRefused: false }
   const { start, end, allDay = false } = typed
   const time = { startAt: start, endAt: end, allDay }
   const rebased = sameTime(opened, now) ? time : rebaseTime(time, timeOf(opened), timeOf(now))
