@@ -2741,6 +2741,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     id,
     usesGear,
     expectedSlots,
+    expectedTime,
     detailsSharedChanged,
     dayVariantsSharedChanged,
     replaceEditedPlans,
@@ -2768,6 +2769,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const timesSent = sent.slots !== undefined
   if (timesSent && !(expectedSlots && sameSlots(current.slots, expectedSlots))) {
     return { error: SERIES_TIMES_CHANGED }
+  }
+  // The series' own time, typed over one that changed since.
+  if (
+    expectedTime &&
+    (expectedTime.startMinutes !== current.startMinutes ||
+      expectedTime.durationMin !== current.durationMin)
+  ) {
+    return { error: SERIES_CHANGED }
   }
   const onRuleChanged = timesSent ? SERIES_TIMES_CHANGED : SERIES_CHANGED
 

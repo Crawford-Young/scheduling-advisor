@@ -842,7 +842,7 @@ describe('useEventActions (one-off events)', () => {
   })
 
   it('shows a toast and does not refresh when the event edit fails', async () => {
-    updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    updateEventMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
     render(<EventHarness event={makeEvent()} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
@@ -1276,6 +1276,16 @@ describe('useSeriesActions — fixed (cybond-specs#9)', () => {
     for (const key of [...PATTERN_KEYS, 'until']) expect(payload).not.toHaveProperty(key)
   })
 
+  it('sends a changed time with the time the dialog opened on', async () => {
+    const payload = await saveStale('series-save-new-time')
+    const { startMinutes, durationMin } = makeSeries()
+    expect(payload).toMatchObject({ expectedTime: { startMinutes, durationMin } })
+  })
+
+  it('sends no opened time with a save that leaves the time alone', async () => {
+    expect(await saveStale('series-save-new-weekdays')).not.toHaveProperty('expectedTime')
+  })
+
   it('passes fixed through to updateSeries', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
@@ -1418,7 +1428,7 @@ describe('useEventActions — the sharing a save sends', () => {
   })
 
   it('still sends the change on a second try, after a refused save and a refresh', async () => {
-    updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    updateEventMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     sharingEdit = { visibility: 'busy' }
     const user = userEvent.setup()
     const view = render(<EventHarness event={makeEvent(OPENED)} />)
@@ -1517,7 +1527,7 @@ describe('useSeriesActions — the sharing a save sends', () => {
   })
 
   it('still sends the change on a second try, after a refused save and a refresh', async () => {
-    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     sharingEdit = { visibility: 'busy' }
     const user = userEvent.setup()
     const view = render(<SeriesHarness series={makeSeries(OPENED)} />)
@@ -2098,7 +2108,7 @@ describe('useSeriesActions', () => {
   })
 
   it('shows a toast and does not refresh when the series edit save fails', async () => {
-    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
@@ -2259,7 +2269,7 @@ describe('useSeriesActions', () => {
   })
 
   it('does not call onEditClosed when the save fails (#617)', async () => {
-    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
     const onEditClosed = vi.fn()
     render(<SeriesHarness series={makeSeries()} initialEditOpen onEditClosed={onEditClosed} />)
@@ -2539,6 +2549,17 @@ describe('a title stored past the cap (#423)', () => {
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('says the series was deleted elsewhere', async () => {
+    updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-new-time' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This series was deleted elsewhere.'),
+    )
   })
 
   it('another field refusal keeps the plain message', async () => {

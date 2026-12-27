@@ -274,6 +274,17 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     expect(clock('Start time hour').value).toBe('15')
   })
 
+  it('says the event was deleted elsewhere', async () => {
+    updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    const { user } = await open()
+    await typeHour(user, 'End', 12)
+    await pressSave(user)
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event was deleted elsewhere.'),
+    )
+  })
+
   it('tries again only once', async () => {
     updateEventMock
       .mockResolvedValueOnce(elsewhere(time(8, 10)))

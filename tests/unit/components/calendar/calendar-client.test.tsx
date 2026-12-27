@@ -221,7 +221,16 @@ describe('CalendarClient (unit tree)', () => {
     await vi.waitFor(() =>
       expect(mockMoveEvents).toHaveBeenCalledWith({
         moves: [
-          { id: 'e1', startAt: '2026-05-29T09:00:00.000Z', endAt: '2026-05-29T10:00:00.000Z' },
+          {
+            id: 'e1',
+            startAt: '2026-05-29T09:00:00.000Z',
+            endAt: '2026-05-29T10:00:00.000Z',
+            timeSeen: {
+              startAt: expect.any(String),
+              endAt: expect.any(String),
+              allDay: false,
+            },
+          },
         ],
       }),
     )

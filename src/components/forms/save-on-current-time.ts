@@ -51,7 +51,8 @@ export async function saveOnCurrentTime<T extends object>({
 /**
  * Sends a time edit that shifts a whole series from the event's stored time: a
  * time changed elsewhere since the form opened would make it another shift, so
- * nothing is sent again and the form shows the time stored now.
+ * nothing is sent again. The form shows the parts the person changed over the
+ * time stored now, for them to check and save.
  */
 export async function saveOnSeenTime<T extends object>({
   values,
@@ -61,7 +62,10 @@ export async function saveOnSeenTime<T extends object>({
   const result = await send(values, opening)
   const current = currentTimeOf(result)
   if (current === null) return result
-  return { refusedTime: current, shownTime: current, reason: 'series-shift' }
+  const shownTime = rebaseTime(values, opening, current)
+  return shownTime === null
+    ? { refusedTime: current, shownTime: current, reason: 'ends-before-start' }
+    : { refusedTime: current, shownTime, reason: 'series-shift' }
 }
 
 /** The refusal in a save's answer; null for any other answer. */

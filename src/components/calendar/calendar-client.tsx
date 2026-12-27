@@ -52,12 +52,14 @@ import {
   type CalendarView,
 } from '@/lib/calendar-view'
 import { keptPrivate } from '@/lib/changed-sharing'
+import { changedText } from '@/lib/changed-text'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
+  rebaseTime,
   toRepeatOnCreateInputs,
   toSeriesSubmitInput,
   type TypedTime,
@@ -96,7 +98,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { isFixedSessionInTheWay } from '@/lib/refusals'
+import { EVENT_DELETED_ELSEWHERE, NOT_FOUND, isFixedSessionInTheWay } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -364,9 +366,10 @@ function toEventFormValues(
 }
 
 /**
- * `opening` with what the library's popover handed over as typed there, which is
- * how the grid draws the event from then on. A time left alone there stays the
- * opening's own: the popover re-builds it to the minute.
+ * `opening`, the event as the library's popover opened its form over it, with
+ * what the form handed over, which is how the grid draws the event from then on.
+ * A time left alone there stays the opening's own: the popover re-builds it to
+ * the minute.
  */
 function handedOver(
   e: LibraryCalendarEvent,
@@ -382,6 +385,35 @@ function handedOver(
     location: e.location,
     description: e.description,
   }
+}
+
+function sameTime(a: AppCalendarEvent, b: AppCalendarEvent): boolean {
+  return a.start === b.start && a.end === b.end && (a.allDay ?? false) === (b.allDay ?? false)
+}
+
+interface TypedOverRow {
+  readonly row: AppCalendarEvent
+  /** The typed time would end before it starts over the row's: the row's own stays. */
+  readonly timeRefused: boolean
+}
+
+/**
+ * What was typed in the library's popover (`typed` over `opened`, see `handedOver`)
+ * put over the event as it is `now`: a refresh can bring it back changed while the
+ * popover's form still holds what it opened with.
+ */
+function typedOver(
+  typed: AppCalendarEvent,
+  opened: AppCalendarEvent,
+  now: AppCalendarEvent,
+): TypedOverRow {
+  const row = { ...now, ...changedText(typed, opened) }
+  if (sameTime(typed, opened)) return { row, timeRefused: false }
+  const { start, end, allDay = false } = typed
+  const time = { startAt: start, endAt: end, allDay }
+  const rebased = sameTime(opened, now) ? time : rebaseTime(time, timeOf(opened), timeOf(now))
+  if (rebased === null) return { row, timeRefused: true }
+  return { row: withTime(row, { ...time, ...rebased }), timeRefused: false }
 }
 
 /**
@@ -532,6 +564,12 @@ const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
 /** "Keep private" was recorded, the series write it came with was not. */
 const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+
+/** What a refused series write says: `refusals` as they are, null for any other. */
+function namedRefusal(error: unknown, refusals: readonly string[]): string | null {
+  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  return typeof error === 'string' && refusals.includes(error) ? error : null
+}
 
 /**
  * The toast for a series write refused with `reason` (null: none worth naming),
@@ -879,16 +917,26 @@ export function CalendarClient({
     editSavedRef.current = false
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
+    setEditSeed(seed)
+    setEditDraft(null)
     // Never `stored` as it is: a drag or an earlier popover Save shows on the
     // chip before its row is refreshed, and a refreshed row can wait for the grid.
     const opening = stored && drawnRows.shown(stored)
-    const typed = opening && handedOver(libEvent, opening, seed)
-    if (typed) drawnRows.drew(typed)
-    setEditSeed(seed)
     setEditStored(opening)
-    setEditOpenedUnsaved(opening !== undefined && popoverEdited(typed!, opening))
-    setEditDraft(null)
-    setEditTarget(libEvent)
+    if (opening === undefined) {
+      setEditOpenedUnsaved(false)
+      setEditTarget(libEvent)
+      return
+    }
+    // What was typed is told from what the popover's form opened with, and shown
+    // over the row as it is now: that form is never filled in again.
+    const opened = drawnRows.openedWith(opening)
+    const typed = handedOver(libEvent, opened, seed)
+    drawnRows.drew(typed)
+    const { row, timeRefused } = typedOver(typed, opened, opening)
+    if (timeRefused) toast.error(timeRefusalText(timeOf(opening), 'ends-before-start', use24h))
+    setEditOpenedUnsaved(popoverEdited(row, opening))
+    setEditTarget({ ...toLibraryEvent(row), locked: libEvent.locked })
   }
 
   // An all-day chip has no popover: since ui 0.56.0 it is a button calling
@@ -961,8 +1009,7 @@ export function CalendarClient({
       (result) => {
         if (refusedForTime(result, kept, keepDraft)) return
         if ('error' in result) {
-          const { error } = result
-          const reason = typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : null
+          const reason = namedRefusal(result.error, SERIES_REFUSALS)
           toast.error(seriesRefusalText(kept, reason, failure))
         }
       },
@@ -1009,11 +1056,9 @@ export function CalendarClient({
         const { error } = result
         const sessions = editedPlansOf(result)
         if (sessions === null) {
-          const reason =
-            isFixedSessionInTheWay(error) ||
-            (typeof error === 'string' && SERIES_DAY_REFUSALS.includes(error))
-              ? error
-              : null
+          const reason = isFixedSessionInTheWay(error)
+            ? error
+            : namedRefusal(error, SERIES_DAY_REFUSALS)
           toast.error(seriesRefusalText(kept, reason, failure))
           return
         }
@@ -1207,7 +1252,10 @@ export function CalendarClient({
           : await saveOnCurrentTime({ values: time, opening: timeOf(opening), send }),
       (result) => {
         if (refusedForTime(result, false, keepDraft)) return
-        if ('error' in result) toast.error(EDIT_FAILED)
+        if (!('error' in result)) return
+        // Never saved, a chip has no stored row to have been deleted.
+        const gone = result.error === NOT_FOUND && opening !== undefined
+        toast.error(gone ? EVENT_DELETED_ELSEWHERE : EDIT_FAILED)
       },
       keepDraft,
     )
@@ -1278,14 +1326,6 @@ export function CalendarClient({
     }))
     const anyFixed = latest.some((e) => e.locked === true)
     const allowFixed = anyFixed ? { allowFixed: true } : {}
-    const saveMoves = (): void => {
-      persist(
-        () => moveEvents({ moves, ...allowFixed }),
-        (result) => {
-          if ('error' in result) toast.error(MOVE_FAILED)
-        },
-      )
-    }
     // As the chips were before this drag, which is the time a series write names.
     const [before] = moves.map(({ id, startAt, endAt }) => {
       const row = events.find((e) => e.id === id)
@@ -1295,6 +1335,24 @@ export function CalendarClient({
     })
     const [only] = moves
     const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
+    // One chip's drag goes over the time stored now, as a form's does.
+    const send = (time: TypedTime, timeSeen: EventTime): ReturnType<typeof moveEvents> =>
+      moveEvents({
+        moves: [{ id: only!.id, startAt: time.startAt, endAt: time.endAt, timeSeen }],
+        ...allowFixed,
+      })
+    const saveMoves = (): void => {
+      persist(
+        async () =>
+          persisted === undefined
+            ? await moveEvents({ moves, ...allowFixed })
+            : await saveOnCurrentTime({ values: only!, opening: timeOf(before!), send }),
+        (result) => {
+          if (refusedForTime(result, false)) return
+          if ('error' in result) toast.error(MOVE_FAILED)
+        },
+      )
+    }
     if (persisted?.seriesId == null) {
       saveMoves()
       return
@@ -1620,6 +1678,7 @@ export function CalendarClient({
       // Shift on an empty cell still spans days.
       <div
         ref={guardShiftOnChips}
+        onClickCapture={drawnRows.pressed}
         data-testid="week-calendar"
         data-picked-column={cell?.column}
         className={cn(isWeek && 'md:overflow-x-auto')}

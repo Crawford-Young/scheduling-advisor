@@ -310,6 +310,35 @@ describe('updateSeriesFor on a series with several times a day', () => {
     expect(writes()).toEqual([])
   })
 
+  it.each([
+    ['start', { startMinutes: TEN, durationMin: LENGTH }],
+    ['length', { startMinutes: NINE, durationMin: LENGTH * 2 }],
+  ])(
+    'refuses a time typed over another %s than the stored one, writing nothing',
+    async (_, expectedTime) => {
+      const result = await updateSeriesFor(USER, {
+        id: SERIES,
+        startMinutes: TEN,
+        durationMin: LENGTH,
+        expectedTime,
+      })
+
+      expect(result).toEqual({ error: SERIES_CHANGED })
+      expect(writes()).toEqual([])
+    },
+  )
+
+  it('takes a time typed over the stored one', async () => {
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      startMinutes: TEN,
+      durationMin: LENGTH,
+      expectedTime: { startMinutes: NINE, durationMin: LENGTH },
+    })
+
+    expect(result).toHaveProperty('data')
+  })
+
   it('takes the same times with their keys in another order and an absent field sent undefined', async () => {
     const { title, durationMin, startMinutes, slot } = evening
 

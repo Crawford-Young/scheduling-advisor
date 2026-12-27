@@ -231,7 +231,9 @@ for (const viewport of VIEWPORTS) {
       await deleteStoredEvents()
       const save = sheet.getByRole('button', { name: 'Save', exact: true })
       await save.click()
-      const notice = page.locator('[data-sonner-toast]', { hasText: 'Could not save event' })
+      const notice = page.locator('[data-sonner-toast]', {
+        hasText: 'This event was deleted elsewhere.',
+      })
       await expect(notice).toBeVisible()
       await expectClearOf(notice, save)
       // The note that blocks Save stacks above the buttons on a phone.

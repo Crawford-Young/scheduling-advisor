@@ -5,6 +5,9 @@
 
 /** The caller has no such row (or it is someone else's). */
 export const NOT_FOUND = 'Not found'
+/** What an edit form says to `NOT_FOUND`: the row it opened over has gone since. */
+export const EVENT_DELETED_ELSEWHERE = 'This event was deleted elsewhere.'
+export const SERIES_DELETED_ELSEWHERE = 'This series was deleted elsewhere.'
 /** The event is all-day, or has no start, so a time-based write cannot place it. */
 export const NO_TIME = 'This event has no time'
 /** The event's details are no longer what the plan editor read, so its save would undo a change. */

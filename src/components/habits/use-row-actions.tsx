@@ -48,7 +48,10 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import {
+  EVENT_DELETED_ELSEWHERE,
+  NOT_FOUND,
   SERIES_CHANGED,
+  SERIES_DELETED_ELSEWHERE,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
   isFixedSessionInTheWay,
@@ -382,7 +385,7 @@ export function useEventActions({
         return
       }
       if ('error' in result) {
-        toast.error(refusedTitle(result.error) ? TITLE_TOO_LONG : 'Could not save event')
+        toast.error(eventSaveRefusal(result.error))
         // Its time changed twice while it saved: show the row as it is now.
         if (currentTimeOf(result) !== null) router.refresh()
         return
@@ -871,6 +874,12 @@ function refusedAsChanged(error: unknown): error is string {
   return error === SERIES_TIMES_CHANGED || error === SERIES_CHANGED
 }
 
+/** The toast for a refused event save. */
+function eventSaveRefusal(error: unknown): string {
+  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save event'
+}
+
 /** The toast for a refused series save. */
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
@@ -880,6 +889,7 @@ function seriesSaveRefusal(error: unknown): string {
   // A Fixed session keeps a time another session would go without.
   if (isFixedSessionInTheWay(error)) return error
   if (refusedAsChanged(error)) return error
+  if (error === NOT_FOUND) return SERIES_DELETED_ELSEWHERE
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   // Nothing was written, and saving again is the fix.
   if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR
@@ -999,6 +1009,8 @@ export function useSeriesActions({
             durationMin: Math.round(
               wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
             ),
+            // The time it was typed over: refused if that changed elsewhere since.
+            expectedTime: { startMinutes: opened.startMinutes, durationMin: opened.durationMin },
           }
     const ending =
       readOnly || (recurrence.until ?? null) === (seed.recurrence.until ?? null)
