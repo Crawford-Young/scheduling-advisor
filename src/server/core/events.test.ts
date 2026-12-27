@@ -224,6 +224,18 @@ describe('updateEventFor', () => {
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
 
+  it('writes only the fields it is sent', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+
+    await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })
+
+    expect(mockUpdateSet).toHaveBeenCalledExactlyOnceWith({
+      title: 'Long run',
+      updatedAt: expect.any(Date),
+    })
+  })
+
   it('answers Not found for an id the user does not own, and writes nothing', async () => {
     mockSelectLimit.mockResolvedValueOnce([])
 

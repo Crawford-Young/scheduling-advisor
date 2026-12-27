@@ -89,7 +89,8 @@ function localDayKey(date: Date): string {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
 }
 
-function localMinuteOfDay(date: Date): number {
+/** The minute of the local day an instant falls on. */
+export function localMinuteOfDay(date: Date): number {
   return date.getHours() * MINUTES_PER_HOUR + date.getMinutes()
 }
 

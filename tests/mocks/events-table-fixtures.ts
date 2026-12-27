@@ -104,6 +104,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     usesGear: false,
     dayVariants: [],
     slots: [],
+    updatedAt: CREATED.toISOString(),
     ...overrides,
   }
 }

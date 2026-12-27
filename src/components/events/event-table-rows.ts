@@ -92,6 +92,7 @@ export function toSeriesActionsRow(
     usesGear: series.usesGear,
     dayVariants: series.dayVariants,
     slots: series.slots,
+    updatedAt: series.updatedAt.toISOString(),
   }
 }
 

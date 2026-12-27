@@ -2808,6 +2808,27 @@ export async function readTitlePlaceAndTime(
   return row
 }
 
+/** One event's level and its two switches. */
+export async function readEventSharing(eventId: string): Promise<EventSharing | undefined> {
+  const [row] = await db
+    .select({
+      title: schema.events.title,
+      visibility: schema.events.visibility,
+      locationVisible: schema.events.locationVisible,
+      descriptionVisible: schema.events.descriptionVisible,
+    })
+    .from(schema.events)
+    .where(eq(schema.events.id, eventId))
+  return row
+}
+
+export interface EventSharing {
+  readonly title: string
+  readonly visibility: string
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+}
+
 /**
  * Puts events at noon UTC today, for an hour, and returns the day. A walk's session is
  * seeded relative to now, and the calendar folds away what falls in the asleep hours.

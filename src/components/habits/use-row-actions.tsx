@@ -28,6 +28,7 @@ import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
+import { rememberSavedRule, withSavedRule } from '@/components/habits/saved-rules'
 import { useAddedCount } from '@/components/habits/use-added-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
@@ -48,7 +49,10 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import {
+  EVENT_DELETED_ELSEWHERE,
+  NOT_FOUND,
   SERIES_CHANGED,
+  SERIES_DELETED_ELSEWHERE,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
   isFixedSessionInTheWay,
@@ -382,7 +386,7 @@ export function useEventActions({
         return
       }
       if ('error' in result) {
-        toast.error(refusedTitle(result.error) ? TITLE_TOO_LONG : 'Could not save event')
+        toast.error(eventSaveRefusal(result.error))
         // Its time changed twice while it saved: show the row as it is now.
         if (currentTimeOf(result) !== null) router.refresh()
         return
@@ -574,6 +578,8 @@ export interface SeriesActionsRow {
   readonly dayVariants: readonly DayVariant[]
   /** The extra times a day beside its own (cybond-specs#58): the dialog's "Times a day". */
   readonly slots: readonly SeriesSlot[]
+  /** ISO instant of the row's last write: tells a row older than this tab's save. */
+  readonly updatedAt: string
 }
 
 export interface UseSeriesActionsArgs {
@@ -871,6 +877,12 @@ function refusedAsChanged(error: unknown): error is string {
   return error === SERIES_TIMES_CHANGED || error === SERIES_CHANGED
 }
 
+/** The toast for a refused event save. */
+function eventSaveRefusal(error: unknown): string {
+  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save event'
+}
+
 /** The toast for a refused series save. */
 function seriesSaveRefusal(error: unknown): string {
   // A rule change (a Per day start or length included) on a fixed series.
@@ -880,6 +892,7 @@ function seriesSaveRefusal(error: unknown): string {
   // A Fixed session keeps a time another session would go without.
   if (isFixedSessionInTheWay(error)) return error
   if (refusedAsChanged(error)) return error
+  if (error === NOT_FOUND) return SERIES_DELETED_ELSEWHERE
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   // Nothing was written, and saving again is the fix.
   if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR
@@ -999,6 +1012,8 @@ export function useSeriesActions({
             durationMin: Math.round(
               wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
             ),
+            // The time it was typed over: refused if that changed elsewhere since.
+            expectedTime: { startMinutes: opened.startMinutes, durationMin: opened.durationMin },
           }
     const ending =
       readOnly || (recurrence.until ?? null) === (seed.recurrence.until ?? null)
@@ -1058,6 +1073,7 @@ export function useSeriesActions({
         }
         return
       }
+      rememberSavedRule(result.data)
       setEditOpen(false)
       router.refresh()
     })
@@ -1136,14 +1152,15 @@ export function useSeriesActions({
     isPending,
     openEdit: () => {
       returnFocus.remember()
-      setSeed(buildSeriesSeed(series))
-      setSeededFlags(seriesFlags(series))
-      setSeededSharing(sharingSeed(series))
-      setSeededDetails(series.details)
-      setSeededVariants(series.dayVariants)
-      setSeededSlots(series.slots)
-      setSeededTarget(shownWeeklyTarget(series))
-      setOpened(series)
+      const latest = withSavedRule(series)
+      setSeed(buildSeriesSeed(latest))
+      setSeededFlags(seriesFlags(latest))
+      setSeededSharing(sharingSeed(latest))
+      setSeededDetails(latest.details)
+      setSeededVariants(latest.dayVariants)
+      setSeededSlots(latest.slots)
+      setSeededTarget(shownWeeklyTarget(latest))
+      setOpened(latest)
       setEditOpen(true)
     },
     openDelete: () => {

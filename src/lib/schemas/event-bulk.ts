@@ -38,7 +38,7 @@ const moveTime = z.iso
   .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
 
 const moveSchema = z
-  .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime })
+  .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime, timeSeen: timeSeenSchema })
   .strict()
   .refine((m) => new Date(m.endAt).getTime() > new Date(m.startAt).getTime(), {
     message: 'endAt must be after startAt',

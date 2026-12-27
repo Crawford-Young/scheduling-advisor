@@ -115,15 +115,28 @@ describe('saveOnSeenTime', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(values, opening)
   })
 
-  it('sends nothing again when the time was changed elsewhere, and shows that one', async () => {
+  it('sends nothing again when the time was changed elsewhere, and shows that one where the two clash', async () => {
     const current = time(7, 14, 15)
     const send = vi.fn(async (): Promise<object> => changedTo(current))
 
     const result = await saveOnSeenTime({ values, opening, send })
     expect(send).toHaveBeenCalledTimes(1)
+    // Only the end was typed, and 12 is before the start stored now.
     expect(timeRefusalOf(result)).toEqual({
       refusedTime: current,
       shownTime: current,
+      reason: 'ends-before-start',
+    })
+  })
+
+  it('shows the typed part over the time stored now where the two go together', async () => {
+    const send = vi.fn(async (): Promise<object> => changedTo(time(7, 8, 10)))
+
+    const result = await saveOnSeenTime({ values, opening, send })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(timeRefusalOf(result)).toEqual({
+      refusedTime: time(7, 8, 10),
+      shownTime: time(7, 8, 12),
       reason: 'series-shift',
     })
   })

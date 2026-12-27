@@ -12,6 +12,7 @@ import {
   moveEventsSchema,
   shownSeriesIdSchema,
 } from '@/lib/schemas/event-bulk'
+import { timeChangedSince } from '@/lib/time-changed'
 import {
   updateSeriesDayFor,
   updateSeriesOccurrencesFor,
@@ -45,6 +46,9 @@ type Result<T> = Ok<T> | Failure
 interface StoredRow {
   readonly id: string
   readonly fixed: boolean
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
 }
 
 const NOT_FOUND = 'Not found'
@@ -59,7 +63,13 @@ async function ownedRows(
   allowFixed: boolean | undefined,
 ): Promise<readonly StoredRow[] | Refused> {
   const rows = await db
-    .select({ id: events.id, fixed: events.fixed })
+    .select({
+      id: events.id,
+      fixed: events.fixed,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+    })
     .from(events)
     .where(and(eq(events.userId, userId), inArray(events.id, [...ids])))
   if (rows.length !== ids.length) return { error: NOT_FOUND }
@@ -91,8 +101,11 @@ function writableRows(
  * ONE statement (`moveEventRows`, #176): neon-http has no transactions, and a
  * single statement is all or nothing, so a statement that fails moves no event.
  * The statement checks ownership and `fixed` again (#247), so a row deleted or
- * fixed since the read moves nothing, and the call answers Not found. A moved
- * start re-arms the reminder, as updateEvent does.
+ * fixed since the read moves nothing, and the call answers Not found. A move
+ * that names the time it started from (`timeSeen`) moves nothing when the row
+ * as read has another. The statement does not check the time again, so a change
+ * between the read and the write is overwritten. A moved start re-arms the
+ * reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()
@@ -107,6 +120,11 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
     allowFixed,
   )
   if ('error' in rows) return rows
+  for (const row of rows) {
+    const { timeSeen } = moves.find((move) => move.id === row.id)!
+    const retimed = timeChangedSince(timeSeen, row)
+    if (retimed) return retimed
+  }
 
   const updated = await moveEventRows(db, {
     userId,

@@ -204,8 +204,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The time was changed elsewhere to Wed, Dec 9, 13:00 - 14:00. ' +
-          'Your change would end before it starts.',
+        'The time is now Wed, Dec 9, 13:00 - 14:00. ' + 'Your change would end before it starts.',
       ),
     )
     expect(updateEventMock).toHaveBeenCalledTimes(1)
@@ -240,7 +239,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('to Wed, Dec 9, 1:00 PM - 2:00 PM.'),
+        expect.stringContaining('is now Wed, Dec 9, 1:00 PM - 2:00 PM.'),
       ),
     )
   })
@@ -272,6 +271,17 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
 
     expect(textBox('Title').value).toBe('Dentist')
     expect(clock('Start time hour').value).toBe('15')
+  })
+
+  it('says the event was deleted elsewhere', async () => {
+    updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    const { user } = await open()
+    await typeHour(user, 'End', 12)
+    await pressSave(user)
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event was deleted elsewhere.'),
+    )
   })
 
   it('tries again only once', async () => {

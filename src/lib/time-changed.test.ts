@@ -85,7 +85,7 @@ describe('timeRefusalText', () => {
 
   it('says the stored time and that the change would end before it starts', () => {
     expect(timeRefusalText(current, 'ends-before-start', false)).toBe(
-      'The time was changed elsewhere to Thu, Jan 8, 10:00 AM - 11:00 AM. Your change would end before it starts.',
+      'The time is now Thu, Jan 8, 10:00 AM - 11:00 AM. Your change would end before it starts.',
     )
   })
 
@@ -98,7 +98,7 @@ describe('timeRefusalText', () => {
 
   it('says the series was not changed', () => {
     expect(timeRefusalText(current, 'series-shift', false)).toBe(
-      'The time was changed elsewhere to Thu, Jan 8, 10:00 AM - 11:00 AM, so the series was not changed. Check the time and save again.',
+      'The time is now Thu, Jan 8, 10:00 AM - 11:00 AM, so the series was not changed. Check the time and save again.',
     )
   })
 

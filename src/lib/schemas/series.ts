@@ -293,6 +293,8 @@ export const updateSeriesSchema = seriesBaseShape
     id: z.uuid(),
     usesGear: z.boolean().optional(),
     expectedSlots: seriesSlotsSchema.optional(),
+    // The time a changed one was typed over: a save over another is refused.
+    expectedTime: seriesBaseShape.pick({ startMinutes: true, durationMin: true }).optional(),
     dayVariants: sentDayVariantsSchema.optional(),
     detailsSharedChanged: sharedChangedSchema.optional(),
     dayVariantsSharedChanged: z

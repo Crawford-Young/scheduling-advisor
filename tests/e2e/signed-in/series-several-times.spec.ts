@@ -1,6 +1,7 @@
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, Request } from '@playwright/test'
 import { test as base, expect } from '../support/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import { axeViolations } from '../support/axe'
 import { chip, openCalendar } from '../support/calendar'
 import {
@@ -72,6 +73,7 @@ const WEDNESDAY = 3
 // The seeded series runs Monday, Wednesday and Friday at 07:00.
 const MORNING_HOUR = 7
 const MORNING_LENGTH_MIN = 30
+const EDIT_BUTTON = `Edit series: ${EVENTS_TABLE_TITLES.mobility}`
 const EVENING_TITLE = 'Evening stretch'
 const EVENING_HOUR = 18
 const EVENING_LENGTH_MIN = 45
@@ -191,6 +193,94 @@ test('the scope question holds all its choices inside it', async ({ page, series
       .poll(() => overhang(question), { message: `at ${width}px`, timeout: SETTLE_TIMEOUT_MS })
       .toBeLessThanOrEqual(0)
   }
+})
+
+/** Whether this request is a refresh of the Events page's own rows. */
+function isEventsRefresh(request: Request): boolean {
+  return (
+    request.method() === 'GET' &&
+    new URL(request.url()).pathname === '/events' &&
+    request.headers()['rsc'] !== undefined
+  )
+}
+
+/** Holds every refresh of the Events page from now on, until the answer is called. */
+async function holdRefresh(page: Page): Promise<() => void> {
+  let release = (): void => undefined
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/*', async (route) => {
+    if (!isEventsRefresh(route.request())) return route.fallback()
+    await released
+    await route.continue()
+  })
+  return () => release()
+}
+
+/** Opens the edit dialog from the series' own row. */
+async function openFromRow(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: EDIT_BUTTON }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function setStartHour(dialog: Locator, hour: number): Promise<void> {
+  const field = startHour(dialog)
+  await field.fill(String(hour))
+  await field.press('Tab')
+}
+
+function startHour(dialog: Locator): Locator {
+  return dialog.getByRole('spinbutton', { name: 'Start time hour' })
+}
+
+/** The hours the series' events of one day start at. */
+async function hoursOn(user: EventsTableUser, day: number): Promise<readonly number[]> {
+  return (await eventsOfUser(user.id))
+    .filter(({ seriesId }) => seriesId === user.seriesIds.mobility)
+    .flatMap(({ startAt }) => (startAt === null ? [] : [(startAt.getTime() - day) / HOUR_MS]))
+    .filter((hour) => hour >= 0 && hour < DAY_MS / HOUR_MS)
+}
+
+// The refresh after a save is held until the dialog is open again, so the page
+// still has the row from before that save.
+test('a time changed twice in a row is saved twice, and one changed on another page is kept', async ({
+  page,
+  context,
+  seriesUser,
+}) => {
+  const day = nextWednesday()
+  await page.goto('/events')
+  await expect(page.getByRole('button', { name: EDIT_BUTTON }).first()).toBeVisible({
+    timeout: PAGE_READY_TIMEOUT_MS,
+  })
+  await page.waitForLoadState('networkidle')
+
+  const release = await holdRefresh(page)
+  const first = await openFromRow(page)
+  await setStartHour(first, MORNING_HOUR + 1)
+  await save(first)
+  const second = await openFromRow(page)
+  await expect(startHour(second)).toHaveValue(/^0?8$/)
+  release()
+  await setStartHour(second, MORNING_HOUR + 2)
+  await save(second)
+  await expect
+    .poll(() => hoursOn(seriesUser, day), { timeout: SETTLE_TIMEOUT_MS })
+    .toEqual([MORNING_HOUR + 2])
+
+  await page.waitForLoadState('networkidle')
+  const third = await openFromRow(page)
+  const other = await context.newPage()
+  const elsewhere = await openEdit(other, seriesUser)
+  await setStartHour(elsewhere, MORNING_HOUR + 3)
+  await save(elsewhere)
+  await setStartHour(third, MORNING_HOUR + 4)
+  await third.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.locator('[data-sonner-toast]', { hasText: SERIES_CHANGED })).toBeVisible()
+  expect(await hoursOn(seriesUser, day)).toEqual([MORNING_HOUR + 3])
 })
 
 for (const theme of THEMES) {

@@ -60,6 +60,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { moveEvents, deleteEvents, editEvents } from '@/server/actions/event-bulk'
 import { revalidatePath } from 'next/cache'
+import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 
 const A = '550e8400-e29b-41d4-a716-446655440000'
 const B = '550e8400-e29b-41d4-a716-446655440001'
@@ -198,6 +199,35 @@ describe('moveEvents', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  describe('with the time the drag started from', () => {
+    const HELD = { startAt: new Date(START), endAt: new Date(MOVE_A.endAt), allDay: false }
+    const SEEN = { startAt: START, endAt: MOVE_A.endAt, allDay: false }
+
+    it('moves an event whose time still reads so', async () => {
+      mockSelectWhere.mockResolvedValueOnce([{ ...stored(A), ...HELD }])
+      expect(await moveEvents({ moves: [{ ...MOVE_A, timeSeen: SEEN }] })).toEqual({
+        data: [{ id: A }],
+      })
+    })
+
+    it('moves nothing when it changed since, and names the time stored now', async () => {
+      const endAt = '2026-01-05T17:00:00.000Z'
+      mockSelectWhere.mockResolvedValueOnce([
+        { ...stored(B), ...HELD },
+        { ...stored(A), ...HELD, endAt: new Date(endAt) },
+      ])
+      const result = await moveEvents({
+        moves: [
+          { ...MOVE_A, timeSeen: SEEN },
+          { ...MOVE_A, id: B, timeSeen: SEEN },
+        ],
+      })
+      expect(result).toEqual({ error: TIME_CHANGED_ELSEWHERE, current: { ...SEEN, endAt } })
+      expect(mockMoveEventRows).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
   })
 
   it('moves more than 50 events in the one statement (#177)', async () => {

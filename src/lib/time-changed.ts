@@ -90,10 +90,10 @@ export function timeRefusalText(
   const now = timeWords(current, use24h)
   switch (reason) {
     case 'ends-before-start':
-      return `The time was changed elsewhere to ${now}. Your change would end before it starts.`
+      return `The time is now ${now}. Your change would end before it starts.`
     case 'other-weekday':
       return `The event was moved elsewhere to ${now}. Nothing was saved. Check the day and save again.`
     case 'series-shift':
-      return `The time was changed elsewhere to ${now}, so the series was not changed. Check the time and save again.`
+      return `The time is now ${now}, so the series was not changed. Check the time and save again.`
   }
 }

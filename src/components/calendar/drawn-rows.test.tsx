@@ -1,4 +1,5 @@
 import { render, renderHook } from '@testing-library/react'
+import type * as React from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { GridSeed, useDrawnRows, type DrawnRow } from './drawn-rows'
 
@@ -25,6 +26,44 @@ describe('useDrawnRows', () => {
 
     result.current.seeded([ROW])
     expect(result.current.shown(fresh)).toEqual(fresh)
+  })
+
+  describe('the row a short form opened with', () => {
+    const FRESH = { ...ROW, title: 'Renamed', fixed: true }
+
+    function press(inside: string): React.SyntheticEvent {
+      document.body.innerHTML = inside
+      return { target: document.querySelector('button')! } as unknown as React.SyntheticEvent
+    }
+
+    it.each([
+      ['a chip', '<button></button>'],
+      ['the details of a chip', '<div role="dialog"><button></button></div>'],
+    ])('is the one drawn at the press on %s, whatever the grid drew since', (_name, inside) => {
+      const { result } = renderHook(useDrawnRows)
+      result.current.seeded([ROW])
+      result.current.pressed(press(inside))
+      result.current.seeded([FRESH])
+      result.current.drew({ ...FRESH, end: '2026-01-06T12:00:00.000Z' })
+
+      expect(result.current.openedWith(FRESH)).toEqual({ ...ROW, fixed: true })
+    })
+
+    it('stands through a press in the short form', () => {
+      const { result } = renderHook(useDrawnRows)
+      result.current.seeded([ROW])
+      result.current.pressed(press('<button></button>'))
+      result.current.seeded([FRESH])
+      result.current.pressed(press('<div role="dialog"><form></form><button></button></div>'))
+
+      expect(result.current.openedWith(FRESH)).toEqual({ ...ROW, fixed: true })
+    })
+
+    it('is the row as drawn now when nothing was pressed', () => {
+      const { result } = renderHook(useDrawnRows)
+      result.current.drew(MOVED)
+      expect(result.current.openedWith(ROW)).toEqual(MOVED)
+    })
   })
 })
 
