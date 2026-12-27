@@ -409,6 +409,36 @@ describe('ChatMessagesPanel', () => {
     expect(screen.getByText('[DENY] Lunch')).toBeInTheDocument()
   })
 
+  describe('a stored plan change', () => {
+    const PROPOSED = 'Proposed: Change the plan of Strength: less Row. 3 sets of 8 → 2 sets of 8'
+    const DONE = 'Changed the plan of Strength: less Row. 3 sets of 8 → 2 sets of 8'
+    const proposed = textMessage('1', 'assistant', PROPOSED)
+
+    it('reads as done once its save is in the chat, and the save line stays hidden', () => {
+      const saved = textMessage('2', 'user', '[CONFIRMED] Changed the plan of Strength: less Row')
+      render(<ChatMessagesPanel messages={[proposed, saved]} {...noopFns} />)
+      expect(screen.getByText(DONE)).toBeInTheDocument()
+      expect(screen.queryByText(/Proposed:|\[CONFIRMED\]/)).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['undecided', []],
+      [
+        'declined',
+        [
+          textMessage(
+            '2',
+            'user',
+            '[DENY] Change the plan of Strength: less Row reason: too light',
+          ),
+        ],
+      ],
+    ])('still reads as proposed when %s', (_, after) => {
+      render(<ChatMessagesPanel messages={[proposed, ...after]} {...noopFns} />)
+      expect(screen.getByText(PROPOSED)).toBeInTheDocument()
+    })
+  })
+
   it('renders assistant message', () => {
     const messages = [textMessage('1', 'assistant', 'Hello user')]
     render(<ChatMessagesPanel messages={messages} {...noopFns} />)

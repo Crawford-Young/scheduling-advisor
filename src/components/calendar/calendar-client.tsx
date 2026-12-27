@@ -656,21 +656,26 @@ export function CalendarClient({
     return byEvent
   }, [events, seriesInfo])
 
-  // A refresh this component did not start (`ViewerTimeZoneSync`'s) can bring a
-  // plan changed elsewhere, and its line is on the library's own copy of the
-  // event: a line that really changed re-seeds the grid, never a remount. The
-  // library holds a bump back while a drag is under way. A save under way or a
-  // refresh of our own ends in its own bump, so this adds none: one here would
-  // drop the save's optimistic chips early. It runs before the effect below,
-  // which clears `refreshQueuedRef`. Sorted, since the order of the rows says
-  // nothing about a line.
-  const sessionLines = JSON.stringify(Object.entries(sessionSummaries).sort())
-  const seenLinesRef = React.useRef(sessionLines)
+  // A refresh this component did not start (`ViewerTimeZoneSync`'s) can bring
+  // events changed elsewhere, and the column views draw from the library's own
+  // copy: rows that would draw differently re-seed the grid, never a remount.
+  // The library holds a bump back while a drag is under way. No bump is added
+  // while a save or a refresh of our own is under way, or while a dialog holds
+  // a change the library has drawn and nothing has stored: each of those ends
+  // in its own bump, and one here would drop the drawn change early. It runs
+  // before the effect below, which clears `refreshQueuedRef`. Sorted, since the
+  // order of the rows says nothing about what is drawn.
+  const drawn = React.useMemo(
+    () => JSON.stringify([...libraryEvents].sort((a, b) => a.id.localeCompare(b.id))),
+    [libraryEvents],
+  )
+  const seenDrawnRef = React.useRef(drawn)
+  const holdsUnsaved = editTarget !== null || deleteTarget !== null || seriesScope.asking
   React.useEffect(() => {
-    if (seenLinesRef.current === sessionLines) return
-    seenLinesRef.current = sessionLines
-    if (!isPending && !refreshQueuedRef.current) setResyncToken((t) => t + 1)
-  }, [sessionLines, isPending])
+    if (seenDrawnRef.current === drawn) return
+    seenDrawnRef.current = drawn
+    if (!isPending && !holdsUnsaved && !refreshQueuedRef.current) setResyncToken((t) => t + 1)
+  }, [drawn, isPending, holdsUnsaved])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.

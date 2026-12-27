@@ -1,11 +1,13 @@
 // cybond-specs#60: how a finished chat turn ended. A turn whose LAST step was
 // cut by the output cap (finish 'length') or said nothing gave the person no
 // answer, whatever its earlier steps said or read: it is failed, so it is not
-// stored or charged and the browser offers Retry. Two things keep such a turn
-// answered. A card drawn earlier in the turn is an answer. A calendar write
-// is work done that a Retry would do twice, so the turn stays charged and the
-// browser shows that Cy stopped early. Client-safe, no server imports: the
-// route and the chat panel share it.
+// stored or charged and the browser offers Retry. A turn whose last step only
+// called tools, all of them back with nothing drawn (it stopped at its step
+// limit), failed too, unless an earlier step said something. Two things keep
+// such a turn answered. A card drawn in the turn is an answer. A calendar
+// write is work done that a Retry would do twice, so the turn stays charged
+// and the browser shows that Cy stopped early. Client-safe, no server imports:
+// the route and the chat panel share it.
 import { isToolError, rendersToolResult } from '@/components/chat/drawn-tool-results'
 
 /** How a finished turn ended. */
@@ -52,7 +54,12 @@ const isWriteTool = (toolName: unknown): boolean =>
 
 /** A tally of a turn's parts: what its last step said, and what the turn drew and wrote. */
 export function createTurnTally(): TurnTally {
+  // The last step said something, or drew a card.
   let lastStepSaid = false
+  let lastStepCalled = false
+  // Calls of the last step with no result yet: their answer is still to come.
+  const openCalls = new Set<unknown>()
+  let turnSaid = false
   let lastFinish: unknown
   let drewCard = false
   let wrote = false
@@ -62,21 +69,32 @@ export function createTurnTally(): TurnTally {
     switch (part.type) {
       case 'start-step':
         lastStepSaid = false
+        lastStepCalled = false
+        openCalls.clear()
         break
       case 'text':
       case 'text-delta':
-        if (typeof part.text === 'string' && part.text.trim() !== '') lastStepSaid = true
+        if (typeof part.text === 'string' && part.text.trim() !== '') {
+          lastStepSaid = true
+          turnSaid = true
+        }
         break
       case 'tool-call':
-        lastStepSaid = true
+        lastStepCalled = true
+        openCalls.add(part.toolCallId)
         if (part.invalid === true) neverRan.add(part.toolCallId)
         break
       case 'tool-result':
-        drewCard ||= rendersToolResult(String(part.toolName), part.output)
+        openCalls.delete(part.toolCallId)
+        if (rendersToolResult(String(part.toolName), part.output)) {
+          drewCard = true
+          lastStepSaid = true
+        }
         // A write tool's refusal (`{ error }`) wrote nothing.
         wrote ||= isWriteTool(part.toolName) && !isToolError(part.output)
         break
       case 'tool-error':
+        openCalls.delete(part.toolCallId)
         // A write tool that threw may have written before it did; a call the
         // SDK rejected before running it (invalid input, inactive tool) did not.
         wrote ||= isWriteTool(part.toolName) && !neverRan.has(part.toolCallId)
@@ -88,10 +106,11 @@ export function createTurnTally(): TurnTally {
     }
   }
   const ending = (): TurnEnding => {
-    const cutShort = lastFinish === CAPPED_FINISH_REASON || !lastStepSaid
-    if (!cutShort) return 'answered'
+    const capped = lastFinish === CAPPED_FINISH_REASON
+    if (!capped && (lastStepSaid || openCalls.size > 0)) return 'answered'
     if (wrote) return 'stopped-early'
-    return drewCard ? 'answered' : 'failed'
+    const saidBeforeItsCalls = !capped && lastStepCalled && turnSaid
+    return drewCard || saidBeforeItsCalls ? 'answered' : 'failed'
   }
   return { see, ending }
 }

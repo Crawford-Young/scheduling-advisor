@@ -143,6 +143,7 @@ export function seriesTableRow(
     pastCount: 34,
     goals: [],
     undoMergeId: null,
+    undoClosed: false,
     ...overrides,
   }
 }

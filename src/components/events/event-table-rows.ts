@@ -34,6 +34,8 @@ export interface SeriesListRowData {
   readonly goals: readonly GoalLabel[]
   /** The merge that made this series, while it can still be undone (cybond-specs#57); else null. */
   readonly undoMergeId: string | null
+  /** A later change closed that Undo, so the row says why it is gone. */
+  readonly undoClosed: boolean
 }
 
 /** A one-off row: an event with no series, which can be tracked on its own. */
@@ -170,7 +172,7 @@ function totalsBySeries(
  * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals, and
  * `imported` (`importedTargets`) becomes one boolean per row (#444), and
  * `undoableMerges` (`undoableMergesFor`: merged series id to merge id) the merge
- * a row's Undo names.
+ * a row's Undo names; `undoClosed` the series whose Undo a change closed.
  */
 export function toEventGroups(
   data: EventTableData,
@@ -178,6 +180,7 @@ export function toEventGroups(
   labelsBySeries: Readonly<Record<string, readonly GoalLabel[]>>,
   imported: ImportedTargets,
   undoableMerges: ReadonlyMap<string, string> = new Map(),
+  undoClosed: ReadonlySet<string> = new Set(),
 ): EventGroupsData {
   const done = weeksBySeries(data.weekCounts, 'count')
   const doneTracked = weeksBySeries(data.weekCounts, 'trackedCount')
@@ -203,6 +206,7 @@ export function toEventGroups(
       streak: weeklyStreakFromCounts(tracked, series.weeklyTarget, now, data.weekZone),
       goals: labelsBySeries[series.id] ?? [],
       undoMergeId: undoableMerges.get(series.id) ?? null,
+      undoClosed: undoClosed.has(series.id),
     }
   }
   const group = ({ entries, count }: EventTableData['past']): EventRowGroup => ({

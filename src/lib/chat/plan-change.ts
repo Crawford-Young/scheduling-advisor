@@ -337,13 +337,18 @@ function shortLine({ action, name, newName }: PlanChangeLine): string {
   return action === 'drop' ? `drop ${name}` : `less ${name}`
 }
 
+/** How a plan card's summary starts, before and after its save. */
+export const PLAN_CHANGE_PROPOSED_START = 'Change the plan of '
+export const PLAN_CHANGE_SAVED_START = 'Changed the plan of '
+
 /** What a plan card proposes (`Change the plan of …`), or what it saved (`Changed …`). */
 export function planChangeCardSummary(
   { title, lines, order }: Pick<PlanChangeProposal, 'title' | 'lines' | 'order'>,
   saved: boolean,
 ): string {
   const parts = [...lines.map(shortLine), ...(order === undefined ? [] : ['new order'])]
-  return `${saved ? 'Changed' : 'Change'} the plan of ${title}: ${parts.join(', ')}`
+  const start = saved ? PLAN_CHANGE_SAVED_START : PLAN_CHANGE_PROPOSED_START
+  return `${start}${title}: ${parts.join(', ')}`
 }
 
 /** Everything a plan card shows, before and after. */

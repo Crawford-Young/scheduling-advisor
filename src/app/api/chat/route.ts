@@ -677,7 +677,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     const assistantText = reply?.text ?? null
     // cybond-specs#60: a turn whose LAST step hit the step cap (finish
     // 'length', #894) or ended with nothing said gave the person no answer,
-    // whatever its earlier steps said or read. It is failed like the turns
+    // whatever its earlier steps said or read; nor did one that stopped at its
+    // step limit on tool calls with nothing shown. It is failed like the turns
     // below, so the browser offers Retry (toClient) and its Retry runs,
     // uncharged twice. A card drawn earlier keeps it answered (an empty row
     // when it said nothing, below); a calendar write keeps it charged, as its
@@ -857,9 +858,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   // What this reader has seen of the turn (cybond-specs#60): what its last
   // step said, and what the turn drew and wrote, read as the settle reads its
-  // steps; and any error part. A turn whose last step was cut by the cap or
-  // said nothing, with no card and no write, gave the person nothing, and its
-  // settle charges and stores none of it. One that wrote stopped early.
+  // steps; and any error part. A turn whose last step was cut by the cap, said
+  // nothing or only called tools with nothing shown in the whole turn, with no
+  // card and no write, gave the person nothing, and its settle charges and
+  // stores none of it. One that wrote stopped early.
   const tally = createTurnTally()
   let sawError = false
   let stoppedEarly = false

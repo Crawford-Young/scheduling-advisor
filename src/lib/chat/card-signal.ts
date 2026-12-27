@@ -45,7 +45,7 @@ export function isCardLine(text: string): boolean {
 
 const RECURRING_NOTE = ' (recurring)'
 const SUMMARY_PART_SEPARATOR = ' · '
-const CLIPPED_MARK = '…'
+export const CLIPPED_MARK = '…'
 /** A line break, with any spaces around it: a record line holds one card. */
 const LINE_BREAK = /\s*[\r\n]+\s*/g
 /** The first half of a surrogate pair, left at the end of a cut that split the pair. */
@@ -167,7 +167,7 @@ export function confirmedLines(summaries: readonly string[]): string {
 }
 
 /** How the reply of a turn that stopped at a card names each proposal. */
-const PROPOSED_PREFIX = 'Proposed: '
+export const PROPOSED_PREFIX = 'Proposed: '
 
 /**
  * One proposal a turn ended at, as the server stores it after any text of the
@@ -207,6 +207,26 @@ export function denyLine(summary: string, reason: string): string {
   return reason ? `${named}${DENY_REASON_MARKER}${reason}` : named
 }
 
+/** What a deny line holds. */
+export interface DeniedParts {
+  readonly summary: string
+  readonly reason: string
+}
+
+/**
+ * What a deny line names and why, each empty when the line has none; null for
+ * any other text. The reason comes last, so the split is at the last marker: a
+ * summary holding the marker text stays whole.
+ */
+export function deniedParts(text: string): DeniedParts | null {
+  if (text !== DENY_SIGNAL && !text.startsWith(DENY_SIGNAL_PREFIX)) return null
+  const marker = text.lastIndexOf(DENY_REASON_MARKER)
+  return {
+    summary: text.slice(DENY_SIGNAL.length, marker === -1 ? undefined : marker).trim(),
+    reason: marker === -1 ? '' : text.slice(marker + DENY_REASON_MARKER.length).trim(),
+  }
+}
+
 /** How a user row holding a deny line reads in its chat bubble. */
 const DECLINED_LABEL = 'Declined'
 const DECLINED_REASON_LABEL = 'Reason: '
@@ -216,15 +236,12 @@ const DECLINED_REASON_LABEL = 'Reason: '
  * deny line reads as plain words: `Declined: <summary>`, then the reason on its
  * own line when one was given; the bare `[DENY]` older cards sent reads
  * `Declined`. Display only: the stored row, and what the model reads, keep the
- * line as it was sent. The reason comes last, so the split is at the last
- * marker: a summary holding the marker text stays whole. Any other text shows
- * as it was typed.
+ * line as it was sent. Any other text shows as it was typed.
  */
 export function userBubbleText(text: string): string {
-  if (text !== DENY_SIGNAL && !text.startsWith(DENY_SIGNAL_PREFIX)) return text
-  const marker = text.lastIndexOf(DENY_REASON_MARKER)
-  const summary = text.slice(DENY_SIGNAL.length, marker === -1 ? undefined : marker).trim()
-  const reason = marker === -1 ? '' : text.slice(marker + DENY_REASON_MARKER.length).trim()
+  const denied = deniedParts(text)
+  if (denied === null) return text
+  const { summary, reason } = denied
   const declined = summary ? `${DECLINED_LABEL}: ${summary}` : DECLINED_LABEL
   return reason ? `${declined}\n${DECLINED_REASON_LABEL}${reason}` : declined
 }
