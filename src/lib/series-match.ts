@@ -28,6 +28,8 @@ export interface StoredSession {
   readonly holdsTime: boolean
   /** Fixed and still to come: the one reason to stay that can refuse a save. */
   readonly fixed: boolean
+  /** Whether it stands on this day only as the session a person moved off it. */
+  readonly cameFrom?: boolean
 }
 
 export interface SessionPairing {
@@ -99,13 +101,23 @@ function pairDay(
     free.delete(session)
   }
 
+  // One moved off this day has the time of its number, before any that moved onto the day.
+  const cameFrom = sessions.filter((session) => session.cameFrom === true)
+  for (const time of times) {
+    pair(
+      time,
+      cameFrom.find((session) => free.has(session) && session.slot === time.slot),
+    )
+  }
+  const doneSlots = new Set([...pairs.keys()].map(({ slot }) => slot))
+
   // With one time a day, a session that stays for the whole day is the day's, wherever it stands.
   // Every day here has a time: days are grouped from the times.
   const only = times[0]!
   const holders = severalTimes
     ? []
     : sessions.filter(({ deletable, holdsTime }) => !deletable && holdsTime)
-  pair(only, sessionAtStart(holders, only) ?? holders[0])
+  if (!pairs.has(only)) pair(only, sessionAtStart(holders, only) ?? holders[0])
 
   for (const time of times) {
     if (!pairs.has(time)) pair(time, sessionAtStart([...free], time))
@@ -134,7 +146,8 @@ function pairDay(
 
   // Sessions that stay give their moved times up to those that would go without
   // any: the ones that are not Fixed, one each. More than that and a Fixed one is in the way.
-  const leftover = [...free].filter(({ deletable }) => deletable)
+  // One whose time the session moved off this day has is left over for good: it asks for none.
+  const leftover = [...free].filter(({ deletable, slot }) => deletable && !doneSlots.has(slot))
   const giving = held.filter((time) => !pairs.get(time)!.fixed)
   const [blocking] =
     leftover.length > giving.length
@@ -148,7 +161,8 @@ function pairDay(
 }
 
 /**
- * Pairs each local day's sessions with its planned times, one to one: first by
+ * Pairs each local day's sessions with its planned times, one to one: first a
+ * session moved off the day with the time of its number, then by
  * the same start (the same slot before another), then by the same slot, a time
  * that moved. A time whose session another one took at its start has the session
  * that other left behind, so a day keeps as many. On a series with several times

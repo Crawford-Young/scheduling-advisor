@@ -385,7 +385,12 @@ function planFromRows(
   const addSession = (
     row: StartedRow,
     startAt: Date,
-    { deletable, holdsTime, fixed }: Pick<StoredSession, 'deletable' | 'holdsTime' | 'fixed'>,
+    {
+      deletable,
+      holdsTime,
+      fixed,
+      cameFrom,
+    }: Pick<StoredSession, 'deletable' | 'holdsTime' | 'fixed' | 'cameFrom'>,
   ): void => {
     // A row of a merged series is numbered in its own: it stands for the nearest time.
     const own = row.seriesId === series.id
@@ -402,6 +407,7 @@ function planFromRows(
       deletable,
       holdsTime: holdsTime || (own && severalTimes),
       fixed,
+      cameFrom,
     }
     if (outside && own) outsideSessions.push(session)
     else if (!outside && (!moved || holdsTime)) sessions.push(session)
@@ -415,10 +421,9 @@ function planFromRows(
   /** Where a moved row came from, while the rule still plans that day. */
   const plannedOrigin = ({ movedFromAt }: StartedRow): Date | undefined =>
     movedFromAt != null && plansDayOf(series, movedFromAt) ? movedFromAt : undefined
-  /** Adds a moved row that stays as the session of the day it came from; its own start is taken. */
-  const holdOrigin = (row: StartedRow, startAt: Date, origin: Date): void => {
-    addSession(row, origin, { deletable: false, holdsTime: true, fixed: false })
-    blockedStarts.push(startAt.getTime())
+  /** Adds a moved row that stays as the session of the day it came from, and of no other. */
+  const holdOrigin = (row: StartedRow, origin: Date): void => {
+    addSession(row, origin, { deletable: false, holdsTime: true, fixed: false, cameFrom: true })
   }
   /** The same where no pairing is made: that day gets no second session of the row's time. */
   const keepOriginSlot = (row: StartedRow, origin: Date): void => {
@@ -444,15 +449,13 @@ function planFromRows(
       // completion saved in between is kept by the DELETE but not deduplicated
       // here, and one removed in between leaves the slot empty, as a row fixed
       // or un-fixed in that window does.
-      const stays =
-        row.checkedIn === true ||
-        row.status === 'completed' ||
-        replacing.keptStartAtMs?.has(row.startAt.getTime()) === true
+      const done = row.checkedIn === true || row.status === 'completed'
+      const stays = done || replacing.keptStartAtMs?.has(row.startAt.getTime()) === true
       if (row.allDay) {
         if (stays) existingStartAtMs.add(row.startAt.getTime())
-        if (stays && origin !== undefined) keepOriginSlot(row, origin)
-      } else if (stays && origin !== undefined) {
-        holdOrigin(row, row.startAt, origin)
+        if (done && origin !== undefined) keepOriginSlot(row, origin)
+      } else if (done && origin !== undefined) {
+        holdOrigin(row, origin)
       } else if (elsewhere) {
         // The caller's DELETE removes it, so the day it came from is free.
         continue
@@ -461,20 +464,20 @@ function planFromRows(
       }
       continue
     }
+    // One begun, completed or checked in is no reason to refuse the save.
+    const fixed =
+      row.fixed &&
+      replacing?.keepFixed === true &&
+      row.startAt > replacing.after &&
+      row.status === 'pending' &&
+      row.checkedIn !== true
     if (rebuilds && !row.allDay) {
       const holdsTime = options.skipFixedDays === true && row.fixed
-      // One begun, completed or checked in is no reason to refuse the save.
-      const fixed =
-        row.fixed &&
-        replacing?.keepFixed === true &&
-        row.startAt > replacing.after &&
-        row.status === 'pending' &&
-        row.checkedIn !== true
-      if (!fixed && origin !== undefined) holdOrigin(row, row.startAt, origin)
+      if (!fixed && origin !== undefined) holdOrigin(row, origin)
       else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
       continue
     }
-    if (origin !== undefined) keepOriginSlot(row, origin)
+    if (!fixed && origin !== undefined) keepOriginSlot(row, origin)
     if (elsewhere) continue
     existingStartAtMs.add(row.startAt.getTime())
     if (options.skipFixedDays !== true || !row.fixed) continue
@@ -495,7 +498,7 @@ function planFromRows(
       const origin = row.allDay ? undefined : plannedOrigin(row)
       if (origin !== undefined) {
         // One moved from a start in the window is among the rows above.
-        if (origin < window.from || origin >= window.to) holdOrigin(row, row.startAt, origin)
+        if (origin < window.from || origin >= window.to) holdOrigin(row, origin)
         continue
       }
       if (!row.allDay && row.startAt < dayStart) continue

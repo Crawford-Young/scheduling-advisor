@@ -1627,6 +1627,32 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       expect(planned(plan.rows)).toEqual(rows)
     })
 
+    it('fills the day of a Fixed one still to come that was made all-day', async () => {
+      const allDay = { fixed: true, allDay: true, movedFromAt: at('10:00') }
+      stored([session('moved', '00:00', { ...allDay, startAt: new Date('2026-01-07T00:00:00Z') })])
+      const plan = await planSeriesGeneration(series, monday, day, {
+        ...rebuild,
+        replacing: { ...rebuild.replacing, keepFixed: true },
+      })
+      expect(planned(plan.rows)).toEqual([
+        ['10:00', 0],
+        ['18:00', 1],
+      ])
+    })
+
+    it('takes no other start: the day it was done on keeps its own session', async () => {
+      const nextMonday = new Date('2026-01-12T10:00:00.000Z')
+      stored([session('moved', '10:00', { ...done, startAt: at('18:00') })])
+      const plan = await planSeriesGeneration(series, monday, day, rebuild)
+      expect(planned(plan.rows)).toEqual([['18:00', 1]])
+      stored([session('moved', '10:00', { ...done, movedFromAt: nextMonday })])
+      const other = await planSeriesGeneration(series, monday, day, rebuild)
+      expect(planned(other.rows)).toEqual([
+        ['10:00', 0],
+        ['18:00', 1],
+      ])
+    })
+
     it('holds no day the rule no longer plans', async () => {
       const tuesday = new Date('2026-01-06T10:00:00.000Z')
       stored([session('there', '12:00', { ...done, movedFromAt: tuesday, startAt: elsewhere })])
