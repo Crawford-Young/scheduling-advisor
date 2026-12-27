@@ -383,30 +383,32 @@ describe('the rule change is one batch (#295)', () => {
 
     expect(result).toHaveProperty('data')
     const sent = proxy.calls.map((call) => shape(call.sql))
-    expect(sent).toHaveLength(9)
+    expect(sent).toHaveLength(10)
     expect(sent[0]).toMatch(/^select .* from "event_series" where /)
     // The sharing chosen for its single sessions: none, so nothing else is read or written for them.
     expect(sent[1]).toMatch(/^select .* "held_dates", .* where /)
+    // The series merged into it: none.
+    expect(sent[2]).toMatch(/^select .* from "event_series" where .*"merged_into_id" in \(/)
     // The rows the DELETE is about to remove, for the sharing set on them by hand.
-    expect(sent[2]).toMatch(/^select .* from "events" where /)
+    expect(sent[3]).toMatch(/^select .* from "events" where /)
     // The series row is written only while it holds the rule, the stamped fields and the sharing
     // it was read with (#851, #898), and the batch's next statement, before any occurrence
     // write, fails it when another transaction wrote the row instead.
-    expect(sent.slice(3, 6)).toEqual([
+    expect(sent.slice(4, 7)).toEqual([
       BATCH,
       expect.stringMatching(
         /^update "event_series" set .* where \(\("event_series"\."id" = \? and "event_series"\."user_id" = \?\) and \("event_series"\."freq" = \? and .* and "event_series"\."day_variants" = \? and "event_series"\."slots" = \?\) and \(\("event_series"\."title" = \? and .* and "event_series"\."remind_minutes_before" is null\) and \("event_series"\."visibility" = \? and "event_series"\."location_visible" = \? and "event_series"\."description_visible" = \? and "event_series"\."details" = \?\)\) returning /,
       ),
       'select 1 / ("event_series".xmin = pg_current_xact_id()::xid)::int from "event_series" where ("event_series"."id" = ? and "event_series"."user_id" = ?)',
     ])
-    expect(proxy.calls[5]!.params).toEqual([SERIES, USER])
+    expect(proxy.calls[6]!.params).toEqual([SERIES, USER])
     // The sharing the rebuilt rows were given, checked on the rows the DELETE takes.
-    expect(sent[6]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
-    expect(sent[7]).toMatch(/^delete from "events" where /)
-    expect(sent[8]).toMatch(/^insert into "events" /)
+    expect(sent[7]).toMatch(/^select 1 \/ \(count\(\*\) .* from "events" where .* for update\) /)
+    expect(sent[8]).toMatch(/^delete from "events" where /)
+    expect(sent[9]).toMatch(/^insert into "events" /)
     // The stored mark is the plan's: where the rows inserted in the same batch end.
-    expect(proxy.calls[4]!.params).toContain(PLANNED_MARK.toISOString())
-    expect(proxy.calls[8]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+    expect(proxy.calls[5]!.params).toContain(PLANNED_MARK.toISOString())
+    expect(proxy.calls[9]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
   })
 
   // What the steps are and what still refuses the save is held on Postgres:
@@ -917,6 +919,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     })
 
     expect(statements()).toEqual([
+      'select "id",',
       'select "id",',
       'select "id",',
       'select "id",',
