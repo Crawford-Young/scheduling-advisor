@@ -3980,6 +3980,65 @@ describe('CalendarClient — session plan on the chip and in the popover', () =>
     })
   })
 
+  // The column views draw from the library's own copy, as above.
+  describe('re-seeding the grid when a refresh brings changed events', () => {
+    const client = (events: typeof EVENTS): React.JSX.Element => (
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />
+    )
+    const retitled = (title: string): typeof EVENTS =>
+      EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, title } : e))
+    const inSeries = (events: typeof EVENTS): typeof EVENTS =>
+      events.map((e) => (e.id === 'evt-1' ? { ...e, seriesId: 'series-1' } : e))
+    const token = (): string | undefined =>
+      screen.getByTestId('week-calendar-view').dataset.resyncToken
+
+    it('bumps once for a new title, on the same grid', () => {
+      const { rerender } = render(client(EVENTS))
+      const grid = screen.getByTestId('week-calendar-view')
+      rerender(client(retitled('Renamed')))
+      expect(token()).toBe('1')
+      expect(screen.getByTestId('week-calendar-view')).toBe(grid)
+    })
+
+    it('leaves the grid alone when the same events come back, in any order', () => {
+      const { rerender } = render(client(EVENTS))
+      rerender(client(EVENTS.map((e) => ({ ...e }))))
+      rerender(client([...EVENTS].reverse()))
+      expect(token()).toBe('0')
+    })
+
+    it.each(['trigger-edit', 'trigger-delete'])(
+      'keeps what %s left unsaved while its dialog is open',
+      async (trigger) => {
+        const user = userEvent.setup()
+        const { rerender } = render(client(EVENTS))
+        await user.click(screen.getByRole('button', { name: trigger }))
+        rerender(client(retitled('Renamed')))
+        expect(token()).toBe('0')
+      },
+    )
+
+    it('keeps a moved occurrence in place while the series question is open', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(client(inSeries(EVENTS)))
+      await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+      expect(screen.getByText('This event repeats')).toBeInTheDocument()
+      rerender(client(inSeries(retitled('Renamed'))))
+      expect(token()).toBe('0')
+      // Answering Cancel puts the chip back, from the rows that arrived.
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(token()).toBe('1')
+    })
+  })
+
   it('links to the session of an event with a plan, without repeating the chip line', () => {
     renderWithSummaries({ 'evt-1': 'Squat, Push-up, Row +1 more' })
     const extra = screen.getByTestId('popover-extra-evt-1')
