@@ -239,6 +239,7 @@ import {
   type ActionCardFields,
 } from '@/lib/chat/card-signal'
 import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
+import { getMode } from '@/lib/chat/modes'
 import { POST } from '@/app/api/chat/route'
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
@@ -1110,6 +1111,76 @@ describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)
     expect(finishChunk(answer.body)?.messageMetadata).toBeUndefined()
     expect(charges).toHaveBeenCalledExactlyOnceWith('u1', 2 * STEP_CHARGE)
     expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Here is your week.' })
+  })
+
+  // The step limit ends a turn on its last tool calls, with no step left to explain them.
+  describe('a turn that stopped at its step limit', () => {
+    const STEP_LIMIT = getMode('advisor').maxSteps
+    /** Asks for goals that cannot be read, so the tool throws. */
+    const FAILED_READ = toolStep([{ id: 'c1', name: 'getGoals', input: {} }])
+    /** Names an event the turn has no ref for, so the tool refuses. */
+    const REFUSED_CARD = toolStep([
+      { id: 'c1', name: 'proposeAction', input: { ...DELETE_STANDUP, entityId: 'e99' } },
+    ])
+    const UNTIL_LIMIT = (first: { parts: unknown[] }, rest: { parts: unknown[] }) => [
+      first,
+      ...Array.from({ length: STEP_LIMIT - 1 }, () => rest),
+    ]
+
+    it.each([
+      ['refused', REFUSED_CARD],
+      ['thrown', FAILED_READ],
+    ])(
+      'on %s calls, nothing shown: not stored or charged, and Retry runs it again',
+      async (_, step) => {
+        vi.mocked(getCyGoals).mockRejectedValue(new Error('no goals'))
+        model.plan = [...UNTIL_LIMIT(step, step), ANSWERED]
+        const id = randomUUID()
+        const answer = await send(PLAN_WEEK, undefined, id)
+        expect(model.calls).toBe(STEP_LIMIT)
+        expect(answer.body).toContain(
+          JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+        )
+        expect(charges).not.toHaveBeenCalled()
+        expect(stored()).toEqual([{ role: 'user', content: PLAN_WEEK }])
+        expect(lockRelease).toHaveBeenCalledOnce()
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.objectContaining({
+            weighted: STEP_LIMIT * STEP_CHARGE,
+            failed: true,
+            ending: 'failed',
+          }),
+          'chat token usage',
+        )
+
+        const retried = await send(PLAN_WEEK, 'regenerate-message', id)
+        expect(chunkTypes(retried.body)).not.toContain('error')
+        expect(charges).toHaveBeenCalledExactlyOnceWith('u1', STEP_CHARGE)
+        expect(stored().at(-1)).toEqual({ role: 'assistant', content: 'Done.' })
+      },
+    )
+
+    it.each([
+      ['a card', DREW_CARD, 'Here is your week.'],
+      ['a line of text', READ, "I'll pull your goals first."],
+    ])('after %s: stored and charged as before, with no note', async (_, first, content) => {
+      model.plan = UNTIL_LIMIT(first, REFUSED_CARD)
+      const answer = await send(PLAN_WEEK)
+      expect(chunkTypes(answer.body)).not.toContain('error')
+      expect(finishChunk(answer.body)?.messageMetadata).toBeUndefined()
+      expect(charges).toHaveBeenCalledExactlyOnceWith('u1', STEP_LIMIT * STEP_CHARGE)
+      expect(stored().at(-1)).toEqual({ role: 'assistant', content })
+    })
+
+    it('after a calendar write: charged, one empty row, and says Cy stopped early', async () => {
+      model.plan = UNTIL_LIMIT(DELETE, REFUSED_CARD)
+      const answer = await send(CONFIRM_DELETE)
+      expect(deleteChatEvent).toHaveBeenCalledOnce()
+      expect(chunkTypes(answer.body)).not.toContain('error')
+      expect(finishChunk(answer.body)?.messageMetadata).toEqual({ stoppedEarly: true })
+      expect(charges).toHaveBeenCalledExactlyOnceWith('u1', STEP_LIMIT * STEP_CHARGE)
+      expect(stored().at(-1)).toEqual({ role: 'assistant', content: '' })
+    })
   })
 
   it('a reply that ends with something said is answered as before, with no note', async () => {

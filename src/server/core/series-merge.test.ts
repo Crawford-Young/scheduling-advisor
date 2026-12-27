@@ -1122,6 +1122,32 @@ describe('undoableMergesFor', () => {
     expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map())
   })
 
+  it('names a series whose Undo a change closed: edited since, or its sessions made again', async () => {
+    const edited = new Set<string>()
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })], { startMinutes: START + 60 }))
+    await undoableMergesFor(USER, [TARGET], edited)
+    expect(edited).toEqual(new Set([TARGET]))
+
+    const remade = new Set<string>()
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })]))
+    earliest = MARK.toISOString()
+    await undoableMergesFor(USER, [TARGET], remade)
+    expect(remade).toEqual(new Set([TARGET]))
+  })
+
+  it('names none that can still be undone, is gone, was merged on or lost a source', async () => {
+    const changed = new Set<string>()
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })]))
+    await undoableMergesFor(USER, [TARGET], changed)
+    stored(null)
+    await undoableMergesFor(USER, [TARGET], changed)
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })]), {}, [merged[0]!])
+    await undoableMergesFor(USER, [TARGET], changed)
+    stored(targetOf([push({ until: LATER }), pull({ until: LATER })], { mergedIntoId: OTHER }))
+    await undoableMergesFor(USER, [TARGET], changed)
+    expect(changed).toEqual(new Set())
+  })
+
   it('leaves out a merged series that is gone, or one with a source gone', async () => {
     stored(null)
     expect(await undoableMergesFor(USER, [TARGET])).toEqual(new Map())

@@ -128,6 +128,7 @@ interface MockRow {
   readonly event?: { readonly title: string; readonly imported?: boolean }
   readonly goals?: readonly { readonly title: string }[]
   readonly undoMergeId?: string | null
+  readonly undoClosed?: boolean
 }
 function Templates(): React.JSX.Element {
   const { myTemplates, saveEventAsTemplate } = useEventTemplates()
@@ -166,6 +167,7 @@ vi.mock('@/components/events/events-list', () => ({
               {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
               {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
               {row.undoMergeId != null && ` (undo ${row.undoMergeId})`}
+              {row.undoClosed === true && ' (undo closed)'}
             </p>
           ))}
         </section>
@@ -484,7 +486,10 @@ describe('EventsPage', () => {
   })
 
   it("reads the listed series' undoable merges and marks their rows", async () => {
-    getUndoableMergesMock.mockResolvedValue(new Map([['ser-1', 'merge-1']]))
+    getUndoableMergesMock.mockImplementation(async (_ids: unknown, closed: Set<string>) => {
+      closed.add('ser-old')
+      return new Map([['ser-1', 'merge-1']])
+    })
     getEventTableMock.mockResolvedValue(
       table({
         past: {
@@ -501,9 +506,12 @@ describe('EventsPage', () => {
       }),
     )
     await renderPage()
-    expect(getUndoableMergesMock).toHaveBeenCalledExactlyOnceWith(['ser-1', 'ser-old'])
+    expect(getUndoableMergesMock).toHaveBeenCalledExactlyOnceWith(
+      ['ser-1', 'ser-old'],
+      expect.any(Set),
+    )
     expect(groupText('recurring')).toEqual(['series: Morning run (for ) (undo merge-1)'])
-    expect(groupText('past')).toEqual(['series: Swim (for )', 'event: Checkup'])
+    expect(groupText('past')).toEqual(['series: Swim (for ) (undo closed)', 'event: Checkup'])
   })
 
   it('threads the calendar prefs to the list and the New habit button', async () => {

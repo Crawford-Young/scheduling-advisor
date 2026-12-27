@@ -96,8 +96,12 @@ export default async function EventsPage({
     group.entries.flatMap((entry) => (entry.kind === 'series' ? [entry.series] : [])),
   )
   // The listed series whose merge can still be undone (cybond-specs#57): each row
-  // gets the one merge id its Undo names.
-  const undoableMerges = await getUndoableMerges(listed.map((series) => series.id))
+  // gets the one merge id its Undo names, or why it has none any more.
+  const undoClosed = new Set<string>()
+  const undoableMerges = await getUndoableMerges(
+    listed.map((series) => series.id),
+    undoClosed,
+  )
   // Merging picks from the series that still repeat: the Recurring group's.
   const mergeCandidates = data.recurring.entries.flatMap((entry) =>
     entry.kind === 'series' ? [{ id: entry.series.id, title: entry.series.title }] : [],
@@ -128,7 +132,7 @@ export default async function EventsPage({
               saveEventAsTemplate={saveEventAsTemplate}
             >
               <EventsList
-                groups={toEventGroups(data, now, goalLabels, imported, undoableMerges)}
+                groups={toEventGroups(data, now, goalLabels, imported, undoableMerges, undoClosed)}
                 view={view}
                 use24h={use24h}
                 shareDetailsByDefault={shareDetailsByDefault}

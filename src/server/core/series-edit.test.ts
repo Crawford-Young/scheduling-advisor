@@ -90,6 +90,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
+import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { revalidatePath } from 'next/cache'
 import {
   FIXED_EVENT_ERROR,
@@ -450,6 +451,41 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       { op: 'eq', col: 'eventSeries.slots', val: [] },
     ],
   }
+
+  describe('with the time the form saw', () => {
+    const MOVED = { startAt: '2026-01-05T16:00:00.000Z', endAt: '2026-01-05T17:00:00.000Z' }
+    const SEEN = {
+      startAt: '2026-01-05T14:00:00.000Z',
+      endAt: '2026-01-05T15:00:00.000Z',
+      allDay: false,
+    }
+
+    it('writes nothing and names the stored time when that is another', async () => {
+      mockSelectLimit.mockResolvedValueOnce([{ ...EDITED, fixed: true, allDay: true }])
+
+      const result = await updateSeriesOccurrencesFor(USER_B, {
+        eventId: EVENT_ID,
+        ...MOVED,
+        timeSeen: SEEN,
+      })
+
+      expect(result).toEqual({ error: TIME_CHANGED_ELSEWHERE, current: { ...SEEN, allDay: true } })
+      expect(mockSelect).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('goes on to its other checks over that same time', async () => {
+      readEditedAndSeries({ ...EDITED, fixed: true })
+
+      const result = await updateSeriesOccurrencesFor(USER_B, {
+        eventId: EVENT_ID,
+        ...MOVED,
+        timeSeen: SEEN,
+      })
+
+      expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    })
+  })
 
   it('refuses to move a fixed occurrence without allowFixed', async () => {
     readEditedAndSeries({ ...EDITED, fixed: true })

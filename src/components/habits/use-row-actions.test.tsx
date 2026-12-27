@@ -22,6 +22,7 @@ import {
 import { SERIES_SLOT_CLASH_ERROR } from '@/lib/schemas/series'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import type { EventTime } from '@/lib/time-changed'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -609,6 +610,13 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
   }
 }
 
+/** The time of `makeEvent`, as a save that sends a new one names it. */
+const MADE_TIME: EventTime = {
+  startAt: '2026-07-02T09:00:00.000Z',
+  endAt: '2026-07-02T10:00:00.000Z',
+  allDay: false,
+}
+
 /** Host exposing the one-off-event hook's controls as buttons. */
 function EventHarness(props: {
   event: EventActionsRow
@@ -790,6 +798,7 @@ describe('useEventActions (one-off events)', () => {
         startAt: '2026-07-02T09:30:00.000Z',
         endAt: '2026-07-02T10:30:00.000Z',
         allDay: false,
+        timeSeen: MADE_TIME,
         color: 'blue',
         visibility: 'public',
         location: 'Office',
@@ -817,6 +826,7 @@ describe('useEventActions (one-off events)', () => {
         startAt: null,
         endAt: null,
         allDay: false,
+        timeSeen: MADE_TIME,
         color: null,
         location: null,
         description: null,

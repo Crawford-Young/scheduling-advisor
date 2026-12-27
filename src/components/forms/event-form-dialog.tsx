@@ -610,6 +610,18 @@ function typedLengthMinutes(startTime: string, endTime: string): number {
   return length < 0 ? length + MINUTES_PER_DAY : length
 }
 
+/** The end `length` minutes of the clock after `startTime`, over midnight too. */
+function timeAfter(startTime: string, length: number): string {
+  return minutesToTimeString((timeStringToMinutes(startTime) + length) % MINUTES_PER_DAY)
+}
+
+/** The times before a moved start first carried the end, and the end it left. */
+interface CarriedEnd {
+  readonly startTime: string
+  readonly endTime: string
+  readonly movedTo: string
+}
+
 /**
  * The typed slot when a typed time does not exist on its day (#609), else null:
  * `buildIso` resolves a time in a spring-forward gap past the gap, so the
@@ -848,6 +860,9 @@ export function EventFormDialog({
   const [taskDate, setTaskDate] = React.useState<Date | undefined>(shown.taskDate)
   const [startTime, setStartTime] = React.useState<string>(shown.startTime)
   const [endTime, setEndTime] = React.useState<string>(shown.endTime)
+  // An end the person typed is theirs: a later start never moves it.
+  const endTypedRef = React.useRef(false)
+  const carriedEndRef = React.useRef<CarriedEnd | null>(null)
   const [color, setColor] = React.useState<CalendarEventColor>(
     (initialValues?.color as CalendarEventColor | undefined) ?? DEFAULT_COLOR,
   )
@@ -1168,6 +1183,30 @@ export function EventFormDialog({
       {NEXT_DAY_HINT}
     </p>
   )
+  // A start moved to the end or past it takes the end along, at the same length.
+  // Measured from the times before the first move, since a time is typed hour
+  // then minute, and each is a move. An end already on the next day stays.
+  function handleStartTimeChange(next: string): void {
+    setStartTime(next)
+    if (next === startTime || endTypedRef.current) return
+    const carried = carriedEndRef.current
+    // Another end than the one left here (a template, Fixed) starts over.
+    const from = carried?.movedTo === endTime ? carried : { startTime, endTime }
+    if (from !== carried && (nextDay || endTime <= startTime)) return
+    const movedTo =
+      next < from.endTime
+        ? from.endTime
+        : timeAfter(next, typedLengthMinutes(from.startTime, from.endTime))
+    carriedEndRef.current = { startTime: from.startTime, endTime: from.endTime, movedTo }
+    setEndTime(movedTo)
+  }
+
+  // A time field reports on blur too, changed or not.
+  function handleEndTimeChange(next: string): void {
+    if (next !== endTime) endTypedRef.current = true
+    setEndTime(next)
+  }
+
   // "Per day" (cybond-specs#46): a series edit lists the days of its rule that
   // have their own title, start or length, and offers the rest to add (#888).
   // What a day leaves empty is the series'.
@@ -1542,9 +1581,9 @@ export function EventFormDialog({
             <FixedTimeFields
               date={taskDate}
               startTime={startTime}
-              onStartTimeChange={setStartTime}
+              onStartTimeChange={handleStartTimeChange}
               endTime={endTime}
-              onEndTimeChange={setEndTime}
+              onEndTimeChange={handleEndTimeChange}
               allDay={allDay}
               use24h={use24h}
               describedBy={timeDescribedBy}
@@ -1571,9 +1610,9 @@ export function EventFormDialog({
               date={taskDate}
               onDateChange={setTaskDate}
               startTime={startTime}
-              onStartTimeChange={setStartTime}
+              onStartTimeChange={handleStartTimeChange}
               endTime={endTime}
-              onEndTimeChange={setEndTime}
+              onEndTimeChange={handleEndTimeChange}
               showDate
               use24h={use24h}
               aria-invalid={timeError !== null || undefined}

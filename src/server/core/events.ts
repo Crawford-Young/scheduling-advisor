@@ -21,6 +21,7 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
+import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
 import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
@@ -43,7 +44,7 @@ interface EventDeleted {
 interface Failure {
   readonly error: unknown
 }
-export type EventResult = EventSaved | Failure
+export type EventResult = EventSaved | TimeChangedElsewhere | Failure
 export type DeleteEventResult = EventDeleted | Failure
 
 /** Lives in the pure `src/lib/fixed-refusals.ts`, so the client can toast it (#888). */
@@ -260,11 +261,16 @@ export async function updateEventFor(
   const parsed = updateEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id, ...fields } = parsed.data
+  const { id, timeSeen, ...fields } = parsed.data
 
   const [current] = await db.select().from(events).where(ownedEvent(userId, id)).limit(1)
 
   if (!current) return { error: NOT_FOUND }
+
+  // An edit form's new time was worked out from the one it opened over: with
+  // another time stored now nothing is written, and the form works it out again.
+  const retimed = timeChangedSince(timeSeen, current)
+  if (retimed) return retimed
 
   // Fixed guard (cybond-specs#9): a fixed event's time can't change unless the
   // SAME call un-fixes it (the edit dialog's "turn Fixed off and move" save).

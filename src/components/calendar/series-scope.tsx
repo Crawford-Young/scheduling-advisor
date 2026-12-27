@@ -51,6 +51,8 @@ export interface SeriesScopeContext {
 export interface SeriesScopeAsk {
   /** Resolves the person's choice, or null for any close without one. */
   readonly ask: (ctx: SeriesScopeContext) => Promise<SeriesScope | null>
+  /** The question is up: the change it asks about is not stored yet. */
+  readonly asking: boolean
   /** The dialog; render it once, outside anything a selection change unmounts. */
   readonly dialog: React.ReactNode
 }
@@ -146,5 +148,5 @@ export function useSeriesScope(): SeriesScopeAsk {
     </AlertDialog>
   )
 
-  return { ask, dialog }
+  return { ask, asking: open, dialog }
 }

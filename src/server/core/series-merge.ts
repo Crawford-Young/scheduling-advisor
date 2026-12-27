@@ -707,6 +707,19 @@ interface UndoPlan {
 }
 
 /**
+ * Whether the merge still stands as made: it created `target`, which was not
+ * merged on, and every source is there and still merged into it.
+ */
+function stillJoined(merge: MergeRow, target: SeriesRow, sources: readonly SeriesRow[]): boolean {
+  return (
+    merge.targetCreated &&
+    target.mergedIntoId === null &&
+    sources.length === merge.sources.length &&
+    sources.every((row) => row.mergedIntoId === target.id)
+  )
+}
+
+/**
  * The sources as Undo would restore them, with the plan of their merge, or
  * null when Undo is closed: the merge did not create `target`, it was merged
  * on, a source is gone or was taken out, or `target` was changed since in
@@ -717,14 +730,7 @@ function undoPlanOf(
   target: SeriesRow,
   sources: readonly SeriesRow[],
 ): UndoPlan | null {
-  if (
-    !merge.targetCreated ||
-    target.mergedIntoId !== null ||
-    sources.length !== merge.sources.length ||
-    sources.some((row) => row.mergedIntoId !== target.id)
-  ) {
-    return null
-  }
+  if (!stillJoined(merge, target, sources)) return null
   const restored = sources.map((row) => {
     const before = merge.sources.find((source) => source.seriesId === row.id)!
     return {
@@ -779,11 +785,14 @@ async function earliestUnrecorded(
 /**
  * Of the caller's series among `seriesIds`, those a merge made whose Undo is
  * still open, each with its merge's id: what the Events page offers "Undo
- * merge" on. Three reads at most, each bound to the caller.
+ * merge" on. Three reads at most, each bound to the caller. A series whose
+ * Undo a later change closed (edited, or its sessions made again) is added to
+ * `closedByChange`, from the same reads, so the page can say why.
  */
 export async function undoableMergesFor(
   userId: string,
   seriesIds: readonly string[],
+  closedByChange?: Set<string>,
 ): Promise<Map<string, string>> {
   const undoable = new Map<string, string>()
   if (seriesIds.length === 0) return undoable
@@ -813,8 +822,11 @@ export async function undoableMergesFor(
   const open = merges.flatMap((merge) => {
     const target = byId.get(merge.targetSeriesId)
     const sources = merge.sources.flatMap((source) => byId.get(source.seriesId) ?? [])
-    const undo = target === undefined ? null : undoPlanOf(merge, target, sources)
-    return undo === null ? [] : [{ merge, undo }]
+    if (target === undefined) return []
+    const undo = undoPlanOf(merge, target, sources)
+    if (undo !== null) return [{ merge, undo }]
+    if (stillJoined(merge, target, sources)) closedByChange?.add(target.id)
+    return []
   })
   if (open.length === 0) return undoable
   const earliest = await earliestUnrecorded(
@@ -822,7 +834,9 @@ export async function undoableMergesFor(
     open.map(({ merge }) => merge.id),
   )
   for (const { merge, undo } of open) {
-    if (!madeAgain(merge, undo, earliest.get(merge.id) ?? null)) {
+    if (madeAgain(merge, undo, earliest.get(merge.id) ?? null)) {
+      closedByChange?.add(merge.targetSeriesId)
+    } else {
       undoable.set(merge.targetSeriesId, merge.id)
     }
   }

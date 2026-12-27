@@ -284,6 +284,26 @@ describe('toEventGroups', () => {
     )
   })
 
+  it('marks the merged series whose Undo a change closed, and no other row', () => {
+    const entries = ['ser-changed', 'ser-other'].map((id) => ({
+      kind: 'series' as const,
+      series: seriesRowDb({ id }),
+      nextStart: null,
+    }))
+    const groups = toEventGroups(
+      tableData({ past: { entries, count: 2 } }),
+      new Date('2026-12-09T12:00:00.000Z'),
+      {},
+      NO_IMPORT,
+      undefined,
+      new Set(['ser-changed']),
+    )
+    expect(groups.past.rows.map((row) => row.kind === 'series' && row.undoClosed)).toEqual([
+      true,
+      false,
+    ])
+  })
+
   it('reads "this week" in the zone the counts were keyed in, not UTC', () => {
     // Sat 12 Dec 23:30 in Los Angeles is already Sunday the 13th in UTC.
     const lateSaturday = new Date('2026-12-13T07:30:00.000Z')

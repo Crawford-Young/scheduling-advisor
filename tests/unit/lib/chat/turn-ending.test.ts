@@ -51,7 +51,7 @@ describe('createTurnTally (a live stream)', () => {
     ).toBe('answered')
   })
 
-  it('a last step that only called a tool, and finished normally, is answered', () => {
+  it('a last step whose call has no result yet, and finished normally, is answered', () => {
     expect(streamEnding(streamStep(TOOL_CALLS, [called('proposeAction')]))).toBe('answered')
   })
 
@@ -217,6 +217,84 @@ describe('createTurnTally (a live stream)', () => {
     for (const part of streamStep(STOP, [said('Done.')])) tally.see(part)
     tally.see({ type: 'finish', finishReason: LENGTH })
     expect(tally.ending()).toBe('failed')
+  })
+
+  // The turn stopped at its step limit: every call has its answer, nothing was said.
+  it.each<[string, TurnPart[]]>([
+    ['calls the tools refused', [called('proposeAction'), answeredBy('proposeAction', REFUSED)]],
+    ['a read that threw', [called('getGoals'), { type: 'tool-error', toolName: 'getGoals' }]],
+    ['a read', [called('getWeekSchedule'), answeredBy('getWeekSchedule', { events: [] })]],
+    [
+      'a write the SDK rejected before running it',
+      [
+        { type: 'tool-call', toolName: 'updateEvent', toolCallId: 'c', invalid: true },
+        { type: 'tool-error', toolName: 'updateEvent', toolCallId: 'c' },
+      ],
+    ],
+  ])('a turn that ends on %s, with nothing shown, failed', (_, parts) => {
+    const step = streamStep(TOOL_CALLS, parts)
+    expect(streamEnding(step, step)).toBe('failed')
+  })
+
+  it('a call still open in the last step is answered, beside one that has its answer', () => {
+    const parts = [
+      { type: 'tool-call', toolName: 'proposeAction', toolCallId: 'a' },
+      { type: 'tool-call', toolName: 'proposeEvent', toolCallId: 'b' },
+      { type: 'tool-result', toolName: 'proposeAction', toolCallId: 'a', output: REFUSED },
+    ]
+    expect(streamEnding(streamStep(TOOL_CALLS, parts))).toBe('answered')
+  })
+
+  it('a call left open in an earlier step does not answer for the last one', () => {
+    expect(
+      streamEnding(
+        streamStep(TOOL_CALLS, [{ type: 'tool-call', toolName: 'getGoals', toolCallId: 'a' }]),
+        streamStep(TOOL_CALLS, [called('getHabits'), answeredBy('getHabits', REFUSED)]),
+      ),
+    ).toBe('failed')
+  })
+
+  it.each([
+    ['in the last step', true],
+    ['in an earlier step', false],
+  ])('text said %s keeps a turn that ends on refused calls answered', (_, sameStep) => {
+    const calls = [called('proposeAction'), answeredBy('proposeAction', REFUSED)]
+    const text = said('Let me look.')
+    const steps = sameStep
+      ? [streamStep(TOOL_CALLS, [text, ...calls])]
+      : [
+          streamStep(TOOL_CALLS, [text, called('getGoals'), answeredBy('getGoals', {})]),
+          streamStep(TOOL_CALLS, calls),
+        ]
+    expect(streamEnding(...steps)).toBe('answered')
+  })
+
+  it('a card drawn earlier keeps a turn that ends on refused calls answered', () => {
+    expect(
+      streamEnding(
+        streamStep(TOOL_CALLS, [called('showLifeBalance'), answeredBy('showLifeBalance', BALANCE)]),
+        streamStep(TOOL_CALLS, [called('proposeAction'), answeredBy('proposeAction', REFUSED)]),
+      ),
+    ).toBe('answered')
+  })
+
+  it.each<[string, TurnPart]>([
+    ['wrote', answeredBy('deleteEvent', DELETED)],
+    ['threw, so it may have written', { type: 'tool-error', toolName: 'deleteEvent' }],
+  ])('a write that %s, then refused calls: Cy stopped early', (_, outcome) => {
+    const wrote = streamStep(TOOL_CALLS, [called('deleteEvent'), outcome])
+    const refused = [called('getGoals'), answeredBy('getGoals', REFUSED)]
+    expect(streamEnding(wrote, streamStep(TOOL_CALLS, refused))).toBe('stopped-early')
+    expect(streamEnding(wrote)).toBe('stopped-early')
+  })
+
+  it('a card in the last step is the answer, a write before it included', () => {
+    expect(
+      streamEnding(
+        streamStep(TOOL_CALLS, [called('deleteEvent'), answeredBy('deleteEvent', DELETED)]),
+        streamStep(TOOL_CALLS, [called('showLifeBalance'), answeredBy('showLifeBalance', BALANCE)]),
+      ),
+    ).toBe('answered')
   })
 
   it('ignores a part whose text is not a string', () => {

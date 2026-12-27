@@ -147,6 +147,11 @@ describe('CalendarClient: the series "All in series" was asked about', () => {
           eventId: 'evt-1',
           startAt: '2026-01-06T10:00:00.000Z',
           endAt: '2026-01-06T11:00:00.000Z',
+          timeSeen: {
+            startAt: '2026-01-06T09:00:00.000Z',
+            endAt: '2026-01-06T10:00:00.000Z',
+            allDay: false,
+          },
         },
         MERGED,
       ),

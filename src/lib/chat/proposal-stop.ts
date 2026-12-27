@@ -18,12 +18,8 @@ import {
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { changeProposalSummaries } from '@/lib/chat/change-proposal'
-import {
-  parsePlanChangeProposal,
-  PLAN_CHANGE_TOOL_NAME,
-  planChangeCardDetail,
-  planChangeCardSummary,
-} from '@/lib/chat/plan-change'
+import { parsePlanChangeProposal, PLAN_CHANGE_TOOL_NAME } from '@/lib/chat/plan-change'
+import { planChangeProposedLine } from '@/lib/chat/saved-plan-lines'
 
 // cybond-specs#52: a proposal card is Cy's answer for the turn. The person
 // confirms or declines it next, so a model step after it only restates the
@@ -138,9 +134,7 @@ function proposalLines(toolName: string, output: unknown): string[] {
   }
   if (toolName === PLAN_CHANGE_TOOL_NAME) {
     const change = parsePlanChangeProposal(output)
-    return change === null
-      ? []
-      : [proposedLine(planChangeCardSummary(change, false), planChangeCardDetail(change))]
+    return change === null ? [] : [planChangeProposedLine(change)]
   }
   return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
 }

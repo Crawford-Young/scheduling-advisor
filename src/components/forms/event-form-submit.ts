@@ -8,13 +8,15 @@ import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
-import { shiftLocalDays } from '@/lib/calendar-shift'
+import { localDayDiff, shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { localEndOfDay } from '@/lib/local-end-of-day'
 import { wallClockToUtc } from '@/lib/series-generation'
+import type { EventTime } from '@/lib/time-changed'
 
 const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 1440
 // Length of the default slot, in wall-clock hours.
 const DEFAULT_SLOT_HOURS = 1
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
@@ -126,7 +128,7 @@ function readsAsStored(values: EventFormValues, stored: StoredTime | undefined):
  * Fixed off (or an event stored not fixed) sends the time, so a move and the
  * `fixed` change go out in ONE call.
  *
- * A time that reads as `stored` (the persisted row, not the dialog's seed, which
+ * A time that reads as `stored` (the row as the edit opened, not the dialog's seed, which
  * an inline popover edit may already have moved) sends nothing either (#139):
  * the one date field cannot show a stored row over a day long, so re-sending
  * its re-built instants would shorten it, or add a day to a fall-back night.
@@ -142,6 +144,141 @@ export function editTimeFields(
     startAt: values.startAt ?? null,
     endAt: values.endAt ?? null,
     allDay: values.allDay ?? false,
+  }
+}
+
+/** The time of a form's save, with the typed slot of one in a spring-forward gap (#616). */
+export interface TypedTime {
+  readonly startAt?: string | null
+  readonly endAt?: string | null
+  readonly allDay?: boolean
+  readonly wallClockSlot?: WallClockSlot
+}
+
+/** A time as the form reads it: a local day, two clock times and the days between them. */
+interface TimeParts {
+  readonly start: Date
+  readonly end: Date
+  /** Local midnight of the start's day (or the first instant that day has). */
+  readonly day: Date
+  readonly startMinutes: number
+  readonly endMinutes: number
+  /** Days from the start's date to the end's. */
+  readonly endDays: number
+  readonly allDay: boolean
+}
+
+function localMidnight(date: Date, days: number): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days)
+}
+
+function timeParts(startAt: string, endAt: string, allDay: boolean): TimeParts {
+  const start = new Date(startAt)
+  const end = new Date(endAt)
+  return {
+    start,
+    end,
+    day: localMidnight(start, 0),
+    startMinutes: localMinuteOfDay(start),
+    endMinutes: localMinuteOfDay(end),
+    endDays: localDayDiff(start, end),
+    allDay,
+  }
+}
+
+/** The parts of a time typed in a spring-forward gap: its slot's, which no instant reads as. */
+function gapParts(parts: TimeParts, slot: WallClockSlot): TimeParts {
+  const endTotal = slot.startMinutes + slot.durationMin
+  // One typed in a gap that ends the day builds on the next day (`wallClockSlotStart`).
+  const dayBack = parts.startMinutes < slot.startMinutes ? 1 : 0
+  return {
+    ...parts,
+    day: localMidnight(parts.day, -dayBack),
+    startMinutes: slot.startMinutes,
+    endMinutes: endTotal % MINUTES_PER_DAY,
+    endDays: Math.floor(endTotal / MINUTES_PER_DAY),
+  }
+}
+
+/** The days to the end as the form reads them: an end clock before the start's is the next day. */
+function formEndDays(startMinutes: number, endMinutes: number): number {
+  return endMinutes < startMinutes ? 1 : 0
+}
+
+/**
+ * `minutes` on the local date `day`. `from` is the instant the clock time was
+ * read from: kept as it is on its own day (a second 01:00 stays the second), and
+ * its seconds go along to another.
+ */
+function clockOn(day: Date, minutes: number, from: Date): Date {
+  if (localDayKey(from) === localDayKey(day) && localMinuteOfDay(from) === minutes) return from
+  return new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate(),
+    0,
+    minutes,
+    from.getSeconds(),
+    from.getMilliseconds(),
+  )
+}
+
+/**
+ * The person's time edit over a time changed elsewhere since the form opened:
+ * the day, the start clock, the end clock and All day are each theirs when they
+ * differ from `opening`, the stored time the form opened over, else `current`,
+ * the time stored now. A clock they changed on a time whose All day differs from
+ * theirs takes their whole time of day along, since the two cannot mix. The end
+ * keeps its days after the start from the side it comes from, except that a
+ * changed end or a start moved over midnight is read against the start it lands
+ * beside. A gap slot (#616) stands while its day does, with its length read
+ * again. A time missing on any side is the person's as typed. Null when the
+ * result would end before it starts.
+ */
+export function rebaseTime(
+  values: TypedTime,
+  opening: EventTime,
+  current: EventTime,
+): TypedTime | null {
+  const { startAt, endAt, allDay = false, wallClockSlot: slot } = values
+  if (!startAt || !endAt || !opening.startAt || !opening.endAt) return values
+  if (!current.startAt || !current.endAt) return values
+  const built = timeParts(startAt, endAt, allDay)
+  const typed = slot ? gapParts(built, slot) : built
+  const opened = timeParts(opening.startAt, opening.endAt, opening.allDay)
+  const stored = timeParts(current.startAt, current.endAt, current.allDay)
+
+  // An all-day time has no clock of its own: the form re-builds it.
+  const clocks = !(typed.allDay && opened.allDay)
+  const startTouched = clocks && typed.startMinutes !== opened.startMinutes
+  const endTouched = clocks && typed.endMinutes !== opened.endMinutes
+  const own =
+    typed.allDay !== opened.allDay ||
+    ((startTouched || endTouched) && stored.allDay !== typed.allDay)
+  const startFrom = own || startTouched ? typed : stored
+  const endFrom = own || endTouched ? typed : stored
+  const day = localDayKey(typed.day) === localDayKey(opened.day) ? stored.day : typed.day
+
+  const openedEndDays = formEndDays(opened.startMinutes, opened.endMinutes)
+  const crossed = clocks && !own && typed.endDays !== openedEndDays
+  // Read again rather than carried over, so a day is never added to the event.
+  const endDays =
+    crossed || (endTouched && !own && typed.endDays > 0)
+      ? formEndDays(startFrom.startMinutes, endFrom.endMinutes)
+      : endFrom.endDays
+
+  const slotStands = slot !== undefined && localDayKey(day) === localDayKey(typed.day)
+  const start = clockOn(day, startFrom.startMinutes, startFrom.start)
+  const end = clockOn(localMidnight(day, endDays), endFrom.endMinutes, endFrom.end)
+  const length = endDays * MINUTES_PER_DAY + endFrom.endMinutes - startFrom.startMinutes
+  if (slotStands ? length <= 0 : end <= start) return null
+  return {
+    startAt: start.toISOString(),
+    endAt: end.toISOString(),
+    allDay: own ? typed.allDay : stored.allDay,
+    ...(slotStands
+      ? { wallClockSlot: { startMinutes: startFrom.startMinutes, durationMin: length } }
+      : {}),
   }
 }
 

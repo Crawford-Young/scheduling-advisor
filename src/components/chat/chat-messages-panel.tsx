@@ -38,6 +38,7 @@ import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { isStoppedEarlyMessage, STOPPED_EARLY_NOTE } from '@/lib/chat/turn-ending'
 import { extractText } from '@/lib/chat/message-content'
+import { savedPlanLines } from '@/lib/chat/saved-plan-lines'
 import { isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
 import { confirmedRows } from '@/lib/chat/confirmed-record'
@@ -492,6 +493,7 @@ export function ChatMessagesPanel({
   const restoredAt = messages.findLastIndex((m) => restoredIds.has(m.id)) + 1
   const carried = carriedProposals ?? []
 
+  const savedPlans = React.useMemo(() => savedPlanLines(messages), [messages])
   const rows = messages.map((message, index) => {
     if (isCutOffMessage(message)) {
       // #894: a turn its deadline cut short, live or after a reload. Only
@@ -524,7 +526,7 @@ export function ChatMessagesPanel({
         </div>
       )
     }
-    const text = extractText(message.parts)
+    const text = savedPlans.get(message.id) ?? extractText(message.parts)
     const appendFromReply = (line: ChatAppendMessage): void => append(line, message.id)
     if (message.role === 'user' && isHiddenSignal(text)) return null
     // cybond-specs#60: a turn that wrote to the calendar, then stopped short.
