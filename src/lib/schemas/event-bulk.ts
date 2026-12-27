@@ -5,6 +5,7 @@ import { visibilitySchema } from '@/lib/schemas/visibility'
 import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
 import { dayVariantSchema } from '@/lib/schemas/series-variants'
+import { timeSeenSchema } from '@/lib/time-changed'
 
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
@@ -115,6 +116,7 @@ export const updateSeriesOccurrencesSchema = z
     allDay: z.boolean().optional(),
     fields: seriesOccurrenceFieldsSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
+    timeSeen: timeSeenSchema,
     allowFixed,
   })
   .strict()
@@ -158,7 +160,8 @@ export const shownSeriesIdSchema = z.uuid().optional()
  * "Every <Weekday>" (cybond-specs#46): one occurrence's title, description
  * and/or time, applied to its weekday alone. `wallClockSlot` (#616) is the
  * slot a time typed in a spring-forward gap stands for, as "All in series"
- * takes it; it needs the new `startAt` and `endAt`.
+ * takes it; it needs the new `startAt` and `endAt`. `timeSeen` is the stored
+ * time the form opened over, only compared.
  */
 export const updateSeriesDaySchema = z
   .strictObject({
@@ -168,6 +171,7 @@ export const updateSeriesDaySchema = z
     startAt: instantSchema.optional(),
     endAt: instantSchema.optional(),
     wallClockSlot: wallClockSlotSchema.optional(),
+    timeSeen: timeSeenSchema,
     allowFixed,
     replaceEditedPlans: replaceEditedPlansSchema,
   })

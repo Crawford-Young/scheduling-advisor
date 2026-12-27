@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { useState, useTransition } from 'react'
+import { useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
@@ -21,7 +21,8 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
-import { editTimeFields } from '@/components/forms/event-form-submit'
+import { editTimeFields, type TypedTime } from '@/components/forms/event-form-submit'
+import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
 import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
@@ -30,9 +31,11 @@ import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { useAddedCount } from '@/components/habits/use-added-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
+import { changedText } from '@/lib/changed-text'
 import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { changedFields } from '@/lib/series-scope-edit'
 import { slotEnd, wallClockToUtc } from '@/lib/series-generation'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
@@ -51,6 +54,7 @@ import {
   isFixedSessionInTheWay,
 } from '@/lib/refusals'
 import { variantAt } from '@/lib/series-slots'
+import { currentTimeOf, timeRefusalText, type EventTime } from '@/lib/time-changed'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -107,54 +111,6 @@ function ConfirmDeleteDialog({
       </AlertDialogContent>
     </AlertDialog>
   )
-}
-
-interface TitleField {
-  readonly title?: string
-}
-
-/**
- * The title, only when the person changed it from the one the dialog showed. A
- * title stored past `MAX_TITLE_LENGTH` before the cap (#423) is then never sent
- * back, so the server keeps it whole and every other edit of the row saves.
- */
-function changedTitle(title: string, shown: string): TitleField {
-  return title === shown ? {} : { title }
-}
-
-/** The description, location and color a series dialog is seeded with when it opens. */
-interface SeriesText {
-  readonly description: string | null
-  readonly location: string | null
-  readonly color: string | null
-}
-
-/**
- * As the dialog hands an untouched one back: trimmed, with an empty text and
- * the default color as null. A stored "Home " would otherwise count as changed.
- */
-function seriesText({ description, location, color }: SeriesActionsRow): SeriesText {
-  return {
-    description: description?.trim() || null,
-    location: location?.trim() || null,
-    color: color === 'default' ? null : color,
-  }
-}
-
-/**
- * The description, location and color of a series save, each present only when
- * the person changed it from the one the dialog showed, so one saved elsewhere
- * since the dialog opened stands. A cleared one is sent as null.
- */
-function changedText(values: EventFormValues, shown: SeriesText): Partial<SeriesText> {
-  const description = values.description ?? null
-  const location = values.location ?? null
-  const color = values.color ?? null
-  return {
-    ...(description === shown.description ? {} : { description }),
-    ...(location === shown.location ? {} : { location }),
-    ...(color === shown.color ? {} : { color }),
-  }
 }
 
 const TITLE_TOO_LONG = `A title can be up to ${MAX_TITLE_LENGTH} characters`
@@ -289,21 +245,6 @@ function variantsSharedChanged(
   return changed.length > 0 ? { dayVariantsSharedChanged: changed } : {}
 }
 
-interface ReminderField {
-  readonly remindMinutesBefore?: RemindMinutesBefore | null
-}
-
-/**
- * The reminder lead time of a submit, present only when the dialog showed its
- * Remind me select — so a save never clears a stored reminder by omission
- * (cybond-specs#5).
- */
-function reminderField(values: EventFormValues): ReminderField {
-  return values.remindMinutesBefore !== undefined
-    ? { remindMinutesBefore: values.remindMinutesBefore }
-    : {}
-}
-
 // ── Event rows (one-off events — never habits) ────────────────────────────────────────────────────────
 
 /** Serialized standalone-event row consumed by the one-off section controls. */
@@ -355,6 +296,11 @@ export interface UseEventActionsResult {
   readonly dialogs: React.ReactNode
 }
 
+/** An event's stored time, as a save names the one it was worked out from. */
+function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
+  return { startAt, endAt, allDay }
+}
+
 /**
  * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
  * wiring for a one-off event. A fixed event is deleted only after the calendar's
@@ -369,16 +315,14 @@ export function useEventActions({
 }: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
-  // Fixed as the dialog was seeded with it, taken when it opens: a save sends
-  // `fixed` only when the person changed it, so a stale `fixed: false` never
-  // lifts updateEvent's fixed guard on an event fixed since then (#943).
-  const [seededFixed, setSeededFixed] = useState(event.fixed)
-  // The level and the two Shared switches the same way: a save sends only the
-  // ones the person changed, so sharing saved elsewhere since then stands.
-  const [seededSharing, setSeededSharing] = useState(() => sharingSeed(event))
-  // The detail blocks the same way: the dialog compares its list with this one,
-  // so a list left alone is not sent over one saved elsewhere since.
-  const [seededDetails, setSeededDetails] = useState(event.details)
+  // The row as the dialog opened over it: the fields show it, and a save sends
+  // only what the person changed from it, so what was saved elsewhere since then
+  // stands (#943). A stale `fixed: false` never lifts updateEvent's fixed guard.
+  const [opened, setOpened] = useState(event)
+  // What the person had typed when a save was refused over the time stored now.
+  const [draft, setDraft] = useState<EventFormValues | null>(null)
+  // True from that refusal until the dialog showing the draft has taken over.
+  const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
@@ -402,39 +346,61 @@ export function useEventActions({
   }
 
   function handleEditSubmit(values: EventFormValues): void {
+    const seed = { ...sharingSeed(opened), fixed: opened.fixed, details: opened.details }
+    // Turning Fixed off and moving the event saves both in this ONE call, which
+    // is what lets updateEvent's fixed guard accept the time change.
+    const send = (time: TypedTime, timeSeen?: EventTime): ReturnType<typeof updateEvent> =>
+      updateEvent({
+        id: opened.id,
+        ...changedFields(values, opened, seed),
+        ...time,
+        ...(timeSeen === undefined ? {} : { timeSeen }),
+      })
+    // No time while the event stays fixed as the dialog showed it (its time
+    // read-only), nor while it reads as the opened row (#139); the new time otherwise.
+    const time = editTimeFields(values, opened.fixed, {
+      start: opened.startAt,
+      end: opened.endAt,
+      allDay: opened.allDay,
+    })
     startTransition(async () => {
-      const result = await updateEvent({
-        id: event.id,
-        ...changedTitle(values.title, event.title),
-        // No time while the event stays fixed as the dialog showed it (its time
-        // read-only), nor while it reads as the stored row (#139); the new time otherwise.
-        ...editTimeFields(values, seededFixed, {
-          start: event.startAt,
-          end: event.endAt,
-          allDay: event.allDay,
-        }),
-        color: values.color ?? null,
-        location: values.location ?? null,
-        description: values.description ?? null,
-        ...changedSharing(values, seededSharing),
-        // Turning Fixed off and moving the event saves both in this ONE call,
-        // which is what lets updateEvent's fixed guard accept the time change.
-        // A Fixed left as seeded is not sent, so a lock set elsewhere stands.
-        ...(values.fixed !== undefined && values.fixed !== seededFixed
-          ? { fixed: values.fixed }
-          : {}),
-        // Present only when the dialog's list changed; absent leaves it stored.
-        ...changedDetails(values.details, seededDetails),
-        ...reminderField(values),
-      }).catch(noticeOrThrow)
+      const save =
+        time.startAt === undefined
+          ? send(time)
+          : saveOnCurrentTime({ values: time, opening: timeOf(opened), send })
+      const result = await save.catch(noticeOrThrow)
       if (result === NOTICED) return
+      const refused = timeRefusalOf(result)
+      if (refused !== null) {
+        // Nothing was written: the dialog shows the time stored now, and the
+        // next try is measured from it.
+        toast.error(timeRefusalText(refused.refusedTime, refused.reason, use24h ?? false))
+        reopeningRef.current = true
+        setOpened({ ...opened, ...refused.refusedTime })
+        setDraft({ ...values, wallClockSlot: undefined, ...refused.shownTime })
+        router.refresh()
+        return
+      }
       if ('error' in result) {
         toast.error(refusedTitle(result.error) ? TITLE_TOO_LONG : 'Could not save event')
+        // Its time changed twice while it saved: show the row as it is now.
+        if (currentTimeOf(result) !== null) router.refresh()
         return
       }
       setEditOpen(false)
       router.refresh()
     })
+  }
+
+  // The dialog that takes over a refused save's draft is new, and the one it
+  // replaces must not hand focus back to the button behind them.
+  function handleCloseAutoFocus(closing: Event): void {
+    if (!reopeningRef.current) {
+      returnFocus.onCloseAutoFocus(closing)
+      return
+    }
+    reopeningRef.current = false
+    closing.preventDefault()
   }
 
   function handleConfirmDelete(): void {
@@ -470,14 +436,31 @@ export function useEventActions({
     })
   }
 
+  const openedValues: Partial<EventFormValues> = {
+    title: opened.title,
+    startAt: opened.startAt ?? undefined,
+    endAt: opened.endAt ?? undefined,
+    allDay: opened.allDay,
+    color: opened.color ?? undefined,
+    ...sharingSeed(opened),
+    location: opened.location ?? undefined,
+    description: opened.description ?? undefined,
+    fixed: opened.fixed,
+    details: opened.details,
+    tracked,
+    remindMinutesBefore: opened.remindMinutesBefore,
+  }
+
   const dialogs = (
     <>
       {editOpen && (
         <EventFormDialog
+          // A draft shown over the time stored now starts its fields again.
+          key={draft === null ? 'opened' : `${opened.startAt} ${opened.endAt} ${opened.allDay}`}
           open
           mode="edit"
           onOpenChange={setEditOpen}
-          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -490,20 +473,9 @@ export function useEventActions({
               : (name) => saveEventAsTemplate({ eventId: event.id, name })
           }
           imported={importNoteApplies(event.imported, event.startAt)}
-          initialValues={{
-            title: event.title,
-            startAt: event.startAt ?? undefined,
-            endAt: event.endAt ?? undefined,
-            allDay: event.allDay,
-            color: event.color ?? undefined,
-            ...seededSharing,
-            location: event.location ?? undefined,
-            description: event.description ?? undefined,
-            fixed: seededFixed,
-            details: seededDetails,
-            tracked,
-            remindMinutesBefore: event.remindMinutesBefore,
-          }}
+          initialValues={{ ...openedValues, ...draft }}
+          baselineValues={openedValues}
+          openedUnsaved={draft !== null}
         />
       )}
       <ConfirmDeleteDialog
@@ -525,9 +497,8 @@ export function useEventActions({
     handleComplete,
     openEdit: () => {
       returnFocus.remember()
-      setSeededFixed(event.fixed)
-      setSeededSharing(sharingSeed(event))
-      setSeededDetails(event.details)
+      setOpened(event)
+      setDraft(null)
       setEditOpen(true)
     },
     openDelete,
@@ -950,10 +921,9 @@ export function useSeriesActions({
   const [seededSlots, setSeededSlots] = useState(() => series.slots)
   // The weekly target as the dialog showed it when it opened (#944).
   const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
-  // The title as the dialog showed it: a save sends it only when it changed (#423).
-  const [seededTitle, setSeededTitle] = useState(() => series.title)
-  // The description, location and color the same way.
-  const [seededText, setSeededText] = useState(() => seriesText(series))
+  // The row as the dialog opened over it, for its title, text, color, reminder
+  // and gear switch: a save sends the ones the person changed from it (#423).
+  const [opened, setOpened] = useState(series)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
@@ -1041,14 +1011,12 @@ export function useSeriesActions({
     editedPlans.remember()
     saveSeries({
       id: series.id,
-      ...changedTitle(values.title, seededTitle),
-      ...changedText(values, seededText),
+      ...changedText(values, opened),
       ...rule,
       ...changedSharing(values, seededSharing),
       // Present only when the dialog's list changed; absent leaves it stored.
       ...changedDetails(values.details, seededDetails),
       ...changedSeriesFlags(values, seededFlags, seededTarget),
-      ...reminderField(values),
       // Present only when the switch changed: a switch-only save touches no occurrence.
       ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
       // The weekdays "Per day" changed alone: absent keeps the stored list.
@@ -1133,16 +1101,16 @@ export function useSeriesActions({
           imported={series.imported}
           initialValues={{
             ...seededFlags,
-            title: seededTitle,
+            title: opened.title,
             ...seed,
             allDay: false,
-            color: seededText.color ?? undefined,
+            color: opened.color ?? undefined,
             ...seededSharing,
-            location: seededText.location ?? undefined,
-            description: seededText.description ?? undefined,
+            location: opened.location ?? undefined,
+            description: opened.description ?? undefined,
             details: seededDetails,
-            remindMinutesBefore: series.remindMinutesBefore,
-            usesGear: series.usesGear,
+            remindMinutesBefore: opened.remindMinutesBefore,
+            usesGear: opened.usesGear,
             dayVariants: seededVariants,
             slots: seededSlots,
           }}
@@ -1175,8 +1143,7 @@ export function useSeriesActions({
       setSeededVariants(series.dayVariants)
       setSeededSlots(series.slots)
       setSeededTarget(shownWeeklyTarget(series))
-      setSeededTitle(series.title)
-      setSeededText(seriesText(series))
+      setOpened(series)
       setEditOpen(true)
     },
     openDelete: () => {

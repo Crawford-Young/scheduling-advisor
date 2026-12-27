@@ -69,6 +69,7 @@ import {
   type Sharing,
   type SharingCut,
 } from '@/lib/sharing-strictness'
+import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
@@ -125,7 +126,7 @@ interface SeriesEdited {
 interface Failure {
   readonly error: unknown
 }
-export type SeriesEditResult = SeriesEdited | Failure
+export type SeriesEditResult = SeriesEdited | TimeChangedElsewhere | Failure
 
 export { NOT_FOUND, NO_TIME }
 export const NOT_IN_SERIES = 'This event is not in a series'
@@ -824,6 +825,9 @@ export async function updateSeriesOccurrencesFor(
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (!edited) return { error: NOT_FOUND }
+  // The time as the form opened over it, as in `updateEventFor`.
+  const retimed = timeChangedSince(parsed.data.timeSeen, edited)
+  if (retimed) return retimed
   if (edited.seriesId === null) return { error: NOT_IN_SERIES }
   const seriesId = edited.seriesId
   const { shownSeriesId } = options
@@ -1313,7 +1317,7 @@ export async function updateSeriesOccurrencesFor(
 interface SeriesDayEdited {
   readonly data: { readonly weekday: number }
 }
-export type SeriesDayResult = SeriesDayEdited | Failure
+export type SeriesDayResult = SeriesDayEdited | TimeChangedElsewhere | Failure
 
 /** What an "Every <Weekday>" edit asks of that weekday's variant. */
 interface VariantChange extends DayFill {
@@ -1418,6 +1422,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       seriesId: events.seriesId,
       startAt: events.startAt,
       endAt: events.endAt,
+      allDay: events.allDay,
       fixed: events.fixed,
       seriesSlot: events.seriesSlot,
     })
@@ -1425,6 +1430,9 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (!edited) return { error: NOT_FOUND }
+  // The time as the form opened over it, as in `updateEventFor`.
+  const retimed = timeChangedSince(parsed.data.timeSeen, edited)
+  if (retimed) return retimed
   if (edited.seriesId === null) return { error: NOT_IN_SERIES }
   const seriesId = edited.seriesId
 

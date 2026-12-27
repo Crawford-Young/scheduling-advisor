@@ -2774,6 +2774,40 @@ export async function fixEventOf(userId: string, eventId: string): Promise<void>
     .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
 }
 
+export interface EventPlaceAndTime {
+  readonly location: string | null
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+}
+
+/** Sets the place and time of one of `userId`'s events, as an edit elsewhere would. */
+export async function changePlaceAndTimeOf(
+  userId: string,
+  eventId: string,
+  change: EventPlaceAndTime,
+): Promise<void> {
+  await db
+    .update(schema.events)
+    .set(change)
+    .where(and(eq(schema.events.userId, userId), eq(schema.events.id, eventId)))
+}
+
+/** One event's title, place and time as stored. */
+export async function readTitlePlaceAndTime(
+  eventId: string,
+): Promise<(EventPlaceAndTime & { readonly title: string }) | undefined> {
+  const [row] = await db
+    .select({
+      title: schema.events.title,
+      location: schema.events.location,
+      startAt: schema.events.startAt,
+      endAt: schema.events.endAt,
+    })
+    .from(schema.events)
+    .where(eq(schema.events.id, eventId))
+  return row
+}
+
 /**
  * Puts events at noon UTC today, for an hour, and returns the day. A walk's session is
  * seeded relative to now, and the calendar folds away what falls in the asleep hours.

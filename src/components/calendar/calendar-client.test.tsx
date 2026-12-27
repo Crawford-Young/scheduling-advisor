@@ -18,6 +18,7 @@ import {
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { fixedSessionInTheWay } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
+import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
 
 // ── shared mock functions ──────────────────────────────────────────────────
 
@@ -361,6 +362,10 @@ const STUB_EDIT_LIB_EVENT: MockLibEvent = {
   description: 'leg day',
   allDay: true,
 }
+
+// What the grid's own copy of evt-1 holds over its row until the next re-seed: a
+// drag or a popover Save draws at once.
+let chipDrawn: Partial<MockLibEvent> = {}
 
 // What the library's popover can change before its Save hands over to the sheet.
 // It sends the time to the minute, and no location or description as undefined.
@@ -775,6 +780,25 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
         </button>
+        {/* evt-1 as the grid draws it, timed or all-day like its row. */}
+        <button
+          type="button"
+          onClick={() => props.onEventEdit?.(props.events!.find((e) => e.id === 'evt-1')!)}
+        >
+          trigger-edit-mapped
+        </button>
+        {/* evt-1 as its chip is drawn: dropped there, or handed over by the popover. */}
+        {(['onEventMove', 'onEventEdit'] as const).map((handler) => (
+          <button
+            key={handler}
+            type="button"
+            onClick={() =>
+              props[handler]?.({ ...props.events!.find((e) => e.id === 'evt-1')!, ...chipDrawn })
+            }
+          >
+            {`trigger-drawn-${handler}`}
+          </button>
+        ))}
         {/* An all-day chip's press (#871): the client opens the edit dialog itself. */}
         <button
           type="button"
@@ -1256,6 +1280,13 @@ const EVENTS = [
   },
 ]
 
+// evt-1's stored time, as a save that changes it names the time it was typed over.
+const TEST_EVENT_TIME = {
+  startAt: '2026-01-06T09:00:00.000Z',
+  endAt: '2026-01-06T10:00:00.000Z',
+  allDay: true,
+}
+
 function renderClient(): void {
   render(
     <CalendarClient
@@ -1289,6 +1320,7 @@ function resetMocks(): void {
   createEventsMock.mockResolvedValue({ data: [] })
   moveEventsMock.mockClear()
   moveEventsMock.mockResolvedValue({ data: [] })
+  chipDrawn = {}
   updateSeriesOccurrencesMock.mockClear()
   updateSeriesOccurrencesMock.mockResolvedValue({ data: { count: 3 } })
   updateSeriesDayMock.mockClear()
@@ -1732,6 +1764,7 @@ describe('CalendarClient — edit persistence', () => {
         startAt: '2026-01-06T09:30:00.000Z',
         endAt: '2026-01-06T10:30:00.000Z',
         allDay: false,
+        timeSeen: TEST_EVENT_TIME,
         color: 'violet',
         location: 'Office',
         description: 'notes',
@@ -1763,7 +1796,7 @@ describe('CalendarClient — edit persistence', () => {
     expect(refreshMock).toHaveBeenCalled()
   })
 
-  it('maps omitted optional edit fields to null / allDay:false on Save', async () => {
+  it('maps omitted optional edit fields to null / allDay:false on Save, unless stored so', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -1777,7 +1810,7 @@ describe('CalendarClient — edit persistence', () => {
         startAt: null,
         endAt: null,
         allDay: false,
-        color: null,
+        timeSeen: TEST_EVENT_TIME,
         location: null,
         description: null,
       }),
@@ -4460,7 +4493,15 @@ describe('CalendarClient — the sharing an edit sends', () => {
       await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
       await waitFor(() =>
-        expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
+        expect(updateSeriesDayMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          title: 'Long run',
+          timeSeen: {
+            startAt: '2026-01-06T09:00:00.000Z',
+            endAt: '2026-01-06T10:00:00.000Z',
+            allDay: true,
+          },
+        }),
       )
     })
 
@@ -4513,6 +4554,760 @@ describe('CalendarClient — the sharing an edit sends', () => {
         fields: { visibility: 'friends' },
       })
     })
+  })
+})
+
+// A save sends only what the person changed since the dialog opened. The row can
+// be refreshed under the open dialog, and what was saved elsewhere since stands.
+describe('CalendarClient — the fields an edit sends', () => {
+  beforeEach(resetMocks)
+
+  type ClientEvents = React.ComponentProps<typeof CalendarClient>['events']
+  type Row = Partial<ClientEvents[number]>
+
+  const TIME_KEYS = ['startAt', 'endAt', 'allDay'] as const
+  // The row as `trigger-edit` hands it over, timed or all-day.
+  const ROW: Row = { color: 'blue' }
+  const ELSEWHERE: readonly (readonly [string, Row, readonly string[]])[] = [
+    ['title', { title: 'Renamed elsewhere' }, ['title']],
+    ['day', { start: '2026-01-08T09:00:00.000Z', end: '2026-01-08T10:00:00.000Z' }, TIME_KEYS],
+    ['colour', { color: 'violet' }, ['color']],
+    ['location', { location: 'Pool' }, ['location']],
+    ['description', { description: 'arm day' }, ['description']],
+    ['reminder', { remindMinutesBefore: 30 }, ['remindMinutesBefore']],
+  ]
+
+  function client(over: Row): React.JSX.Element {
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS.map((e) => (e.id === 'evt-1' ? { ...e, ...ROW, ...over } : e))}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />
+    )
+  }
+
+  it.each(ELSEWHERE)('leaves a %s changed elsewhere alone', async (_name, now, keys) => {
+    changedValues = keys.includes('description') ? { title: 'Mine' } : { description: 'Mine' }
+    const user = userEvent.setup()
+    const { rerender } = render(client({}))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    rerender(client(now))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject(changedValues)
+    for (const key of keys) expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty(key)
+  })
+})
+
+// ── An edit over a row changed elsewhere (#1173) ─────────────────────────────
+
+describe('CalendarClient — an edit over a row changed elsewhere', () => {
+  beforeEach(resetMocks)
+
+  type ClientEvents = React.ComponentProps<typeof CalendarClient>['events']
+  type Row = Partial<ClientEvents[number]>
+
+  const EDIT_QUESTION = /^Save the changes to only this/
+  const SAVE_FAILED = 'Could not save event — calendar restored'
+  const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
+  const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+  // Tuesday 6 January, 9:00 to 10:00 on the viewer's clock.
+  const at = (day: number, hour: number, minute = 0): string =>
+    new Date(2026, 0, day, hour, minute).toISOString()
+  const time = (day: number, from: number, to: number): EventTime => ({
+    startAt: at(day, from),
+    endAt: at(day, to),
+    allDay: false,
+  })
+  const OPENED = time(6, 9, 10)
+  const elsewhere = (current: EventTime): object => ({ error: TIME_CHANGED_ELSEWHERE, current })
+
+  const WITH_VARIANTS: Readonly<Record<string, SeriesPatternLink>> = {
+    'series-1': {
+      pattern: 'Tue, Thu: 1 variant',
+      href: '/events?edit=series-1',
+      hasVariants: true,
+      timeZone: ZONE,
+      times: [
+        { weekday: 2, slot: 0, startMinutes: 540 },
+        { weekday: 4, slot: 0, startMinutes: 540 },
+      ],
+      sharing: {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: false,
+        details: [],
+      },
+    },
+  }
+
+  function client(over: Row = {}, others: ClientEvents = EVENTS): React.JSX.Element {
+    const row = { start: at(6, 9), end: at(6, 10), allDay: false, ...over }
+    return (
+      <CalendarClient
+        date={WEEK_START}
+        events={others.map((e) => (e.id === 'evt-1' ? { ...e, ...row } : e))}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        seriesInfo={WITH_VARIANTS}
+      />
+    )
+  }
+
+  interface Opened {
+    readonly user: ReturnType<typeof userEvent.setup>
+    readonly rerender: (ui: React.ReactNode) => void
+  }
+
+  async function open(over: Row = {}): Promise<Opened> {
+    const user = userEvent.setup()
+    const { rerender } = render(client(over))
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-mapped' }))
+    return { user, rerender }
+  }
+
+  async function save(
+    user: Opened['user'],
+    change: Partial<MockEventFormValues>,
+    scope?: string,
+  ): Promise<void> {
+    changedValues = change
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-changed' }))
+    if (scope !== undefined) await user.click(await screen.findByRole('button', { name: scope }))
+  }
+
+  const SERIES: Row = { seriesId: 'series-1' }
+
+  describe('the fields of a series save', () => {
+    // Every field but the description, and the time, changed elsewhere.
+    const NOW: Row = {
+      ...SERIES,
+      title: 'Renamed elsewhere',
+      start: at(6, 14),
+      end: at(6, 15),
+      color: 'violet',
+      location: 'Pool',
+      remindMinutesBefore: 30,
+      visibility: 'private',
+      locationVisible: false,
+      details: [],
+    }
+
+    it.each([
+      [
+        'All in series',
+        updateSeriesOccurrencesMock,
+        { eventId: 'evt-1', fields: { description: 'Mine' } },
+      ],
+      [
+        'Every Tuesday, 9:00 AM',
+        updateSeriesDayMock,
+        { eventId: 'evt-1', description: 'Mine', timeSeen: OPENED },
+      ],
+      ['This event', updateEventMock, { id: 'evt-1', description: 'Mine' }],
+    ])('"%s" sends only the change', async (scope, action, sent) => {
+      const { user, rerender } = await open(SERIES)
+      rerender(client(NOW))
+      await save(user, { description: 'Mine' }, scope)
+
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+      expect(action.mock.lastCall![0]).toEqual(sent)
+    })
+
+    it('asks no question and changes nothing when nothing was typed', async () => {
+      const { user, rerender } = await open(SERIES)
+      rerender(client(NOW))
+      await save(user, {})
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1' })
+      expect(screen.queryByText(EDIT_QUESTION)).not.toBeInTheDocument()
+    })
+
+    it('still sends only the change after Cancel opens the edit again', async () => {
+      const { user, rerender } = await open(SERIES)
+      rerender(client(NOW))
+      await save(user, { description: 'Mine' }, 'Cancel')
+      const dialog = await findKeptDraft('edit')
+      expect(dialog.dataset.initialDescription).toBe('Mine')
+      expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
+        title: 'Test event',
+        location: 'Gym',
+        remindMinutesBefore: 10,
+        ...OPENED,
+      })
+      await save(user, {}, 'All in series')
+
+      await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(1))
+      expect(updateSeriesOccurrencesMock.mock.lastCall![0]).toEqual({
+        eventId: 'evt-1',
+        fields: { description: 'Mine' },
+      })
+    })
+  })
+
+  it('sends the person’s value of a field changed in both places', async () => {
+    const { user, rerender } = await open()
+    rerender(client({ title: 'Renamed elsewhere', location: 'Pool' }))
+    await save(user, { title: 'Mine', location: 'Park' })
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toEqual({
+      id: 'evt-1',
+      title: 'Mine',
+      location: 'Park',
+    })
+  })
+
+  it('counts a field changed in the popover as the person’s change', async () => {
+    const user = userEvent.setup()
+    render(client({ title: 'As stored' }))
+    // `trigger-edit` hands over a title and an all-day time that are not the row's.
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.lastCall![0]).toMatchObject({
+      title: 'Test event',
+      allDay: true,
+      timeSeen: OPENED,
+    })
+  })
+
+  describe('opened on a chip still saving', () => {
+    const SAVING = EVENTS.filter((e) => e.id !== 'evt-1')
+
+    it('sends every field, naming no stored time', async () => {
+      const user = userEvent.setup()
+      render(client({}, SAVING))
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-untouched' }))
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toMatchObject({
+        title: 'Test event',
+        color: 'blue',
+        location: 'Gym',
+        description: 'leg day',
+        allDay: true,
+      })
+      expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty('timeSeen')
+    })
+
+    it('measures the edit against its row once there is one', async () => {
+      const user = userEvent.setup()
+      const { rerender } = render(client({}, SAVING))
+      await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+      rerender(client({ color: 'blue' }))
+      await save(user, { title: 'Mine', ...OPENED })
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toMatchObject({ id: 'evt-1', title: 'Mine' })
+      for (const key of ['startAt', 'timeSeen', 'color', 'location']) {
+        expect(updateEventMock.mock.lastCall![0]).not.toHaveProperty(key)
+      }
+    })
+  })
+
+  describe('a time changed elsewhere', () => {
+    interface Scope {
+      readonly row: Row
+      readonly scope: string | undefined
+      readonly action: typeof updateEventMock
+      /** What the call names the event by. */
+      readonly id: object
+      /** "Every <Weekday>" sends no allDay: its rows stay timed. */
+      readonly sent: (time: EventTime) => object
+    }
+    const whole = (sent: EventTime): object => sent
+    // "All in series" never tries again: its own tests are below.
+    const SCOPES: readonly (readonly [string, Scope])[] = [
+      [
+        'a one-off',
+        { row: {}, scope: undefined, action: updateEventMock, id: { id: 'evt-1' }, sent: whole },
+      ],
+      [
+        '"This event"',
+        {
+          row: SERIES,
+          scope: 'This event',
+          action: updateEventMock,
+          id: { id: 'evt-1' },
+          sent: whole,
+        },
+      ],
+      [
+        '"Every Tuesday"',
+        {
+          row: SERIES,
+          scope: 'Every Tuesday, 9:00 AM',
+          action: updateSeriesDayMock,
+          id: { eventId: 'evt-1' },
+          sent: ({ startAt, endAt }) => ({ startAt, endAt }),
+        },
+      ],
+    ]
+
+    it.each(SCOPES)('%s: puts the new end on the start stored now', async (_name, each) => {
+      const { action, id, sent } = each
+      const current = time(6, 8, 10)
+      action.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(each.row)
+      await save(user, { endAt: at(6, 12) }, each.scope)
+
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(2))
+      expect(action.mock.calls.map(([input]) => input as object)).toEqual([
+        { ...id, ...sent(time(6, 9, 12)), timeSeen: OPENED },
+        { ...id, ...sent(time(6, 8, 12)), timeSeen: current },
+      ])
+      expect(toastErrorMock).not.toHaveBeenCalled()
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    })
+
+    it.each(SCOPES)('%s: opens again when the edit would end first', async (_name, each) => {
+      const { action } = each
+      const current = time(6, 13, 14)
+      action.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(each.row)
+      await save(user, { title: 'Mine', endAt: at(6, 12) }, each.scope)
+
+      const dialog = await findKeptDraft('edit')
+      expect(action).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'The time was changed elsewhere to Tue, Jan 6, 1:00 PM - 2:00 PM. ' +
+          'Your change would end before it starts.',
+      )
+      expect(dialog.dataset.initialTitle).toBe('Mine')
+      expect(dialog.dataset.initialStart).toBe(current.startAt)
+      expect(dialog.dataset.initialEnd).toBe(current.endAt)
+      expect(dialog.dataset.openedUnsaved).toBe('true')
+      expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject({
+        title: 'Test event',
+        ...current,
+      })
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+
+      // The next try is typed over the time the form shows now.
+      await save(user, { endAt: at(6, 16) }, each.scope)
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(2))
+      expect(action.mock.lastCall![0]).toMatchObject({
+        ...each.sent(time(6, 13, 16)),
+        timeSeen: current,
+      })
+    })
+
+    it.each(SCOPES)('%s: tries again only once', async (_name, each) => {
+      const { action } = each
+      action
+        .mockResolvedValueOnce(elsewhere(time(6, 8, 10)))
+        .mockResolvedValueOnce(elsewhere(time(6, 7, 10)))
+      const { user } = await open(each.row)
+      await save(user, { endAt: at(6, 12) }, each.scope)
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(SAVE_FAILED))
+      expect(action).toHaveBeenCalledTimes(2)
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+      expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['the day', time(8, 9, 10), { endAt: at(6, 12) }, time(8, 9, 12)],
+      ['the end', time(6, 9, 13), { startAt: at(6, 8) }, time(6, 8, 13)],
+      ['the same clock', time(6, 7, 10), { startAt: at(6, 8) }, time(6, 8, 10)],
+    ])('keeps %s stored now where the person left it', async (_name, current, typed, saved) => {
+      updateEventMock.mockResolvedValueOnce(elsewhere(current))
+      const { user, rerender } = await open()
+      // The refreshed row changes nothing about what the person typed.
+      rerender(client({ start: current.startAt!, end: current.endAt! }))
+      await save(user, typed)
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({
+        id: 'evt-1',
+        ...saved,
+        timeSeen: current,
+      })
+    })
+
+    it('leaves another weekday alone when the event has moved to it', async () => {
+      const current = time(8, 9, 10)
+      updateSeriesDayMock.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(SERIES)
+      await save(user, { endAt: at(6, 12) }, 'Every Tuesday, 9:00 AM')
+
+      const dialog = await findKeptDraft('edit')
+      expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'The event was moved elsewhere to Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
+          'Nothing was saved. Check the day and save again.',
+      )
+      // The person's end, on the day the event has now.
+      expect(dialog.dataset.initialStart).toBe(at(8, 9))
+      expect(dialog.dataset.initialEnd).toBe(at(8, 12))
+    })
+
+    it('leaves an event with no time left to the server', async () => {
+      const current: EventTime = { startAt: null, endAt: null, allDay: false }
+      updateSeriesDayMock.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(SERIES)
+      await save(user, { endAt: at(6, 12) }, 'Every Tuesday, 9:00 AM')
+
+      await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesDayMock.mock.lastCall![0]).toEqual({
+        eventId: 'evt-1',
+        startAt: at(6, 9),
+        endAt: at(6, 12),
+        timeSeen: current,
+      })
+    })
+
+    it('records "Keep private" once, and says it stands when the time is refused', async () => {
+      const row = { ...SERIES, visibility: 'private' as const, offerKeepPrivate: true }
+      const change = { keepPrivate: true, endAt: at(6, 12) }
+      updateSeriesDayMock
+        .mockResolvedValueOnce(elsewhere(time(6, 8, 10)))
+        .mockResolvedValueOnce({ data: { weekday: 2 } })
+        .mockResolvedValueOnce(elsewhere(time(6, 13, 14)))
+      const { user } = await open(row)
+      await save(user, change, 'Every Tuesday, 9:00 AM')
+      await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
+      expect(updateEventMock).toHaveBeenCalledTimes(1)
+
+      await user.click(screen.getByRole('button', { name: 'trigger-edit-mapped' }))
+      await save(user, change, 'Every Tuesday, 9:00 AM')
+      const dialog = await findKeptDraft('edit')
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        `${KEPT_ONLY}. The time was changed elsewhere to Tue, Jan 6, 1:00 PM - 2:00 PM. ` +
+          'Your change would end before it starts.',
+      )
+      expect(dialog.dataset.offerKeepPrivate).toBe('false')
+    })
+  })
+
+  // A drag or a popover Save shows on the chip before its row is refreshed, and
+  // the dialog opens on the chip: an edit is measured against what it showed.
+  describe('opened on a chip drawn ahead of its row', () => {
+    type Drawn = Readonly<Record<'start' | 'end', string>>
+
+    const DRAGGED = time(6, 11, 12)
+    const drawnAt = ({ startAt, endAt }: EventTime): Drawn => ({ start: startAt!, end: endAt! })
+
+    interface Dragged extends Opened {
+      /** Answers the drag's own save. */
+      readonly settle: (result: object) => void
+    }
+
+    async function dragged(row: Row = {}, to: EventTime = DRAGGED): Promise<Dragged> {
+      let settle: (result: object) => void = () => undefined
+      moveEventsMock.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+      chipDrawn = drawnAt(to)
+      const user = userEvent.setup()
+      const { rerender } = render(client(row))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+      if (row.seriesId != null) {
+        await user.click(await screen.findByRole('button', { name: 'This event' }))
+      }
+      await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventEdit' }))
+      return { user, rerender, settle }
+    }
+
+    it.each([
+      ['a one-off', {}, undefined, updateEventMock],
+      ['"This event"', SERIES, 'This event', updateEventMock],
+      ['"All in series"', SERIES, 'All in series', updateSeriesOccurrencesMock],
+      ['"Every Tuesday"', SERIES, 'Every Tuesday, 9:00 AM', updateSeriesDayMock],
+    ])('%s: a time typed back to the one before the drag is sent', async (...each) => {
+      const [, row, scope, action] = each
+      const { user, rerender, settle } = await dragged(row)
+      const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+      expect(dialog.dataset.initialStart).toBe(DRAGGED.startAt)
+      expect(JSON.parse(dialog.dataset.baseline!)).toMatchObject(DRAGGED)
+      settle({ data: { count: 1 } })
+      rerender(client({ ...row, ...drawnAt(DRAGGED) }))
+      await save(user, { startAt: OPENED.startAt!, endAt: OPENED.endAt! }, scope)
+
+      await waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+      expect(action.mock.lastCall![0]).toMatchObject({
+        startAt: OPENED.startAt,
+        endAt: OPENED.endAt,
+        timeSeen: DRAGGED,
+      })
+    })
+
+    it.each([
+      ['lands', { data: { count: 1 } }],
+      ['fails', { error: 'Not found' }],
+    ])('sends no time the person left alone when the drag %s', async (_name, result) => {
+      const { user, settle } = await dragged()
+      const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+      expect(dialog.dataset.openedUnsaved).not.toBe('true')
+      settle(result)
+      await save(user, { title: 'Mine' })
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1', title: 'Mine' })
+    })
+
+    // Named for the weekday `timeSeen` is on, never the one the row is leaving.
+    it('offers "Every <Weekday>" for the weekday the chip was dragged to', async () => {
+      const { user, settle } = await dragged(SERIES, time(8, 9, 10))
+      await save(user, { title: 'Mine' }, 'Every Thursday, 9:00 AM')
+
+      settle({ data: { count: 1 } })
+      await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(1))
+      expect(updateSeriesDayMock.mock.lastCall![0]).toEqual({
+        eventId: 'evt-1',
+        title: 'Mine',
+        timeSeen: time(8, 9, 10),
+      })
+    })
+
+    it('offers it the same way for a second drag', async () => {
+      const { user, settle } = await dragged(SERIES, time(8, 9, 10))
+      chipDrawn = drawnAt(time(8, 11, 12))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+      await user.click(await screen.findByRole('button', { name: 'Every Thursday, 9:00 AM' }))
+
+      settle({ data: { count: 1 } })
+      await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(1))
+      expect(updateSeriesDayMock.mock.lastCall![0]).toEqual({
+        eventId: 'evt-1',
+        startAt: at(8, 11),
+        endAt: at(8, 12),
+        timeSeen: time(8, 9, 10),
+      })
+    })
+
+    it('puts a typed time over the row a failed drag left where it was', async () => {
+      updateEventMock.mockResolvedValueOnce(elsewhere(OPENED))
+      const { user, settle } = await dragged()
+      settle({ error: 'Not found' })
+      await save(user, { startAt: at(6, 14), endAt: at(6, 15) })
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+      expect(updateEventMock.mock.calls.map(([input]) => input as object)).toEqual([
+        { id: 'evt-1', ...time(6, 14, 15), timeSeen: DRAGGED },
+        { id: 'evt-1', ...time(6, 14, 15), timeSeen: OPENED },
+      ])
+    })
+
+    it('sends no field the chip still showed as it was before a refresh', async () => {
+      let settle: (result: object) => void = () => undefined
+      updateEventMock.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+      const user = userEvent.setup()
+      const { rerender } = render(client())
+      // A save under way holds the grid's copy back while the rows move on.
+      await user.click(screen.getByRole('button', { name: 'trigger-toggle-complete' }))
+      chipDrawn = { title: 'Test event', location: 'Gym', color: 'default', ...drawnAt(OPENED) }
+      rerender(client({ title: 'Renamed elsewhere', location: 'Pool', ...drawnAt(DRAGGED) }))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventEdit' }))
+      settle({ data: {} })
+      await save(user, { description: 'Mine' })
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1', description: 'Mine' })
+    })
+
+    it('sends what the popover changed once, not again with the next edit', async () => {
+      let settle: (result: object) => void = () => undefined
+      updateEventMock.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+      const user = userEvent.setup()
+      render(client({ color: 'blue' }))
+      chipDrawn = {
+        title: 'Typed',
+        location: undefined,
+        description: 'Typed words',
+        color: 'green',
+        ...drawnAt(DRAGGED),
+      }
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventEdit' }))
+      await user.click(await screen.findByRole('button', { name: 'event-form-save-untouched' }))
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({
+        id: 'evt-1',
+        title: 'Typed',
+        location: null,
+        description: 'Typed words',
+        color: 'green',
+        ...DRAGGED,
+        timeSeen: OPENED,
+      })
+
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventEdit' }))
+      settle({ data: {} })
+      await save(user, { location: 'Park' })
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1', location: 'Park' })
+    })
+
+    it('measures against the row again once a cancelled drag is drawn back', async () => {
+      chipDrawn = drawnAt(DRAGGED)
+      const user = userEvent.setup()
+      render(client(SERIES))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+      await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+      await waitFor(() =>
+        expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('1'),
+      )
+      await user.click(screen.getByRole('button', { name: 'trigger-edit-mapped' }))
+      await save(user, {})
+
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1' })
+    })
+  })
+
+  // "Every <Weekday>" names the time it saw with every save, so it only ever
+  // changes the weekday the question named.
+  describe('"Every Tuesday" without a new time', () => {
+    const EVERY_TUESDAY = 'Every Tuesday, 9:00 AM'
+
+    it('goes on when the event is still on that weekday', async () => {
+      const current = time(6, 13, 14)
+      updateSeriesDayMock.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(SERIES)
+      await save(user, { title: 'Mine' }, EVERY_TUESDAY)
+
+      await waitFor(() => expect(updateSeriesDayMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesDayMock.mock.calls.map(([input]) => input as object)).toEqual([
+        { eventId: 'evt-1', title: 'Mine', timeSeen: OPENED },
+        { eventId: 'evt-1', title: 'Mine', timeSeen: current },
+      ])
+      expect(toastErrorMock).not.toHaveBeenCalled()
+    })
+
+    it('changes nothing when the event is on another weekday now', async () => {
+      const current = time(8, 9, 10)
+      updateSeriesDayMock.mockResolvedValueOnce(elsewhere(current))
+      const { user } = await open(SERIES)
+      await save(user, { title: 'Mine' }, EVERY_TUESDAY)
+
+      const dialog = await findKeptDraft('edit')
+      expect(updateSeriesDayMock).toHaveBeenCalledExactlyOnceWith({
+        eventId: 'evt-1',
+        title: 'Mine',
+        timeSeen: OPENED,
+      })
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'The event was moved elsewhere to Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
+          'Nothing was saved. Check the day and save again.',
+      )
+      expect(dialog.dataset.initialTitle).toBe('Mine')
+      expect(dialog.dataset.initialStart).toBe(current.startAt)
+      expect(dialog.dataset.initialEnd).toBe(current.endAt)
+      // Saved again as it stands, only the title is a change.
+      await save(user, {}, 'This event')
+      await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+      expect(updateEventMock.mock.lastCall![0]).toEqual({ id: 'evt-1', title: 'Mine' })
+    })
+
+    it('changes nothing for a drag either', async () => {
+      updateSeriesDayMock.mockResolvedValueOnce(elsewhere(time(8, 9, 10)))
+      chipDrawn = { start: at(6, 11), end: at(6, 12) }
+      const user = userEvent.setup()
+      render(client(SERIES))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+      await user.click(await screen.findByRole('button', { name: EVERY_TUESDAY }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+      expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The event was moved elsewhere to Thu/)
+      expect(updateSeriesDayMock).toHaveBeenCalledExactlyOnceWith({
+        eventId: 'evt-1',
+        startAt: at(6, 11),
+        endAt: at(6, 12),
+        timeSeen: OPENED,
+      })
+    })
+  })
+
+  // Its shift is counted from the edited event's stored time, so a new time only
+  // means what the person typed over the time they saw.
+  describe('"All in series" with a time changed elsewhere', () => {
+    const CURRENT = time(6, 14, 15)
+    const REFUSED =
+      'The time was changed elsewhere to Tue, Jan 6, 2:00 PM - 3:00 PM, ' +
+      'so the series was not changed. Check the time and save again.'
+
+    it('changes nothing and opens again on the time stored now', async () => {
+      updateSeriesOccurrencesMock.mockResolvedValueOnce(elsewhere(CURRENT))
+      const { user } = await open(SERIES)
+      await save(user, { title: 'Mine', startAt: at(6, 8), endAt: at(6, 9) }, 'All in series')
+
+      const dialog = await findKeptDraft('edit')
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(REFUSED)
+      expect(dialog.dataset.initialTitle).toBe('Mine')
+      expect(dialog.dataset.initialStart).toBe(CURRENT.startAt)
+      expect(dialog.dataset.initialEnd).toBe(CURRENT.endAt)
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+
+      // Saved again as it stands, the time is no change.
+      await save(user, {}, 'All in series')
+      await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(2))
+      expect(updateSeriesOccurrencesMock.mock.lastCall![0]).toEqual({
+        eventId: 'evt-1',
+        fields: { title: 'Mine' },
+      })
+    })
+
+    it('says "Keep private" stands beside it', async () => {
+      updateSeriesOccurrencesMock.mockResolvedValueOnce(elsewhere(CURRENT))
+      const { user } = await open({ ...SERIES, visibility: 'private', offerKeepPrivate: true })
+      await save(user, { keepPrivate: true, startAt: at(6, 8) }, 'All in series')
+
+      const dialog = await findKeptDraft('edit')
+      expect(updateEventMock).toHaveBeenCalledTimes(1)
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(`${KEPT_ONLY}. ${REFUSED}`)
+      expect(dialog.dataset.offerKeepPrivate).toBe('false')
+    })
+
+    it('changes nothing for a drag either', async () => {
+      updateSeriesOccurrencesMock.mockResolvedValueOnce(elsewhere(CURRENT))
+      chipDrawn = { start: at(6, 8), end: at(6, 9) }
+      const user = userEvent.setup()
+      render(client(SERIES))
+      await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+      await user.click(await screen.findByRole('button', { name: 'All in series' }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(REFUSED))
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledExactlyOnceWith({
+        eventId: 'evt-1',
+        startAt: at(6, 8),
+        endAt: at(6, 9),
+        timeSeen: OPENED,
+      })
+    })
+  })
+
+  it('leaves an edit opened since alone when an earlier save is refused', async () => {
+    let answer: (result: object) => void = () => undefined
+    updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const { user } = await open()
+    await save(user, { title: 'Mine', endAt: at(6, 12) })
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-popover-edit-title' }))
+    const newer = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(newer.dataset.initialTitle).toBe('Typed in the popover')
+    answer(elsewhere(time(6, 13, 14)))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The time was changed elsewhere to Tue/)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    const still = screen.getByRole('dialog', { name: 'event-form' })
+    expect(still).toBe(newer)
+    expect(still.dataset.initialTitle).toBe('Typed in the popover')
   })
 })
 
@@ -4592,6 +5387,11 @@ describe('CalendarClient — This event / All in series', () => {
         eventId: 'evt-1',
         startAt: '2026-01-06T09:00:00.000Z',
         endAt: '2026-01-06T10:00:00.000Z',
+        timeSeen: {
+          startAt: '2026-01-06T09:00:00.000Z',
+          endAt: '2026-01-06T10:00:00.000Z',
+          allDay: true,
+        },
       }),
     )
     expect(moveEventsMock).not.toHaveBeenCalled()
@@ -4615,6 +5415,11 @@ describe('CalendarClient — This event / All in series', () => {
         startAt: '2026-01-06T20:00:00.000Z',
         endAt: '2026-01-06T21:00:00.000Z',
         allowFixed: true,
+        timeSeen: {
+          startAt: '2026-01-06T20:00:00.000Z',
+          endAt: '2026-01-06T21:00:00.000Z',
+          allDay: false,
+        },
       }),
     )
   })
@@ -4808,6 +5613,7 @@ describe('CalendarClient — This event / All in series', () => {
         startAt: '2026-01-06T09:30:00.000Z',
         endAt: '2026-01-06T10:30:00.000Z',
         allDay: false,
+        timeSeen: TEST_EVENT_TIME,
         fields: {
           title: 'Edited title',
           color: 'violet',
@@ -4873,6 +5679,7 @@ describe('CalendarClient — This event / All in series', () => {
           startAt: '2026-03-08T07:00:00.000Z',
           endAt: '2026-03-08T07:30:00.000Z',
           allDay: false,
+          timeSeen: TEST_EVENT_TIME,
           wallClockSlot: { startMinutes: 150, durationMin: 30 },
         }),
       )
@@ -4936,6 +5743,11 @@ describe('CalendarClient — This event / All in series', () => {
         startAt: '2026-01-06T22:00:00.000Z',
         endAt: '2026-01-06T23:00:00.000Z',
         allDay: false,
+        timeSeen: {
+          startAt: '2026-01-06T20:00:00.000Z',
+          endAt: '2026-01-06T21:00:00.000Z',
+          allDay: false,
+        },
         fields: { fixed: false },
         allowFixed: true,
       }),
@@ -4980,6 +5792,7 @@ describe('CalendarClient — This event / All in series', () => {
           startAt: '2026-01-06T09:30:00.000Z',
           endAt: '2026-01-06T10:30:00.000Z',
           allDay: false,
+          timeSeen: TEST_EVENT_TIME,
         }),
       )
     })
@@ -5540,6 +6353,11 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         eventId: 'evt-1',
         startAt: '2026-01-06T09:00:00.000Z',
         endAt: '2026-01-06T10:00:00.000Z',
+        timeSeen: {
+          startAt: '2026-01-06T09:00:00.000Z',
+          endAt: '2026-01-06T10:00:00.000Z',
+          allDay: false,
+        },
       }),
     )
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
@@ -5658,6 +6476,11 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         startAt: '2026-01-06T20:00:00.000Z',
         endAt: '2026-01-06T21:00:00.000Z',
         allowFixed: true,
+        timeSeen: {
+          startAt: '2026-01-06T20:00:00.000Z',
+          endAt: '2026-01-06T21:00:00.000Z',
+          allDay: false,
+        },
       }),
     )
   })
@@ -5672,7 +6495,15 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
     await user.click(screen.getByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
 
     await waitFor(() =>
-      expect(updateSeriesDayMock).toHaveBeenCalledWith({ eventId: 'evt-1', title: 'Long run' }),
+      expect(updateSeriesDayMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        title: 'Long run',
+        timeSeen: {
+          startAt: '2026-01-06T09:00:00.000Z',
+          endAt: '2026-01-06T10:00:00.000Z',
+          allDay: true,
+        },
+      }),
     )
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
     expect(updateEventMock).not.toHaveBeenCalled()
@@ -5695,6 +6526,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         eventId: 'evt-1',
         startAt: '2026-01-06T09:30:00.000Z',
         endAt: '2026-01-06T10:30:00.000Z',
+        timeSeen: { ...TEST_EVENT_TIME, allDay: false },
       }),
     )
     expect(updateSeriesDayMock.mock.calls[0]![0]).not.toHaveProperty('allDay')
@@ -5729,6 +6561,7 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
         eventId: 'evt-1',
         startAt: '2026-01-06T09:30:00.000Z',
         endAt: '2026-01-06T10:30:00.000Z',
+        timeSeen: { ...TEST_EVENT_TIME, allDay: false },
       }),
     )
   })
@@ -5865,6 +6698,11 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
       eventId: 'evt-1',
       title: 'Long run',
       replaceEditedPlans: ['evt-9'],
+      timeSeen: {
+        startAt: '2026-01-06T09:00:00.000Z',
+        endAt: '2026-01-06T10:00:00.000Z',
+        allDay: true,
+      },
     })
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
@@ -6000,6 +6838,11 @@ describe('CalendarClient — Every <Weekday> on a series with per-day variants',
           eventId: 'evt-1',
           startAt: '2026-01-06T09:00:00.000Z',
           endAt: '2026-01-06T10:00:00.000Z',
+          timeSeen: {
+            startAt: '2026-01-06T07:00:00.000Z',
+            endAt: '2026-01-06T08:00:00.000Z',
+            allDay: false,
+          },
         }),
       )
     })
