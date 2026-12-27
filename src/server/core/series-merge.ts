@@ -571,9 +571,9 @@ interface LateSessions {
  * them a second time. Any other source is left to its own generation. A slot is
  * matched with the sessions of its own time: `plan`, the merge's, says which
  * number that time has on the merged series (cybond-specs#58). `taken` has each
- * source's starts Undo hands back to it. A held row counts as edited
- * (its stamps differ), its sharing changed or not, so an Undo of an earlier
- * merge holds it again.
+ * source's starts Undo hands back to it, and those a person moved one from. A
+ * held row counts as edited (its stamps differ), its sharing changed or not, so
+ * an Undo of an earlier merge holds it again.
  */
 async function lateSessionsOf(
   merge: MergeRow,
@@ -919,6 +919,7 @@ export async function undoSeriesMergeFor(
     .select({
       id: events.id,
       startAt: events.startAt,
+      movedFromAt: events.movedFromAt,
       status: events.status,
       checkedIn: sql<boolean>`${hasCheckIn()}`,
       seriesSlot: events.seriesSlot,
@@ -995,7 +996,12 @@ export async function undoSeriesMergeFor(
   // The merged series' own events that Undo keeps: every one it moves that the merge did not.
   const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
   const kept = [...moves.values()].flat().filter((id) => !reparented.has(id))
-  const startOf = new Map(states.map((row) => [row.id, row.startAt?.getTime()]))
+  const startsOf = new Map(
+    states.map(({ id, startAt, movedFromAt }) => [
+      id,
+      [startAt, movedFromAt].flatMap((start) => (start === null ? [] : [start.getTime()])),
+    ]),
+  )
   const late = await lateSessionsOf(
     merge,
     target,
@@ -1008,7 +1014,7 @@ export async function undoSeriesMergeFor(
       taken: new Map(
         [...moves].map(([sourceId, ids]) => [
           sourceId,
-          new Set(ids.flatMap((id) => startOf.get(id) ?? [])),
+          new Set(ids.flatMap((id) => startsOf.get(id) ?? [])),
         ]),
       ),
     },

@@ -86,7 +86,7 @@ function nextWednesday(): number {
 /** Opens the seeded series' edit dialog; the page behind it is hidden from the tree. */
 async function openEdit(page: Page, user: EventsTableUser): Promise<Locator> {
   await page.goto(`/events?edit=${user.seriesIds.mobility}`)
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible({ timeout: PAGE_READY_TIMEOUT_MS })
   return dialog
 }

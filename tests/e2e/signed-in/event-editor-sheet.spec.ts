@@ -393,7 +393,7 @@ for (const viewport of VIEWPORTS) {
       const seriesId = await seedGearSeries(userId, SERIES_TITLE, false)
       await page.goto(PAGE_BEFORE)
       await page.goto(`/events?edit=${seriesId}`)
-      const sheet = page.getByRole('dialog', { name: 'Edit event' })
+      const sheet = page.getByRole('dialog', { name: 'Edit series' })
       await expect(sheet).toBeVisible()
       await settle(page)
       await page.reload()

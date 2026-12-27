@@ -99,7 +99,7 @@ const NO_CHECK_IN =
 /** A merged event's title, notes, sharing, blocks and whether it was edited, as Undo reads them. */
 const UNEDITED = ['Gym', null, 'private', false, false, [], false]
 /** Where a row Undo reads has its blocks. */
-const BLOCKS_AT = 12
+const BLOCKS_AT = 13
 /** What Undo read of the merged series' events, as its fingerprint. */
 const FINGERPRINT = 'fingerprint-as-read'
 const MARKER_MESSAGE = (marker: string): string =>
@@ -506,9 +506,20 @@ describe('undoSeriesMergeFor', () => {
       }
       if (sql.startsWith('select') && sql.includes('left join "series_merge_events"')) {
         return [
-          [MOVED, NEXT_TUESDAY, 'pending', false, 0, 'reparented', PULL, ...UNEDITED, FINGERPRINT],
-          [MADE, NEXT_TUESDAY, 'pending', false, 0, null, null, ...UNEDITED, FINGERPRINT],
-          [KEPT, LATE_MONDAY, 'completed', true, 0, null, null, ...UNEDITED, FINGERPRINT],
+          [
+            MOVED,
+            NEXT_TUESDAY,
+            null,
+            'pending',
+            false,
+            0,
+            'reparented',
+            PULL,
+            ...UNEDITED,
+            FINGERPRINT,
+          ],
+          [MADE, NEXT_TUESDAY, null, 'pending', false, 0, null, null, ...UNEDITED, FINGERPRINT],
+          [KEPT, LATE_MONDAY, null, 'completed', true, 0, null, null, ...UNEDITED, FINGERPRINT],
         ]
       }
       if (sql.startsWith('with "claimed"')) return [[null]]
@@ -785,6 +796,7 @@ describe('undoSeriesMergeFor', () => {
     return [
       MADE,
       startAt,
+      null,
       'pending',
       false,
       0,
@@ -849,7 +861,7 @@ describe('undoSeriesMergeFor', () => {
       ],
     })
     // Pull's own time is the extra time 1 of the merged series.
-    const SLOT_COLUMN = 4
+    const SLOT_COLUMN = 5
     const atExtraTime = (row: unknown[]): unknown[] =>
       row.map((value, index) => (index === SLOT_COLUMN ? 1 : value))
     madeRows(
@@ -948,7 +960,7 @@ describe('undoSeriesMergeFor', () => {
       ],
     })
     const [, ...rest] = madeAt(LATE_TUESDAY, true)
-    madeRows(madeAt(null, true), [MOVED, ...rest.slice(0, 4), 'reparented', PULL, ...rest.slice(6)])
+    madeRows(madeAt(null, true), [MOVED, ...rest.slice(0, 5), 'reparented', PULL, ...rest.slice(7)])
     vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
       rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(lateRow) as never) : [],
       generatedThrough: MARK,

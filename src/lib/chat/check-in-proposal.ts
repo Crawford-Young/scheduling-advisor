@@ -91,6 +91,8 @@ const checkInProposalSchema = z
     results: checkInResultsSchema,
     /** One per result, in the same order. */
     lines: z.array(proposalLineSchema),
+    /** A weight is recorded that can become, or move, the plan of the series' later sessions. */
+    weightCarries: z.literal(true).optional(),
   })
   .refine(({ results, lines }) => results.length === lines.length)
 export type CheckInProposal = Readonly<z.infer<typeof checkInProposalSchema>>
@@ -216,6 +218,9 @@ export function buildCheckInProposal(
   const built = buildCheckInResults(route.items, drafts)
   if ('error' in built) return { error: built.error }
 
+  const hasWeight = built.results.some(
+    ({ actual }) => actual?.kind === 'sets' && actual.weight !== undefined,
+  )
   return {
     eventId: walk.eventId,
     title: walk.title,
@@ -225,6 +230,7 @@ export function buildCheckInProposal(
     ...(walk.plan.routes.length > 1 && { routeName: route.name }),
     results: built.results,
     lines: route.items.map((item, index) => proposalLine(item, built.results[index]!)),
+    ...(walk.inSeries && hasWeight && { weightCarries: true as const }),
   }
 }
 

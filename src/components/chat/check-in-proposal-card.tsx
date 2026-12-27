@@ -18,12 +18,23 @@ export interface CheckInProposalCardProps extends WalkCardProps {
 }
 
 const GENERIC_ERROR = "Couldn't save the check-in. Try again."
+const WEIGHT_NOTE = 'Weights you log can carry over to later sessions in this series.'
 
 export function CheckInProposalCard({
   proposal,
   ...card
 }: CheckInProposalCardProps): React.JSX.Element {
-  const { eventId, title, startAt, planVersion, routeId, routeName, results, lines } = proposal
+  const {
+    eventId,
+    title,
+    startAt,
+    planVersion,
+    routeId,
+    routeName,
+    results,
+    lines,
+    weightCarries,
+  } = proposal
   return (
     <WalkProposalCard
       {...card}
@@ -51,6 +62,7 @@ export function CheckInProposalCard({
           )
         })}
       </ul>
+      {weightCarries && <p className="text-muted-foreground mt-2 text-xs">{WEIGHT_NOTE}</p>}
     </WalkProposalCard>
   )
 }

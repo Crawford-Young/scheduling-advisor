@@ -20,6 +20,7 @@ const WALK: SessionWalk = {
   },
   planVersion: 'v1',
   ownPlan: true,
+  inSeries: false,
   checkedIn: false,
 }
 

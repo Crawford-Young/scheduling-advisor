@@ -2340,7 +2340,13 @@ async function editRule(
         : ((await storedSessionsOf(userId, [next], now)).get(seriesId) ?? [])
     const shared = countedSessions(current, choices, sessions)
     const counted = new Map(shared.map(({ eventId, level }) => [eventId, level]))
-    const plannedRows = await withHandCuts(planned, current, next, plan.pairing, counted)
+    const plannedRows = await withHandCuts(
+      planned,
+      current,
+      next,
+      plan.standing ?? plan.pairing,
+      counted,
+    )
     // Last on the new rows, whatever else the save opens: a session keeps the
     // sharing chosen for it alone (cybond-specs#64).
     const heldTo = (stored: readonly SessionSharingChoice[]) =>
@@ -2524,7 +2530,12 @@ async function editRule(
                 startAt: retitled ? edited.startAt : startOnItsDay(reach, edited.startAt),
                 endAt: edited.endAt,
                 reminderSentAt: rearmedReminderSentAt(events.startAt, edited.startAt),
-                movedFromAt: null,
+                // A done or past session is still the one of the day it was moved from.
+                movedFromAt: sql`case when ${and(
+                  eq(events.status, 'pending'),
+                  gt(events.startAt, now),
+                  noCheckIn(),
+                )} then null else ${events.movedFromAt} end`,
                 updatedAt: now,
               })
               .where(

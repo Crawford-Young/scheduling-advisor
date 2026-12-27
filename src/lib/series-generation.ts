@@ -268,6 +268,16 @@ export function onStoredSlot(
   return row.startAt.getTime() === start.getTime() && row.endAt.getTime() === end.getTime()
 }
 
+/** Whether the rule plans a session on `instant`'s local day. */
+export function plansDayOf(
+  series: Pick<SlotRule, 'freq' | 'weekdays'> & { readonly timeZone: string | null },
+  instant: Date,
+): boolean {
+  if (series.freq !== 'weekly') return true
+  const day = zonedWallClock(series.timeZone ?? DEFAULT_TIME_ZONE, instant)
+  return series.weekdays?.includes(localWeekday(day.year, day.month, day.day)) === true
+}
+
 /** Midnight of `instant`'s local calendar day in `timeZone` (UTC when null). */
 export function localDayStart(timeZone: string | null, instant: Date): Date {
   const zone = timeZone ?? DEFAULT_TIME_ZONE

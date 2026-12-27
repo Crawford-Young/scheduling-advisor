@@ -98,7 +98,7 @@ test('a rule edit says one occurrence is kept, and keeps it alone on its day', a
   // No wait on the page heading: the open dialog hides the page behind it
   // from the accessibility tree.
   await page.goto(`/events?edit=${keptUser.seriesId}`)
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
+  const dialog = page.getByRole('dialog', { name: 'Edit series' })
   await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
   const line = dialog.getByTestId('kept-fixed-line')
   await expect(line).toHaveText(KEPT_LINE)

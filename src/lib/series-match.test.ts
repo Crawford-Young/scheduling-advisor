@@ -285,3 +285,36 @@ describe('pairSessions', () => {
     expect(pairs(pairSessions([time(10, 0)], [checkedIn], false))).toEqual([])
   })
 })
+
+describe('a session a person moved off its day', () => {
+  const morning = time(8, 0)
+  const evening = time(19, 1)
+  const moved = session('moved', 18, 1, { ...stays, cameFrom: true })
+
+  it('has the moved time of its number before one moved onto that day', () => {
+    const visitor = session('visitor', 20, 1)
+    const result = pairSessions([morning, evening], [visitor, session('own', 8, 0), moved], true)
+    expect(pairs(result)).toEqual(['8: own', '19: moved'])
+    expect(left(result)).toEqual(['visitor'])
+  })
+
+  it('has it before one that stands at that start', () => {
+    const visitor = session('visitor', 19, 1)
+    const result = pairSessions([evening], [visitor, moved], true)
+    expect(pairs(result)).toEqual(['19: moved'])
+    expect(left(result)).toEqual(['visitor'])
+  })
+
+  it('leaves the visitor no reason to refuse a save that a Fixed one is kept through', () => {
+    const fixed = session('fixed', 9, 0, { ...stays, fixed: true })
+    const visitor = session('visitor', 20, 1)
+    const result = pairSessions([morning, evening], [fixed, visitor, moved], true)
+    expect(result.blocking).toBeUndefined()
+    expect(pairs(result)).toEqual(['8: fixed', '19: moved'])
+  })
+
+  it('takes any time left when the time of its number is gone', () => {
+    const result = pairSessions([time(18, 2)], [moved], true)
+    expect(pairs(result)).toEqual(['18: moved'])
+  })
+})

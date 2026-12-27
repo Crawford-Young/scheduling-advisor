@@ -51,6 +51,7 @@ export async function readSessionWalk(
     plan,
     planVersion: createHash('sha256').update(JSON.stringify(plan)).digest('hex'),
     ownPlan: row.seriesId === null || block?.ownPlan === true,
+    inSeries: row.seriesId !== null,
     checkedIn: row.checkInId !== null,
   }
 }

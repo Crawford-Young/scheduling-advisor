@@ -356,7 +356,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     for (const other of rest) expect((await sessionAt(m.push, other)).visibility).toBe('public')
   })
 
-  it('holds the empty day of a done one that had moved', async () => {
+  it('leaves the day a done one was moved from empty', async () => {
     const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
     const [row] = m.latePush
     const moved = shiftedBy(row!, 2 * MS_PER_DAY)
@@ -364,7 +364,8 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
 
     await undone(m)
 
-    expect((await sessionAt(m.push, row!)).visibility).toBe('private')
+    const startsOn = (await rowsOf(m.push)).map((e) => e.startAt!.getTime())
+    expect(startsOn).not.toContain(row!.startAt!.getTime())
     expect(await sessionAt(m.push, { ...row!, startAt: new Date(moved.startAt) })).toMatchObject({
       id: row!.id,
       status: 'completed',

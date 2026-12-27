@@ -76,6 +76,16 @@ describe('open / close + header', () => {
     expect(screen.getByRole('dialog')).toHaveAccessibleDescription('Edit event details.')
   })
 
+  it('names the series when that is what it edits', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'edit', editsSeries: true, initialValues: { title: 'X' } })}
+      />,
+    )
+    expect(screen.getByRole('heading', { name: 'Edit series' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription('Edit series details.')
+  })
+
   it('shows "New event" when mode="create" despite seeded initialValues (create defaults)', () => {
     render(
       <EventFormDialog

@@ -68,6 +68,14 @@ describe('CheckInProposalCard', () => {
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  it('says a weight can carry over only when it can', () => {
+    const line = 'Weights you log can carry over to later sessions in this series.'
+    const { rerender } = render(<CheckInProposalCard proposal={PROPOSAL} />)
+    expect(screen.queryByText(line)).toBeNull()
+    rerender(<CheckInProposalCard proposal={{ ...PROPOSAL, weightCarries: true }} />)
+    expect(screen.getByText(line)).toBeInTheDocument()
+  })
+
   it('names the route only when the plan offers a choice', () => {
     const { rerender } = render(<CheckInProposalCard proposal={PROPOSAL} />)
     expect(screen.queryByText('Short version')).toBeNull()

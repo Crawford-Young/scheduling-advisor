@@ -5,6 +5,7 @@ import {
   localDayKeys,
   localDayStart,
   nextGeneratedThrough,
+  plansDayOf,
   resolveGenerationWindow,
   ruleEditWindow,
   wallClockToUtc,
@@ -1887,5 +1888,21 @@ describe('generateSeriesSeeds: several times a day', () => {
       to: new Date('2026-03-09T04:00:00.000Z'),
     }
     expect(generateSeriesSeeds({ series, window: gap }).map((seed) => seed.seriesSlot)).toEqual([0])
+  })
+})
+
+describe('plansDayOf', () => {
+  const MONDAY = 1
+  // Monday evening in New York, Tuesday in UTC.
+  const instant = new Date('2026-01-06T02:00:00.000Z')
+
+  it.each([
+    ['a daily rule, whatever the day', { freq: 'daily', weekdays: null, timeZone: NY }, true],
+    ['a weekly rule on a day it names', { freq: 'weekly', weekdays: [MONDAY], timeZone: NY }, true],
+    ['a weekly rule on another day', { freq: 'weekly', weekdays: [2], timeZone: NY }, false],
+    ['a weekly rule without days', { freq: 'weekly', weekdays: null, timeZone: NY }, false],
+    ['a series without a zone', { freq: 'weekly', weekdays: [2], timeZone: null }, true],
+  ] as const)('answers for %s', (_name, { weekdays, ...rule }, expected) => {
+    expect(plansDayOf({ ...rule, weekdays: weekdays && [...weekdays] }, instant)).toBe(expected)
   })
 })

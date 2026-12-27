@@ -100,6 +100,14 @@ describe('readSessionWalk', () => {
     expect((await readSessionWalk(OWNER, EVENT_ID))?.ownPlan).toBe(ownPlan)
   })
 
+  it.each([
+    ['a one-off', null, false],
+    ['a session of a series', 's1', true],
+  ])('says whether it is of a series: %s', async (_, seriesId, inSeries) => {
+    mockLimit.mockResolvedValue([row({ seriesId })])
+    expect((await readSessionWalk(OWNER, EVENT_ID))?.inSeries).toBe(inSeries)
+  })
+
   it('has no plan when the event holds no exercise block', async () => {
     mockLimit.mockResolvedValue([row({ details: null })])
     expect((await readSessionWalk(OWNER, EVENT_ID))?.plan).toBeNull()

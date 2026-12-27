@@ -14,6 +14,8 @@ export interface SessionWalk {
   readonly planVersion: string
   /** The plan is this session's own, not its series'. */
   readonly ownPlan: boolean
+  /** Of a series, so a check-in can move the plan of its later sessions. */
+  readonly inSeries: boolean
   readonly checkedIn: boolean
 }
 
