@@ -2,7 +2,7 @@
 // (src/server/core/events.ts) and Cy's action card
 // (src/lib/chat/action-card-view.ts) must answer this the same way.
 
-interface StoredTimes {
+export interface StoredTimes {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean

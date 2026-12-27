@@ -6,6 +6,7 @@ import {
   visibilitySchema,
 } from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
+import { timeSeenSchema } from '@/lib/time-changed'
 import { reminderShape } from '@/lib/schemas/reminders'
 import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
 
@@ -72,12 +73,18 @@ export const updateEventSchema = eventFieldsSchema.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
   detailsSharedChanged: sharedChangedSchema.optional(),
+  // The stored time the edit form opened over: compared, never written.
+  timeSeen: timeSeenSchema,
 })
 
 export type UpdateEvent = z.infer<typeof updateEventSchema>
 
 /** The caps and formats an update holds each sent field to, before it merges them (updateEventFor). */
-export const eventChangeSchema = updateEventSchema.omit({ id: true, detailsSharedChanged: true })
+export const eventChangeSchema = updateEventSchema.omit({
+  id: true,
+  detailsSharedChanged: true,
+  timeSeen: true,
+})
 
 export const deleteEventSchema = z.object({
   id: z.uuid(),

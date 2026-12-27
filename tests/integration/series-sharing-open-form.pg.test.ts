@@ -107,14 +107,13 @@ describe('a title-only save from a form opened before the sharing got stricter',
     }
 
     await makeStricter(seriesId)
-    // The calendar refreshed under the open form: the row it holds is the stricter one.
-    const live = await sessionOn(seriesId, EDITED)
+    // Measured against the row the form opened over, not the stricter one stored now.
     const edit = seriesScopeEdit(
       values,
       {
-        ...live,
-        start: live.startAt!.toISOString(),
-        end: live.endAt!.toISOString(),
+        ...opened,
+        start: values.startAt,
+        end: values.endAt,
         remindMinutesBefore: null,
       },
       seeded,

@@ -73,6 +73,7 @@ import {
   updateEventFor,
 } from '@/server/core/events'
 import { PLAN_CHANGED } from '@/lib/refusals'
+import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -243,6 +244,49 @@ describe('updateEventFor', () => {
 
     expect(result).toEqual({ error: 'This event is fixed' })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  describe('with the time the form saw', () => {
+    const SEEN = {
+      startAt: '2026-01-05T18:00:00.000Z',
+      endAt: '2026-01-05T19:00:00.000Z',
+      allDay: false,
+    }
+    const LONGER = { ...SEEN, endAt: '2026-01-05T20:00:00.000Z' }
+
+    it('saves over that same time, and never writes it', async () => {
+      mockSelectLimit.mockResolvedValueOnce([storedRow()])
+      mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+
+      const result = await updateEventFor(USER_B, { id: EVENT_ID, ...LONGER, timeSeen: SEEN })
+
+      expect(result).toEqual({ data: storedRow() })
+      const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect(written.endAt).toEqual(new Date(LONGER.endAt))
+      expect('timeSeen' in written).toBe(false)
+    })
+
+    it.each([
+      ['start', { startAt: new Date('2026-01-05T17:00:00.000Z') }],
+      ['end', { endAt: new Date('2026-01-05T19:30:00.000Z') }],
+      ['All day', { allDay: true }],
+    ])('writes nothing and names the stored time when its %s is another', async (_part, stored) => {
+      // Fixed too: the time comes first, so the form can work its edit out again.
+      const row = storedRow({ ...stored, fixed: true })
+      mockSelectLimit.mockResolvedValueOnce([row])
+
+      const result = await updateEventFor(USER_B, { id: EVENT_ID, ...LONGER, timeSeen: SEEN })
+
+      expect(result).toEqual({
+        error: TIME_CHANGED_ELSEWHERE,
+        current: {
+          startAt: (row.startAt as Date).toISOString(),
+          endAt: (row.endAt as Date).toISOString(),
+          allDay: row.allDay,
+        },
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
   })
 
   // #423: a title stored past MAX_TITLE_LENGTH before the cap (a long series

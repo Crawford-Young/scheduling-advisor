@@ -4,12 +4,14 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import { backGuardGone } from '../support/back-guard'
 import {
+  changePlaceAndTimeOf,
   createSession,
   deleteEventOf,
   deleteSession,
   deleteUser,
   eventsWithDetailsOf,
   executeRaw,
+  readTitlePlaceAndTime,
   seedGearSeries,
   seedGoalsUser,
   seedTemplates,
@@ -50,6 +52,7 @@ const TEMPLATE_NAME = 'Clinic visit'
 const SERIES_TITLE = 'Evening swim'
 // `seedGearSeries` puts the series' one event a week from today.
 const SERIES_DAYS_AHEAD = 7
+const ELSEWHERE_PLACE = 'Room 4'
 const DISCARD_QUESTION = 'Discard your changes?'
 // The page before the one with the editor: where Back leads once nothing is open.
 const PAGE_BEFORE = '/goals'
@@ -403,6 +406,92 @@ for (const viewport of VIEWPORTS) {
       await expect(sheet).toHaveCount(0)
       await expect(page).toHaveURL(/\/events$/)
       await expectBackLeaves(page)
+    })
+  })
+}
+
+/** An instant on the event's day at this UTC hour. */
+function eventDayAt(hour: number): Date {
+  return new Date(eventDay() + hour * HOUR_MS)
+}
+
+/** The seeded event's place and hours, changed in the database while its sheet is open. */
+async function changeElsewhere(startHour: number, endHour: number): Promise<string> {
+  if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
+  const [event] = await eventsWithDetailsOf(userId)
+  if (event === undefined) throw new Error('No seeded event')
+  await changePlaceAndTimeOf(userId, event.id, {
+    location: ELSEWHERE_PLACE,
+    startAt: eventDayAt(startHour),
+    endAt: eventDayAt(endHour),
+  })
+  return event.id
+}
+
+/** Types the hour the event ends at, on the 24-hour clock. */
+async function typeEndHour(sheet: Locator, hour: number): Promise<void> {
+  const field = sheet.getByRole('spinbutton', { name: 'End time hour' })
+  await field.fill(String(hour))
+  await field.press('Tab')
+  await expect(field).toHaveAttribute('aria-valuenow', String(hour))
+}
+
+// The place and time change in the database while the sheet is open: a save
+// sends only what was changed in the sheet, so what it did not touch stays.
+for (const from of ENTRY_POINTS) {
+  test.describe(`a save from ${from} over an event changed elsewhere`, () => {
+    test.use({ viewport: DESKTOP_VIEWPORT })
+
+    test('keeps the place and time when only the title was changed', async ({ page }) => {
+      const renamed = `${EVENT_TITLE}, moved`
+      const sheet = await openEditor(page, from)
+      const id = await changeElsewhere(14, 15)
+      await sheet.getByRole('textbox', { name: 'Title' }).fill(renamed)
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(sheet).toHaveCount(0)
+      await expect
+        .poll(() => readTitlePlaceAndTime(id))
+        .toEqual({
+          title: renamed,
+          location: ELSEWHERE_PLACE,
+          startAt: eventDayAt(14),
+          endAt: eventDayAt(15),
+        })
+    })
+
+    test('keeps the start when only the end was changed', async ({ page }) => {
+      const sheet = await openEditor(page, from)
+      const id = await changeElsewhere(9, 11)
+      await typeEndHour(sheet, 12)
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(sheet).toHaveCount(0)
+      await expect
+        .poll(() => readTitlePlaceAndTime(id))
+        .toEqual({
+          title: EVENT_TITLE,
+          location: ELSEWHERE_PLACE,
+          startAt: eventDayAt(9),
+          endAt: eventDayAt(12),
+        })
+    })
+
+    test('saves nothing when the end would come before the start', async ({ page }) => {
+      const sheet = await openEditor(page, from)
+      const id = await changeElsewhere(14, 15)
+      const changed = await readTitlePlaceAndTime(id)
+      await typeEndHour(sheet, 12)
+      await sheet.getByRole('button', { name: 'Save', exact: true }).click()
+      const notice = page.locator('[data-sonner-toast]', {
+        hasText: 'Your change would end before it starts.',
+      })
+      await expect(notice).toContainText('14:00 - 15:00')
+      // The sheet is there still, over the time stored now.
+      await expect(sheet).toBeVisible()
+      await expect(sheet.getByRole('spinbutton', { name: 'Start time hour' })).toHaveAttribute(
+        'aria-valuenow',
+        '14',
+      )
+      expect(await readTitlePlaceAndTime(id)).toEqual(changed)
     })
   })
 }

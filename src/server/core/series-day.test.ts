@@ -71,6 +71,7 @@ import {
   SERIES_EDIT_FAILED,
 } from '@/lib/schemas/event-bulk'
 import { SERIES_MERGED } from '@/lib/refusals'
+import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { SERIES_FIXED } from '@/server/core/series'
 import {
   FIXED_EVENT_ERROR,
@@ -202,7 +203,7 @@ interface Stored {
 /** Plays the edited event, its series, the upcoming rows and their writes. */
 function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = [] }: Stored = {}) {
   return ({ sql }: Call): unknown[][] => {
-    if (sql.startsWith('select') && sql.includes('"all_day"')) {
+    if (sql.startsWith('select') && sql.includes('"all_day"') && !sql.includes(' limit ')) {
       return upcoming.map((row) => [...row, 0])
     }
     if (sql.startsWith('select') && sql.includes('from "events"')) {
@@ -211,11 +212,12 @@ function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = []
         seriesId: SERIES,
         startAt: MONDAY_START,
         endAt: MONDAY_END,
+        allDay: false,
         fixed: false,
         seriesSlot: 0,
       }
-      const merged = { ...row, ...event }
-      return [[merged.seriesId, merged.startAt, merged.endAt, merged.fixed, merged.seriesSlot]]
+      const { seriesId, startAt, endAt, allDay, fixed, seriesSlot } = { ...row, ...event }
+      return [[seriesId, startAt, endAt, allDay, fixed, seriesSlot]]
     }
     if (sql.startsWith('select') && sql.includes('from "event_series"')) {
       return series === null ? [] : seriesAnswer(series)
@@ -253,7 +255,7 @@ const EDITED_ROW = '("events"."id" = ? and "events"."user_id" = ? and "events"."
 /** The rebuild's first read: where the upcoming rows stand. */
 function read(): Call {
   const found = proxy.calls.find(
-    (call) => call.sql.startsWith('select') && call.sql.includes('"all_day"'),
+    ({ sql }) => sql.startsWith('select') && sql.includes('"all_day"') && !sql.includes(' limit '),
   )
   if (!found) throw new Error('no upcoming read')
   return found
@@ -565,6 +567,30 @@ describe('updateSeriesDayFor: refusals', () => {
 describe('updateSeriesDayFor: a time change', () => {
   /** Monday 10:00 to 10:30 in Berlin. */
   const MOVED = { startAt: '2026-01-12T09:00:00.000Z', endAt: '2026-01-12T09:30:00.000Z' }
+
+  describe('with the time the form saw', () => {
+    const SEEN = { startAt: MONDAY_START, endAt: MONDAY_END, allDay: false }
+
+    it('saves over that same time', async () => {
+      const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, timeSeen: SEEN })
+
+      expect(result).toEqual({ data: { weekday: MONDAY } })
+      expect(writtenVariants()).toEqual([{ weekday: MONDAY, startMinutes: 600 }])
+    })
+
+    it('writes nothing and names the stored time when that is another', async () => {
+      const stored = { startAt: '2026-01-13T08:00:00.000Z', endAt: '2026-01-13T08:30:00.000Z' }
+      proxy.respond = storedAs({ event: { ...stored, fixed: true } })
+
+      const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED, timeSeen: SEEN })
+
+      expect(result).toEqual({
+        error: TIME_CHANGED_ELSEWHERE,
+        current: { ...stored, allDay: false },
+      })
+      expect(proxy.calls).toHaveLength(1)
+    })
+  })
 
   it('stores the weekday’s new start and rebuilds that weekday alone', async () => {
     const result = await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
