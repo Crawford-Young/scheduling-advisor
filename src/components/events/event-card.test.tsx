@@ -189,7 +189,7 @@ describe('EventCard — a series', () => {
 
   it('says why "Undo merge" is gone once a change closed it, and says nothing otherwise', () => {
     renderCard(seriesTableRow({ undoClosed: true }))
-    expect(card()).toHaveTextContent('Undo merge is closed: this series changed after the merge.')
+    expect(card()).toHaveTextContent('This merge can no longer be undone: the series was changed since.')
     expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
     cleanup()
     renderCard(seriesTableRow())

@@ -187,7 +187,7 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
           <ForGoals goals={row.goals} className="pl-5" />
           {row.undoClosed && (
             <p className="text-muted-foreground pt-1 pl-5 text-sm">
-              Undo merge is closed: this series changed after the merge.
+              This merge can no longer be undone: the series was changed since.
             </p>
           )}
           {row.undoMergeId !== null && (
