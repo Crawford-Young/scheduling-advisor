@@ -187,6 +187,15 @@ describe('EventCard — a series', () => {
     expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
   })
 
+  it('says why "Undo merge" is gone once a change closed it, and says nothing otherwise', () => {
+    renderCard(seriesTableRow({ undoClosed: true }))
+    expect(card()).toHaveTextContent('Undo merge is closed: this series changed after the merge.')
+    expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
+    cleanup()
+    renderCard(seriesTableRow())
+    expect(card()).not.toHaveTextContent('Undo merge')
+  })
+
   it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
     renderCard(seriesTableRow({ nextStartIso: null, series: seriesActionsRow({ fixed: true }) }))
     expect(card()).not.toHaveTextContent('Next')
