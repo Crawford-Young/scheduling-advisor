@@ -75,7 +75,7 @@ async function seed(title = 'Swim', weekdays = MON_WED_FRI, startMinutes = 1080)
 }
 
 /** A daily series at 09:00 and, on the same days, at 18:00. */
-async function seedTwice(): Promise<string> {
+async function seedTwice(visibility?: 'public'): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Stretch',
     freq: 'daily',
@@ -83,6 +83,7 @@ async function seedTwice(): Promise<string> {
     durationMin: 30,
     timeZone: 'UTC',
     slots: [{ slot: 1, startMinutes: 1080, durationMin: 30 }],
+    ...(visibility !== undefined && { visibility }),
   })
   if (!('data' in created)) throw new Error(JSON.stringify(created))
   return created.data.id
@@ -110,6 +111,11 @@ function span(start: number): { readonly startAt: string; readonly endAt: string
     startAt: new Date(start).toISOString(),
     endAt: new Date(start + HOUR_MS / 2).toISOString(),
   }
+}
+
+/** That hour of a day, in UTC. */
+function at(day: string, hour: number): number {
+  return Date.parse(`${day}T00:00:00Z`) + hour * HOUR_MS
 }
 
 async function move({ id }: Row, to: string): Promise<void> {
@@ -339,6 +345,126 @@ describe('a session moved and then done', () => {
       expect(left.map(({ seriesSlot }) => seriesSlot)).toEqual([0])
       expect(await standingFor(FRI)).toHaveLength(2)
       expect(await standingFor(SAT)).toHaveLength(2)
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
+describe('a session moved onto another day with its details changed', () => {
+  const MORNING = '2027-03-03T07:00:00Z'
+  const NOON = '2027-03-03T12:00:00Z'
+
+  /** The step a person takes in the edit form: a new time, and who can see it. */
+  async function moveAs(day: string, to: string, visibility?: 'private'): Promise<Row> {
+    const row = (await rows()).find(
+      ({ startAt }) => startAt!.toISOString() === new Date(`${day}Z`).toISOString(),
+    )!
+    const result = await updateEventFor(OWNER, {
+      id: row.id,
+      ...span(Date.parse(`${to}Z`)),
+      ...(visibility !== undefined && { visibility }),
+    })
+    expect(result).toHaveProperty('data')
+    return row
+  }
+
+  /** Saves the series with its first session at 18:00, and the given second one. */
+  async function saveAtSix(id: string, second?: number): Promise<void> {
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+    const saved = await updateSeriesFor(OWNER, {
+      id,
+      expectedSlots: series!.slots,
+      startMinutes: 1080,
+      slots: second === undefined ? [] : [{ slot: 1, startMinutes: second, durationMin: 30 }],
+    })
+    expect(saved).toHaveProperty('data')
+  }
+
+  async function levelAt(start: string): Promise<string[]> {
+    const at = new Date(`${start}Z`).getTime()
+    return (await rows())
+      .filter(({ startAt }) => startAt!.getTime() === at)
+      .map(({ visibility }) => visibility)
+  }
+
+  let id = ''
+  beforeEach(async () => {
+    clock(MORNING)
+    id = await seedTwice('public')
+  })
+
+  it.each([
+    ['one time is left', undefined, [`${THU}T18:00:00`]],
+    ['both times move', 1200, [`${THU}T18:00:00`, `${THU}T20:00:00`]],
+  ])(
+    'gives its new day’s sessions what was set on it when %s',
+    async (_name, second, starts) => {
+      await done(await moveAs(`${FRI}T18:00:00`, `${THU}T19:00:00`, 'private'))
+      await saveAtSix(id, second)
+      for (const start of starts) expect(await levelAt(start)).toEqual(['private'])
+      expect(await levelAt(`${SAT}T18:00:00`)).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'does so for one done earlier today',
+    async () => {
+      await done(await moveAs(`${FRI}T18:00:00`, `${WED}T10:00:00`, 'private'))
+      clock(NOON)
+      await saveAtSix(id)
+      expect(await levelAt(`${WED}T18:00:00`)).toEqual(['private'])
+      expect(await levelAt(`${THU}T18:00:00`)).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'changes nothing on that day when only its time was changed',
+    async () => {
+      await done(await moveAs(`${FRI}T18:00:00`, `${THU}T19:00:00`))
+      await saveAtSix(id)
+      expect(await levelAt(`${THU}T18:00:00`)).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  // Three runs of the random walk, kept as they were found.
+  it(
+    'does so beside another session done on its own day',
+    async () => {
+      await done(await moveAs(`${FRI}T18:00:00`, `${WED}T19:00:00`, 'private'))
+      await done((await rows()).find(({ startAt }) => startAt!.getTime() === at(THU, 18))!)
+      await saveAtSix(id)
+      expect(await levelAt(`${WED}T18:00:00`)).toEqual(['private'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'does so for a Fixed one, beside another moved session',
+    async () => {
+      const moved = await moveAs(`${WED}T18:00:00`, `${FRI}T19:00:00`, 'private')
+      await done(moved)
+      await db.update(events).set({ fixed: true }).where(eq(events.id, moved.id))
+      await done(await moveAs(`${THU}T18:00:00`, `${SAT}T11:00:00`))
+      await saveAtSix(id)
+      expect(await levelAt(`${FRI}T18:00:00`)).toEqual(['private'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'does so for one at the start of the day’s own session',
+    async () => {
+      const own = (await rows()).find(({ startAt }) => startAt!.getTime() === at(SAT, 9))!
+      await moveAs(`${FRI}T18:00:00`, `${FRI}T09:00:00`, 'private')
+      await moveAs(`${THU}T18:00:00`, `${NEXT_SUN}T11:00:00`, 'private')
+      await done(await moveAs(`${NEXT_SUN}T18:00:00`, `${SAT}T09:00:00`, 'private'))
+      const saved = await updateEventFor(OWNER, { id: own.id, ...span(at(SAT, 9)) })
+      expect(saved).toHaveProperty('data')
+      await saveAtSix(id)
+      expect(await levelAt(`${SAT}T18:00:00`)).toEqual(['private'])
     },
     DB_TIMEOUT_MS,
   )

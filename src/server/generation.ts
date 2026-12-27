@@ -127,6 +127,8 @@ export interface GenerationPlan {
   readonly heldDates?: SettledDates
   /** A rebuild's: which stored session each time was paired with (`pairSessions`). */
   readonly pairing?: SessionPairing
+  /** The same with every moved session on the day it stands, which its details are read from. */
+  readonly standing?: SessionPairing
   readonly renumbered?: readonly RenumberedSession[]
 }
 
@@ -375,6 +377,8 @@ function planFromRows(
   const sessions: StoredSession[] = []
   /** The series' own sessions of the times this rebuild leaves alone (`onlySlots`). */
   const outsideSessions: StoredSession[] = []
+  /** The moved rows on the days they stand: `holdOrigin` counts them where they came from. */
+  const standingMoved: StoredSession[] = []
   const blockedStarts: number[] = []
   const keptSlotStarts: KeptSlotStart[] = [...(options.keptSlotStarts ?? [])]
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
@@ -391,6 +395,7 @@ function planFromRows(
       fixed,
       cameFrom,
     }: Pick<StoredSession, 'deletable' | 'holdsTime' | 'fixed' | 'cameFrom'>,
+    standsOnly = false,
   ): void => {
     // A row of a merged series is numbered in its own: it stands for the nearest time.
     const own = row.seriesId === series.id
@@ -409,6 +414,10 @@ function planFromRows(
       fixed,
       cameFrom,
     }
+    if (standsOnly) {
+      if (!outside && (!moved || holdsTime)) standingMoved.push(session)
+      return
+    }
     if (outside && own) outsideSessions.push(session)
     else if (!outside && (!moved || holdsTime)) sessions.push(session)
     else if (!deletable) blockedStarts.push(session.startAtMs)
@@ -422,8 +431,10 @@ function planFromRows(
   const plannedOrigin = ({ movedFromAt }: StartedRow): Date | undefined =>
     movedFromAt != null && plansDayOf(series, movedFromAt) ? movedFromAt : undefined
   /** Adds a moved row that stays as the session of the day it came from, and of no other. */
-  const holdOrigin = (row: StartedRow, origin: Date): void => {
+  const holdOrigin = (row: StartedRow, origin: Date, holdsTime?: boolean): void => {
     addSession(row, origin, { deletable: false, holdsTime: true, fixed: false, cameFrom: true })
+    if (row.startAt === null || holdsTime === undefined) return
+    addSession(row, row.startAt, { deletable: false, holdsTime, fixed: false }, true)
   }
   /** The same where no pairing is made: that day gets no second session of the row's time. */
   const keepOriginSlot = (row: StartedRow, origin: Date): void => {
@@ -455,7 +466,7 @@ function planFromRows(
         if (stays) existingStartAtMs.add(row.startAt.getTime())
         if (done && origin !== undefined) keepOriginSlot(row, origin)
       } else if (done && origin !== undefined) {
-        holdOrigin(row, origin)
+        holdOrigin(row, origin, elsewhere ? undefined : false)
       } else if (elsewhere) {
         // The caller's DELETE removes it, so the day it came from is free.
         continue
@@ -473,7 +484,7 @@ function planFromRows(
       row.checkedIn !== true
     if (rebuilds && !row.allDay) {
       const holdsTime = options.skipFixedDays === true && row.fixed
-      if (!fixed && origin !== undefined) holdOrigin(row, origin)
+      if (!fixed && origin !== undefined) holdOrigin(row, origin, elsewhere ? undefined : holdsTime)
       else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
       continue
     }
@@ -499,6 +510,9 @@ function planFromRows(
       if (origin !== undefined) {
         // One moved from a start in the window is among the rows above.
         if (origin < window.from || origin >= window.to) holdOrigin(row, origin)
+        if (row.startAt >= dayStart) {
+          addSession(row, row.startAt, { deletable: false, holdsTime: true, fixed: false }, true)
+        }
         continue
       }
       if (!row.allDay && row.startAt < dayStart) continue
@@ -579,6 +593,17 @@ function planFromRows(
   )
   const times = [...planned, ...freed.map(timeOf(false))]
   const pairing = pairSessions(times, [...sessions, ...taking], severalTimes)
+  // A session's details are read where it stands, so the moved ones are paired there too.
+  const standing =
+    standingMoved.length === 0
+      ? pairing
+      : pairSessions(
+          times,
+          [...sessions, ...taking]
+            .filter(({ cameFrom }) => cameFrom !== true)
+            .concat(standingMoved),
+          severalTimes,
+        )
   // A time whose session stays gets no second row.
   const seeds = [...upcoming, ...freed].filter(
     ({ startAt }) => pairing.byStart.get(startAt.getTime())?.deletable !== false,
@@ -618,6 +643,7 @@ function planFromRows(
   return {
     ...(rebuilds && {
       pairing,
+      standing,
       renumbered: times.flatMap(({ startAtMs, slot }) => {
         const session = pairing.byStart.get(startAtMs)
         return session !== undefined &&
