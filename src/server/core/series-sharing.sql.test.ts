@@ -128,6 +128,8 @@ describe('a rule change and the sessions it replaces', () => {
   const FIRST_READ = 'select "id", "user_id",'
   /** The sharing chosen for its single sessions (cybond-specs#64). */
   const CHOICES_READ = 'select "id", "user_id",'
+  /** The series merged into it. */
+  const MERGED_READ = 'select "id", "user_id",'
   const SERIES_WRITE = 'update "event_series" set'
   const RULE_HELD = 'select 1 /'
   const REMOVED =
@@ -165,6 +167,7 @@ describe('a rule change and the sessions it replaces', () => {
     expect(statements()).toEqual([
       FIRST_READ,
       CHOICES_READ,
+      MERGED_READ,
       'select "id", "start_at",',
       BATCH,
       SERIES_WRITE,
@@ -173,11 +176,16 @@ describe('a rule change and the sessions it replaces', () => {
       'delete from "events"',
       'insert into "events"',
     ])
-    const read = proxy.calls[2]!
-    const removal = proxy.calls[7]!
+    const merged = proxy.calls[2]!
+    const read = proxy.calls[3]!
+    const removal = proxy.calls[8]!
+    expect(merged.sql.split(' from "event_series" where ')[1]).toBe(
+      '("event_series"."user_id" = ? and "event_series"."merged_into_id" in (?))',
+    )
+    expect(merged.params).toEqual([USER, SERIES])
     // Whatever its status, checked in, linked or fixed: a kept row counts too.
     expect(read.sql.split(' from "events" where ')[1]).toBe(
-      '("events"."series_id" = ? and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
+      '("events"."series_id" in (?) and "events"."user_id" = ? and "events"."start_at" >= ? and "events"."start_at" <= ?)',
     )
     // 25 hours either side: as far apart as one date's starts get, where the clock falls back.
     expect(read.params).toEqual([
@@ -188,7 +196,7 @@ describe('a rule change and the sessions it replaces', () => {
     ])
     expect(removal.sql).toBe(`delete from "events" where ${REMOVED}`)
 
-    const inserted = proxy.calls[8]!.params
+    const inserted = proxy.calls[9]!.params
     // The one planned on the same New York day; the other two take the plan's.
     expect(inserted.filter((value) => value === 'private')).toHaveLength(1)
     expect(inserted.filter((value) => value === JSON.stringify([note(false)]))).toHaveLength(1)
@@ -272,6 +280,7 @@ describe('a rule change and the sessions it replaces', () => {
         FIRST_READ,
         CHOICES_READ,
         'select "events"."id", "events"."series_id",',
+        MERGED_READ,
         'select "id", "start_at",',
         BATCH,
         SERIES_WRITE,
@@ -371,7 +380,7 @@ describe('a rule change and the sessions it replaces', () => {
 
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
-    const { sql, params } = proxy.calls[6]!
+    const { sql, params } = proxy.calls[7]!
     expect(sql).toMatch(
       /^select 1 \/ \(count\(\*\) filter \(where "changed" or "arrived"\) = 0\)::int from \(/,
     )
@@ -399,7 +408,7 @@ describe('a rule change and the sessions it replaces', () => {
 
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
 
-    const { sql, params } = proxy.calls[6]!
+    const { sql, params } = proxy.calls[7]!
     expect(sql).toContain(`to_char(${ON_CLOCK}, 'FMYYYY-FMMM-FMDD')`)
     expect(params).toEqual(expect.arrayContaining(clockParams('America/New_York')))
     // Each row by its start, on a planned day or not; only the one on a planned day is compared.
@@ -566,13 +575,99 @@ describe('a rule change and the sessions it replaces', () => {
     })
   })
 
+  describe('beside other sessions of its day', () => {
+    const SOURCE = '44444444-4444-4444-8444-dddddddddddd'
+    const INNER = '55555555-5555-4555-8555-eeeeeeeeeeee'
+    const OTHER_ID = '66666666-6666-4666-8666-ffffffffffff'
+    /** Tuesday 6 January, 08:00 in New York: another start than the planned one. */
+    const MORNING = '2026-01-06 13:00:00+00'
+    const COLUMNS = Object.keys(getTableColumns(eventSeries))
+
+    const storedAs = (over: Record<string, unknown>): unknown[] => {
+      const row: Record<string, unknown> = { ...STORED, ...over }
+      return COLUMNS.map((column) => row[column] ?? null)
+    }
+
+    /** `INNER` is merged into `SOURCE`, and that into the saved series. */
+    const familyOf = (rows: unknown[][], over: Record<string, unknown> = {}) => {
+      const alone = answers(rows)
+      return (call: Call): unknown[][] => {
+        if (!call.sql.includes('"merged_into_id" in (')) return alone(call)
+        const into = call.params.slice(1)
+        if (into.includes(SERIES)) return [storedAs({ id: SOURCE, mergedIntoId: SERIES, ...over })]
+        return into.includes(SOURCE) ? [storedAs({ id: INNER, mergedIntoId: SOURCE, ...over })] : []
+      }
+    }
+
+    async function insertedParams(): Promise<readonly unknown[]> {
+      expect(await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })).toHaveProperty('data')
+      return proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!.params
+    }
+
+    const row = (seriesId: string, start: string, level: string, slot: number | null = 0) => [
+      STANDING_ID,
+      start,
+      level,
+      true,
+      true,
+      [note(true)],
+      slot,
+      false,
+      seriesId,
+    ]
+
+    it.each([
+      { name: 'one merged into it', from: SOURCE },
+      { name: 'one merged into that one', from: INNER },
+    ])('a session of $name counts on its day, at another start', async ({ from }) => {
+      proxy.respond = familyOf([row(from, MORNING, 'private', 3)])
+      plans(PLANNED_START)
+      const params = await insertedParams()
+      expect(params).toContain('private')
+      expect(params).not.toContain('friends')
+      const read = proxy.calls.find(({ sql }) => sql.startsWith('select "id", "start_at"'))!
+      expect(read.params.slice(0, 4)).toEqual([SERIES, SOURCE, INNER, USER])
+    })
+
+    it('a merged session as its own series has it counts for nothing', async () => {
+      proxy.respond = familyOf([row(SOURCE, MORNING, 'private')], { visibility: 'private' })
+      plans(PLANNED_START)
+      expect(await insertedParams()).toContain('friends')
+    })
+
+    it.each([
+      { name: 'first', levels: ['private', 'friends'] },
+      { name: 'last', levels: ['friends', 'private'] },
+    ])('two sessions at one start count alike, the changed one $name', async ({ levels }) => {
+      const [paired, left] = levels.map((level) => row(SERIES, MORNING, level, 4))
+      proxy.respond = answers([paired!, [OTHER_ID, ...left!.slice(1)]])
+      const session = (id: string) => ({
+        id,
+        slot: 4,
+        day: '2026-01-06',
+        startAtMs: Date.parse('2026-01-06T13:00:00.000Z'),
+        deletable: true,
+        holdsTime: false,
+      })
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: [{ userId: USER, title: 'Gym', startAt: PLANNED_START, seriesSlot: 0 }],
+        generatedThrough: NEXT_DAY,
+        pairing: {
+          byStart: new Map([[PLANNED_START.getTime(), session(STANDING_ID)]]),
+          unpaired: [session(OTHER_ID)],
+        },
+      } as unknown as Awaited<ReturnType<typeof planSeriesGeneration>>)
+      expect(await insertedParams()).toContain('private')
+    })
+  })
+
   it('checks for a row that moved there when none stands on a planned day, and nothing with none planned', async () => {
     proxy.respond = answers([PRIVATE_ROW])
     plans(NEXT_DAY)
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 1080 })
     expect(statements().filter((sql) => sql === 'select 1 /')).toHaveLength(2)
     // No planned row took its sharing from a standing one.
-    expect(proxy.calls[6]!.params[0]).toBe('{}')
+    expect(proxy.calls[7]!.params[0]).toBe('{}')
 
     proxy.calls = []
     plans()

@@ -1471,6 +1471,7 @@ function seriesOpening(
 /** A row standing on a day a rule edit plans, as read before its batch. */
 interface StandingRow extends Omit<Sharing, 'details'> {
   readonly id: string
+  readonly seriesId: string | null
   readonly seriesSlot: number
   readonly startAt: Date | null
   readonly details: unknown
@@ -1564,6 +1565,22 @@ function countedAs(
   return { linked: old.linked, ...level, details }
 }
 
+/** The series merged into `series`, and those merged into them: a merge leaves their past to them. */
+async function mergedSources(series: SeriesRow): Promise<readonly SeriesRow[]> {
+  const found = new Map<string, SeriesRow>()
+  let into = [series.id]
+  while (into.length > 0) {
+    const sources = await db
+      .select()
+      .from(eventSeries)
+      .where(allOf(eq(eventSeries.userId, series.userId), inArray(eventSeries.mergedIntoId, into)))
+    const fresh = sources.filter(({ id }) => id !== series.id && !found.has(id))
+    for (const source of fresh) found.set(source.id, source)
+    into = fresh.map(({ id }) => id)
+  }
+  return [...found.values()]
+}
+
 /**
  * `planned`, each row holding what a person made stricter by hand
  * (`keepHandCuts`) on any of these rows of the series on its day, whatever
@@ -1572,9 +1589,12 @@ function countedAs(
  * instant alone): the one the planned row is paired with (`pairSessions`), any at
  * its start or of its slot, so no start ends up looser when times swap, and any
  * left without a time (the rebuild removes it, or its time was the series' until
- * now). Any other session paired with another time gives it none here; what its
- * title hands on is `titleSharing`'s (cybond-specs#58). "By hand" is measured
- * against the series as it was before the save, at the row's time of its weekday.
+ * now). Rows standing at one start count alike, whichever of them the plan
+ * paired. Any other session paired with another time gives it none here; what its
+ * title hands on is `titleSharing`'s (cybond-specs#58). A row a merged series
+ * left with a source (`mergedSources`) counts for its whole day: the plan pairs
+ * none of them. "By hand" is measured against the row's own series, for
+ * `current` as it was before the save, at the row's time of its weekday.
  * A private row a Google link names hands its level on also where the series was
  * private, for the reason `openingCarry` leaves it. A save changes no zone, so
  * days are read in the series' own on both sides.
@@ -1598,6 +1618,7 @@ async function withHandCuts(
   if (starts.length === 0) {
     return { rows: planned, bases, read: [], stood: {}, days: {}, anyTime: {} }
   }
+  const sources = new Map((await mergedSources(current)).map((source) => [source.id, source]))
   const rowsNear: StandingRow[] = await db
     .select({
       id: events.id,
@@ -1608,11 +1629,12 @@ async function withHandCuts(
       details: events.details,
       seriesSlot: events.seriesSlot,
       linked: sql<boolean>`${linked()}`,
+      seriesId: events.seriesId,
     })
     .from(events)
     .where(
       allOf(
-        eq(events.seriesId, current.id),
+        inArray(events.seriesId, [current.id, ...sources.keys()]),
         eq(events.userId, current.userId),
         gte(events.startAt, new Date(Math.min(...starts) - SAME_DAY_REACH_MS)),
         lte(events.startAt, new Date(Math.max(...starts) + SAME_DAY_REACH_MS)),
@@ -1621,8 +1643,9 @@ async function withHandCuts(
   const standing = rowsNear.flatMap((row) => {
     if (row.startAt === null) return []
     const { key, weekday } = localDayOf(current.timeZone, row.startAt)
-    const before = sharingOn(current, { weekday, slot: row.seriesSlot })
-    return [{ row, key, at: row.startAt.getTime(), before }]
+    const source = sources.get(row.seriesId ?? current.id)
+    const before = sharingOn(source ?? current, { weekday, slot: row.seriesSlot })
+    return [{ row, key, at: row.startAt.getTime(), before, merged: source !== undefined }]
   })
   const unpaired = new Map(pairing?.unpaired.map((session) => [session.id, session]))
   const paired = new Set([...(pairing?.byStart.values() ?? [])].map(({ id }) => id))
@@ -1635,6 +1658,11 @@ async function withHandCuts(
     if (session === undefined) return !paired.has(id) && !stayingNumbers.includes(seriesSlot)
     return session.deletable || numbers.includes(seriesSlot)
   }
+  // By start, so which of two rows at one start the plan paired makes no difference.
+  const handing = new Set(
+    standing.filter(({ row, merged }) => !merged && handsOn(row)).map(({ at }) => at),
+  )
+  const startOf = new Map(standing.map(({ row, at }) => [row.id, at]))
   const read = new Set<StandingRow>()
   const days: Record<string, PlannedSharing> = {}
   const anyTime: Record<string, PlannedSharing> = {}
@@ -1643,13 +1671,11 @@ async function withHandCuts(
     const start = row.startAt.getTime()
     const day = localDayOf(current.timeZone, row.startAt)
     const slot = row.seriesSlot ?? BASE_SLOT
+    const pairedAt = startOf.get(pairing?.byStart.get(start)?.id ?? '')
     const heeded = standing.filter(
-      ({ key, at, row: old }) =>
+      ({ key, at, row: old, merged }) =>
         key === day.key &&
-        (old.seriesSlot === slot ||
-          at === start ||
-          old.id === pairing?.byStart.get(start)?.id ||
-          handsOn(old)),
+        (merged || old.seriesSlot === slot || at === start || at === pairedAt || handing.has(at)),
     )
     const own = sharingOn(next, { weekday: day.weekday, slot })
     const cuts = heeded.map(({ row: old, before }) => {

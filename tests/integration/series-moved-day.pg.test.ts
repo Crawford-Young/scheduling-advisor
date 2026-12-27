@@ -429,7 +429,7 @@ describe('a session moved onto another day with its details changed', () => {
     DB_TIMEOUT_MS,
   )
 
-  // Three runs of the random walk, kept as they were found.
+  // Three longer runs, kept step by step.
   it(
     'does so beside another session done on its own day',
     async () => {
