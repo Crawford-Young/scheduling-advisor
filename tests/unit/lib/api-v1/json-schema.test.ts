@@ -1,7 +1,8 @@
 import { format, resolveConfig } from 'prettier'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { API_ROUTES } from '@/lib/api-v1/contract'
-import { buildApiJsonSchema } from '@/lib/api-v1/json-schema'
+import { buildApiJsonSchema, nameOf } from '@/lib/api-v1/json-schema'
 
 const SCHEMA_FILE = '../../../../docs/api/api-v1.schema.json'
 
@@ -38,6 +39,10 @@ describe('the /api/v1 JSON Schema', () => {
       'SaveSessionCheckInRequest',
       'HabitsQuery',
     ])
+  })
+
+  it('refuses a route whose schema has no name', () => {
+    expect(() => nameOf(z.string())).toThrow('Every request and response needs a name')
   })
 
   it('lists every route', () => {

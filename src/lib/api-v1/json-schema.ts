@@ -70,7 +70,8 @@ const DOCUMENT_KEYS: readonly string[] = ['$schema', '$id']
 
 const refTo = (name: string): string => `#/$defs/${name}`
 
-const nameOf = (schema: z.ZodType): string => {
+/** The name a schema goes by under `$defs`; a route may only use one that has a name. */
+export const nameOf = (schema: z.ZodType): string => {
   const named = Object.entries(NAMED_SCHEMAS).find(([, candidate]) => candidate === schema)
   if (named === undefined) throw new Error('Every request and response needs a name')
   return named[0]

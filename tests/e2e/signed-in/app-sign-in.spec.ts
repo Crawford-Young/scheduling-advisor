@@ -5,6 +5,7 @@ import { API_RESOURCE, APP_SCOPE } from '@/server/oauth/config'
 import { axeViolations } from '../support/axe'
 import { createSession, deleteUser, seedOAuthUser, type OAuthUser } from '../support/database'
 import { SESSION_COOKIE } from '../support/e2e-config'
+import { waitForHydration } from '../support/hydration'
 import { expect, test } from '../support/signed-in'
 
 // The phone app's sign-in in a browser (cybond-specs#67, docs/agents/api-v1.md):
@@ -124,6 +125,7 @@ test.describe('Phone app sign-in', () => {
     const scope = page.getByRole('checkbox', { name: 'See your calendar and log check-ins.' })
     await expect(scope).toBeChecked()
     await expect(scope).toBeDisabled()
+    await waitForHydration(page, 'main button')
     await page.getByRole('button', { name: 'Allow', exact: true }).click()
     await expect(() => expect(jumps).toHaveLength(1)).toPass({ timeout: SETTLE_TIMEOUT_MS })
     expect(jumps[0]!.startsWith(`${APP_REDIRECT_URI}?`)).toBe(true)
@@ -148,11 +150,15 @@ test.describe('Phone app sign-in', () => {
     const { events } = (await schedule.json()) as { events: { title: string }[] }
     expect(events.map(({ title }) => title)).toEqual([me.eventTitle])
 
-    await page.goto('/settings#connected-apps')
-    const section = page.locator('#connected-apps')
+    // A new tab: Chromium sends no mouse input to one that jumped to a scheme no app has claimed.
+    const settings = await context.newPage()
+    await settings.goto('/settings#connected-apps')
+    const section = settings.locator('#connected-apps')
     await expect(section.getByText(APP_NAME, { exact: true })).toBeVisible()
-    await section.getByRole('button', { name: `Disconnect ${APP_NAME}` }).click()
-    const dialog = page.getByRole('alertdialog', { name: `Disconnect ${APP_NAME}?` })
+    const button = `button[aria-label="Disconnect ${APP_NAME}"]`
+    await waitForHydration(settings, `#connected-apps ${button}`)
+    await section.locator(button).click()
+    const dialog = settings.getByRole('alertdialog', { name: `Disconnect ${APP_NAME}?` })
     await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click()
     await expect(section.getByText('No apps are connected.')).toBeVisible()
 
