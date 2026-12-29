@@ -11,7 +11,7 @@ const getSeriesForUserMock = vi.fn()
 const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
-const getActiveSignupDealMock = vi.fn()
+const getGrantedSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
 const getKnownViewerTimeZoneMock = vi.fn()
@@ -87,7 +87,7 @@ vi.mock('@/server/queries/tokens', () => ({
 }))
 
 vi.mock('@/server/promotions', () => ({
-  getActiveSignupDeal: () => getActiveSignupDealMock(),
+  getGrantedSignupDeal: (userId: string) => getGrantedSignupDealMock(userId),
 }))
 
 vi.mock('@/server/queries/day-reflection', () => ({
@@ -276,7 +276,7 @@ describe('CalendarPage', () => {
     getPendingFirstRunMock.mockReset().mockResolvedValue(null)
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
-    getActiveSignupDealMock.mockReset().mockResolvedValue(null)
+    getGrantedSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
     getDayNoteMock.mockReset().mockResolvedValue(null)
     getKnownViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
@@ -1329,16 +1329,17 @@ describe('CalendarPage', () => {
       })
     })
 
-    it('passes the active signup deal to the first run (cybond-specs#21)', async () => {
+    it('passes the signup deal the account was granted to the first run (cybond-specs#21)', async () => {
       getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
-      getActiveSignupDealMock.mockResolvedValueOnce({ label: 'Launch week', tokens: 50 })
+      getGrantedSignupDealMock.mockResolvedValueOnce({ label: 'Launch week', tokens: 50 })
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
       expect(firstRunProps()).toMatchObject({ signupDeal: { label: 'Launch week', tokens: 50 } })
+      expect(getGrantedSignupDealMock).toHaveBeenCalledExactlyOnceWith('user-1')
     })
 
     it('reads no signup deal when the calendar shows instead', async () => {
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-      expect(getActiveSignupDealMock).not.toHaveBeenCalled()
+      expect(getGrantedSignupDealMock).not.toHaveBeenCalled()
     })
 
     // A new user starts with no tokens, and Cy needs them: the start step

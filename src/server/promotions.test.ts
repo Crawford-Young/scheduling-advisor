@@ -5,6 +5,8 @@ vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 // The module binds the database store at import; these tests drive the service
 // through an in-memory store instead.
 vi.mock('@/server/promotion-store', () => ({ dbPromotionStore: {} }))
+// The key is an env value; the hash itself has its own tests.
+vi.mock('@/server/deal-email-hash', () => ({ dealEmailHash: (email: string) => `hash:${email}` }))
 
 import { reportError } from '@/lib/report-error'
 import { uuidV5 } from '@/lib/uuid-v5'
@@ -28,6 +30,12 @@ interface FakeGrant {
   readonly userId: string
   readonly promotionId: string
   readonly ledgerEntryId: string
+}
+
+/** What stays of a deal an account had before it was deleted. */
+interface FakeKeptGrant {
+  readonly emailHash: string
+  readonly promotionId: string
 }
 
 interface LedgerRow {
@@ -70,6 +78,7 @@ interface FakeOptions {
  */
 function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) {
   const grants: FakeGrant[] = []
+  const kept: FakeKeptGrant[] = []
   const ledger: LedgerRow[] = []
   let failCredits = 0
   let failNext: keyof PromotionStore | null = null
@@ -89,14 +98,27 @@ function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) 
     grants.find((g) => g.userId === userId && g.promotionId === promotionId)
   const isCredited = (g: FakeGrant) => ledger.some((row) => row.id === g.ledgerEntryId)
   const countFor = (promotionId: string) =>
-    grants.filter((g) => g.promotionId === promotionId).length
+    [...grants, ...kept].filter((g) => g.promotionId === promotionId).length
   const active = (p: FakePromotion) => p.startsAt <= NOW && NOW < p.endsAt
+  /** The email had this deal before, or, for a signup deal, any signup deal. */
+  const hadBefore = (promo: FakePromotion, emailHash: string) =>
+    kept
+      .filter((k) => k.emailHash === emailHash)
+      .some(
+        (k) =>
+          k.promotionId === promo.id ||
+          (promo.kind === 'signup' && findPromo(k.promotionId)?.kind === 'signup'),
+      )
 
   const store: PromotionStore = {
-    async claim(userId, promotionId, ledgerEntryId) {
+    async signInEmail(userId) {
+      await yieldTicks('signInEmail')
+      return emailOf(userId)
+    },
+    async claim(userId, promotionId, ledgerEntryId, emailHash) {
       await yieldTicks('claim')
       const promo = findPromo(promotionId)
-      if (!promo || !active(promo)) return false
+      if (!promo || !active(promo) || hadBefore(promo, emailHash)) return false
       if (claimChecksCap && promo.maxGrants !== null && countFor(promotionId) >= promo.maxGrants)
         return false
       if (findGrant(userId, promotionId)) return false
@@ -151,6 +173,13 @@ function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) 
       const lower = code.toLowerCase()
       return promos.find((p) => p.kind === 'code' && p.code?.toLowerCase() === lower)?.id ?? null
     },
+    async grantedSignupDeal(userId) {
+      await yieldTicks('grantedSignupDeal')
+      const [soonest] = promos
+        .filter((p) => p.kind === 'signup' && active(p) && findGrant(userId, p.id))
+        .sort((a, b) => a.endsAt - b.endsAt)
+      return soonest ? { label: soonest.label, tokens: soonest.tokens } : null
+    },
     async activeSignupDeal() {
       await yieldTicks('activeSignupDeal')
       const open = promos
@@ -164,7 +193,16 @@ function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) 
   return {
     store,
     grants,
+    kept,
     ledger,
+    /** Deletes the user's account: the credited grants stay as hashes, the rest goes. */
+    deleteAccount(userId: string) {
+      for (const grant of grants.filter((g) => g.userId === userId)) {
+        if (isCredited(grant))
+          kept.push({ emailHash: hashOf(userId), promotionId: grant.promotionId })
+        grants.splice(grants.indexOf(grant), 1)
+      }
+    },
     failCreditTimes(n: number) {
       failCredits = n
     },
@@ -189,6 +227,10 @@ const deal = (overrides: Partial<FakePromotion> = {}): FakePromotion => ({
   maxGrants: null,
   ...overrides,
 })
+
+/** `ada#2` is the account `ada` signs up with after the first one is gone: same address. */
+const emailOf = (userId: string) => `${userId.split('#')[0]}@example.test`
+const hashOf = (userId: string) => `hash:${emailOf(userId)}`
 
 // Readable stand-ins for the derived ids: one per (user, promotion), like production's.
 const ledgerId = (userId: string, promotionId: string) => `ledger-${promotionId}-${userId}`
@@ -269,7 +311,7 @@ describe('the cap under concurrent claims (no transactions)', () => {
     const service = createPromotionService(fake.store, ledgerId)
     // u1's claim landed but its request died before it verified; u2 then
     // counts 2 > 1 and releases its own row.
-    await fake.store.claim('u1', 'p-signup', 'held-1')
+    await fake.store.claim('u1', 'p-signup', 'held-1', hashOf('u1'))
     const outcome = await service.grant('u2', 'p-signup')
 
     expect(outcome).toBe('not_available')
@@ -283,8 +325,8 @@ describe('the cap under concurrent claims (no transactions)', () => {
   it('never credits both of two claims that landed before either verified', async () => {
     const fake = fakeStore([deal({ maxGrants: 1 })], { claimChecksCap: false })
     const service = createPromotionService(fake.store, ledgerId)
-    await fake.store.claim('u1', 'p-signup', 'held-1')
-    await fake.store.claim('u2', 'p-signup', 'held-2')
+    await fake.store.claim('u1', 'p-signup', 'held-1', hashOf('u1'))
+    await fake.store.claim('u2', 'p-signup', 'held-2', hashOf('u2'))
 
     // A verify that counts 2 > 1 gives its slot up: under-grant, never over.
     await Promise.all([service.healPromotionGrants('u1'), service.healPromotionGrants('u2')])
@@ -361,14 +403,14 @@ describe('a release racing a credit for the same user', () => {
   it('gives every claim of one (user, promotion) the same ledger id by default', async () => {
     const fake = fakeStore([deal({ maxGrants: 1 })], { claimChecksCap: false })
     const service = createPromotionService(fake.store)
-    await fake.store.claim('u0', 'p-signup', 'held-0')
+    await fake.store.claim('u0', 'p-signup', 'held-0', hashOf('u0'))
     // Over the cap: u1's row is released, so a later claim inserts it again.
     await expect(service.grant('u1', 'p-signup')).resolves.toBe('not_available')
     const ids: string[] = []
     const claim = fake.store.claim
-    fake.store.claim = async (userId, promotionId, ledgerEntryId) => {
+    fake.store.claim = async (userId, promotionId, ledgerEntryId, emailHash) => {
       ids.push(ledgerEntryId)
-      return claim(userId, promotionId, ledgerEntryId)
+      return claim(userId, promotionId, ledgerEntryId, emailHash)
     }
     await service.grant('u1', 'p-signup')
     await service.grant('u1', 'p-signup')
@@ -492,13 +534,102 @@ describe('grantSignupPromotions', () => {
   })
 })
 
+describe('one signup deal per sign-in email', () => {
+  const code = deal({ id: 'p-code', kind: 'code', code: 'LAUNCH', tokens: 20 })
+
+  it('gives no signup deal, the same or a later one, to an email that had one', async () => {
+    const promos = [deal()]
+    const fake = fakeStore(promos)
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.grantSignupPromotions('ada')
+    fake.deleteAccount('ada')
+    promos.push(deal({ id: 'p-later' }))
+
+    await service.grantSignupPromotions('ada#2')
+    await service.grantSignupPromotions('ben')
+
+    expect(fake.grants.map((g) => [g.userId, g.promotionId])).toEqual([
+      ['ben', 'p-signup'],
+      ['ben', 'p-later'],
+    ])
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('refuses the same code again, and still takes another one', async () => {
+    const other = deal({ id: 'p-other', kind: 'code', code: 'SPRING' })
+    const fake = fakeStore([deal(), code, other])
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.grantSignupPromotions('ada')
+    await service.redeemPromotionCode('ada', 'LAUNCH')
+    fake.deleteAccount('ada')
+
+    await expect(service.redeemPromotionCode('ada#2', 'LAUNCH')).resolves.toBe('not_available')
+    await expect(service.redeemPromotionCode('ada#2', 'SPRING')).resolves.toBe('granted')
+  })
+
+  it('counts the grants of deleted accounts in the limit', async () => {
+    const fake = fakeStore([deal({ maxGrants: 1 })])
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.grantSignupPromotions('ada')
+    fake.deleteAccount('ada')
+
+    await expect(service.grant('ben', 'p-signup')).resolves.toBe('not_available')
+    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
+  })
+
+  it('has nothing to finish at sign-in for an account that was refused', async () => {
+    const fake = fakeStore([deal()])
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.grantSignupPromotions('ada')
+    fake.deleteAccount('ada')
+    await service.grantSignupPromotions('ada#2')
+
+    await service.healPromotionGrants('ada#2')
+
+    expect(fake.grants).toEqual([])
+  })
+
+  it('claims with the hash of the email stored for the account', async () => {
+    const fake = fakeStore([deal()])
+    const claim = vi.spyOn(fake.store, 'claim')
+    const hashEmail = vi.fn(() => 'the-hash')
+    await createPromotionService(fake.store, ledgerId, hashEmail).grant('ada', 'p-signup')
+
+    expect(hashEmail).toHaveBeenCalledExactlyOnceWith('ada@example.test')
+    expect(claim).toHaveBeenCalledExactlyOnceWith(
+      'ada',
+      'p-signup',
+      'ledger-p-signup-ada',
+      'the-hash',
+    )
+  })
+
+  it.each(['the email cannot be read', 'the email cannot be hashed'])(
+    'gives no deal and lets the sign-up go on when %s',
+    async (reason) => {
+      const fake = fakeStore([deal()])
+      const failing = (): string => {
+        throw new Error('no key')
+      }
+      const unreadable = reason === 'the email cannot be read'
+      if (unreadable) fake.failOnce('signInEmail')
+      const service = createPromotionService(fake.store, ledgerId, unreadable ? undefined : failing)
+
+      await expect(service.grantSignupPromotions('ada')).resolves.toBeUndefined()
+
+      expect(fake.grants).toEqual([])
+      expect(reportError).toHaveBeenCalledTimes(1)
+    },
+  )
+})
+
 describe('healPromotionGrants', () => {
   it('releases, not credits, an uncredited grant that is over the cap', async () => {
     const fake = fakeStore([deal({ maxGrants: 1 })], { claimChecksCap: false })
     const service = createPromotionService(fake.store, ledgerId)
     await service.grant('u1', 'p-signup')
     // A claim whose request died before it verified, now over the cap.
-    await fake.store.claim('u2', 'p-signup', 'stray')
+    await fake.store.claim('u2', 'p-signup', 'stray', hashOf('u2'))
 
     await service.healPromotionGrants('u2')
 
@@ -587,18 +718,24 @@ describe('redeeming a code that is not valid costs the same whatever the reason'
     ['not started', { startsAt: NOW + 1 }],
     ['ended', { endsAt: NOW }],
     ['over its cap', { maxGrants: 1 }],
-  ] as const)('a code that is %s runs the same store calls as an unknown one', async (_, state) => {
-    const fake = fakeStore([codeDeal(state)])
-    const { store, calls } = recorded(fake.store)
-    const service = createPromotionService(store)
-    // Takes the one slot of the capped deal; refused by the window otherwise.
-    await service.redeemPromotionCode('u0', 'LAUNCH')
-    calls.length = 0
+    ['given to this email before', {}],
+  ] as const)(
+    'a code that is %s runs the same store calls as an unknown one',
+    async (why, state) => {
+      const fake = fakeStore([codeDeal(state)])
+      const { store, calls } = recorded(fake.store)
+      const service = createPromotionService(store)
+      // Takes the one slot of the capped deal; refused by the window otherwise.
+      await service.redeemPromotionCode('u0', 'LAUNCH')
+      if (why === 'given to this email before')
+        fake.kept.push({ emailHash: hashOf('u1'), promotionId: 'p-code' })
+      calls.length = 0
 
-    await expect(service.redeemPromotionCode('u1', 'LAUNCH')).resolves.toBe('not_available')
+      await expect(service.redeemPromotionCode('u1', 'LAUNCH')).resolves.toBe('not_available')
 
-    expect(calls.map((call) => call.method)).toEqual(await methodsForUnknownCode())
-  })
+      expect(calls.map((call) => call.method)).toEqual(await methodsForUnknownCode())
+    },
+  )
 
   it('probes one fixed, well-formed promotion id for every unknown code', async () => {
     const fake = fakeStore([codeDeal()])
@@ -619,7 +756,7 @@ describe('redeeming a code that is not valid costs the same whatever the reason'
     expect(fake.grants).toEqual([])
   })
 
-  it.each(['claim', 'grantState'] as const)(
+  it.each(['signInEmail', 'claim', 'grantState'] as const)(
     'answers a failing %s on an unknown code like one on a real code: failed, reported',
     async (method) => {
       const fake = fakeStore([codeDeal()])
@@ -665,6 +802,44 @@ describe('getActiveSignupDeal', () => {
   })
 })
 
+describe('getGrantedSignupDeal', () => {
+  it('is the soonest-ending signup deal the account has a grant of, full or not', async () => {
+    const fake = fakeStore([
+      deal({ id: 'later', label: 'Spring', endsAt: NOW + 3 * HOUR }),
+      deal({ id: 'full', label: 'Launch week', tokens: 80, maxGrants: 1 }),
+      deal({ id: 'code', kind: 'code', code: 'LAUNCH', label: 'Code', endsAt: NOW + 1 }),
+    ])
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.redeemPromotionCode('u1', 'LAUNCH')
+    await service.grantSignupPromotions('u1')
+
+    await expect(service.getGrantedSignupDeal('u1')).resolves.toEqual({
+      label: 'Launch week',
+      tokens: 80,
+    })
+  })
+
+  it('is null for an account that holds no grant while a deal is active', async () => {
+    const fake = fakeStore([deal()])
+    const service = createPromotionService(fake.store, ledgerId)
+    await service.grantSignupPromotions('ada')
+    fake.deleteAccount('ada')
+    await service.grantSignupPromotions('ada#2')
+
+    await expect(service.getActiveSignupDeal()).resolves.not.toBeNull()
+    await expect(service.getGrantedSignupDeal('ada#2')).resolves.toBeNull()
+  })
+
+  it('never throws: a failing read is reported and shows no deal', async () => {
+    const fake = fakeStore([deal()])
+    const service = createPromotionService(fake.store, ledgerId)
+    fake.failOnce('grantedSignupDeal')
+
+    await expect(service.getGrantedSignupDeal('u1')).resolves.toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the module exports', () => {
   it('binds the service to the database store', async () => {
     const mod = await import('@/server/promotions')
@@ -672,5 +847,6 @@ describe('the module exports', () => {
     expect(typeof mod.healPromotionGrants).toBe('function')
     expect(typeof mod.redeemPromotionCode).toBe('function')
     expect(typeof mod.getActiveSignupDeal).toBe('function')
+    expect(typeof mod.getGrantedSignupDeal).toBe('function')
   })
 })

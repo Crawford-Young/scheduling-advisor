@@ -2,7 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // Deleting an account on a real Postgres. The proof compares the whole
 // database, table by table from its own catalog, before the person existed and
-// after they left: nothing of theirs stays, and no other row changes. A table
+// after they left: nothing that names them stays, no other row changes, and one
+// row by a hash stays for the deal they had (deal-limit.pg.test.ts). A table
 // added to the schema fails here until support/seed-person.ts fills it, or
 // until SHARED_TABLES says why it holds no person's rows.
 
@@ -29,6 +30,7 @@ import {
   accounts,
   connections,
   conversations,
+  deletedAccountGrants,
   events,
   messages,
   oauthTokens,
@@ -63,6 +65,9 @@ const SHARED_TABLES: Readonly<Record<string, string>> = {
   promotions: 'a deal offered to everyone; who was granted it is in promotion_grants',
 }
 
+const KEPT_TABLE = 'deleted_account_grants'
+/** What the caller passes for the person's email. */
+const EMAIL_HASH = 'a'.repeat(64)
 const FOREIGN_KEY_VIOLATION = '23503'
 
 function person(name: string): PersonSeed {
@@ -149,13 +154,14 @@ describe('deleting an account', () => {
     clearAccountRedis.mockReset()
     endStoredGrant.mockReset().mockResolvedValue('ended')
     await db.execute(sql`DELETE FROM users WHERE id = ${leaving.id}`)
+    await db.delete(deletedAccountGrants)
     await db.execute(
       sql`DELETE FROM verification_tokens WHERE lower(identifier) = ${leaving.email.toLowerCase()}`,
     )
   })
   afterEach(restoreFetch)
 
-  it('leaves nothing of the person in any table, and every other row as it was', async () => {
+  it('leaves nothing that names the person, one kept deal, and every other row as it was', async () => {
     const without = await readDatabase()
     await seedPerson(leaving, shared)
     await seedFriendship(leaving.id, friend.id, 'accepted')
@@ -202,7 +208,18 @@ describe('deleting an account', () => {
     )
     const after = await readDatabase()
     expect(mentions(after, identifiers)).toEqual([])
-    for (const [name, rows] of after) expect(rows, name).toEqual(without.get(name))
+    for (const [name, rows] of after) {
+      if (name !== KEPT_TABLE) expect(rows, name).toEqual(without.get(name))
+    }
+    expect(without.get(KEPT_TABLE)).toEqual([])
+    const kept = after.get(KEPT_TABLE)!.map((row) => JSON.parse(row) as Record<string, unknown>)
+    expect(kept).toEqual([
+      {
+        email_hash: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
+        promotion_id: shared.promotionId,
+        deleted_on: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) as string,
+      },
+    ])
   })
 
   it('changes nothing while the billing cannot be ended or the text does not match', async () => {
@@ -248,14 +265,31 @@ describe('deleting an account', () => {
     },
   )
 
-  it('is one statement, and says when there was no such account', async () => {
+  it('locks the person first, and says when there was no such account', async () => {
     await seedPerson(leaving, shared)
     const sent = recordSql()
-    await expect(deleteAccountRows(leaving.id)).resolves.toBe(true)
-    expect(sent).toHaveLength(1)
+    await expect(deleteAccountRows(leaving.id, EMAIL_HASH)).resolves.toBe(true)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toMatch(/FOR UPDATE$/)
     const before = await readDatabase()
-    await expect(deleteAccountRows(leaving.id)).resolves.toBe(false)
-    await expect(deleteAccountRows(randomUUID())).resolves.toBe(false)
+    await expect(deleteAccountRows(leaving.id, EMAIL_HASH)).resolves.toBe(false)
+    await expect(deleteAccountRows(randomUUID(), EMAIL_HASH)).resolves.toBe(false)
+    expect(await readDatabase()).toEqual(before)
+  })
+
+  it('keeps no deal without a hash of the email', async () => {
+    const without = await readDatabase()
+    await seedPerson(leaving, shared)
+    await expect(deleteAccountRows(leaving.id, null)).resolves.toBe(true)
+    expect(await readDatabase()).toEqual(without)
+  })
+
+  it('writes the same deal once for one email', async () => {
+    await seedPerson(leaving, shared)
+    await deleteAccountRows(leaving.id, EMAIL_HASH)
+    const before = await readDatabase()
+    await seedPerson(leaving, shared)
+    await expect(deleteAccountRows(leaving.id, EMAIL_HASH)).resolves.toBe(true)
     expect(await readDatabase()).toEqual(before)
   })
 
@@ -265,7 +299,7 @@ describe('deleting an account', () => {
     await db
       .insert(verificationTokens)
       .values({ identifier: lookalike, token: 'lookalike', expires: new Date() })
-    await deleteAccountRows(leaving.id)
+    await deleteAccountRows(leaving.id, EMAIL_HASH)
     const left = await db.select().from(verificationTokens)
     expect(left.map((row) => row.identifier).sort()).toEqual(
       [friend.email.toUpperCase(), bystander.email.toUpperCase(), lookalike].sort(),

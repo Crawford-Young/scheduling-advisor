@@ -422,9 +422,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 26, 2026', () => {
+  it('is effective December 29, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 26, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 29, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
@@ -443,6 +443,24 @@ describe('PrivacyPage', () => {
       'Our payment provider keeps its own records of payments you made.',
     )
     expect(section('Data deletion')).not.toMatch(/refund|price|plan\b/i)
+  })
+
+  it('says which record of a deal is kept after a deletion, why, and for how long', () => {
+    render(<PrivacyPage />)
+    const section = (name: string): string =>
+      screen.getByRole('heading', { name }).parentElement!.textContent!.replace(/\s+/g, ' ')
+    expect(section('Data deletion')).toContain(
+      'Our payment provider keeps its own records of payments you made. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving a deal to the same email again and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
+    )
+    for (const name of ['Your rights (GDPR)', 'Your rights (CCPA)']) {
+      expect(section(name)).toContain(
+        'yourself in Settings, under Delete account. The one record we may keep is described under Data deletion. To ',
+      )
+    }
+    const retained = screen.getByText('Retention and deletion.').closest('li')!
+    expect(retained.textContent!.replace(/\s+/g, ' ')).toContain(
+      'All of it is deleted with your account. You can delete your account in Settings, under Delete account; what is kept after that is listed under Data deletion. Or email hello@crawfordyoung.dev.',
+    )
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {

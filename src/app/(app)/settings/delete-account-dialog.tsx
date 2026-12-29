@@ -214,6 +214,10 @@ export function DeleteAccountDialog({
               This deletes your profile, calendar, check-ins, goals, friends, chats with Cy and
               connected apps. You will be signed out on every device. You cannot undo this.
             </p>
+            <p>
+              If you got free tokens from a deal, we keep a code made from your email, so the same
+              email does not get a deal again. It does not contain your email.
+            </p>
             {googleCalendarLinked && <p>Events in your Google Calendar stay there.</p>}
             {hasMoney && (
               <MoneyLine

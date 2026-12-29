@@ -1,6 +1,7 @@
-import { and, asc, count, eq, gt, isNull, lte, notExists, or, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, isNull, lte, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
-import { promotionGrants, promotions, tokenLedger } from '@/db/schema'
+import { deletedAccountGrants, promotionGrants, promotions, tokenLedger, users } from '@/db/schema'
 import type { SignupDeal } from '@/lib/signup-deal'
 
 // A plain module (never 'use server'): the SQL behind the promotion service
@@ -12,14 +13,26 @@ import type { SignupDeal } from '@/lib/signup-deal'
 export type GrantState = 'credited' | 'uncredited'
 
 export interface PromotionStore {
+  /** The email the account signs in with. Rejects when there is no such account. */
+  signInEmail(userId: string): Promise<string>
   /**
    * Inserts the user's grant, carrying the id its credit will be written
-   * with, if the promotion exists, is inside its window and was under its cap
-   * as this statement saw it. False when nothing was inserted (already
-   * granted, unknown, outside its window, or full).
+   * with, if the promotion exists, is inside its window, was under its cap as
+   * this statement saw it, and was not given to a deleted account with this
+   * email hash (for a signup deal: nor was any other signup deal). False when
+   * nothing was inserted (already granted, unknown, outside its window, full,
+   * or given to that email before).
    */
-  claim(userId: string, promotionId: string, ledgerEntryId: string): Promise<boolean>
-  /** True while the promotion's grant count, every unreleased claim included, is within its cap. */
+  claim(
+    userId: string,
+    promotionId: string,
+    ledgerEntryId: string,
+    emailHash: string,
+  ): Promise<boolean>
+  /**
+   * True while the promotion's grant count, every unreleased claim and every
+   * grant of a deleted account included, is within its cap.
+   */
   withinCap(promotionId: string): Promise<boolean>
   /** Deletes the user's grant, unless it already has its credit. */
   release(userId: string, promotionId: string): Promise<void>
@@ -35,6 +48,8 @@ export interface PromotionStore {
   findCodePromotionId(code: string): Promise<string | null>
   /** The soonest-ending signup promotion inside its window and under its cap, or null. */
   activeSignupDeal(): Promise<SignupDeal | null>
+  /** The soonest-ending signup promotion inside its window that this user has a grant of, or null. */
+  grantedSignupDeal(userId: string): Promise<SignupDeal | null>
 }
 
 const NOW = sql`now()`
@@ -44,15 +59,54 @@ function grantKey(userId: string, promotionId: string) {
   return and(eq(promotionGrants.userId, userId), eq(promotionGrants.promotionId, promotionId))
 }
 
-function grantCount() {
-  return db
+/** Every grant given of the promotion: those accounts hold, and those of accounts now deleted. */
+function grantCount(): SQL {
+  const held = db
     .select({ n: count() })
     .from(promotionGrants)
     .where(eq(promotionGrants.promotionId, promotions.id))
+  const kept = db
+    .select({ n: count() })
+    .from(deletedAccountGrants)
+    .where(eq(deletedAccountGrants.promotionId, promotions.id))
+  return sql`((${held}) + (${kept}))`
 }
 
+const pastDeal = alias(promotions, 'past_deal')
+
+/** No deleted account with this email hash had the promotion, or both are signup deals. */
+function notGivenBefore(emailHash: string): SQL {
+  return notExists(
+    db
+      .select({ promotionId: deletedAccountGrants.promotionId })
+      .from(deletedAccountGrants)
+      .innerJoin(pastDeal, eq(pastDeal.id, deletedAccountGrants.promotionId))
+      .where(
+        and(
+          eq(deletedAccountGrants.emailHash, emailHash),
+          or(
+            eq(pastDeal.id, promotions.id),
+            and(eq(pastDeal.kind, 'signup'), eq(promotions.kind, 'signup')),
+          ),
+        ),
+      ),
+  )
+}
+
+const hasRoom = or(isNull(promotions.maxGrants), sql`${grantCount()} < ${promotions.maxGrants}`)
+
 export const dbPromotionStore: PromotionStore = {
-  async claim(userId, promotionId, ledgerEntryId) {
+  async signInEmail(userId) {
+    const [row] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+    if (!row) throw new Error('no account with that id')
+    return row.email
+  },
+
+  async claim(userId, promotionId, ledgerEntryId, emailHash) {
     // The cap condition here only saves a doomed insert: concurrent claims
     // read the same snapshot and can all pass it. `withinCap`, run after the
     // insert committed, is the real check (docs/agents/promotions.md).
@@ -67,13 +121,7 @@ export const dbPromotionStore: PromotionStore = {
             ledgerEntryId: sql<string>`${ledgerEntryId}::uuid`.as('ledger_entry_id'),
           })
           .from(promotions)
-          .where(
-            and(
-              eq(promotions.id, promotionId),
-              isActive,
-              or(isNull(promotions.maxGrants), sql`(${grantCount()}) < ${promotions.maxGrants}`),
-            ),
-          ),
+          .where(and(eq(promotions.id, promotionId), isActive, hasRoom, notGivenBefore(emailHash))),
       )
       .onConflictDoNothing()
       .returning({ ledgerEntryId: promotionGrants.ledgerEntryId })
@@ -83,7 +131,7 @@ export const dbPromotionStore: PromotionStore = {
   async withinCap(promotionId) {
     const [row] = await db
       .select({
-        ok: sql<boolean>`${promotions.maxGrants} IS NULL OR (${grantCount()}) <= ${promotions.maxGrants}`,
+        ok: sql<boolean>`${promotions.maxGrants} IS NULL OR ${grantCount()} <= ${promotions.maxGrants}`,
       })
       .from(promotions)
       .where(eq(promotions.id, promotionId))
@@ -170,13 +218,18 @@ export const dbPromotionStore: PromotionStore = {
     const [row] = await db
       .select({ label: promotions.label, tokens: promotions.tokens })
       .from(promotions)
-      .where(
-        and(
-          eq(promotions.kind, 'signup'),
-          isActive,
-          or(isNull(promotions.maxGrants), sql`(${grantCount()}) < ${promotions.maxGrants}`),
-        ),
-      )
+      .where(and(eq(promotions.kind, 'signup'), isActive, hasRoom))
+      .orderBy(asc(promotions.endsAt))
+      .limit(1)
+    return row ?? null
+  },
+
+  async grantedSignupDeal(userId) {
+    const [row] = await db
+      .select({ label: promotions.label, tokens: promotions.tokens })
+      .from(promotions)
+      .innerJoin(promotionGrants, eq(promotionGrants.promotionId, promotions.id))
+      .where(and(eq(promotionGrants.userId, userId), eq(promotions.kind, 'signup'), isActive))
       .orderBy(asc(promotions.endsAt))
       .limit(1)
     return row ?? null

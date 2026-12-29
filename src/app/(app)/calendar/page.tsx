@@ -7,7 +7,7 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { getTokenBalance } from '@/server/queries/tokens'
-import { getActiveSignupDeal } from '@/server/promotions'
+import { getGrantedSignupDeal } from '@/server/promotions'
 import { getDayReflection, type DayViewer } from '@/server/queries/day-reflection'
 import { getKnownViewerTimeZone } from '@/server/viewer-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
@@ -128,14 +128,14 @@ export default async function CalendarPage({
   // cybond-specs#16: a new user with no events gets the first run in place of
   // an empty calendar (it carries its own h1); nothing to sweep or read yet.
   // Cy needs tokens, so its start option depends on the session user's balance.
-  // An active signup deal (cybond-specs#21) is named on the start step.
+  // The signup deal the account was given (cybond-specs#21) is named on the start step.
   const prefs = await getCalendarPrefs()
   const firstRun = await getPendingFirstRun()
   if (firstRun !== null) {
     const [connection, balance, signupDeal] = await Promise.all([
       getCalendarConnection(userId),
       getTokenBalance(userId),
-      getActiveSignupDeal(),
+      getGrantedSignupDeal(userId),
     ])
     return (
       <ViewTransition enter="reveal-enter" default="none">

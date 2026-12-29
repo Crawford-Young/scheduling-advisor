@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 26, 2026'
+const EFFECTIVE_DATE = 'December 29, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -236,8 +236,8 @@ export default function PrivacyPage(): React.JSX.Element {
               generally deleted with them, so those events can be imported again if you pick their
               calendar again. Restore in Settings clears these identifiers, so events you deleted,
               and first-sync matches, are imported again at the next sync of a calendar you still
-              pick. All of it is deleted with your account. You can delete your account and
-              everything stored against it in Settings, under Delete account, or email{' '}
+              pick. All of it is deleted with your account. You can delete your account in Settings,
+              under Delete account; what is kept after that is listed under Data deletion. Or email{' '}
               <ContactLink />.
             </li>
             <li>
@@ -327,9 +327,10 @@ export default function PrivacyPage(): React.JSX.Element {
             processing, and to data portability.
           </p>
           <p className="mt-3">
-            You can delete your account and its data yourself in Settings, under Delete account. To
-            exercise any of these rights, email <ContactLink />. You also have the right to complain
-            to your local data protection authority.
+            You can delete your account and its data yourself in Settings, under Delete account. The
+            one record we may keep is described under Data deletion. To exercise any of these
+            rights, email <ContactLink />. You also have the right to complain to your local data
+            protection authority.
           </p>
         </section>
 
@@ -343,8 +344,9 @@ export default function PrivacyPage(): React.JSX.Element {
             <strong className="text-foreground">
               Personal information is not sold, and never has been.
             </strong>{' '}
-            You can delete your account and its data yourself in Settings, under Delete account. To
-            make a request, email <ContactLink />.
+            You can delete your account and its data yourself in Settings, under Delete account. The
+            one record we may keep is described under Data deletion. To make a request, email{' '}
+            <ContactLink />.
           </p>
         </section>
 
@@ -358,7 +360,12 @@ export default function PrivacyPage(): React.JSX.Element {
           <p className="mt-3">
             You can delete your account yourself in Settings, under Delete account. It is deleted
             right away, and it cannot be undone. Or email <ContactLink /> from the address you
-            signed in with. Our payment provider keeps its own records of payments you made.
+            signed in with. Our payment provider keeps its own records of payments you made. If your
+            account received free tokens from a deal, we also keep one small record for each deal: a
+            code made from your sign-in email with a secret key, which deal it was, and the day you
+            deleted your account. It does not contain your email or your name. We use it only to
+            avoid giving a deal to the same email again and to count how often a deal was given. We
+            delete it after 12 months, or when the deal ends if that is later.
           </p>
           <p className="mt-3">
             You can also disconnect Google Calendar at any time from the app&apos;s settings without

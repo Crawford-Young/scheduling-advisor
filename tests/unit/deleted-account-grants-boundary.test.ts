@@ -17,6 +17,12 @@ const TABLE_READERS = [
   'src/db/schema.ts',
   // The table's own shape test (its subject is schema.ts, not a sibling file).
   'src/db/schema-deleted-grants.test.ts',
+  // Writes a row for each deal of the account it deletes.
+  'src/server/account-delete/rows.ts',
+  // Deletes the rows that are old enough.
+  'src/server/cron/kept-grants.ts',
+  // Counts them, and looks for the hash of the email a deal is claimed with.
+  'src/server/promotion-store.ts',
 ]
 
 /** Cross-user, Cy and MCP areas the scan must be seen to cover. */
