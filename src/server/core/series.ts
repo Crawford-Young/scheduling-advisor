@@ -1596,18 +1596,19 @@ async function mergedSources(series: SeriesRow): Promise<readonly SeriesRow[]> {
  * (`keepHandCuts`) on any of these rows of the series on its day, whatever
  * their status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
- * instant alone): the one the planned row is paired with (`pairSessions`), any at
- * its start or of its slot, so no start ends up looser when times swap, and any
- * left without a time (the rebuild removes it, or its time was the series' until
- * now). Rows standing at one start count alike, whichever of them the plan
- * paired. Any other session paired with another time gives it none here; what its
- * title hands on is `titleSharing`'s (cybond-specs#58). A row a merged series
- * left with a source (`mergedSources`) counts for its whole day: the plan pairs
- * none of them. "By hand" is measured against the row's own series, for
- * `current` as it was before the save, at the row's time of its weekday.
- * A private row a Google link names hands its level on also where the series was
- * private, for the reason `openingCarry` leaves it. A save changes no zone, so
- * days are read in the series' own on both sides.
+ * instant alone): the one the planned row is paired with (`pairSessions`, a
+ * moved session on the day it stands), any at its start or of its slot, so no
+ * start ends up looser when times swap, and any left without a time (the rebuild
+ * removes it, or its time was the series' until now). Rows standing at one start
+ * count alike, whichever of them the plan paired. Any other session paired with
+ * another time gives it none here; what its title hands on is `titleSharing`'s
+ * (cybond-specs#58). A row a merged series left with a source (`mergedSources`)
+ * counts for its whole day, whatever the plan paired it with: its number is the
+ * source's own, so it names no time of this series. "By hand" is measured
+ * against the row's own series, for `current` as it was before the save, at the
+ * row's time of its weekday. A private row a Google link names hands its level
+ * on also where the series was private, for the reason `openingCarry` leaves it.
+ * A save changes no zone, so days are read in the series' own on both sides.
  *
  * `counted` is what a stored row counts as without a sharing choice
  * (`countedSessions`), by id: `bases` is worked out from it, beside the rows.

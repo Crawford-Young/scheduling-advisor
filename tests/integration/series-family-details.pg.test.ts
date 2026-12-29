@@ -231,6 +231,24 @@ describe('a series with another merged into it', () => {
     },
     DB_TIMEOUT_MS,
   )
+
+  it(
+    'keeps them through a save of who sees the series',
+    async () => {
+      const target = await weekly('Swim', [1, 3, 5], 1080)
+      const source = await weekly('Laps', [5], 600)
+      const session = await sessionOf(source, FRI)
+      await change(session.id, { visibility: 'private' })
+      await done(session.id)
+      const id = await merge(target, source)
+
+      await save(id, { visibility: 'friends' })
+
+      expect(await toCome(id, FRI)).toEqual(['friends'])
+      expect((await rows()).find((row) => row.id === session.id)!.visibility).toBe('private')
+    },
+    DB_TIMEOUT_MS,
+  )
 })
 
 /** From the most open to the strictest. */
