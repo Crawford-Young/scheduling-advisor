@@ -42,11 +42,26 @@ describe('siteDomainSchema', () => {
     ['bücher.example', 'xn--bcher-kva.example'],
     ['XN--BCHER-KVA.example', 'xn--bcher-kva.example'],
     ['www.com', 'www.com'],
+    ['www.www.example.com', 'example.com'],
+    // Only an ending would be left, so the name keeps its `www.`.
+    ['www.co.uk', 'www.co.uk'],
+    ['www.www.co.uk', 'www.co.uk'],
     ['3.example', '3.example'],
     // No suffix list here: a public suffix is taken as typed and blocks what is under it.
     ['co.uk', 'co.uk'],
   ])('reads %s as %s', (raw, domain) => {
     expect(siteDomainSchema.parse(raw)).toBe(domain)
+  })
+
+  it.each([
+    'www.www.example.com',
+    'www.www.www.com',
+    'www.co.uk',
+    'www.www.co.uk',
+    'WWW.www.a.co.uk.',
+  ])('reads what it made of %s as the same site again', (raw) => {
+    const domain = siteDomainSchema.parse(raw)
+    expect(siteDomainSchema.parse(domain)).toBe(domain)
   })
 
   it.each(['', '   '])('asks for a site when given nothing (%j)', (raw) => {

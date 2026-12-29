@@ -56,6 +56,8 @@ export type RemoveSiteRuleResult = SiteRuleRemoved | SiteRuleFailure
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
 const WEB_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:'])
 const WWW = 'www.'
+/** Endings shaped like `co.uk`, under which others hold their own domains. No full suffix list here. */
+const SHARED_ENDING = /^(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/
 /** Two labels or more, each 1 to 63 letters, digits and inner hyphens; the last not all digits. */
 const DOMAIN =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!\d+$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -70,6 +72,16 @@ function parsedUrl(text: string): URL | null {
 }
 
 /**
+ * The host without its leading `www.`, however often it is repeated, so reading
+ * the result again changes nothing. It stays where only an ending would be left.
+ */
+function withoutWww(host: string): string {
+  if (!host.startsWith(WWW)) return host
+  const bare = host.slice(WWW.length)
+  return bare.includes('.') && !SHARED_ENDING.test(bare) ? withoutWww(bare) : host
+}
+
+/**
  * The bare host name a typed site or pasted URL names (lower case, punycode, no
  * `www.`), or null when it names no public domain. `URL` does the reading:
  * every spelling of an IP address comes back as one, and is refused.
@@ -80,8 +92,7 @@ function domainOf(text: string): string | null {
   if (url.username !== '' || url.password !== '') return null
   const host = url.hostname.replace(/\.$/, '')
   if (host.length > MAX_DOMAIN_LENGTH || !DOMAIN.test(host)) return null
-  const bare = host.startsWith(WWW) ? host.slice(WWW.length) : host
-  return bare.includes('.') ? bare : host
+  return withoutWww(host)
 }
 
 /** Cybond's own host, a name under it, or a domain that holds it (subdomains are blocked too). */
