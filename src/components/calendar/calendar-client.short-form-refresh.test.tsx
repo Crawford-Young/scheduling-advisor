@@ -135,4 +135,21 @@ describe('a refresh that moves an event to another day under its short form', ()
     expect(within(sheet).getByDisplayValue('Studio B')).toBeInTheDocument()
     expect(within(sheet).getByRole('button', { name: 'January 8, 2026' })).toBeInTheDocument()
   })
+
+  it('keeps a clock typed while the event was made all day elsewhere', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(calendar(ROW))
+    const form = await openShortForm(user)
+    const [startHour] = within(form).getAllByRole('spinbutton', { name: /hour/i })
+    await user.clear(startHour!)
+    await user.type(startHour!, '9')
+    await user.tab()
+
+    rerender(calendar({ ...ROW, start: january(6, 0), end: january(7, 0), allDay: true }))
+    await user.click(within(form).getByRole('button', { name: /^save$/i }))
+
+    const sheet = await screen.findByRole('dialog', { name: 'Edit event' })
+    expect(within(sheet).getByRole('switch', { name: /all day/i })).not.toBeChecked()
+    expect(within(sheet).getAllByRole('spinbutton', { name: /hour/i })[0]).toHaveValue('09')
+  })
 })
