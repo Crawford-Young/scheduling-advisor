@@ -1,4 +1,5 @@
 import {
+  blockerReadRatelimit,
   cimdFetchRatelimit,
   mcpBearerRatelimit,
   mcpIpRatelimit,
@@ -17,8 +18,9 @@ import { hashSecret } from '@/server/oauth/crypto'
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
 // key and its posture on a limiter outage in ONE place: minting (code
 // exchange and refresh), registering and outbound fetches fail CLOSED, and so
-// do MCP writes; revoking, MCP reads and the per-IP, per-bearer and per-token
-// MCP limits fail OPEN (rulings).
+// do MCP writes; revoking, MCP reads, the extension's reads and the per-IP,
+// per-bearer and per-token MCP limits fail OPEN (rulings). The extension's
+// endpoint shares the per-IP and per-bearer ones.
 
 /**
  * Token endpoint, code exchange (and any grant but an exact `refresh_token`),
@@ -118,4 +120,9 @@ export function mcpTokenLimit(tokenId: string): Promise<RateLimitOutcome> {
 /** `/api/mcp`, each write tool call of one user. Fails CLOSED (ruling): the cost bound. */
 export function mcpWriteLimit(userId: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`mcp-w:u:${userId}`, { failClosed: true, limiter: mcpWriteRatelimit })
+}
+
+/** `/api/site-blocking`, every read of one user. Fails open, as MCP reads do. */
+export function blockerReadLimit(userId: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`blocker:u:${userId}`, { limiter: blockerReadRatelimit })
 }

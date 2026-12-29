@@ -8,6 +8,7 @@ import 'server-only'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
+  blockerReadRatelimit,
   googleDisconnectRatelimit,
   googleSyncNowRatelimit,
   mcpReadRatelimit,
@@ -43,6 +44,7 @@ function spentKeys(userId: string, accessTokenIds: readonly string[]): readonly 
     { limiter: oauthAuthorizeRatelimit, identifier: `oauth-az:u:${userId}` },
     { limiter: mcpReadRatelimit, identifier: `mcp:u:${userId}` },
     { limiter: mcpWriteRatelimit, identifier: `mcp-w:u:${userId}` },
+    { limiter: blockerReadRatelimit, identifier: `blocker:u:${userId}` },
     ...accessTokenIds.map((id) => ({ limiter: mcpTokenRatelimit, identifier: `mcp:t:${id}` })),
   ]
 }
