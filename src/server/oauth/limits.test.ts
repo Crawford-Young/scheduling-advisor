@@ -384,20 +384,23 @@ describe('the /api/v1 limits: the MCP buckets again, under keys of their own', (
     expect(limiters.apiWriteRatelimit.limit).toHaveBeenCalledWith('api-w:u:user-1')
   })
 
-  it('all fail OPEN when the limiter is down', async () => {
+  it('all but the write one fail OPEN when the limiter is down', async () => {
     limiters.apiIpRatelimit.getRemaining.mockImplementation(outage)
     limiters.apiIpRatelimit.limit.mockImplementation(outage)
     limiters.apiBearerRatelimit.getRemaining.mockImplementation(outage)
     limiters.apiBearerRatelimit.limit.mockImplementation(outage)
     limiters.apiReadRatelimit.limit.mockImplementation(outage)
-    limiters.apiWriteRatelimit.limit.mockImplementation(outage)
     expect([
       await apiIpPeek('ip'),
       await apiIpSpend('ip'),
       await apiBearerPeek(TOKEN),
       await apiBearerSpend(TOKEN),
       await apiReadLimit('user-1'),
-      await apiWriteLimit('user-1'),
-    ]).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok'])
+    ]).toEqual(['ok', 'ok', 'ok', 'ok', 'ok'])
+  })
+
+  it('writes fail CLOSED when the limiter is down, as MCP writes do', async () => {
+    limiters.apiWriteRatelimit.limit.mockImplementation(outage)
+    expect(await apiWriteLimit('user-1')).toBe('unavailable')
   })
 })

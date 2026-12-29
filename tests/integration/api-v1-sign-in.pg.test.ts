@@ -41,11 +41,17 @@ vi.mock('@/lib/redis', async (importOriginal) => {
 })
 
 import { eq } from 'drizzle-orm'
+import { PUT as putCheckIn } from '@/app/api/v1/events/[eventId]/check-in/route'
+import { GET as getEvent } from '@/app/api/v1/events/[eventId]/route'
+import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
+import { GET as getSchedule } from '@/app/api/v1/schedule/route'
+import { GET as getBlockedSites } from '@/app/api/site-blocking/route'
 import { GET as authorize } from '@/app/oauth/authorize/route'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { oauthGrants, oauthTokens, users } from '@/db/schema'
+import { checkIns, events, oauthGrants, oauthTokens, users } from '@/db/schema'
+import type { API_ROUTES } from '@/lib/api-v1/contract'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import { revokeConnection } from '@/server/actions/oauth-connections'
 import { handleMcp } from '@/server/mcp/endpoint'
@@ -64,7 +70,7 @@ import { EXTENSION_CLIENT_ID } from '@/server/oauth/extension-client'
 import { listConnections } from '@/server/oauth/store'
 import { handleRevoke } from '@/server/oauth/revoke-endpoint'
 import { handleToken } from '@/server/oauth/token-endpoint'
-import { verifyClientToken } from '@/server/oauth/tokens'
+import { insertSiteRule } from '@/server/site-blocking/store'
 import { env } from '@/env'
 import { resetDatabase } from '../e2e/support/database'
 import { seedTokenClients, tokenFor } from './support/app-token'
@@ -77,11 +83,11 @@ const HTTP_BAD_REQUEST = 400
 const HTTP_UNAUTHORIZED = 401
 const MS_PER_SECOND = 1000
 
-/** The extension's access, as its own endpoint asks for it. */
-const EXTENSION_ACCESS = {
+/** The browser extension's own kind of token. */
+const BLOCKER = {
   clientId: EXTENSION_CLIENT_ID,
+  scopes: [BLOCKER_SCOPE],
   resource: BLOCKER_RESOURCE,
-  scope: BLOCKER_SCOPE,
 } as const
 
 interface Pair {
@@ -170,6 +176,42 @@ async function pairOf(response: Response): Promise<Pair> {
 async function askApi(token: string): Promise<number> {
   const headers = { Authorization: `Bearer ${token}` }
   return (await getProfile(new Request(`${API_RESOURCE}/profile`, { headers }))).status
+}
+
+function askBlocker(token: string): Promise<Response> {
+  const headers = { Authorization: `Bearer ${token}` }
+  return getBlockedSites(new Request(BLOCKER_RESOURCE, { headers }))
+}
+
+const CHECK_IN = {
+  kind: 'day',
+  answer: 'did',
+  note: null,
+  checkedInAt: '2027-05-10T10:05:00.000Z',
+} as const
+
+type AskRoute = (token: string, eventId: string) => Promise<Response>
+
+function apiRequest(path: string, token: string, init: RequestInit = {}): Request {
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  return new Request(`${API_RESOURCE}${path}`, { ...init, headers })
+}
+
+/** Every route of the contract, each asked something it answers 200 to for its owner. */
+const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
+  getProfile: (token) => getProfile(apiRequest('/profile', token)),
+  getSchedule: (token) => getSchedule(apiRequest('/schedule?from=2027-05-10&to=2027-05-10', token)),
+  getHabits: (token) => getHabits(apiRequest('/habits', token)),
+  getEvent: (token, eventId) =>
+    getEvent(apiRequest(`/events/${eventId}`, token), { params: Promise.resolve({ eventId }) }),
+  saveCheckIn: (token, eventId) =>
+    putCheckIn(
+      apiRequest(`/events/${eventId}/check-in`, token, {
+        method: 'PUT',
+        body: JSON.stringify(CHECK_IN),
+      }),
+      { params: Promise.resolve({ eventId }) },
+    ),
 }
 
 function askMcp(token: string): Promise<Response> {
@@ -278,7 +320,15 @@ describe('one client’s token at another’s endpoint', () => {
     const mcp = await askMcp(token)
     expect(mcp.status).toBe(HTTP_UNAUTHORIZED)
     expect(await mcp.text()).not.toContain('get_')
-    expect(await verifyClientToken(token, EXTENSION_ACCESS)).toBeNull()
+    // The same person has a list there, and their extension reads it.
+    await insertSiteRule(PAID, 'video.example', [])
+    const refused = await askBlocker(token)
+    expect(refused.status).toBe(HTTP_UNAUTHORIZED)
+    expect(await refused.text()).toBe('')
+    const { token: blocker } = await tokenFor(PAID, BLOCKER)
+    expect(await (await askBlocker(blocker)).json()).toMatchObject({
+      rules: [{ domain: 'video.example' }],
+    })
   })
 
   it('theirs work at home and never on /api/v1', async () => {
@@ -289,13 +339,33 @@ describe('one client’s token at another’s endpoint', () => {
     })
     expect((await askMcp(mcp.token)).status).toBe(HTTP_OK)
     expect(await askApi(mcp.token)).toBe(HTTP_UNAUTHORIZED)
-    const blocker = await tokenFor(PAID, {
-      clientId: EXTENSION_CLIENT_ID,
-      scopes: [BLOCKER_SCOPE],
-      resource: BLOCKER_RESOURCE,
-    })
-    expect(await verifyClientToken(blocker.token, EXTENSION_ACCESS)).not.toBeNull()
+    const blocker = await tokenFor(PAID, BLOCKER)
+    expect((await askBlocker(blocker.token)).status).toBe(HTTP_OK)
     expect(await askApi(blocker.token)).toBe(HTTP_UNAUTHORIZED)
+  })
+
+  it.each(Object.entries(ASK))('the extension’s gets nothing from %s', async (_route, ask) => {
+    const [event] = await db
+      .insert(events)
+      .values({
+        userId: PAID,
+        title: 'Swim',
+        startAt: new Date('2027-05-10T09:00:00Z'),
+        endAt: new Date('2027-05-10T10:00:00Z'),
+      })
+      .returning({ id: events.id })
+    const { token } = await tokenFor(PAID, BLOCKER)
+    expect((await askBlocker(token)).status).toBe(HTTP_OK)
+    const refused = await ask(token, event!.id)
+    expect(refused.status).toBe(HTTP_UNAUTHORIZED)
+    expect(await refused.json()).toEqual({
+      error: { code: 'unauthorized', message: 'Sign in again' },
+    })
+    expect(await db.select().from(checkIns)).toEqual([])
+    // The app's own token gets an answer to the very same request.
+    const app = await tokenFor(PAID)
+    expect((await ask(app.token, event!.id)).status).toBe(HTTP_OK)
+    await db.delete(events)
   })
 
   it('its refresh asks for nothing wider, and no other client can use it', async () => {

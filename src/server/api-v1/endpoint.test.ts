@@ -257,6 +257,21 @@ describe('serveWrite', () => {
     expect(req.bodyUsed).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
+
+  it('refuses a write while the limiter is down, saying when to send it again; reads go on', async () => {
+    const down = (): Promise<never> => Promise.reject(new Error('upstash down'))
+    for (const limiter of Object.values(limiters)) {
+      limiter.limit.mockImplementation(down)
+      if ('getRemaining' in limiter) limiter.getRemaining.mockImplementation(down)
+    }
+    const req = put('{"day":"2026-01-05"}')
+    const refused = await serveWrite(req, schema, write)
+    expect(refused.headers.get('Retry-After')).toBe('60')
+    await expectError(refused, 'too_many_requests')
+    expect(req.bodyUsed).toBe(false)
+    expect(write).not.toHaveBeenCalled()
+    expect((await serveApi(request(), handle)).status).toBe(200)
+  })
 })
 
 describe('the answers', () => {

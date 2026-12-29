@@ -34,9 +34,9 @@ The phone app reads a person's week, one session with its plan, their habits and
 | `apiIpRatelimit`             | `api:ip:<ip>`      | 120 / 1 m | open   |
 | `apiBearerRatelimit`         | `api:th:<sha256>`  | 60 / 1 m  | open   |
 | `apiReadRatelimit`           | `api:u:<userId>`   | 120 / 1 m | open   |
-| `apiWriteRatelimit`          | `api-w:u:<userId>` | 30 / 1 m  | open   |
+| `apiWriteRatelimit`          | `api-w:u:<userId>` | 30 / 1 m  | closed |
 
-The write limit fails open, unlike the MCP one: a check-in is the person's own tap and costs no model call, as on the web.
+In a limiter outage reads go on and a write is refused with the same 429 `Retry-After: 60`, as MCP writes are: nothing is stored, and the app keeps the check-in and sends it again.
 
 - **Every answer is `Cache-Control: no-store`.** No CORS header is ever sent, no cookie counts, and `OPTIONS` answers 405 like every other method a route does not serve (`refuseAllBut`). `HEAD` is Next's own, served from `GET` with the same checks.
 - **`src/proxy.ts` lets `/api/v1` through** so it answers its own 401. A new route there MUST go through `serveApi`: `tests/unit/api-auth-gate.test.ts` lists each one.
@@ -57,7 +57,7 @@ The app is one of Cybond's own OAuth clients (`src/server/oauth/first-party-clie
 
 - **The flow.** The app opens `/oauth/authorize` in the system browser, the person signs in and presses Allow, and the code comes back on the redirect. `/api/oauth/token` trades it for a 30-minute access token and a refresh token; each refresh replaces both, and a refresh token used twice ends the sign-in. Signing out posts the refresh token to `/api/oauth/revoke`.
 - **No plan is needed**, as on the website: `mayConnect` says so to the consent page, its action, the code exchange and the refresh. MCP clients and the browser extension still need one.
-- **One token, one door.** `serveApi` checks the token with `verifyClientToken(token, APP_ACCESS)`: this client, this resource and exactly this scope. The app's token opens nothing at `/api/mcp` or for the browser extension, and theirs open nothing here.
+- **One token, one door.** `serveApi` checks the token with `verifyClientToken(token, APP_ACCESS)`: this client, this resource and exactly this scope. The app's token opens nothing at `/api/mcp` or `/api/site-blocking`, and theirs open nothing here.
 - **Settings → Connected apps** lists it as "Cybond phone app" and Disconnect signs it out. A person has one grant per client, so that is every phone they signed in on.
 - **What a custom scheme does not prove.** Another app on the phone could claim it. PKCE stops that app from using a code it catches, but not from starting a sign-in of its own under this name, so consent is asked every time and says to go on only when the person just started it.
 
@@ -80,7 +80,12 @@ Without a stored answer to give, an event with no start is refused with 409 `no_
 - **Upcoming sessions move once.** `progressUpcomingSessions` runs only after a session save that wrote, so a resend never runs it.
 - **Rules shared with the web.** `src/lib/session-results.ts` holds what results fit a plan and what status they give; `saveCheckIn` uses the same functions.
 
-**Known limits.** A function that dies after the write and before the progression leaves the plan where it was, and the resend answers `unchanged` without moving it. The same content tapped again later keeps the first moment. The order rests on the phone's clock: one that is slow can lose to an older web check-in, and one that is fast is held to now.
+## Known limits
+
+- **A stop between the two steps of a check-in.** If the function ends after the check-in is stored and before the upcoming sessions progress, they stay as they were: the resend answers `unchanged` and does not progress them.
+- **"Newer" is by the phone's clock.** A slow clock can lose to an older web check-in, and a fast one is held to now. The same content tapped again later keeps the first moment.
+- **One grant per person, not per phone.** Disconnect in Settings signs out every phone they signed in on.
+- **An event belongs to the date it starts on.** One that runs past midnight is in the first day's schedule only; a client that shows it asks for the day before too.
 
 ## Tests
 

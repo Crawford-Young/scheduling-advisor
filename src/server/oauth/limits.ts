@@ -128,8 +128,8 @@ export function mcpWriteLimit(userId: string): Promise<RateLimitOutcome> {
 
 // `/api/v1`, the phone app's API (docs/agents/api-v1.md). The two pre-lookup
 // buckets work exactly like `/api/mcp`'s, in keys of their own, so neither
-// endpoint can drain the other's. All fail OPEN, writes too: a check-in is the
-// person saving their own data, as on the web.
+// endpoint can drain the other's. All fail OPEN but the write one, as for MCP:
+// a refused check-in is a 429, and the app sends it again.
 
 /** `/api/v1`, one caller IP: peeked before the token lookup, spent by a failed bearer. */
 export function apiIpPeek(ip: string): Promise<RateLimitOutcome> {
@@ -163,9 +163,9 @@ export function apiReadLimit(userId: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`api:u:${userId}`, { limiter: apiReadRatelimit })
 }
 
-/** `/api/v1`, every write of one user, on top of `apiReadLimit`. */
+/** `/api/v1`, every write of one user, on top of `apiReadLimit`. Fails CLOSED. */
 export function apiWriteLimit(userId: string): Promise<RateLimitOutcome> {
-  return checkRateLimit(`api-w:u:${userId}`, { limiter: apiWriteRatelimit })
+  return checkRateLimit(`api-w:u:${userId}`, { failClosed: true, limiter: apiWriteRatelimit })
 }
 
 /** `/api/site-blocking`, every read of one user. Fails open, as MCP reads do. */

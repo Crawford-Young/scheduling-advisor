@@ -206,7 +206,7 @@ export const mcpWriteRatelimit = new Ratelimit({
 })
 
 // `/api/v1`, the phone app's API (docs/agents/api-v1.md): the same buckets as
-// `/api/mcp`, each its own, and all fail open in their seams.
+// `/api/mcp`, each its own; all fail open in their seams but the write one.
 
 /** `/api/v1`, one IP: peeked before the token lookup, spent only by failed bearers. */
 export const apiIpRatelimit = new Ratelimit({
@@ -243,7 +243,7 @@ export const apiReadRatelimit = notingActivity(
 /** Room for sending a queue of check-ins made offline. */
 const API_WRITES_PER_MINUTE = 30
 
-/** `/api/v1`, every write of one user. */
+/** `/api/v1`, every write of one user (fails closed in its seam). */
 export const apiWriteRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(API_WRITES_PER_MINUTE, '1 m'),
