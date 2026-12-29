@@ -108,11 +108,23 @@ describe('a refresh that moves an event to another day under its short form', ()
     expect(title).toHaveValue('Pottery class')
   })
 
-  it('draws the event on its new day once the form has closed', async () => {
+  it('draws the event on its new day at once under an untouched form', async () => {
     const user = userEvent.setup()
     const { rerender } = render(calendar(ROW))
     const before = above(chip())
     await openShortForm(user)
+
+    rerender(calendar(MOVED))
+
+    await waitFor(() => expect(above(chip())[1]).not.toBe(before[1]))
+  })
+
+  it('draws the event on its new day once the form has closed', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(calendar(ROW))
+    const before = above(chip())
+    const form = await openShortForm(user)
+    await user.type(within(form).getByDisplayValue('Pottery'), ' class')
 
     rerender(calendar(MOVED))
     await user.keyboard('{Escape}')

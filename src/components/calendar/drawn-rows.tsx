@@ -98,7 +98,7 @@ export function GridSeed({ token, rows, onSeed }: GridSeedProps): null {
 const SHORT_FORM = '[data-radix-popper-content-wrapper] form'
 
 export interface HeldReseed {
-  /** Re-seeds now, or once the open short form has closed. */
+  /** Re-seeds now, or once the short form in use has closed. */
   readonly ask: () => void
   /**
    * Drops a waiting re-seed, for a caller that re-seeds on its own later. True
@@ -109,13 +109,30 @@ export interface HeldReseed {
 
 /**
  * A re-seed draws a chip that changed day inside another column, which would
- * close its short form with what was typed in it. So it waits for that form.
+ * close its short form. So it waits for a form that has been typed in or
+ * clicked in; an untouched one has nothing to keep.
  */
 export function useHeldReseed(reseed: () => void): HeldReseed {
   const watchRef = React.useRef<MutationObserver | null>(null)
-  React.useEffect(() => () => watchRef.current?.disconnect(), [])
+  const usedRef = React.useRef(new WeakSet<Element>())
+  React.useEffect(() => {
+    const used = ({ target }: Event): void => {
+      const form = (target as Element).closest(SHORT_FORM)
+      if (form !== null) usedRef.current.add(form)
+    }
+    document.addEventListener('input', used, true)
+    document.addEventListener('click', used, true)
+    return () => {
+      document.removeEventListener('input', used, true)
+      document.removeEventListener('click', used, true)
+      watchRef.current?.disconnect()
+    }
+  }, [])
   return React.useMemo(() => {
-    const open = (): boolean => document.querySelector(SHORT_FORM) !== null
+    const inUse = (): boolean => {
+      const form = document.querySelector(SHORT_FORM)
+      return form !== null && usedRef.current.has(form)
+    }
     const stop = (): void => {
       watchRef.current?.disconnect()
       watchRef.current = null
@@ -123,12 +140,12 @@ export function useHeldReseed(reseed: () => void): HeldReseed {
     return {
       ask: () => {
         stop()
-        if (!open()) {
+        if (!inUse()) {
           reseed()
           return
         }
         watchRef.current = new MutationObserver(() => {
-          if (open()) return
+          if (inUse()) return
           stop()
           reseed()
         })

@@ -84,9 +84,15 @@ describe('GridSeed', () => {
 function openShortForm(): HTMLElement {
   const popover = document.createElement('div')
   popover.setAttribute('data-radix-popper-content-wrapper', '')
-  popover.append(document.createElement('form'))
+  const form = document.createElement('form')
+  form.append(document.createElement('input'))
+  popover.append(form)
   document.body.append(popover)
   return popover
+}
+
+function typeIn(popover: HTMLElement): void {
+  popover.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
 /** A MutationObserver reports after the current task. */
@@ -101,10 +107,32 @@ describe('useHeldReseed', () => {
     expect(result.current.take()).toBe(false)
   })
 
-  it('waits while the form is open, through other changes, and re-seeds once it goes', async () => {
+  it('re-seeds at once under a form nothing was typed or clicked in', () => {
     const reseed = vi.fn()
     const { result } = renderHook(() => useHeldReseed(reseed))
     const popover = openShortForm()
+    // A click elsewhere on the page is not a use of the form.
+    document.body.click()
+    result.current.ask()
+    expect(reseed).toHaveBeenCalledTimes(1)
+    popover.remove()
+  })
+
+  it('waits for a form that was only clicked in', () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useHeldReseed(reseed))
+    const popover = openShortForm()
+    popover.querySelector('input')!.click()
+    result.current.ask()
+    expect(reseed).not.toHaveBeenCalled()
+    popover.remove()
+  })
+
+  it('waits while the form is in use, through other changes, and re-seeds once it goes', async () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useHeldReseed(reseed))
+    const popover = openShortForm()
+    typeIn(popover)
     result.current.ask()
     result.current.ask()
     const other = document.createElement('div')
@@ -122,6 +150,7 @@ describe('useHeldReseed', () => {
     const reseed = vi.fn()
     const { result, unmount } = renderHook(() => useHeldReseed(reseed))
     const popover = openShortForm()
+    typeIn(popover)
     result.current.ask()
     if (end === 'taken') expect(result.current.take()).toBe(true)
     else unmount()
