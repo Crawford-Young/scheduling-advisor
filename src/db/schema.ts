@@ -358,6 +358,11 @@ export const eventSeries = pgTable(
     // Minutes an "All in series" move shifted an imported series since its last
     // Google sync (#474); Google's skipped slots are shifted by it. A sync resets it to 0.
     importOffsetMin: integer('import_offset_min').notNull().default(0),
+    // True once a Google Calendar import made this series or was linked to it, and
+    // never set back: the choices made for its single sessions are then recorded
+    // after its link is gone too (cybond-specs#66). Migration 0069; a row from
+    // before it reads false until the next write that sets it.
+    wasImported: boolean('was_imported').notNull().default(false),
     // Naive columns holding UTC: the insert default says so (#545), as
     // SERIES_STAMP does for every update (#473), whatever the session TimeZone.
     createdAt: timestamp('created_at')
@@ -457,6 +462,9 @@ export const events = pgTable(
   // sender, which looks for due events across every user. `status` and
   // `reminder_sent_at` stay out of its predicate: a change to a column named
   // there is never a HOT update, so it writes to other indexes. Migration 0064.
+  // (user_id, moved_from_at) over the moved sessions is for the reads of
+  // src/server/generation.ts that look for a session by its start or the one it
+  // was moved from: with it, both halves of that OR have an index. Migration 0069.
   (t) => [
     check('events_weekly_target_range', sql`${t.weeklyTarget} ${WEEKLY_TARGET_RANGE}`),
     index('events_user_start_idx').on(t.userId, t.startAt),
@@ -466,6 +474,9 @@ export const events = pgTable(
     index('events_push_due_idx')
       .on(t.startAt)
       .where(sql`not ${t.allDay} and ${t.remindMinutesBefore} is not null`),
+    index('events_user_moved_from_idx')
+      .on(t.userId, t.movedFromAt)
+      .where(sql`${t.movedFromAt} is not null`),
   ],
 )
 
