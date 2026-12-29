@@ -109,6 +109,14 @@ export function ConnectedAppsSection({
   )
 }
 
+/**
+ * Cybond's own extension (#841): it reads the site blocking list and nothing
+ * else, so it has no calendar access to lose and never a change to list.
+ */
+function readsBlockingOnly(connection: Connection): boolean {
+  return connection.scopes.includes('blocker:read')
+}
+
 interface ConnectionRowProps {
   readonly connection: Connection
   readonly clock: Clock
@@ -130,7 +138,9 @@ function ConnectionRow({ connection, clock }: ConnectionRowProps): React.JSX.Ele
               <li key={scope}>{title}</li>
             ))}
           </ul>
-          <RecentActivity activity={connection.activity} clock={clock} />
+          {readsBlockingOnly(connection) ? null : (
+            <RecentActivity activity={connection.activity} clock={clock} />
+          )}
         </div>
       </Row>
     </li>
@@ -214,7 +224,10 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
         <AlertDialogHeader>
           <AlertDialogTitle>{`Disconnect ${connection.clientName}?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            It can no longer see or change your calendar. It loses access within a few seconds.
+            {readsBlockingOnly(connection)
+              ? 'It can no longer read your site blocking list.'
+              : 'It can no longer see or change your calendar.'}{' '}
+            It loses access within a few seconds.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

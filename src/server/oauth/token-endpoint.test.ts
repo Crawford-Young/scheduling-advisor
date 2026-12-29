@@ -28,7 +28,8 @@ vi.mock('@/lib/logger', () => ({ logger: log }))
 vi.mock('@/lib/report-error', () => ({ reportError }))
 
 import { SITE_URL } from '@/lib/site-routes'
-import { MCP_RESOURCE } from './config'
+import { BLOCKER_RESOURCE, MCP_RESOURCE } from './config'
+import { EXTENSION_CLIENT_ID, EXTENSION_REDIRECT_URI } from './extension-client'
 import { REFRESH_TOKEN_PREFIX, hashSecret, pkceChallengeOf, randomToken } from './crypto'
 import { OAUTH_BODY_MAX_BYTES } from './http'
 import type { CodeRecord, RefreshRecord } from './store'
@@ -373,5 +374,110 @@ describe('POST /api/oauth/token: request shape', () => {
     expect(reportError).toHaveBeenCalled()
     expect(reportedText()).not.toContain('a'.repeat(64))
     expect(reportedText()).not.toContain('Failed query')
+  })
+})
+
+describe('the browser extension (#841)', () => {
+  const blockerCode: CodeRecord = {
+    ...CODE,
+    clientId: EXTENSION_CLIENT_ID,
+    redirectUri: EXTENSION_REDIRECT_URI,
+    resource: BLOCKER_RESOURCE,
+    scopes: ['blocker:read'],
+  }
+  const blockerRefresh: RefreshRecord = {
+    ...REFRESH,
+    clientId: EXTENSION_CLIENT_ID,
+    resource: BLOCKER_RESOURCE,
+    scopes: ['blocker:read'],
+  }
+  const post = (params: Record<string, string>) =>
+    handleToken(
+      new Request(`${SITE_URL}/api/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params).toString(),
+      }),
+    )
+  const code = (change: Record<string, string> = {}) =>
+    post({
+      grant_type: 'authorization_code',
+      code: CODE_VALUE,
+      code_verifier: VERIFIER,
+      redirect_uri: EXTENSION_REDIRECT_URI,
+      client_id: EXTENSION_CLIENT_ID,
+      ...change,
+    })
+  const refresh = (change: Record<string, string> = {}) =>
+    post({
+      grant_type: 'refresh_token',
+      refresh_token: OLD_REFRESH,
+      client_id: EXTENSION_CLIENT_ID,
+      ...change,
+    })
+
+  beforeEach(() => {
+    store.findCode.mockResolvedValue(blockerCode)
+    store.redeemCode.mockResolvedValue({ spent: true, issued: true })
+    store.spendCode.mockResolvedValue(true)
+    store.findRefreshToken.mockResolvedValue(blockerRefresh)
+    store.rotateRefreshToken.mockResolvedValue(true)
+    limits.tokenMintLimit.mockResolvedValue('ok')
+    limits.tokenRefreshLimit.mockResolvedValue('ok')
+  })
+
+  it('gets a blocker:read token for its code, its resource named or not', async () => {
+    const changes: readonly Record<string, string>[] = [{}, { resource: BLOCKER_RESOURCE }]
+    for (const change of changes) {
+      const response = await code(change)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ scope: 'blocker:read' })
+    }
+  })
+
+  it('keeps blocker:read on refresh, asked for or not', async () => {
+    const changes: readonly Record<string, string>[] = [{}, { scope: 'blocker:read' }]
+    for (const change of changes) {
+      const response = await refresh(change)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ scope: 'blocker:read' })
+    }
+  })
+
+  it.each([
+    [{ scope: 'cybond.read' }, 'invalid_scope'],
+    [{ scope: 'blocker:read cybond.read' }, 'invalid_scope'],
+    [{ resource: MCP_RESOURCE }, 'invalid_target'],
+  ])('cannot cross to the calendar on refresh: %j', async (change, error) => {
+    const response = await refresh(change as Record<string, string>)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('cannot redeem its code for the calendar', async () => {
+    const response = await code({ resource: MCP_RESOURCE })
+    expect(await response.json()).toMatchObject({ error: 'invalid_target' })
+    expect(store.redeemCode).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ scope: 'blocker:read' }, 'invalid_scope'],
+    [{ scope: 'cybond.read blocker:read' }, 'invalid_scope'],
+    [{ resource: BLOCKER_RESOURCE }, 'invalid_target'],
+  ])('gives another client nothing of it on refresh: %j', async (change, error) => {
+    store.findRefreshToken.mockResolvedValue(REFRESH)
+    const response = await refresh({ client_id: CLIENT, ...change } as Record<string, string>)
+    expect(await response.json()).toMatchObject({ error })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('answers no token to a client naming another client’s refresh token', async () => {
+    const asOther = await refresh({ client_id: CLIENT })
+    expect(await asOther.json()).toMatchObject({ error: 'invalid_grant' })
+    store.findRefreshToken.mockResolvedValue(REFRESH)
+    const asExtension = await refresh({ scope: 'blocker:read' })
+    expect(await asExtension.json()).toMatchObject({ error: 'invalid_grant' })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
   })
 })

@@ -6,6 +6,7 @@ vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/lib/redis', () => ({}))
 
 import { resolveClient, type ResolveClientDeps } from './clients'
+import { EXTENSION_CLIENT, EXTENSION_CLIENT_ID } from './extension-client'
 import type { CimdClientInput, OAuthClient } from './store'
 
 const NOW = new Date('2026-12-09T12:00:00Z')
@@ -156,5 +157,14 @@ describe('resolveClient', () => {
     expect(DEFAULT_RESOLVE_CLIENT_DEPS.fetchClientMetadata).toBe(cimd.fetchClientMetadata)
     expect(DEFAULT_RESOLVE_CLIENT_DEPS.now()).toBeInstanceOf(Date)
     expect(Object.isFrozen(DEFAULT_RESOLVE_CLIENT_DEPS)).toBe(true)
+  })
+})
+
+describe('resolveClient: the browser extension (#841)', () => {
+  it('answers the built-in client without the store or a fetch', async () => {
+    const deps = makeDeps({ ...dcrClient, redirectUris: ['https://app.example/cb'] })
+    await expect(resolveClient(EXTENSION_CLIENT_ID, IP, deps)).resolves.toBe(EXTENSION_CLIENT)
+    expect(deps.findClient).not.toHaveBeenCalled()
+    expect(deps.cimdFetchLimit).not.toHaveBeenCalled()
   })
 })

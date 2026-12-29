@@ -10,6 +10,8 @@ vi.mock('./store', () => ({ findClient: mockFindClient }))
 
 import { checkConsent, consentView } from './consent'
 import { consentKey, newConsentTicket, sealConsent, type ConsentTicket } from './consent-cookie'
+import { BLOCKER_RESOURCE } from './config'
+import { EXTENSION_CLIENT, EXTENSION_CLIENT_ID, EXTENSION_REDIRECT_URI } from './extension-client'
 import type { OAuthClient } from './store'
 
 const KEY = consentKey('a-test-secret-that-is-at-least-32-characters')
@@ -98,6 +100,7 @@ describe('consentView (phishing names)', () => {
     const view = consentView(TICKET, { ...CLIENT, clientName: 'Cla‮ude\n' }, true)
     expect(view).toEqual({
       clientName: 'Claude',
+      firstParty: false,
       redirectHost: 'claude.ai',
       runsLocally: false,
       scopes: ['cybond.read', 'cybond.checkins'],
@@ -128,5 +131,36 @@ describe('consentView (phishing names)', () => {
       true,
     )
     expect(view.runsLocally).toBe(false)
+  })
+})
+
+describe('checkConsent: the browser extension (#841)', () => {
+  const blockerTicket: ConsentTicket = {
+    ...TICKET,
+    clientId: EXTENSION_CLIENT_ID,
+    redirectUri: EXTENSION_REDIRECT_URI,
+    scopes: ['blocker:read'],
+    resource: BLOCKER_RESOURCE,
+  }
+
+  it('answers the built-in client, never a stored row', async () => {
+    expect(await check(sealConsent(blockerTicket, KEY))).toEqual({
+      ok: true,
+      ticket: blockerTicket,
+      client: EXTENSION_CLIENT,
+    })
+    expect(mockFindClient).not.toHaveBeenCalled()
+  })
+
+  it('refuses another client a redirect to the extension', async () => {
+    mockFindClient.mockResolvedValue({ ...CLIENT, redirectUris: [EXTENSION_REDIRECT_URI] })
+    const ticket = { ...TICKET, redirectUri: EXTENSION_REDIRECT_URI }
+    expect(await check(sealConsent(ticket, KEY))).toEqual({ ok: false })
+  })
+
+  it('tells the screen it is Cybond’s own, by its id and not its name', () => {
+    expect(consentView(blockerTicket, EXTENSION_CLIENT, true).firstParty).toBe(true)
+    const namesake = { ...CLIENT, clientName: EXTENSION_CLIENT.clientName }
+    expect(consentView(TICKET, namesake, true).firstParty).toBe(false)
   })
 })

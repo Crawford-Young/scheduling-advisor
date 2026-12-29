@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import type { McpScope } from '@/server/mcp/actor'
 import {
   constantTimeEqual,
   openTicket,
@@ -8,7 +7,7 @@ import {
   ticketKey,
   type TicketKind,
 } from '@/server/signed-ticket'
-import { OAUTH_SCOPES } from './config'
+import { BLOCKER_SCOPE, OAUTH_SCOPES, type OAuthScope } from './config'
 
 // The consent cookie (cybond-specs#37, design note §2.3, §11 "Consent CSRF").
 // A PLAIN server-only module. GET /oauth/authorize validates the request and
@@ -39,8 +38,8 @@ export interface AuthorizationRequest {
   /** Matched exactly against the client's registered list. */
   readonly redirectUri: string
   readonly codeChallenge: string
-  readonly scopes: readonly McpScope[]
-  /** Always MCP_RESOURCE: the only resource this AS issues for. */
+  readonly scopes: readonly OAuthScope[]
+  /** The client's one resource (`resourceOf`), never the request's text. */
   readonly resource: string
   readonly state: string | null
 }
@@ -54,7 +53,7 @@ export interface ConsentTicket extends AuthorizationRequest {
   readonly expiresAt: number
 }
 
-const scopeSchema = z.enum(OAUTH_SCOPES as [McpScope, ...McpScope[]])
+const scopeSchema = z.enum([BLOCKER_SCOPE, ...OAUTH_SCOPES])
 
 const ticketSchema = z.strictObject({
   clientId: z.string().min(1),

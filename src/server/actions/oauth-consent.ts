@@ -8,7 +8,7 @@ import { isActivePlan } from '@/lib/plan'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { authorizationResponseUrl } from '@/server/oauth/authorize'
 import { limitAuthorize } from '@/server/oauth/authorize-seams'
-import { ALWAYS_GRANTED_SCOPE, OAUTH_SCOPES } from '@/server/oauth/config'
+import { ALWAYS_GRANTED_SCOPE, BLOCKER_SCOPE, OAUTH_SCOPES } from '@/server/oauth/config'
 import { checkConsent } from '@/server/oauth/consent'
 import {
   CONSENT_COOKIE,
@@ -16,8 +16,9 @@ import {
   consentKey,
   nonceMatches,
 } from '@/server/oauth/consent-cookie'
+import { firstPartyClient } from '@/server/oauth/extension-client'
 import { redirectHostOf } from '@/server/oauth/redirect-uri'
-import { upsertGrant } from '@/server/oauth/store'
+import { keepFirstPartyClient, upsertGrant } from '@/server/oauth/store'
 import { issueAuthorizationCode } from '@/server/oauth/tokens'
 
 // Threat model (cybond-specs#37, design note §2.3, §11 "Consent CSRF"): every
@@ -27,9 +28,10 @@ import { issueAuthorizationCode } from '@/server/oauth/tokens'
 // form nonce and the ticked scopes, never a user, client or redirect URI.
 // Those come only from the signed `__Host-` consent cookie, which must be
 // bound to the auth() user, and the client and exact redirect URI are
-// re-checked in the database. Next's Origin check, the SameSite cookie and
-// the nonce stop a cross-site POST. The answer is the URL the page navigates
-// to: a server redirect to the client would be blocked by CSP form-action.
+// re-checked in the database (the built-in extension client in code). Next's
+// Origin check, the SameSite cookie and the nonce stop a cross-site POST. The
+// answer is the URL the page navigates to: a server redirect to the client
+// would be blocked by CSP form-action.
 
 const INVALID_MESSAGE = "This request can't be completed. Go back to the app and connect again."
 const PLAN_MESSAGE = 'Connecting apps needs a Cybond plan.'
@@ -94,11 +96,13 @@ export async function decideAuthorization(raw: unknown): Promise<DecisionResult>
     return { error: INVALID_MESSAGE }
   }
   const scopes = ticket.scopes.filter(
-    (scope) => scope === ALWAYS_GRANTED_SCOPE || ticked.has(scope),
+    (scope) => scope === ALWAYS_GRANTED_SCOPE || scope === BLOCKER_SCOPE || ticked.has(scope),
   )
 
   // Single use: cleared before the writes, so a failed write means authorizing again.
   clearCookie()
+  // The extension has no registration to have made the row its grant points at.
+  if (firstPartyClient(client.id)) await keepFirstPartyClient(client)
   const grantId = await upsertGrant({
     userId,
     clientId: client.id,

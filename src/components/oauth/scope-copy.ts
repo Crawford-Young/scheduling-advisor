@@ -1,11 +1,11 @@
-import type { McpScope } from '@/server/mcp/actor'
+import type { OAuthScope } from '@/server/oauth/config'
 
-// The MCP scopes in plain words, in canonical order: one source for the
+// The scopes in plain words, the MCP ones first in canonical order: one source for the
 // consent screen and Settings → Connected apps, so what a person approved
 // reads the same where they review it. Pure: safe in client bundles.
 
 export interface ScopeCopy {
-  readonly scope: McpScope
+  readonly scope: OAuthScope
   readonly title: string
   readonly detail: string
 }
@@ -25,6 +25,12 @@ export const SCOPE_COPY: readonly ScopeCopy[] = [
     scope: 'cybond.checkins',
     title: 'Log check-ins and day ratings.',
     detail: 'Say whether you did an event, and rate your days. It can also see your day ratings.',
+  },
+  {
+    scope: 'blocker:read',
+    title: 'See your site blocking list.',
+    detail:
+      'The sites you block and the start, end and title of the events that unblock them, for the next 24 hours.',
   },
 ]
 
