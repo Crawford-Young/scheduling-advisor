@@ -2,7 +2,7 @@
 // server's refusal, which names the time as stored now, and the words the
 // person reads. Pure and client-safe. The words read LOCAL Date getters.
 import { z } from 'zod'
-import { changesTime, type StoredTimes } from '@/lib/event-time-change'
+import { changesTime, instantMs, type StoredTimes } from '@/lib/event-time-change'
 import { instantSchema } from '@/lib/schemas/instant'
 import { clockTime } from '@/lib/time-of-day'
 
@@ -113,4 +113,33 @@ export function timeRefusalText(
     case 'all-day-changed':
       return `The event is now ${now}. Nothing was moved.`
   }
+}
+
+/** Where a drag let a chip go. */
+export interface DroppedTime {
+  readonly startAt: string
+  readonly endAt: string
+}
+
+/**
+ * What the person reads after a drag that saved somewhere other than the drop,
+ * because a part they did not drag followed the time stored now; null when it
+ * landed as dropped. `written` answers `dropped` one for one.
+ */
+export function landedElsewhereText(
+  dropped: readonly DroppedTime[],
+  written: readonly EventTime[],
+  use24h: boolean,
+): string | null {
+  const asDropped = dropped.every(({ startAt, endAt }, index) => {
+    const saved = written[index]!
+    return (
+      instantMs(startAt) === instantMs(saved.startAt) && instantMs(endAt) === instantMs(saved.endAt)
+    )
+  })
+  if (asDropped) return null
+  if (dropped.length > 1) {
+    return 'Saved, but not every event is where you dropped it: a time was changed elsewhere.'
+  }
+  return `Saved as ${timeWords(written[0]!, use24h)}: the time was changed elsewhere.`
 }

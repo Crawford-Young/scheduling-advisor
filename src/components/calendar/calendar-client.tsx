@@ -109,7 +109,13 @@ import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
-import { NOTHING_MOVED, timeRefusalText, type EventTime } from '@/lib/time-changed'
+import {
+  landedElsewhereText,
+  NOTHING_MOVED,
+  timeRefusalText,
+  type DroppedTime,
+  type EventTime,
+} from '@/lib/time-changed'
 import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
@@ -270,6 +276,8 @@ interface AllSeriesEdit extends KeepChoice {
 /** What "Every <Weekday>" takes beside its fields; it always names the time it saw. */
 interface SeriesDayEdit extends KeepChoice {
   readonly timed: TimedEdit & Required<Pick<CurrentTimeSave<object>, 'fits'>>
+  /** Where a drag dropped the chip; a form's save has none. */
+  readonly dropped?: DroppedTime
 }
 
 /**
@@ -984,6 +992,15 @@ export function CalendarClient({
     return true
   }
 
+  // Says so when a saved drag put a chip somewhere other than the drop.
+  function sayIfLandedElsewhere(
+    dropped: readonly DroppedTime[],
+    written: readonly EventTime[],
+  ): void {
+    const text = landedElsewhereText(dropped, written, use24h)
+    if (text !== null) toast.info(text)
+  }
+
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
@@ -1046,6 +1063,7 @@ export function CalendarClient({
   ): void {
     let kept = replaceEditedPlans !== undefined && edit.keepPrivate === true
     const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
+    let written: TypedTime = {}
     persist(
       () =>
         keptFirst(edit, input.eventId, () => {
@@ -1053,6 +1071,7 @@ export function CalendarClient({
           return saveOnCurrentTime({
             ...edit.timed,
             send: (typed, timeSeen) => {
+              written = typed
               // No allDay: the weekday's write keeps the timed row timed.
               const { startAt, endAt, wallClockSlot } = seriesScopeTime(typed) ?? {}
               const time = startAt === undefined ? {} : { startAt, endAt, wallClockSlot }
@@ -1062,7 +1081,16 @@ export function CalendarClient({
         }),
       (result) => {
         if (refusedForTime(result, kept, keepDraft)) return
-        if (!('error' in result)) return
+        if (!('error' in result)) {
+          const { startAt, endAt } = written
+          // A drag sends both ends, and moves no all-day row this way.
+          if (edit.dropped)
+            sayIfLandedElsewhere(
+              [edit.dropped],
+              [{ startAt: startAt!, endAt: endAt!, allDay: false }],
+            )
+          return
+        }
         const { error } = result
         const sessions = editedPlansOf(result)
         if (sessions === null) {
@@ -1347,17 +1375,26 @@ export function CalendarClient({
         ...move,
         ...(before === undefined ? {} : { opening: timeOf(before) }),
       }))
+      let written: readonly EventTime[] = []
       persist(
         () =>
           saveMovesOnCurrentTime({
             moves,
-            send: (sent) => moveEvents({ moves: sent, ...allowFixed }),
+            send: (sent) => {
+              written = sent.map(({ startAt, endAt, timeSeen }) => ({
+                startAt,
+                endAt,
+                allDay: timeSeen?.allDay === true,
+              }))
+              return moveEvents({ moves: sent, ...allowFixed })
+            },
           }),
         (result) => {
           // A group moves whole or not at all, so its refusal names no one time.
           if (moves.length > 1 && timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
           else if (refusedForTime(result, false)) return
           else if ('error' in result) toast.error(MOVE_FAILED)
+          else sayIfLandedElsewhere(moves, written)
         },
       )
     }
@@ -1385,7 +1422,7 @@ export function CalendarClient({
           weekdayStillFits(zone, asked, current, time)
         saveSeriesDay(
           { eventId: only!.id, ...allowFixed },
-          { timed: { values: { startAt, endAt }, opening, fits } },
+          { timed: { values: { startAt, endAt }, opening, fits }, dropped: { startAt, endAt } },
           MOVE_FAILED,
         )
       } else {

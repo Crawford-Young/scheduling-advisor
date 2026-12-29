@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   TIME_CHANGED_ELSEWHERE,
   currentTimeOf,
+  landedElsewhereText,
   timeChangedSince,
   timeRefusalText,
   timeSeenSchema,
@@ -118,5 +119,46 @@ describe('timeRefusalText', () => {
     expect(timeRefusalText({ ...current, allDay: true }, 'all-day-changed', false)).toBe(
       'The event is now Thu, Jan 8, all day. Nothing was moved.',
     )
+  })
+})
+
+describe('landedElsewhereText', () => {
+  const dropped = { startAt: at(6, 9), endAt: at(6, 13) }
+  const written = (day: number, from: number, to: number, allDay = false): EventTime => ({
+    startAt: at(day, from),
+    endAt: at(day, to),
+    allDay,
+  })
+
+  it('says nothing for a write that is the drop, in any spelling', () => {
+    expect(landedElsewhereText([dropped], [written(6, 9, 13)], false)).toBeNull()
+    const spelled = { ...dropped, startAt: dropped.startAt.replace('.000Z', 'Z') }
+    expect(landedElsewhereText([spelled], [written(6, 9, 13)], false)).toBeNull()
+  })
+
+  it.each([
+    ['start', written(6, 8, 13), 'Tue, Jan 6, 8:00 AM - 1:00 PM'],
+    ['end', written(6, 9, 11), 'Tue, Jan 6, 9:00 AM - 11:00 AM'],
+    ['day', written(8, 9, 13, true), 'Thu, Jan 8, all day'],
+  ])('names where one event was saved when its %s is not the drop', (_part, time, words) => {
+    expect(landedElsewhereText([dropped], [time], false)).toBe(
+      `Saved as ${words}: the time was changed elsewhere.`,
+    )
+  })
+
+  it('reads the clock as the person set it', () => {
+    expect(landedElsewhereText([dropped], [written(6, 14, 15)], true)).toBe(
+      'Saved as Tue, Jan 6, 14:00 - 15:00: the time was changed elsewhere.',
+    )
+  })
+
+  it('names no one time for a group', () => {
+    const text = 'Saved, but not every event is where you dropped it: a time was changed elsewhere.'
+    expect(
+      landedElsewhereText([dropped, dropped], [written(6, 9, 13), written(6, 9, 12)], false),
+    ).toBe(text)
+    expect(
+      landedElsewhereText([dropped, dropped], [written(6, 9, 13), written(6, 9, 13)], false),
+    ).toBeNull()
   })
 })

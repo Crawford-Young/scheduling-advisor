@@ -40,6 +40,7 @@ const moveEventsMock = vi.fn()
 const updateSeriesOccurrencesMock = vi.fn()
 const updateSeriesDayMock = vi.fn()
 const toastErrorMock = vi.fn()
+const toastInfoMock = vi.fn()
 
 const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
 
@@ -998,7 +999,10 @@ vi.mock('@/lib/ui', () => {
     }: {
       renderTrigger: (context: { label: string; open: boolean }) => React.ReactElement
     }) => renderTrigger({ label: '', open: false }),
-    toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+    toast: {
+      error: (...args: unknown[]) => toastErrorMock(...args),
+      info: (...args: unknown[]) => toastInfoMock(...args),
+    },
     AlertDialog: ({
       open,
       onOpenChange,
@@ -1341,6 +1345,7 @@ function resetMocks(): void {
   updateSeriesDayMock.mockClear()
   updateSeriesDayMock.mockResolvedValue({ data: { weekday: 2 } })
   toastErrorMock.mockClear()
+  toastInfoMock.mockClear()
   onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
   toolbar.props = null
@@ -2026,6 +2031,46 @@ describe('CalendarClient — move and resize', () => {
         expect.objectContaining({ id: 'evt-done', timeSeen: current }),
       ],
     })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    // It landed where it was dropped.
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(toastInfoMock).not.toHaveBeenCalled()
+  })
+
+  it('says a group did not all land where it was dropped', async () => {
+    // evt-done starts at the clock the drag leaves alone, so it follows the stored one.
+    const events = EVENTS.map((event) =>
+      event.id === 'evt-done'
+        ? { ...event, start: '2026-01-06T11:00:00.000Z', end: '2026-01-06T12:00:00.000Z' }
+        : event,
+    )
+    const current = {
+      startAt: '2026-01-06T14:00:00.000Z',
+      endAt: '2026-01-06T15:00:00.000Z',
+      allDay: false,
+    }
+    moveEventsMock.mockResolvedValueOnce(refusedAs('evt-done', current))
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'trigger-group-move' }))
+
+    await waitFor(() =>
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
+        'Saved, but not every event is where you dropped it: a time was changed elsewhere.',
+      ),
+    )
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
 
@@ -5415,12 +5460,24 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       expect(moveEventsMock).toHaveBeenNthCalledWith(1, move(time(6, 9, 13), OPENED))
       expect(moveEventsMock).toHaveBeenNthCalledWith(2, move(time(6, 8, 13), time(6, 8, 10)))
       expect(toastErrorMock).not.toHaveBeenCalled()
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
+        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time was changed elsewhere.',
+      )
     })
 
     it('puts the day it was dragged to over the time stored now', async () => {
       await drag(time(8, 9, 10), time(6, 14, 16))
       expect(moveEventsMock).toHaveBeenLastCalledWith(move(time(8, 14, 16), time(6, 14, 16)))
       expect(toastErrorMock).not.toHaveBeenCalled()
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
+        'Saved as Thu, Jan 8, 2:00 PM - 4:00 PM: the time was changed elsewhere.',
+      )
+    })
+
+    it('says nothing when the drag lands where it was dropped', async () => {
+      await drag(time(8, 11, 12), time(6, 8, 9))
+      expect(moveEventsMock).toHaveBeenLastCalledWith(move(time(8, 11, 12), time(6, 8, 9)))
+      expect(toastInfoMock).not.toHaveBeenCalled()
     })
 
     it('says so, and changes nothing, when the two do not go together', async () => {
@@ -5430,7 +5487,36 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
         'The time is now Tue, Jan 6, 2:00 PM - 4:00 PM. ' +
           'Your change would end before it starts.',
       )
+      expect(toastInfoMock).not.toHaveBeenCalled()
     })
+  })
+
+  it('says where an "Every Tuesday" drag landed when that is not the drop', async () => {
+    updateSeriesDayMock.mockResolvedValueOnce(elsewhere(time(6, 8, 10)))
+    chipDrawn = { start: at(6, 9), end: at(6, 13) }
+    const user = userEvent.setup()
+    render(client(SERIES))
+    await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+
+    await waitFor(() =>
+      expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
+        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time was changed elsewhere.',
+      ),
+    )
+    expect(updateSeriesDayMock).toHaveBeenCalledTimes(2)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('says nothing of a landing for an "Every Tuesday" drag that lands as dropped', async () => {
+    chipDrawn = { start: at(6, 9), end: at(6, 13) }
+    const user = userEvent.setup()
+    render(client(SERIES))
+    await user.click(screen.getByRole('button', { name: 'trigger-drawn-onEventMove' }))
+    await user.click(await screen.findByRole('button', { name: 'Every Tuesday, 9:00 AM' }))
+
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    expect(toastInfoMock).not.toHaveBeenCalled()
   })
 
   it.each([
