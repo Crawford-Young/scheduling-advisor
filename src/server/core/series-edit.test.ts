@@ -86,6 +86,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { events, eventSeries } from '@/db/schema'
+import { sql } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
@@ -354,6 +355,36 @@ describe('updateSeriesOccurrencesFor over a list changed since the form opened',
   })
   const theirs = Array.from({ length: 20 }, (_, at) => note(`t${at}`))
   const base = { opened: [], edited: [] }
+
+  it('writes the block this form changed over the list stored now', async () => {
+    const block = (id: string, text: string): Record<string, unknown> => ({
+      id,
+      kind: 'note',
+      text,
+      shared: false,
+    })
+    const stored = [block('a', 'changed since'), block('b', 'as opened')]
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: stored },
+      ])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [], details: stored },
+      ])
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+
+    await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: {
+        details: [block('a', 'as opened'), block('b', 'typed here')],
+        detailsBase: { opened: ['a', 'b'], edited: ['b'] },
+      },
+    })
+
+    // The list is bound into the statements' SQL.
+    const bound = vi.mocked(sql).mock.calls.flatMap((call) => call.slice(1))
+    expect(bound).toContain(JSON.stringify([block('a', 'changed since'), block('b', 'typed here')]))
+  })
 
   it('writes nothing when the two no longer fit', async () => {
     mockSelectLimit

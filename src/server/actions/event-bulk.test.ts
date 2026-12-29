@@ -307,6 +307,13 @@ describe('moveEvents', () => {
     expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
   })
 
+  it('reports a write that moved none as Not found when the re-read finds nothing wrong', async () => {
+    mockSelectWhere.mockResolvedValueOnce([stored(A)]).mockResolvedValueOnce([stored(A)])
+    mockMoveEventRows.mockResolvedValueOnce([])
+    expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
   it('lets a failed write throw without revalidating', async () => {
     mockSelectWhere.mockResolvedValueOnce([stored(A)])
     mockMoveEventRows.mockRejectedValueOnce(new Error('timestamp out of range'))

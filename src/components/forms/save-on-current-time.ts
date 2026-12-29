@@ -98,7 +98,7 @@ export interface CurrentMovesSave<T extends object> {
 
 /** The events a bulk move's refusal names; none for any other answer. */
 function retimedOf(result: object): readonly RetimedEvent[] {
-  return currentTimeOf(result) === null ? [] : ((result as MovesRetimed).retimed ?? [])
+  return currentTimeOf(result) === null ? [] : (result as MovesRetimed).retimed
 }
 
 function sentMove({ id, startAt, endAt, opening }: DraggedMove): SentMove {
