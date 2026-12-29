@@ -1,12 +1,8 @@
 import { displayClientName } from '@/lib/oauth-client-name'
-import type { McpScope } from '@/server/mcp/actor'
+import type { OAuthScope } from './config'
 import { openConsent, type ConsentTicket } from './consent-cookie'
-import {
-  isAllowedRedirectUri,
-  isLoopbackRedirect,
-  isRegisteredRedirect,
-  redirectHostOf,
-} from './redirect-uri'
+import { firstPartyClient, isClientRedirect } from './extension-client'
+import { isAllowedRedirectUri, isLoopbackRedirect, redirectHostOf } from './redirect-uri'
 import { findClient, type OAuthClient } from './store'
 
 // The consent check the page and the decide action share (cybond-specs#37,
@@ -34,9 +30,11 @@ export interface ConsentView {
   readonly clientName: string
   /** Host (and port) the person is sent back to. */
   readonly redirectHost: string
+  /** Cybond's own extension, by its client id: never by a name, which any client can pick. */
+  readonly firstParty: boolean
   /** Every registered redirect URI is loopback: the app runs on their computer. */
   readonly runsLocally: boolean
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly planActive: boolean
   /** Echoed by the form, checked against the cookie. */
   readonly nonce: string
@@ -47,8 +45,8 @@ const REFUSED: ConsentCheck = { ok: false }
 export async function checkConsent(input: ConsentCheckInput): Promise<ConsentCheck> {
   const ticket = openConsent(input.cookieValue, input.key, input.nowSeconds)
   if (ticket === null || ticket.userId !== input.userId) return REFUSED
-  const client = await findClient(ticket.clientId)
-  if (!client || !isRegisteredRedirect(client.redirectUris, ticket.redirectUri)) return REFUSED
+  const client = firstPartyClient(ticket.clientId) ?? (await findClient(ticket.clientId))
+  if (!client || !isClientRedirect(client, ticket.redirectUri)) return REFUSED
   return { ok: true, ticket, client }
 }
 
@@ -60,6 +58,7 @@ export function consentView(
   return {
     clientName: displayClientName(client.clientName),
     redirectHost: redirectHostOf(ticket.redirectUri),
+    firstParty: firstPartyClient(client.id) !== null,
     runsLocally: client.redirectUris.every(
       (uri) => isAllowedRedirectUri(uri) && isLoopbackRedirect(uri),
     ),

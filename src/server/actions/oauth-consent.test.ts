@@ -8,13 +8,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // re-checked in the database. The answer is a URL the page navigates to
 // (CSP form-action 'self' covers redirects, §2.3), never a server redirect.
 
-const { mockUpsertGrant, mockIssueCode, mockFindClient, mockLimit, cookieJar } = vi.hoisted(() => ({
-  mockUpsertGrant: vi.fn(),
-  mockIssueCode: vi.fn(),
-  mockFindClient: vi.fn(),
-  mockLimit: vi.fn(),
-  cookieJar: { get: vi.fn(), set: vi.fn() },
-}))
+const { mockUpsertGrant, mockKeepClient, mockIssueCode, mockFindClient, mockLimit, cookieJar } =
+  vi.hoisted(() => ({
+    mockUpsertGrant: vi.fn(),
+    mockKeepClient: vi.fn(),
+    mockIssueCode: vi.fn(),
+    mockFindClient: vi.fn(),
+    mockLimit: vi.fn(),
+    cookieJar: { get: vi.fn(), set: vi.fn() },
+  }))
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-1', plan: 'starter' } }),
@@ -26,6 +28,7 @@ vi.mock('next/headers', () => ({ cookies: vi.fn(async () => cookieJar) }))
 vi.mock('@/server/oauth/store', () => ({
   findClient: mockFindClient,
   upsertGrant: mockUpsertGrant,
+  keepFirstPartyClient: mockKeepClient,
 }))
 vi.mock('@/server/oauth/tokens', () => ({ issueAuthorizationCode: mockIssueCode }))
 vi.mock('@/server/oauth/authorize-seams', () => ({ limitAuthorize: mockLimit }))
@@ -39,6 +42,12 @@ import {
   sealConsent,
   type ConsentTicket,
 } from '@/server/oauth/consent-cookie'
+import { BLOCKER_RESOURCE } from '@/server/oauth/config'
+import {
+  EXTENSION_CLIENT,
+  EXTENSION_CLIENT_ID,
+  EXTENSION_REDIRECT_URI,
+} from '@/server/oauth/extension-client'
 import type { OAuthClient } from '@/server/oauth/store'
 
 const KEY = consentKey('a-test-secret-that-is-at-least-32-characters')
@@ -257,5 +266,58 @@ describe('decideAuthorization: consent CSRF and cookie checks', () => {
     expect(await allow()).toEqual(answer)
     expect(mockLimit).toHaveBeenCalledWith('user-1')
     expect(cookieJar.get).not.toHaveBeenCalled()
+  })
+})
+
+describe('decideAuthorization: the browser extension (#841)', () => {
+  beforeEach(() => {
+    ticket = newConsentTicket(
+      {
+        ...freshTicket(),
+        clientId: EXTENSION_CLIENT_ID,
+        redirectUri: EXTENSION_REDIRECT_URI,
+        scopes: ['blocker:read'],
+        resource: BLOCKER_RESOURCE,
+      },
+      'user-1',
+      Math.floor(Date.now() / 1000),
+    )
+    withCookie(sealConsent(ticket, KEY))
+  })
+
+  it.each([[[]], [['blocker:read']]])('grants blocker:read alone, ticked %j', async (scopes) => {
+    const result = await allow(scopes)
+    expect(mockUpsertGrant.mock.lastCall?.[0]).toMatchObject({
+      clientId: EXTENSION_CLIENT_ID,
+      clientName: 'Cybond Site Blocker',
+      scopes: ['blocker:read'],
+    })
+    expect(mockIssueCode.mock.lastCall?.[0]).toMatchObject({
+      redirectUri: EXTENSION_REDIRECT_URI,
+      resource: BLOCKER_RESOURCE,
+      scopes: ['blocker:read'],
+    })
+    expect(result).toHaveProperty('redirectTo', expect.stringContaining(EXTENSION_REDIRECT_URI))
+  })
+
+  it('stores the client before the grant that points at it', async () => {
+    await allow([])
+    expect(mockKeepClient).toHaveBeenCalledExactlyOnceWith(EXTENSION_CLIENT)
+    expect(mockKeepClient.mock.invocationCallOrder[0]).toBeLessThan(
+      mockUpsertGrant.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('refuses a calendar scope the request never held', async () => {
+    expect(await allow(['cybond.read'])).toEqual(INVALID)
+    expect(mockUpsertGrant).not.toHaveBeenCalled()
+  })
+
+  it('stores nothing when the person cancels, or for any other client', async () => {
+    await decideAuthorization({ decision: 'deny', nonce: ticket.nonce, scopes: [] })
+    ticket = freshTicket()
+    withCookie(sealConsent(ticket, KEY))
+    await allow()
+    expect(mockKeepClient).not.toHaveBeenCalled()
   })
 })

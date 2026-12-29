@@ -1,6 +1,7 @@
 import { clientIp } from '@/lib/client-ip'
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
-import { MCP_RESOURCE, isMcpResource, parseScopeParam, scopeString } from './config'
+import { scopeString } from './config'
+import { namesResourceOf, resourceOf, scopesAskedBy } from './extension-client'
 import { NO_STORE_HEADERS, limitResponse, oauthError, readForm } from './http'
 import { tokenMintLimit, tokenRefreshLimit } from './limits'
 import { exchangeCode, refreshTokens, type TokenResult } from './tokens'
@@ -37,11 +38,15 @@ function answer(result: TokenResult): Response {
     : oauthError(result.error)
 }
 
-/** The request's resource: null when absent, undefined when it names anything but /api/mcp. */
-function requestedResource(params: Params): string | null | undefined {
+/**
+ * The request's resource: null when absent, undefined when it names anything
+ * but the client's own (extension-client.ts). `clientId` is unproven here:
+ * tokens.ts holds it to the code's or token's client, resource and scopes.
+ */
+function requestedResource(params: Params, clientId: string): string | null | undefined {
   const raw = params.get('resource')
   if (raw === undefined) return null
-  return isMcpResource(raw) ? MCP_RESOURCE : undefined
+  return namesResourceOf(clientId, raw) ? resourceOf(clientId) : undefined
 }
 
 function codeGrant(
@@ -66,7 +71,7 @@ function refreshGrant(
   const refreshToken = params.get('refresh_token')
   if (refreshToken === undefined) return oauthError('invalid_request')
   const scope = params.get('scope')
-  const scopes = scope === undefined ? null : parseScopeParam(scope)
+  const scopes = scope === undefined ? null : scopesAskedBy(clientId, scope)
   if (scopes === null && scope !== undefined) return oauthError('invalid_scope')
   return refreshTokens({ refreshToken, clientId, scopes, resource }).then(answer)
 }
@@ -79,7 +84,7 @@ function grant(params: Params): Promise<Response> | Response {
   }
   const clientId = params.get('client_id')
   if (clientId === undefined) return oauthError('invalid_request')
-  const resource = requestedResource(params)
+  const resource = requestedResource(params, clientId)
   if (resource === undefined) return oauthError('invalid_target')
   return grantType === 'authorization_code'
     ? codeGrant(params, clientId, resource)

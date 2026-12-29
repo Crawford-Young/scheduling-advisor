@@ -57,6 +57,16 @@ const QUIET: Connection = {
   activity: [],
 }
 
+const BLOCKER: Connection = {
+  grantId: SECOND_GRANT,
+  clientName: 'Cybond Site Blocker',
+  redirectHost: 'abc.chromiumapp.org',
+  scopes: ['blocker:read'],
+  connectedAt: new Date('2026-12-02T18:00:00Z'),
+  lastUsedAt: null,
+  activity: [],
+}
+
 function renderSection(
   connections: readonly Connection[] = [CLAUDE, QUIET],
   use24h = false,
@@ -220,6 +230,19 @@ describe('ConnectedAppsSection', () => {
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(notice, expect.anything()))
     expect(mockToastError).toHaveBeenCalledTimes(1)
     expect(mockRefresh).not.toHaveBeenCalled()
+  })
+
+  it('shows Cybond’s own extension with what it reads, and no write activity line (#841)', async () => {
+    renderSection([BLOCKER])
+    const row = within(rowOf('Cybond Site Blocker'))
+    expect(row.getByText('See your site blocking list.')).toBeInTheDocument()
+    expect(row.queryByText('No activity yet.')).not.toBeInTheDocument()
+    await userEvent
+      .setup()
+      .click(row.getByRole('button', { name: 'Disconnect Cybond Site Blocker' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('It can no longer read your site blocking list.')
+    expect(dialog).not.toHaveTextContent(/calendar/)
   })
 
   it('axe clean, empty and with activity open', async () => {

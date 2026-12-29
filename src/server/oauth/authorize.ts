@@ -1,12 +1,5 @@
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
-import type { McpScope } from '@/server/mcp/actor'
-import {
-  ISSUER,
-  MAX_CLIENT_ID_LENGTH,
-  MCP_RESOURCE,
-  isMcpResource,
-  parseScopeParam,
-} from './config'
+import { ISSUER, MAX_CLIENT_ID_LENGTH, type OAuthScope } from './config'
 import {
   consentCookieHeader,
   newConsentTicket,
@@ -14,7 +7,7 @@ import {
   type AuthorizationRequest,
 } from './consent-cookie'
 import { isCodeChallenge } from './crypto'
-import { isRegisteredRedirect } from './redirect-uri'
+import { isClientRedirect, namesResourceOf, resourceOf, scopesAskedBy } from './extension-client'
 import type { OAuthClient } from './store'
 
 // GET /oauth/authorize (cybond-specs#37, design note §2.3, §10, §11). A PLAIN
@@ -129,10 +122,11 @@ function validState(value: string | null): string | null {
 }
 
 type CheckResult =
-  | { readonly ok: true; readonly scopes: McpScope[] }
+  | { readonly ok: true; readonly scopes: OAuthScope[] }
   | { readonly ok: false; readonly error: AuthorizeErrorCode }
 
-function checkParameters(query: URLSearchParams, stateOk: boolean): CheckResult {
+/** The scopes asked for, on the client's own terms (extension-client.ts), or the error. */
+function checkParameters(query: URLSearchParams, clientId: string, stateOk: boolean): CheckResult {
   const fail = (error: AuthorizeErrorCode): CheckResult => ({ ok: false, error })
   if (isRepeated(query) || !stateOk) return fail('invalid_request')
   const responseType = query.get('response_type')
@@ -140,10 +134,10 @@ function checkParameters(query: URLSearchParams, stateOk: boolean): CheckResult 
   if (responseType !== 'code') return fail('unsupported_response_type')
   if (query.get('code_challenge_method') !== 'S256') return fail('invalid_request')
   if (!isCodeChallenge(query.get('code_challenge') ?? '')) return fail('invalid_request')
-  const scopes = parseScopeParam(query.get('scope'))
+  const scopes = scopesAskedBy(clientId, query.get('scope'))
   if (scopes === null) return fail('invalid_scope')
   const resource = query.get('resource')
-  if (resource !== null && !isMcpResource(resource)) return fail('invalid_target')
+  if (resource !== null && !namesResourceOf(clientId, resource)) return fail('invalid_target')
   return { ok: true, scopes }
 }
 
@@ -157,7 +151,7 @@ async function provenClient(
     return null
   }
   const client = await resolveClient(clientId)
-  if (!client || !isRegisteredRedirect(client.redirectUris, redirectUri)) return null
+  if (!client || !isClientRedirect(client, redirectUri)) return null
   return { client, redirectUri }
 }
 
@@ -179,7 +173,7 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
   const back = (error: AuthorizeErrorCode): Response =>
     seeOther(authorizationResponseUrl(redirectUri, { error }, state))
 
-  const checked = checkParameters(query, stateOk)
+  const checked = checkParameters(query, client.id, stateOk)
   if (!checked.ok) return back(checked.error)
 
   const userId = await deps.sessionUserId()
@@ -194,7 +188,7 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
     redirectUri,
     codeChallenge: query.get('code_challenge')!,
     scopes: checked.scopes,
-    resource: MCP_RESOURCE,
+    resource: resourceOf(client.id),
     state,
   }
   const sealed = sealConsent(newConsentTicket(request, userId, deps.nowSeconds()), deps.consentKey)
