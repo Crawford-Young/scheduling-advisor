@@ -1,0 +1,160 @@
+import { after } from 'next/server'
+import type { z } from 'zod'
+import { API_ERROR_STATUS, type ApiError, type ApiErrorCode } from '@/lib/api-v1/contract'
+import { clientIp } from '@/lib/client-ip'
+import { NOT_FOUND } from '@/lib/refusals'
+import type { ReadResult } from '@/server/core/read-rows'
+import { API_RESOURCE } from '@/server/oauth/config'
+import { NO_STORE_HEADERS } from '@/server/oauth/http'
+import {
+  apiBearerPeek,
+  apiBearerSpend,
+  apiIpPeek,
+  apiIpSpend,
+  apiReadLimit,
+} from '@/server/oauth/limits'
+import { reportRedacted } from '@/server/oauth/report'
+import { touchGrant, type AccessTokenRecord } from '@/server/oauth/store'
+import { verifyAccessToken } from '@/server/oauth/tokens'
+
+// What every `/api/v1` route does around its own work (cybond-specs#67,
+// docs/agents/api-v1.md). A plain server-only module, never 'use server'. The
+// order is fixed: bearer present, caller IP budget (read; a failed bearer
+// spends it), bearer budget (read; a valid token over its limit spends it),
+// bearer, the user's limit, the route. WHO asks comes from the verified token
+// row and from nothing the caller sends. A token in the URL is never read. No
+// cookie counts here and no CORS header is ever sent, so a web page can
+// neither borrow a person's sign-in nor read an answer.
+
+const RETRY_AFTER_SECONDS = 60
+/** RFC 6750 §2.1; the scheme's case does not matter (RFC 9110 §11.1). */
+const BEARER = /^Bearer +(\S+)$/i
+
+/** One sentence per code, for logs: nothing the caller sent, and no cause. */
+const API_ERROR_MESSAGES: Readonly<Record<ApiErrorCode, string>> = Object.freeze({
+  invalid_request: 'The request does not match the contract',
+  unauthorized: 'Sign in again',
+  not_found: 'Not found',
+  method_not_allowed: 'Method not allowed',
+  no_start_time: 'This event has no start time',
+  plan_mismatch: 'The session plan has changed; load it again',
+  session_check_in_exists: 'This session already has a session check-in',
+  payload_too_large: 'Request body too large',
+  unsupported_media_type: 'Send application/json',
+  too_many_requests: 'Too many requests',
+  server_error: 'Something went wrong; try again',
+})
+
+const EXTRA_HEADERS: Partial<Record<ApiErrorCode, Readonly<Record<string, string>>>> = {
+  unauthorized: { 'WWW-Authenticate': 'Bearer' },
+  too_many_requests: { 'Retry-After': String(RETRY_AFTER_SECONDS) },
+}
+
+/** The one error answer of `/api/v1`. */
+export function apiError(
+  code: ApiErrorCode,
+  message: string = API_ERROR_MESSAGES[code],
+  headers: Readonly<Record<string, string>> = {},
+): Response {
+  const body: ApiError = { error: { code, message } }
+  return Response.json(body, {
+    status: API_ERROR_STATUS[code],
+    headers: { ...NO_STORE_HEADERS, ...EXTRA_HEADERS[code], ...headers },
+  })
+}
+
+export function apiData(data: unknown): Response {
+  return Response.json(data, { headers: NO_STORE_HEADERS })
+}
+
+/** `invalid_request`, naming where the first fault is and what was expected there. */
+export function invalidRequest(error: z.ZodError): Response {
+  const [issue] = error.issues
+  return apiError('invalid_request', `${issue!.path.join('.') || 'request'}: ${issue!.message}`)
+}
+
+/**
+ * The live token the request carries, or the answer that refuses it. Missing,
+ * unknown, expired, revoked and another resource's tokens all get the same
+ * 401, so an answer never says which. Only a failed bearer spends the caller
+ * IP's budget, so people behind one address cannot lock each other out.
+ */
+async function authenticate(req: Request): Promise<AccessTokenRecord | Response> {
+  const token = BEARER.exec(req.headers.get('authorization') ?? '')?.[1]
+  if (token === undefined) return apiError('unauthorized')
+  const ip = clientIp(req)
+  if ((await apiIpPeek(ip)) !== 'ok') return apiError('too_many_requests')
+  if ((await apiBearerPeek(token)) !== 'ok') return apiError('too_many_requests')
+
+  const record = await verifyAccessToken(token, API_RESOURCE)
+  if (record === null) {
+    await apiIpSpend(ip)
+    return apiError('unauthorized')
+  }
+  if ((await apiReadLimit(record.userId)) !== 'ok') {
+    await apiBearerSpend(token)
+    return apiError('too_many_requests')
+  }
+  return record
+}
+
+/**
+ * Runs `handle` for the person the request's bearer token names. A throw
+ * anywhere (a store fault is not a bad token) is reported with nothing of the
+ * query, and answers `server_error`.
+ */
+export async function serveApi(
+  req: Request,
+  handle: (userId: string) => Promise<Response>,
+): Promise<Response> {
+  try {
+    const caller = await authenticate(req)
+    if (caller instanceof Response) return caller
+    after(() =>
+      touchGrant(caller.grantId).catch((error: unknown) =>
+        reportRedacted(error, 'grant stamp', 'API'),
+      ),
+    )
+    return await handle(caller.userId)
+  } catch (error) {
+    reportRedacted(error, 'request', 'API')
+    return apiError('server_error')
+  }
+}
+
+/** A read core's answer as this API's: its data, `not_found`, or a fault it has already logged. */
+export function readResponse<T>(result: ReadResult<T>): Response {
+  if ('data' in result) return apiData(result.data)
+  return apiError(result.error === NOT_FOUND ? 'not_found' : 'server_error')
+}
+
+/** `serveApi` for a read with query parameters: `read` gets them parsed by the contract. */
+export function serveQuery<Query, T>(
+  req: Request,
+  schema: z.ZodType<Query>,
+  read: (userId: string, query: Query) => Promise<ReadResult<T>>,
+): Promise<Response> {
+  return serveApi(req, async (userId) => {
+    const query = schema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+    if (!query.success) return invalidRequest(query.error)
+    return readResponse(await read(userId, query.data))
+  })
+}
+
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const
+type Method = (typeof METHODS)[number]
+
+/**
+ * The route handlers for every method but `allowed`, each a 405 in the error
+ * shape. OPTIONS is one of them, so Next never answers a preflight itself.
+ */
+export function refuseAllBut<Allowed extends Method>(
+  allowed: Allowed,
+): Readonly<Record<Exclude<Method, Allowed>, () => Response>> {
+  const refuse = (): Response => apiError('method_not_allowed', undefined, { Allow: allowed })
+  const refused = METHODS.filter((method) => method !== allowed)
+  return Object.fromEntries(refused.map((method) => [method, refuse])) as Record<
+    Exclude<Method, Allowed>,
+    () => Response
+  >
+}

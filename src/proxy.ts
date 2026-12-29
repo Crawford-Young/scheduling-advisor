@@ -121,7 +121,8 @@ export const config = {
     // visitors post to, the MCP route and the OAuth token, revoke and register
     // endpoints, whose machine clients have no session and must get an OAuth
     // answer, not the gate's 401, and the Vercel Cron routes, which check the
-    // CRON_SECRET bearer themselves (#405). The three OAuth endpoints are
+    // CRON_SECRET bearer themselves (#405), and the phone app's `/api/v1/`
+    // routes, which check its OAuth bearer themselves (docs/agents/api-v1.md). The three OAuth endpoints are
     // named exactly: any other route under `/api/oauth/` is gated (#347).
     // Excluded here rather than exempted in the handler, so
     // Auth.js never does a session lookup for them. `/.well-known/*` and
@@ -130,6 +131,6 @@ export const config = {
     // `/api/health` and the Stripe webhook. tests/unit/api-auth-gate.test.ts
     // walks every route file and holds the list of what a signed-out request
     // may reach, each with its reason.
-    '/api/((?!client-errors$|mcp$|oauth/token$|oauth/revoke$|oauth/register$|cron/).*)',
+    '/api/((?!client-errors$|mcp$|oauth/token$|oauth/revoke$|oauth/register$|cron/|v1/).*)',
   ],
 }

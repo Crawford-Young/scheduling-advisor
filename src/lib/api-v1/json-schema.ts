@@ -76,7 +76,11 @@ const nameOf = (schema: z.ZodType): string => {
   return named[0]
 }
 
-const refOf = (schema: z.ZodType): { readonly $ref: string } => ({ $ref: refTo(nameOf(schema)) })
+interface SchemaRef {
+  readonly $ref: string
+}
+
+const refOf = (schema: z.ZodType): SchemaRef => ({ $ref: refTo(nameOf(schema)) })
 
 function describeRoute(route: ApiRoute): Readonly<Record<string, unknown>> {
   return {

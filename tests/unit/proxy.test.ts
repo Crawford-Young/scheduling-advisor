@@ -68,6 +68,11 @@ const PUBLIC_PATHS = [
   '/api/oauth/revoke',
   '/api/oauth/register',
   '/api/mcp',
+  // The phone app: each route checks its own bearer and answers its own 401.
+  '/api/v1/profile',
+  '/api/v1/schedule',
+  '/api/v1/habits',
+  '/api/v1/events/7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   // Vercel Cron (#405): the cron runner has no session; each route checks the
   // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
@@ -110,6 +115,9 @@ const PROTECTED_PATHS = [
   // endpoints are let through, never the rest of the oauth/ subtree (#347).
   '/api/mcp/extra',
   '/api/mcpx',
+  '/api/v1',
+  '/api/v1x/profile',
+  '/api/v2/profile',
   '/api/oauth',
   '/api/oauth/',
   '/api/oauthx/token',

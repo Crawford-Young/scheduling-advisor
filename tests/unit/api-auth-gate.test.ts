@@ -82,6 +82,22 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'A scheduler has no session; the route checks the CRON_SECRET bearer itself',
   },
+  '/api/v1/events/[eventId]': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/habits': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/profile': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/schedule': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
 }
 
 const API_DIR = path.join(SRC, 'app', 'api')
@@ -114,6 +130,7 @@ const SEGMENT_SAMPLES = [
   'sample',
   '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   'mcp',
+  'v1',
   'client-errors',
   'health',
   'auth-x',
@@ -125,6 +142,7 @@ const CATCH_ALL_SAMPLES = [
   ...SEGMENT_SAMPLES,
   'sample/deeper',
   'oauth/token',
+  'v1/profile',
   'oauth/revoke',
   'oauth/register',
   'cron/x',

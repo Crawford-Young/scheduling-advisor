@@ -337,8 +337,14 @@ describe('day ratings privacy', () => {
 
     // The MCP server and its read core answer an outside client: the read core
     // returns a day's `date` and `rating` only, and no MCP module may name the
-    // note, its reader or the reader's module.
-    const MCP_PATHS = ['src/server/mcp', 'src/server/core/reads.ts']
+    // note, its reader or the reader's module. The queries it shares with the
+    // phone app's reads, and those reads, are held to the same.
+    const MCP_PATHS = [
+      'src/server/mcp',
+      'src/server/core/reads.ts',
+      'src/server/core/read-rows.ts',
+      'src/server/core/app-reads.ts',
+    ]
 
     it.each(MCP_PATHS)('%s exists (the MCP scan is not vacuous)', (relative) => {
       expect(sourceFiles(relative).length).toBeGreaterThan(0)

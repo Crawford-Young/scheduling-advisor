@@ -17,14 +17,11 @@ import {
   type SQL,
 } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, dayRatings, eventSeries, events, users } from '@/db/schema'
+import { dayRatings, eventSeries, events } from '@/db/schema'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { readWholeEventCheckIn, sessionAnswer, type DayAnswer } from '@/lib/day-check-in'
-import { unwrapQueryError } from '@/lib/db-errors'
-import { daysBefore, shiftDate } from '@/lib/day-rating'
-import { listTrackedSeries, toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
-import { logger } from '@/lib/logger'
-import { errorName } from '@/lib/log-error'
+import { daysBefore } from '@/lib/day-rating'
+import { toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
 import {
   UNTRUSTED_DESCRIPTION_MAX,
   UNTRUSTED_DETAIL_MAX,
@@ -46,17 +43,25 @@ import {
 } from '@/lib/schemas/local-date'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
-import { wallClockToUtc } from '@/lib/series-generation'
 import { BASE_SLOT, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { describeSeriesPattern } from '@/lib/series-pattern-words'
 import { mergeRoots } from '@/lib/series-merge'
 import { escapeLikePattern } from '@/lib/sql-like'
 import { NOT_FOUND } from '@/lib/refusals'
 import { minutesToTimeString } from '@/lib/time-of-day'
-import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
-import { zonedWeekBounds } from '@/lib/weekly-fit'
 import { cursorSchema, encodeCursor, fitPage, pageLimitSchema } from '@/server/core/paging'
-import { getSeriesForUser } from '@/server/queries/series'
+import {
+  READ_FAILED,
+  afterStart,
+  checkInRow,
+  eventRow,
+  guarded,
+  scheduleRows,
+  storedTimeZone,
+  trackedSeries,
+  type EventRow,
+  type ReadResult,
+} from '@/server/core/read-rows'
 
 // The read core for the MCP read tools (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -81,9 +86,7 @@ import { getSeriesForUser } from '@/server/queries/series'
 // on (null on the last page). A cursor only names a position: the owner bind
 // stays in every query.
 
-export { NOT_FOUND }
-/** What every read answers when the database fails, whatever the cause. */
-export const READ_FAILED = 'Could not read that. Try again.'
+export { NOT_FOUND, READ_FAILED }
 
 /** The longest span `getScheduleFor` reads, both end dates included. */
 export const MAX_SCHEDULE_DAYS = 31
@@ -92,21 +95,12 @@ export const MAX_DAY_RATING_DAYS = 92
 
 export { MAX_DATE_YEAR, MIN_DATE_YEAR }
 
-const SINGLE_ROW_LIMIT = 1
 /** One row past the page is asked for, so a cut is known without a count query. */
 const NEXT_PAGE_PROBE_ROWS = 1
 /** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
 const NUL = String.fromCodePoint(0)
-/** Hour, minute, second and millisecond of the start of a day. */
-const MIDNIGHT = [0, 0, 0, 0] as const
 
-interface ReadData<T> {
-  readonly data: T
-}
-interface Failure {
-  readonly error: unknown
-}
-export type ReadResult<T> = ReadData<T> | Failure
+export type { ReadResult }
 
 /** One event as the MCP read tools report it. Sharing, colour and reminder fields never leave. */
 export interface McpEvent {
@@ -343,21 +337,6 @@ const dayRatingsSchema = z
 // colour column never leaves the database on those paths. The one exception
 // is `getHabitsFor`: it reads whole series rows through `getSeriesForUser`,
 // the query the app shares, and its result is still built key by key.
-const EVENT_COLUMNS = {
-  id: events.id,
-  title: events.title,
-  startAt: events.startAt,
-  endAt: events.endAt,
-  allDay: events.allDay,
-  status: events.status,
-  fixed: events.fixed,
-  tracked: events.tracked,
-  seriesId: events.seriesId,
-  location: events.location,
-  description: events.description,
-  details: events.details,
-}
-
 const SUMMARY_COLUMNS = {
   id: events.id,
   title: events.title,
@@ -384,8 +363,6 @@ export const SERIES_PATTERN_COLUMNS = {
 /** A tool names a series' times in the 24-hour clock. Exported for the write guard. */
 export const MCP_PATTERN_CLOCK = { use24h: true } as const
 
-type EventRow = (typeof events)['$inferSelect']
-type McpEventRow = Pick<EventRow, keyof typeof EVENT_COLUMNS>
 type McpSummaryRow = Pick<EventRow, keyof typeof SUMMARY_COLUMNS>
 
 /**
@@ -394,7 +371,7 @@ type McpSummaryRow = Pick<EventRow, keyof typeof SUMMARY_COLUMNS>
  * for a one-off). Exported for the MCP write tools, which answer the row a
  * write returned without reading it again.
  */
-export function toMcpEvent(row: McpEventRow, seriesPattern: string | null): McpEvent {
+export function toMcpEvent(row: EventRow, seriesPattern: string | null): McpEvent {
   return {
     id: row.id,
     title: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
@@ -426,47 +403,6 @@ function toMcpEventSummary(row: McpSummaryRow): McpEventSummary {
   }
 }
 
-/** The user's stored zone; UTC when the row is gone or holds a name Intl does not accept. */
-async function storedTimeZone(userId: string): Promise<string> {
-  const [row] = await db
-    .select({ timezone: users.timezone })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(SINGLE_ROW_LIMIT)
-  return resolveViewerTimeZone(row?.timezone)
-}
-
-/** The instant a local date (`YYYY-MM-DD`) begins in `timeZone`. */
-function zonedMidnight(date: string, timeZone: string): Date {
-  const day = new Date(`${date}T00:00:00Z`)
-  return wallClockToUtc(
-    timeZone,
-    day.getUTCFullYear(),
-    day.getUTCMonth(),
-    day.getUTCDate(),
-    ...MIDNIGHT,
-  )
-}
-
-/**
- * Runs one read's queries. Anything thrown is logged with the caller's id,
- * the read's name and the error's class name, and answers `READ_FAILED`.
- * The error itself is never logged: a driver error's message carries the
- * statement and its bound values, which are the user's own text.
- */
-async function guarded<T>(
-  read: string,
-  userId: string,
-  run: () => Promise<ReadResult<T>>,
-): Promise<ReadResult<T>> {
-  try {
-    return await run()
-  } catch (error) {
-    logger.error({ userId, read, errorName: errorName(unwrapQueryError(error)) }, 'A read failed')
-    return { error: READ_FAILED }
-  }
-}
-
 /**
  * The pattern words of `userId`'s series among `seriesIds`, by id, in one
  * owner-bound query; none when no id is given. A series that is not theirs
@@ -486,7 +422,7 @@ async function seriesPatterns(
 }
 
 /** Each row as a tool answers it, with its series' words read in one query. */
-async function toMcpEvents(userId: string, rows: readonly McpEventRow[]): Promise<McpEvent[]> {
+async function toMcpEvents(userId: string, rows: readonly EventRow[]): Promise<McpEvent[]> {
   const patterns = await seriesPatterns(
     userId,
     rows.map((row) => row.seriesId),
@@ -496,11 +432,6 @@ async function toMcpEvents(userId: string, rows: readonly McpEventRow[]): Promis
 
 function patternOf(patterns: ReadonlyMap<string, string>, seriesId: string | null): string | null {
   return seriesId === null ? null : (patterns.get(seriesId) ?? null)
-}
-
-/** The rows after (`startAt`, `id`) in start-then-id order. */
-function afterStart(startAt: Date, id: string): SQL | undefined {
-  return or(gt(events.startAt, startAt), and(eq(events.startAt, startAt), gt(events.id, id)))
 }
 
 /**
@@ -520,20 +451,12 @@ export async function getScheduleFor(
 
   return guarded('getScheduleFor', userId, async () => {
     const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
-    // The id breaks a tie between equal starts, so a page ends at the same place every time.
-    const rows = await db
-      .select(EVENT_COLUMNS)
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          gte(events.startAt, zonedMidnight(from, timeZone)),
-          lt(events.startAt, zonedMidnight(shiftDate(to, 1), timeZone)),
-          cursor === undefined ? undefined : afterStart(new Date(cursor.startAt), cursor.id),
-        ),
-      )
-      .orderBy(asc(events.startAt), asc(events.id))
-      .limit(limit + NEXT_PAGE_PROBE_ROWS)
+    const rows = await scheduleRows(
+      userId,
+      { from, to, timeZone },
+      limit + NEXT_PAGE_PROBE_ROWS,
+      cursor && { startAt: new Date(cursor.startAt), id: cursor.id },
+    )
     const page = await toMcpEvents(userId, rows.slice(0, limit))
     return {
       data: fitPage(
@@ -566,7 +489,7 @@ function afterSearchHit(
   const startAt = new Date(after.startAt)
   // An upcoming hit: the later upcoming ones, then every past and undated one.
   if (startAt >= anchor)
-    return or(afterStart(startAt, after.id), lt(events.startAt, anchor), undated)
+    return or(afterStart({ startAt, id: after.id }), lt(events.startAt, anchor), undated)
   // A past hit: the earlier past ones (the nearest past comes first), then every undated one.
   return or(
     lt(events.startAt, startAt),
@@ -637,11 +560,7 @@ export async function searchEventsFor(
 
 /** `userId`'s check-in for one of their events, or null (also when the stored results no longer parse). */
 async function checkInFor(userId: string, eventId: string): Promise<McpCheckIn | null> {
-  const [row] = await db
-    .select({ id: checkIns.id, routeId: checkIns.routeId, results: checkIns.results })
-    .from(checkIns)
-    .where(and(eq(checkIns.userId, userId), eq(checkIns.eventId, eventId)))
-    .limit(SINGLE_ROW_LIMIT)
+  const row = await checkInRow(userId, eventId)
   if (row === undefined) return null
 
   const results = checkInResultsSchema.safeParse(row.results)
@@ -668,11 +587,7 @@ export async function getEventFor(
   const { id } = parsed.data
 
   return guarded<McpEventResult>('getEventFor', userId, async () => {
-    const [row] = await db
-      .select(EVENT_COLUMNS)
-      .from(events)
-      .where(and(eq(events.id, id), eq(events.userId, userId)))
-      .limit(SINGLE_ROW_LIMIT)
+    const row = await eventRow(userId, id)
     if (row === undefined) return { error: NOT_FOUND }
 
     const [event] = await toMcpEvents(userId, [row])
@@ -712,28 +627,7 @@ export async function getHabitsFor(
 
   return guarded('getHabitsFor', userId, async () => {
     const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
-    const now = new Date()
-    const [series, occurrences] = await Promise.all([
-      getSeriesForUser(userId),
-      db
-        .select({
-          id: events.id,
-          seriesId: events.seriesId,
-          startAt: events.startAt,
-          status: events.status,
-        })
-        .from(events)
-        .where(
-          and(
-            eq(events.userId, userId),
-            isNotNull(events.seriesId),
-            gte(events.startAt, zonedWeekBounds(now, timeZone).start),
-          ),
-        ),
-    ])
-    // In id order first: `listTrackedSeries` sorts by title and keeps the order of a tie.
-    const byId = [...series].sort((a, b) => (a.id < b.id ? -1 : 1))
-    const listed = listTrackedSeries(byId, occurrences, now, timeZone)
+    const listed = await trackedSeries(userId, new Date(), timeZone)
     const habits = listed.slice(offset, offset + limit).map((habit) => {
       const summary = toHabitToolSummary(habit)
       return {

@@ -1,4 +1,8 @@
 import {
+  apiBearerRatelimit,
+  apiIpRatelimit,
+  apiReadRatelimit,
+  apiWriteRatelimit,
   cimdFetchRatelimit,
   mcpBearerRatelimit,
   mcpIpRatelimit,
@@ -17,8 +21,8 @@ import { hashSecret } from '@/server/oauth/crypto'
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
 // key and its posture on a limiter outage in ONE place: minting (code
 // exchange and refresh), registering and outbound fetches fail CLOSED, and so
-// do MCP writes; revoking, MCP reads and the per-IP, per-bearer and per-token
-// MCP limits fail OPEN (rulings).
+// do MCP writes; revoking, MCP reads, the per-IP, per-bearer and per-token MCP
+// limits, and every `/api/v1` limit fail OPEN (rulings).
 
 /**
  * Token endpoint, code exchange (and any grant but an exact `refresh_token`),
@@ -118,4 +122,46 @@ export function mcpTokenLimit(tokenId: string): Promise<RateLimitOutcome> {
 /** `/api/mcp`, each write tool call of one user. Fails CLOSED (ruling): the cost bound. */
 export function mcpWriteLimit(userId: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`mcp-w:u:${userId}`, { failClosed: true, limiter: mcpWriteRatelimit })
+}
+
+// `/api/v1`, the phone app's API (docs/agents/api-v1.md). The two pre-lookup
+// buckets work exactly like `/api/mcp`'s, in keys of their own, so neither
+// endpoint can drain the other's. All fail OPEN, writes too: a check-in is the
+// person saving their own data, as on the web.
+
+/** `/api/v1`, one caller IP: peeked before the token lookup, spent by a failed bearer. */
+export function apiIpPeek(ip: string): Promise<RateLimitOutcome> {
+  return peekRateLimit(apiIpKey(ip), { limiter: apiIpRatelimit })
+}
+
+export function apiIpSpend(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(apiIpKey(ip), { limiter: apiIpRatelimit })
+}
+
+function apiIpKey(ip: string): string {
+  return `api:ip:${ip}`
+}
+
+/** `/api/v1`, one bearer: peeked before its lookup, spent by a valid token over its limits. */
+export function apiBearerPeek(token: string): Promise<RateLimitOutcome> {
+  return peekRateLimit(apiBearerKey(token), { limiter: apiBearerRatelimit })
+}
+
+export function apiBearerSpend(token: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(apiBearerKey(token), { limiter: apiBearerRatelimit })
+}
+
+/** Never the stored token hash, for the reason at `mcpBearerKey`. */
+function apiBearerKey(token: string): string {
+  return `api:th:${hashSecret(`api-bucket:${token}`)}`
+}
+
+/** `/api/v1`, every request of one user. */
+export function apiReadLimit(userId: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`api:u:${userId}`, { limiter: apiReadRatelimit })
+}
+
+/** `/api/v1`, every write of one user, on top of `apiReadLimit`. */
+export function apiWriteLimit(userId: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`api-w:u:${userId}`, { limiter: apiWriteRatelimit })
 }

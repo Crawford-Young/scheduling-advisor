@@ -46,7 +46,13 @@ import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { googleDisconnectRatelimit, googleSyncNowRatelimit } from '@/lib/redis'
 import { limitAuthorize } from '@/server/oauth/authorize-seams'
-import { mcpReadLimit, mcpTokenLimit, mcpWriteLimit } from '@/server/oauth/limits'
+import {
+  apiReadLimit,
+  apiWriteLimit,
+  mcpReadLimit,
+  mcpTokenLimit,
+  mcpWriteLimit,
+} from '@/server/oauth/limits'
 import { REDIS_CLEANUP_TIMEOUT_MS, clearAccountRedis } from './redis'
 
 const USER = 'user-1'
@@ -54,6 +60,8 @@ const TOKENS = ['token-1', 'token-2']
 
 /** Limiters keyed on a caller IP, a bearer hash or an app: no key names a person. */
 const NOT_PER_PERSON = [
+  'ratelimit:api-ip',
+  'ratelimit:api-bearer',
   'ratelimit:oauth-token',
   'ratelimit:oauth-refresh',
   'ratelimit:oauth-revoke',
@@ -101,6 +109,8 @@ describe('clearing an account from Redis', () => {
         `ratelimit:oauth-authorize oauth-az:u:${USER}`,
         `ratelimit:mcp-read mcp:u:${USER}`,
         `ratelimit:mcp-write mcp-w:u:${USER}`,
+        `ratelimit:api-read api:u:${USER}`,
+        `ratelimit:api-write api-w:u:${USER}`,
         'ratelimit:mcp-token mcp:t:token-1',
         'ratelimit:mcp-token mcp:t:token-2',
       ].sort(),
@@ -115,6 +125,8 @@ describe('clearing an account from Redis', () => {
       limitAuthorize(USER),
       mcpReadLimit(USER),
       mcpWriteLimit(USER),
+      apiReadLimit(USER),
+      apiWriteLimit(USER),
       ...TOKENS.map((id) => mcpTokenLimit(id)),
     ])
     await clearAccountRedis(USER, TOKENS)
@@ -140,9 +152,9 @@ describe('clearing an account from Redis', () => {
     expect(keys).toEqual(['*ratelimit*:events:*'])
     expect(members).toContain(`{"identifier":"${USER}","success":true}`)
     expect(members).toContain(`{"identifier":"mcp:t:token-1","success":false}`)
-    // Allowed and refused, for each of the seven different identifiers.
-    expect(new Set(members).size).toBe(14)
-    expect(members).toHaveLength(14)
+    // Allowed and refused, for each of the nine different identifiers.
+    expect(new Set(members).size).toBe(18)
+    expect(members).toHaveLength(18)
   })
 
   it('does the rest when one part fails, and logs that part by name only', async () => {
@@ -150,7 +162,7 @@ describe('clearing an account from Redis', () => {
     store.reset.mockRejectedValueOnce(upstashDown())
     store.eval.mockRejectedValueOnce(upstashDown())
     await expect(clearAccountRedis(USER, [])).resolves.toBeUndefined()
-    expect(store.reset).toHaveBeenCalledTimes(8)
+    expect(store.reset).toHaveBeenCalledTimes(10)
     expect(vi.mocked(logger.warn).mock.calls).toEqual([
       [
         {

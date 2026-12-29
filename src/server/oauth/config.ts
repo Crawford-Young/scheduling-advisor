@@ -1,3 +1,4 @@
+import { API_V1_PATH } from '@/lib/api-v1/contract'
 import { SITE_URL } from '@/lib/site-routes'
 import type { McpScope } from '@/server/mcp/actor'
 
@@ -9,6 +10,8 @@ import type { McpScope } from '@/server/mcp/actor'
 
 export const ISSUER = SITE_URL
 export const MCP_RESOURCE = `${SITE_URL}/api/mcp`
+/** The phone app's API: the app's one resource (docs/agents/api-v1.md). */
+export const API_RESOURCE = `${SITE_URL}${API_V1_PATH}`
 
 /** The longest client id stored: `oauth_clients_id_length`, so a CIMD URL too. */
 export const MAX_CLIENT_ID_LENGTH = 255
