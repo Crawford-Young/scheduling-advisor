@@ -2215,15 +2215,15 @@ describe('useSeriesActions', () => {
     })
   })
 
-  it('says the times changed elsewhere, and loads them for the next open', async () => {
+  it('says the times changed elsewhere, stays open and loads them', async () => {
     updateSeriesMock.mockResolvedValueOnce({ error: SERIES_TIMES_CHANGED })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries({ slots: STORED_SLOTS })} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-slots' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_TIMES_CHANGED))
-    // Closed: its seeds are old, so a second save would write over the change.
-    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    // Open, so nothing typed is lost; the latest row is on its way.
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
@@ -2241,15 +2241,15 @@ describe('useSeriesActions', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('says the series changed elsewhere when no times were sent, and loads it for the next open', async () => {
+  it('says the series changed elsewhere when no times were sent, stays open and loads it', async () => {
     updateSeriesMock.mockResolvedValueOnce({ error: SERIES_CHANGED })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(SERIES_CHANGED))
-    // Closed: its seeds are old, so a second save would write over the change.
-    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    // Open, so nothing typed is lost; the latest row is on its way.
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 

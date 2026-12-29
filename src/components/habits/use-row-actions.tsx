@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { useRef, useState, useTransition } from 'react'
+import { useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
@@ -24,6 +24,7 @@ import {
 import { editTimeFields, type TypedTime } from '@/components/forms/event-form-submit'
 import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
+import { typedOverSeries, type TypedSeries } from './series-draft'
 import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
@@ -722,6 +723,32 @@ function buildSeriesSeed(series: SeriesActionsRow): SeriesSeed {
   return { ...buildSeriesAnchor(series), recurrence: buildSeriesRecurrence(series) }
 }
 
+/** What the edit dialog shows for a series row, with `seed` its anchor and Repeat. */
+function seriesFormValues(row: SeriesActionsRow, seed: SeriesSeed): Partial<EventFormValues> {
+  return {
+    ...seriesFlags(row),
+    title: row.title,
+    ...seed,
+    allDay: false,
+    color: row.color ?? undefined,
+    ...sharingSeed(row),
+    location: row.location ?? undefined,
+    description: row.description ?? undefined,
+    details: row.details,
+    remindMinutesBefore: row.remindMinutesBefore,
+    usesGear: row.usesGear,
+    dayVariants: row.dayVariants,
+    slots: row.slots,
+  }
+}
+
+/** A save refused as changed, until the page has the latest row. */
+interface RefusedSeriesSave {
+  /** `latest` with what the person changed put over it. */
+  readonly onto: (latest: SeriesActionsRow) => SeriesActionsRow
+  readonly allDay: boolean
+}
+
 interface AddedEventsChoiceProps {
   readonly added: AddedAtDeleteCount
   readonly choice: AddedAtDelete
@@ -917,26 +944,15 @@ export function useSeriesActions({
   // fields hold them from then on, so a save is compared with them, never with
   // a seed built on a later day (#436) or from a row refreshed since (#927).
   const [seed, setSeed] = useState(() => buildSeriesSeed(series))
-  // Fixed and tracking as seeded, taken with the seed: a save sends only the
-  // ones the person changed, never a value from before a switch elsewhere (#933).
-  const [seededFlags, setSeededFlags] = useState(() => seriesFlags(series))
-  // The level and the two Shared switches as seeded, taken with the seed: a save
-  // sends only the ones the person changed, so sharing saved elsewhere stands.
-  const [seededSharing, setSeededSharing] = useState(() => sharingSeed(series))
-  // The detail blocks the same way: the dialog compares its list with this one,
-  // so a list left alone is not sent over one saved elsewhere since.
-  const [seededDetails, setSeededDetails] = useState(series.details)
-  // "Per day" as seeded, taken with the seed: a save sends only the weekdays
-  // the person changed, never another weekday's variant from before (#932).
-  const [seededVariants, setSeededVariants] = useState(() => series.dayVariants)
-  // The extra times as seeded: an edit of them is sent as one list, with this one
-  // beside it, so a list changed elsewhere since is never overwritten (cybond-specs#58).
-  const [seededSlots, setSeededSlots] = useState(() => series.slots)
-  // The weekly target as the dialog showed it when it opened (#944).
-  const [seededTarget, setSeededTarget] = useState(() => shownWeeklyTarget(series))
-  // The row as the dialog opened over it, for its title, text, color, reminder
-  // and gear switch: a save sends the ones the person changed from it (#423).
+  // The row as the dialog opened over it, taken with the seed: a save sends only
+  // what the person changed from it, so what was saved elsewhere since stands
+  // (#423, #932, #933), and names the time and extra times it was typed over.
   const [opened, setOpened] = useState(series)
+  // What was typed, over the latest row, once a save was refused as changed.
+  const [refused, setRefused] = useState<RefusedSeriesSave | null>(null)
+  const [draft, setDraft] = useState<Partial<EventFormValues> | null>(null)
+  // True from the draft's dialog taking over until the one it replaced closed.
+  const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
@@ -950,6 +966,35 @@ export function useSeriesActions({
   // The events added to it: told and asked about, and kept unless chosen.
   const added = useAddedCount(series.id, deleteOpen)
   const [addedChoice, setAddedChoice] = useState<AddedAtDelete>('keep')
+
+  /** Starts the dialog's comparisons from `row`. */
+  function openOn(row: SeriesActionsRow): void {
+    setSeed(buildSeriesSeed(row))
+    setOpened(row)
+  }
+
+  // The page has the row a save was refused over: the form starts again on it.
+  if (refused !== null && series.updatedAt !== opened.updatedAt) {
+    const latest = withSavedRule(series)
+    const typed = refused.onto(latest)
+    openOn(latest)
+    setDraft({ ...seriesFormValues(typed, buildSeriesSeed(typed)), allDay: refused.allDay })
+    setRefused(null)
+  }
+
+  useLayoutEffect(() => {
+    if (draft !== null) reopeningRef.current = true
+  }, [draft])
+
+  // The dialog replaced by the draft's must not hand focus back behind them.
+  function handleCloseAutoFocus(closing: Event): void {
+    if (!reopeningRef.current) {
+      returnFocus.onCloseAutoFocus(closing)
+      return
+    }
+    reopeningRef.current = false
+    closing.preventDefault()
+  }
 
   function handleEditSubmit(values: EventFormValues): void {
     const recurrence = values.recurrence
@@ -991,9 +1036,9 @@ export function useSeriesActions({
     // dialog restores the seeded rule and time. Turning Fixed off sends the
     // changed parts with fixed:false in this one call (cybond-specs#9).
     const readOnly = series.fixed && values.fixed === true
-    const pattern =
+    const repeat =
       readOnly || samePattern(recurrence, seed.recurrence)
-        ? {}
+        ? null
         : {
             freq: recurrence.freq,
             weekdays: recurrence.weekdays,
@@ -1004,14 +1049,20 @@ export function useSeriesActions({
           }
     // An end in a fall-back's repeated hour can read at or before its start;
     // that keeps the real length.
-    const time =
+    const typedTime =
       readOnly || timeUntouched
-        ? {}
+        ? null
         : {
             startMinutes: shownStartMinutes,
             durationMin: Math.round(
               wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
             ),
+          }
+    const time =
+      typedTime === null
+        ? {}
+        : {
+            ...typedTime,
             // The time it was typed over: refused if that changed elsewhere since.
             expectedTime: { startMinutes: opened.startMinutes, durationMin: opened.durationMin },
           }
@@ -1019,26 +1070,48 @@ export function useSeriesActions({
       readOnly || (recurrence.until ?? null) === (seed.recurrence.until ?? null)
         ? {}
         : { until: untilStringToDate(recurrence.until) }
-    const rule = { ...pattern, ...time, ...ending }
+    const rule = { ...repeat, ...time, ...ending }
     const dayVariants =
-      values.dayVariants === undefined ? [] : changedDayVariants(values.dayVariants, seededVariants)
-
-    editedPlans.remember()
-    saveSeries({
-      id: series.id,
+      values.dayVariants === undefined
+        ? []
+        : changedDayVariants(values.dayVariants, opened.dayVariants)
+    const fields = {
       ...changedText(values, opened),
-      ...rule,
-      ...changedSharing(values, seededSharing),
-      // Present only when the dialog's list changed; absent leaves it stored.
-      ...changedDetails(values.details, seededDetails),
-      ...changedSeriesFlags(values, seededFlags, seededTarget),
+      ...changedSharing(values, sharingSeed(opened)),
+      ...changedSeriesFlags(values, seriesFlags(opened), shownWeeklyTarget(opened)),
       // Present only when the switch changed: a switch-only save touches no occurrence.
       ...(values.usesGear !== undefined ? { usesGear: values.usesGear } : {}),
-      // The weekdays "Per day" changed alone: absent keeps the stored list.
-      ...(dayVariants.length > 0 ? { dayVariants } : {}),
-      ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: seededSlots } : {}),
-      ...variantsSharedChanged(dayVariants, seededVariants, seededDetails),
-    })
+    }
+
+    // The same changes over a later row, should this save be refused as changed.
+    const typed: TypedSeries = {
+      fields,
+      repeat,
+      clocks: typedTime,
+      ...('until' in ending ? { until: ending.until } : {}),
+      details: values.details,
+      slots: values.slots,
+      dayVariants: values.dayVariants,
+    }
+
+    editedPlans.remember()
+    saveSeries(
+      {
+        id: series.id,
+        ...fields,
+        ...rule,
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...changedDetails(values.details, opened.details),
+        // The weekdays "Per day" changed alone: absent keeps the stored list.
+        ...(dayVariants.length > 0 ? { dayVariants } : {}),
+        ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: opened.slots } : {}),
+        ...variantsSharedChanged(dayVariants, opened.dayVariants, opened.details),
+      },
+      {
+        onto: (latest) => typedOverSeries({ seeded: opened, latest, typed }),
+        allDay: values.allDay ?? false,
+      },
+    )
   }
 
   // A save that would remove sessions with an edited plan writes nothing and
@@ -1046,6 +1119,7 @@ export function useSeriesActions({
   // sends the same save with their ids.
   function saveSeries(
     input: Readonly<Record<string, unknown>>,
+    typed: RefusedSeriesSave,
     replaceEditedPlans?: readonly string[],
   ): void {
     startTransition(async () => {
@@ -1059,16 +1133,17 @@ export function useSeriesActions({
             if (ok)
               saveSeries(
                 input,
+                typed,
                 sessions.map(({ id }) => id),
               )
           })
           return
         }
         toast.error(seriesSaveRefusal(result.error))
-        // The dialog's seeds are from before the change, so a second save would
-        // write over it: close, and load the latest row for the reopen.
+        // The dialog's seeds are from before the change: it stays open with what
+        // was typed, and starts again on the latest row once the page has it.
         if (refusedAsChanged(result.error)) {
-          setEditOpen(false)
+          setRefused(typed)
           router.refresh()
         }
         return
@@ -1102,11 +1177,13 @@ export function useSeriesActions({
     <>
       {editOpen && (
         <EventFormDialog
+          // A draft shown over a later row starts its fields again.
+          key={draft === null ? 'opened' : opened.updatedAt}
           open
           mode="edit"
           editsSeries
           onOpenChange={setEditOpen}
-          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
+          onCloseAutoFocus={handleCloseAutoFocus}
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
@@ -1115,21 +1192,9 @@ export function useSeriesActions({
           shareDetailsByDefault={shareDetailsByDefault}
           keptFixedCount={keptFixedCount}
           imported={series.imported}
-          initialValues={{
-            ...seededFlags,
-            title: opened.title,
-            ...seed,
-            allDay: false,
-            color: opened.color ?? undefined,
-            ...seededSharing,
-            location: opened.location ?? undefined,
-            description: opened.description ?? undefined,
-            details: seededDetails,
-            remindMinutesBefore: opened.remindMinutesBefore,
-            usesGear: opened.usesGear,
-            dayVariants: seededVariants,
-            slots: seededSlots,
-          }}
+          initialValues={{ ...seriesFormValues(opened, seed), ...draft }}
+          baselineValues={seriesFormValues(opened, seed)}
+          openedUnsaved={draft !== null}
         />
       )}
       {editedPlans.dialog}
@@ -1152,15 +1217,9 @@ export function useSeriesActions({
     isPending,
     openEdit: () => {
       returnFocus.remember()
-      const latest = withSavedRule(series)
-      setSeed(buildSeriesSeed(latest))
-      setSeededFlags(seriesFlags(latest))
-      setSeededSharing(sharingSeed(latest))
-      setSeededDetails(latest.details)
-      setSeededVariants(latest.dayVariants)
-      setSeededSlots(latest.slots)
-      setSeededTarget(shownWeeklyTarget(latest))
-      setOpened(latest)
+      openOn(withSavedRule(series))
+      setRefused(null)
+      setDraft(null)
       setEditOpen(true)
     },
     openDelete: () => {
