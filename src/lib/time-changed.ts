@@ -11,6 +11,9 @@ const MINUTES_PER_HOUR = 60
 /** The refusal of a time edit whose `timeSeen` is not the time stored now. */
 export const TIME_CHANGED_ELSEWHERE = 'The time was changed elsewhere. Nothing was saved.'
 
+/** A drag or Move to… that wrote nothing for that, however many events it held. */
+export const NOTHING_MOVED = 'Nothing was moved: a time was changed elsewhere.'
+
 /** An event's time, both instants null when it has none. */
 export interface EventTime {
   readonly startAt: string | null
@@ -22,6 +25,17 @@ export interface EventTime {
 export interface TimeChangedElsewhere {
   readonly error: typeof TIME_CHANGED_ELSEWHERE
   readonly current: EventTime
+}
+
+/** One event of a move whose time changed elsewhere, as it is stored now. */
+export interface RetimedEvent {
+  readonly id: string
+  readonly current: EventTime
+}
+
+/** The bulk move's refusal: nothing moved, and every event that changed is named. */
+export interface MovesRetimed extends TimeChangedElsewhere {
+  readonly retimed: readonly RetimedEvent[]
 }
 
 /**
@@ -79,7 +93,8 @@ function timeWords(time: EventTime, use24h: boolean): string {
 }
 
 /** Why a time edit was not saved over the time stored now. */
-export type TimeRefusalReason = 'ends-before-start' | 'other-weekday' | 'series-shift'
+export type TimeRefusalReason =
+  'ends-before-start' | 'other-weekday' | 'series-shift' | 'all-day-changed'
 
 /** What the person reads then: the time as stored now, and what is wrong with their change. */
 export function timeRefusalText(
@@ -95,5 +110,7 @@ export function timeRefusalText(
       return `The event was moved elsewhere to ${now}. Nothing was saved. Check the day and save again.`
     case 'series-shift':
       return `The time is now ${now}, so the series was not changed. Check the time and save again.`
+    case 'all-day-changed':
+      return `The event is now ${now}. Nothing was moved.`
   }
 }

@@ -113,4 +113,10 @@ describe('timeRefusalText', () => {
       timeRefusalText({ startAt: null, endAt: null, allDay: false }, 'other-weekday', false),
     ).toContain('to no time.')
   })
+
+  it('says nothing moved when All day changed under a drag', () => {
+    expect(timeRefusalText({ ...current, allDay: true }, 'all-day-changed', false)).toBe(
+      'The event is now Thu, Jan 8, all day. Nothing was moved.',
+    )
+  })
 })

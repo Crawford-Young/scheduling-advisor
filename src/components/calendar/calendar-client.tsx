@@ -66,6 +66,7 @@ import {
   type TypedTime,
 } from '@/components/forms/event-form-submit'
 import {
+  saveMovesOnCurrentTime,
   saveOnCurrentTime,
   saveOnSeenTime,
   timeRefusalOf,
@@ -108,7 +109,7 @@ import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
-import { timeRefusalText, type EventTime } from '@/lib/time-changed'
+import { NOTHING_MOVED, timeRefusalText, type EventTime } from '@/lib/time-changed'
 import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
@@ -1328,37 +1329,35 @@ export function CalendarClient({
   const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
     const byId = new Map(moved.map((e) => [e.id, e]))
     const latest = [...byId.values()]
-    const moves = latest.map((e) => ({
-      id: e.id,
-      startAt: new Date(e.start).toISOString(),
-      endAt: new Date(e.end).toISOString(),
-    }))
     const anyFixed = latest.some((e) => e.locked === true)
     const allowFixed = anyFixed ? { allowFixed: true } : {}
-    // As the chips were before this drag, which is the time a series write names.
-    const [before] = moves.map(({ id, startAt, endAt }) => {
-      const row = events.find((e) => e.id === id)
-      const shown = row && drawnRows.shown(row)
-      if (shown) drawnRows.drew({ ...shown, start: startAt, end: endAt })
-      return shown
+    // As each chip was before this drag: the time the write names as seen.
+    const drags = latest.map((e) => {
+      const startAt = new Date(e.start).toISOString()
+      const endAt = new Date(e.end).toISOString()
+      const row = events.find(({ id }) => id === e.id)
+      const before = row && drawnRows.shown(row)
+      if (before) drawnRows.drew({ ...before, start: startAt, end: endAt })
+      return { id: e.id, startAt, endAt, before }
     })
-    const [only] = moves
-    const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
-    // One chip's drag goes over the time stored now, as a form's does.
-    const send = (time: TypedTime, timeSeen: EventTime): ReturnType<typeof moveEvents> =>
-      moveEvents({
-        moves: [{ id: only!.id, startAt: time.startAt, endAt: time.endAt, timeSeen }],
-        ...allowFixed,
-      })
+    const [only] = drags
+    const persisted = drags.length === 1 ? events.find((e) => e.id === only!.id) : undefined
     const saveMoves = (): void => {
+      const moves = drags.map(({ before, ...move }) => ({
+        ...move,
+        ...(before === undefined ? {} : { opening: timeOf(before) }),
+      }))
       persist(
-        async () =>
-          persisted === undefined
-            ? await moveEvents({ moves, ...allowFixed })
-            : await saveOnCurrentTime({ values: only!, opening: timeOf(before!), send }),
+        () =>
+          saveMovesOnCurrentTime({
+            moves,
+            send: (sent) => moveEvents({ moves: sent, ...allowFixed }),
+          }),
         (result) => {
-          if (refusedForTime(result, false)) return
-          if ('error' in result) toast.error(MOVE_FAILED)
+          // A group moves whole or not at all, so its refusal names no one time.
+          if (moves.length > 1 && timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
+          else if (refusedForTime(result, false)) return
+          else if ('error' in result) toast.error(MOVE_FAILED)
         },
       )
     }
@@ -1367,7 +1366,7 @@ export function CalendarClient({
       return
     }
     const { seriesId } = persisted
-    const row = before!
+    const row = only!.before!
     const weekday = scopeWeekday(row, (zone) =>
       dayTimeFits(zone, only!.startAt, row.start, row.allDay === true),
     )

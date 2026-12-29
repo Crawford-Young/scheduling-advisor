@@ -18,7 +18,12 @@ import {
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
 import { fixedSessionInTheWay } from '@/lib/refusals'
 import type { SeriesPatternLink } from '@/lib/series-pattern-words'
-import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
+import {
+  NOTHING_MOVED,
+  TIME_CHANGED_ELSEWHERE,
+  timeRefusalText,
+  type EventTime,
+} from '@/lib/time-changed'
 
 // ── shared mock functions ──────────────────────────────────────────────────
 
@@ -1293,6 +1298,9 @@ const TEST_EVENT_TIME = {
   endAt: '2026-01-06T10:00:00.000Z',
   allDay: true,
 }
+const DONE_EVENT_TIME = { ...TEST_EVENT_TIME, allDay: false }
+/** evt-1 as another tab left it: timed where it was all-day. */
+const OPENED_TIMED = DONE_EVENT_TIME
 
 function renderClient(): void {
   render(
@@ -1980,11 +1988,72 @@ describe('CalendarClient — move and resize', () => {
     await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
     expect(moveEventsMock).toHaveBeenCalledWith({
       moves: [
-        { id: 'evt-1', startAt: '2026-01-07T09:00:00.000Z', endAt: '2026-01-07T10:30:00.000Z' },
-        { id: 'evt-done', startAt: '2026-01-07T11:00:00.000Z', endAt: '2026-01-07T12:00:00.000Z' },
+        {
+          id: 'evt-1',
+          startAt: '2026-01-07T09:00:00.000Z',
+          endAt: '2026-01-07T10:30:00.000Z',
+          timeSeen: TEST_EVENT_TIME,
+        },
+        {
+          id: 'evt-done',
+          startAt: '2026-01-07T11:00:00.000Z',
+          endAt: '2026-01-07T12:00:00.000Z',
+          timeSeen: DONE_EVENT_TIME,
+        },
       ],
     })
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  const refusedAs = (id: string, current: EventTime): object => ({
+    error: TIME_CHANGED_ELSEWHERE,
+    current,
+    retimed: [{ id, current }],
+  })
+
+  it('sends a group drag once more over a time changed elsewhere, all moves in one call', async () => {
+    const current = { ...DONE_EVENT_TIME, endAt: '2026-01-06T11:00:00.000Z' }
+    moveEventsMock.mockResolvedValueOnce(refusedAs('evt-done', current))
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-group-move' }))
+
+    await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(2))
+    expect(moveEventsMock).toHaveBeenLastCalledWith({
+      moves: [
+        expect.objectContaining({ id: 'evt-1', timeSeen: TEST_EVENT_TIME }),
+        expect.objectContaining({ id: 'evt-done', timeSeen: current }),
+      ],
+    })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('says nothing moved when one of a group can no longer take the drag', async () => {
+    moveEventsMock.mockResolvedValueOnce(refusedAs('evt-1', OPENED_TIMED))
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-group-move' }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(NOTHING_MOVED))
+    expect(moveEventsMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
+  it('does not resize an event whose All day changed elsewhere, and says what it is now', async () => {
+    moveEventsMock.mockResolvedValueOnce(refusedAs('evt-1', OPENED_TIMED))
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-resize' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        timeRefusalText(OPENED_TIMED, 'all-day-changed', false),
+      ),
+    )
+    expect(moveEventsMock).toHaveBeenCalledTimes(1)
   })
 
   it('allows a stored-fixed event the person already confirmed', async () => {
@@ -4651,7 +4720,12 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
     allDay: false,
   })
   const OPENED = time(6, 9, 10)
-  const elsewhere = (current: EventTime): object => ({ error: TIME_CHANGED_ELSEWHERE, current })
+  // `retimed` is what the bulk move adds: the events whose time changed.
+  const elsewhere = (current: EventTime): object => ({
+    error: TIME_CHANGED_ELSEWHERE,
+    current,
+    retimed: [{ id: 'evt-1', current }],
+  })
 
   const WITH_VARIANTS: Readonly<Record<string, SeriesPatternLink>> = {
     'series-1': {

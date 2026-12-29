@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { saveOnCurrentTime, saveOnSeenTime, timeRefusalOf } from './save-on-current-time'
+import {
+  saveMovesOnCurrentTime,
+  saveOnCurrentTime,
+  saveOnSeenTime,
+  timeRefusalOf,
+  type SentMove,
+} from './save-on-current-time'
 import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
 
 const at = (day: number, hour: number): string => new Date(2026, 0, day, hour).toISOString()
@@ -139,5 +145,126 @@ describe('saveOnSeenTime', () => {
       shownTime: time(7, 8, 12),
       reason: 'series-shift',
     })
+  })
+})
+
+describe('saveMovesOnCurrentTime', () => {
+  const dragged = (id: string, to: EventTime, opening = time(7, 9, 10)) => ({
+    id,
+    startAt: to.startAt!,
+    endAt: to.endAt!,
+    opening,
+  })
+  const sent = (id: string, to: EventTime, timeSeen: EventTime): SentMove => ({
+    id,
+    startAt: to.startAt!,
+    endAt: to.endAt!,
+    timeSeen,
+  })
+  const retimed = (id: string, current: EventTime): object => ({
+    ...changedTo(current),
+    retimed: [{ id, current }],
+  })
+  const answering = (...answers: object[]) => {
+    const send = vi.fn<(moves: readonly SentMove[]) => Promise<object>>()
+    answers.forEach((answer) => send.mockResolvedValueOnce(answer))
+    return send
+  }
+
+  it('sends every move once, each with the time its chip showed', async () => {
+    const send = answering(SAVED)
+
+    const result = await saveMovesOnCurrentTime({
+      moves: [dragged('a', time(8, 9, 10)), dragged('b', time(8, 11, 12), time(7, 11, 12))],
+      send,
+    })
+    expect(result).toBe(SAVED)
+    expect(send).toHaveBeenCalledExactlyOnceWith([
+      sent('a', time(8, 9, 10), time(7, 9, 10)),
+      sent('b', time(8, 11, 12), time(7, 11, 12)),
+    ])
+  })
+
+  it('sends a move with no known time without one', async () => {
+    const send = answering(SAVED)
+    const { startAt, endAt } = time(8, 9, 10)
+
+    await saveMovesOnCurrentTime({ moves: [{ id: 'a', startAt: startAt!, endAt: endAt! }], send })
+    expect(send).toHaveBeenCalledExactlyOnceWith([{ id: 'a', startAt, endAt }])
+  })
+
+  it('keeps the start stored now when only the end was dragged, and the other moves as dropped', async () => {
+    const stored = time(7, 8, 10)
+    const send = answering(retimed('a', stored), SAVED)
+
+    const result = await saveMovesOnCurrentTime({
+      moves: [dragged('a', time(7, 9, 12)), dragged('b', time(8, 9, 10))],
+      send,
+    })
+    expect(result).toBe(SAVED)
+    expect(send).toHaveBeenLastCalledWith([
+      sent('a', time(7, 8, 12), stored),
+      sent('b', time(8, 9, 10), time(7, 9, 10)),
+    ])
+  })
+
+  it('never writes back the older length for an event dragged to another day', async () => {
+    const send = answering(retimed('a', time(7, 9, 12)), SAVED)
+
+    await saveMovesOnCurrentTime({ moves: [dragged('a', time(8, 9, 10))], send })
+    expect(send).toHaveBeenLastCalledWith([sent('a', time(8, 9, 12), time(7, 9, 12))])
+  })
+
+  it.each([
+    ['became all-day', time(7, 9, 10), { ...time(7, 0, 23), allDay: true }],
+    ['stopped being all-day', { ...time(7, 0, 23), allDay: true }, time(7, 9, 10)],
+  ])('moves nothing when an event %s', async (_label, opening, current) => {
+    const send = answering(retimed('a', current))
+
+    const result = await saveMovesOnCurrentTime({
+      moves: [dragged('a', time(8, 9, 10), opening)],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(timeRefusalOf(result)).toEqual({
+      refusedTime: current,
+      shownTime: current,
+      reason: 'all-day-changed',
+    })
+  })
+
+  it('keeps the stored length of an all-day event moved to another day', async () => {
+    const opening = { ...time(7, 0, 1), allDay: true }
+    const stored = { startAt: at(7, 0), endAt: at(8, 1), allDay: true }
+    const send = answering(retimed('a', stored), SAVED)
+
+    await saveMovesOnCurrentTime({
+      moves: [dragged('a', time(9, 0, 1), opening)],
+      send,
+    })
+    expect(send).toHaveBeenLastCalledWith([
+      sent('a', { startAt: at(9, 0), endAt: at(10, 1), allDay: true }, stored),
+    ])
+  })
+
+  it('moves nothing when one of them would end before it starts', async () => {
+    const current = time(7, 14, 15)
+    const send = answering(retimed('b', current))
+
+    const result = await saveMovesOnCurrentTime({
+      moves: [dragged('a', time(8, 9, 10)), dragged('b', time(7, 9, 12))],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(timeRefusalOf(result)).toMatchObject({ reason: 'ends-before-start' })
+  })
+
+  it('hands a second change back as the failed save it is, without a third try', async () => {
+    const again = retimed('a', time(7, 8, 11))
+    const send = answering(retimed('a', time(7, 8, 10)), again)
+
+    const result = await saveMovesOnCurrentTime({ moves: [dragged('a', time(8, 9, 10))], send })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(result).toBe(again)
   })
 })
