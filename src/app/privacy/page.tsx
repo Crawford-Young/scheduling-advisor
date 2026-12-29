@@ -149,15 +149,17 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
               and profile image identify your account and are shown to you in the app; your name and
               profile image also appear on your Cybond profile, in user search, and to your friends.
-              Cybond uses calendar access only to provide features you can see in the app: adding an
-              event to your primary Google Calendar when you accept a suggested time, and, if you
-              turn on the import, copying events from the calendars you picked into your Cybond
-              calendar. The import checks Google for changes when you pick a calendar, when you
-              first load the calendar list and it picks your primary calendar, when you press Sync
-              now, and when you open your calendar, or Cy or an app you connected reads your
-              schedule, and the last sync is more than an hour old. There is no background schedule:
-              while you are not using Cybond, nothing is synced. Google user data is not used for
-              advertising, and it is not used to develop or train AI models.
+              If you delete an account that got free tokens from a deal, Cybond makes a code from
+              your email address, as described under Data deletion. Cybond uses calendar access only
+              to provide features you can see in the app: adding an event to your primary Google
+              Calendar when you accept a suggested time, and, if you turn on the import, copying
+              events from the calendars you picked into your Cybond calendar. The import checks
+              Google for changes when you pick a calendar, when you first load the calendar list and
+              it picks your primary calendar, when you press Sync now, and when you open your
+              calendar, or Cy or an app you connected reads your schedule, and the last sync is more
+              than an hour old. There is no background schedule: while you are not using Cybond,
+              nothing is synced. Google user data is not used for advertising, and it is not used to
+              develop or train AI models.
             </li>
             <li>
               <strong className="text-foreground">Who it is shared with.</strong> Imported events
@@ -328,9 +330,9 @@ export default function PrivacyPage(): React.JSX.Element {
           </p>
           <p className="mt-3">
             You can delete your account and its data yourself in Settings, under Delete account. The
-            one record we may keep is described under Data deletion. To exercise any of these
-            rights, email <ContactLink />. You also have the right to complain to your local data
-            protection authority.
+            records we may keep are described under Data deletion. To exercise any of these rights,
+            email <ContactLink />. You also have the right to complain to your local data protection
+            authority.
           </p>
         </section>
 
@@ -345,7 +347,7 @@ export default function PrivacyPage(): React.JSX.Element {
               Personal information is not sold, and never has been.
             </strong>{' '}
             You can delete your account and its data yourself in Settings, under Delete account. The
-            one record we may keep is described under Data deletion. To make a request, email{' '}
+            records we may keep are described under Data deletion. To make a request, email{' '}
             <ContactLink />.
           </p>
         </section>
@@ -364,8 +366,9 @@ export default function PrivacyPage(): React.JSX.Element {
             account received free tokens from a deal, we also keep one small record for each deal: a
             code made from your sign-in email with a secret key, which deal it was, and the day you
             deleted your account. It does not contain your email or your name. We use it only to
-            avoid giving a deal to the same email again and to count how often a deal was given. We
-            delete it after 12 months, or when the deal ends if that is later.
+            avoid giving the same deal, or a second sign-up deal, to the same email and to count how
+            often a deal was given. We delete it after 12 months, or when the deal ends if that is
+            later.
           </p>
           <p className="mt-3">
             You can also disconnect Google Calendar at any time from the app&apos;s settings without

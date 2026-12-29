@@ -59,12 +59,10 @@ vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
   BrandMark: () => <span>Cybond</span>,
 }))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
-const dealMock = vi.hoisted(() => vi.fn())
-vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: () => dealMock() }))
 vi.mock('@/components/chat/chat-popup', () => ({
-  ChatPopup: ({ signupDeal }: { readonly signupDeal?: { readonly label: string } | null }) => (
+  ChatPopup: (props: object) => (
     <>
-      <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+      <p data-testid="chat-popup">{JSON.stringify(props)}</p>
       <p data-testid="popup-times">{useProposalWhen().times('18:00', '18:30')}</p>
     </>
   ),
@@ -127,7 +125,6 @@ beforeEach(() => {
   authMock.mockReset().mockResolvedValue(SIGNED_IN)
   pathnameHeader.value = null
   redirectMock.mockClear()
-  dealMock.mockReset().mockResolvedValue(null)
   storedZoneMock.mockReset().mockResolvedValue('UTC')
   prefsMock.mockReset().mockResolvedValue(null)
   document.documentElement.removeAttribute('data-intro')
@@ -519,16 +516,10 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
   })
 })
 
-describe('AppLayout chat popup signup deal (cybond-specs#21)', () => {
-  it('hands the chat popup the active signup deal for its top-up note', async () => {
-    dealMock.mockResolvedValue({ label: 'Launch week', tokens: 50 })
+describe('AppLayout chat popup', () => {
+  it('names no deal to the chat popup (cybond-specs#21)', async () => {
     await renderLayout()
-    expect(screen.getByTestId('chat-popup')).toHaveTextContent('Launch week')
-  })
-
-  it('hands the chat popup no deal when none is active', async () => {
-    await renderLayout()
-    expect(screen.getByTestId('chat-popup')).toHaveTextContent('no-deal')
+    expect(screen.getByTestId('chat-popup')).toHaveTextContent(/^\{\}$/)
   })
 })
 

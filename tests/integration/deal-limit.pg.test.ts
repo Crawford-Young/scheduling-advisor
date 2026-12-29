@@ -210,11 +210,9 @@ describe('the limit counts every grant given', () => {
   it('holds after deletions', async () => {
     const deal = await addDeal({ maxGrants: 2 })
     await leave(await signUp())
-    await expect(deals.getActiveSignupDeal()).resolves.toEqual({ label: 'Launch week', tokens: 50 })
     const ben = await signUp('ben@example.test')
     await expect(dealsOf(ben)).resolves.toEqual([deal])
 
-    await expect(deals.getActiveSignupDeal()).resolves.toBeNull()
     await expect(dealsOf(await signUp('cleo@example.test'))).resolves.toEqual([])
     // Ben took the last one: his own line stays.
     await expect(deals.getGrantedSignupDeal(ben)).resolves.toEqual({

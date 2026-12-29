@@ -60,8 +60,6 @@ export interface PromotionService {
   healPromotionGrants(userId: string): Promise<void>
   /** A code typed on the Tokens page (already trimmed). */
   redeemPromotionCode(userId: string, code: string): Promise<GrantOutcome>
-  /** The signup deal on offer now (chat top-up note), or null. Never throws. */
-  getActiveSignupDeal(): Promise<SignupDeal | null>
   /** The current signup deal this account was given (first run), or null. Never throws. */
   getGrantedSignupDeal(userId: string): Promise<SignupDeal | null>
 }
@@ -126,15 +124,6 @@ export function createPromotionService(
     return grant(userId, promotionId ?? UNKNOWN_CODE_PROMOTION_ID)
   }
 
-  async function getActiveSignupDeal(): Promise<SignupDeal | null> {
-    try {
-      return await store.activeSignupDeal()
-    } catch (error) {
-      reportError(error)
-      return null
-    }
-  }
-
   async function getGrantedSignupDeal(userId: string): Promise<SignupDeal | null> {
     try {
       return await store.grantedSignupDeal(userId)
@@ -149,7 +138,6 @@ export function createPromotionService(
     grantSignupPromotions,
     healPromotionGrants,
     redeemPromotionCode,
-    getActiveSignupDeal,
     getGrantedSignupDeal,
   }
 }
@@ -160,6 +148,5 @@ export const {
   grantSignupPromotions,
   healPromotionGrants,
   redeemPromotionCode,
-  getActiveSignupDeal,
   getGrantedSignupDeal,
 } = service

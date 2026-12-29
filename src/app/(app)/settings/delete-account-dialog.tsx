@@ -216,7 +216,8 @@ export function DeleteAccountDialog({
             </p>
             <p>
               If you got free tokens from a deal, we keep a code made from your email, so the same
-              email does not get a deal again. It does not contain your email.
+              email does not get the same deal, or a second sign-up deal. It does not contain your
+              email.
             </p>
             {googleCalendarLinked && <p>Events in your Google Calendar stay there.</p>}
             {hasMoney && (

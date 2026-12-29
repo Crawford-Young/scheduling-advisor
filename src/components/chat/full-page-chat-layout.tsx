@@ -19,7 +19,6 @@ import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { Sheet, SheetContent, SheetTitle, type CalendarEvent } from '@/lib/ui'
-import type { SignupDeal } from '@/lib/signup-deal'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isTabHidden } from '@/lib/chat/tab-hidden'
@@ -89,8 +88,6 @@ export interface FullPageChatLayoutProps {
   readonly conversation: ConversationRow
   readonly initialMessages: readonly ConversationMessage[]
   readonly tokenBalance: number
-  /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
-  readonly signupDeal?: SignupDeal | null
   /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
   readonly prefill?: string
   /**
@@ -108,7 +105,6 @@ export function FullPageChatLayout({
   conversation,
   initialMessages,
   tokenBalance: initialBalance,
-  signupDeal,
   prefill,
   replyPending = false,
   conversations = [],
@@ -320,7 +316,6 @@ export function FullPageChatLayout({
                 carriedProposals={carriedProposals}
                 inlineDayPreview={isPhone}
                 onTitleGenerated={setTitle}
-                signupDeal={signupDeal}
                 prefill={prefill}
                 awaitingReply={awaitingReply}
                 walk={walk}

@@ -41,7 +41,6 @@ import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
-import type { SignupDeal } from '@/lib/signup-deal'
 import { REPLY_POLL_INTERVAL_MS, REPLY_POLL_LIMIT } from '@/lib/chat/reply-pending'
 import { isTabHidden } from '@/lib/chat/tab-hidden'
 import { noticeActionError } from '@/lib/action-error-notice'
@@ -110,16 +109,11 @@ interface OpenChatEventDetail {
   readonly prefill?: string
 }
 
-export interface ChatPopupProps {
-  /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
-  readonly signupDeal?: SignupDeal | null
-}
-
 interface CreatedConversation {
   readonly id: string
 }
 
-export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX.Element | null {
+export function ChatPopup(): React.JSX.Element | null {
   const pathname = usePathname()
   const router = useRouter()
 
@@ -616,7 +610,6 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
               onTitleGenerated={handleTitleGenerated}
               inlineDayPreview
               showStarters
-              signupDeal={signupDeal}
               awaitingReply={awaitingReply}
             />
           )}

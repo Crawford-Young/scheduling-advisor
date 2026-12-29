@@ -450,13 +450,17 @@ describe('PrivacyPage', () => {
     const section = (name: string): string =>
       screen.getByRole('heading', { name }).parentElement!.textContent!.replace(/\s+/g, ' ')
     expect(section('Data deletion')).toContain(
-      'Our payment provider keeps its own records of payments you made. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving a deal to the same email again and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
+      'Our payment provider keeps its own records of payments you made. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving the same deal, or a second sign-up deal, to the same email and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
     )
     for (const name of ['Your rights (GDPR)', 'Your rights (CCPA)']) {
       expect(section(name)).toContain(
-        'yourself in Settings, under Delete account. The one record we may keep is described under Data deletion. To ',
+        'yourself in Settings, under Delete account. The records we may keep are described under Data deletion. To ',
       )
     }
+    const used = screen.getByText('How it is used.').closest('li')!
+    expect(used.textContent!.replace(/\s+/g, ' ')).toContain(
+      'and to your friends. If you delete an account that got free tokens from a deal, Cybond makes a code from your email address, as described under Data deletion. Cybond uses calendar access only',
+    )
     const retained = screen.getByText('Retention and deletion.').closest('li')!
     expect(retained.textContent!.replace(/\s+/g, ' ')).toContain(
       'All of it is deleted with your account. You can delete your account in Settings, under Delete account; what is kept after that is listed under Data deletion. Or email hello@crawfordyoung.dev.',

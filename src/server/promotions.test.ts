@@ -180,15 +180,6 @@ function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) 
         .sort((a, b) => a.endsAt - b.endsAt)
       return soonest ? { label: soonest.label, tokens: soonest.tokens } : null
     },
-    async activeSignupDeal() {
-      await yieldTicks('activeSignupDeal')
-      const open = promos
-        .filter((p) => p.kind === 'signup' && active(p))
-        .filter((p) => p.maxGrants === null || countFor(p.id) < p.maxGrants)
-        .sort((a, b) => a.endsAt - b.endsAt)
-      const soonest = open[0]
-      return soonest ? { label: soonest.label, tokens: soonest.tokens } : null
-    },
   }
   return {
     store,
@@ -574,7 +565,6 @@ describe('one signup deal per sign-in email', () => {
     fake.deleteAccount('ada')
 
     await expect(service.grant('ben', 'p-signup')).resolves.toBe('not_available')
-    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
   })
 
   it('has nothing to finish at sign-in for an account that was refused', async () => {
@@ -769,39 +759,6 @@ describe('redeeming a code that is not valid costs the same whatever the reason'
   )
 })
 
-describe('getActiveSignupDeal', () => {
-  it('is the soonest-ending active signup deal with room under its cap', async () => {
-    const fake = fakeStore([
-      deal({ id: 'later', label: 'Spring', endsAt: NOW + 3 * HOUR }),
-      deal({ id: 'full', label: 'Full', endsAt: NOW + HOUR, maxGrants: 1 }),
-      deal({ id: 'soon', label: 'Launch week', tokens: 80, endsAt: NOW + 2 * HOUR }),
-      deal({ id: 'ended', label: 'Old', endsAt: NOW }),
-      deal({ id: 'code', kind: 'code', code: 'X', label: 'Code', endsAt: NOW + 1 }),
-    ])
-    const service = createPromotionService(fake.store, ledgerId)
-    await service.grant('u1', 'full')
-
-    await expect(service.getActiveSignupDeal()).resolves.toEqual({
-      label: 'Launch week',
-      tokens: 80,
-    })
-  })
-
-  it('is null while no signup deal is active', async () => {
-    const service = createPromotionService(fakeStore([deal({ endsAt: NOW })]).store, ledgerId)
-    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
-  })
-
-  it('never throws: a failing read is reported and shows no deal', async () => {
-    const fake = fakeStore([deal()])
-    const service = createPromotionService(fake.store, ledgerId)
-    fake.failOnce('activeSignupDeal')
-
-    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
-    expect(reportError).toHaveBeenCalledTimes(1)
-  })
-})
-
 describe('getGrantedSignupDeal', () => {
   it('is the soonest-ending signup deal the account has a grant of, full or not', async () => {
     const fake = fakeStore([
@@ -826,7 +783,6 @@ describe('getGrantedSignupDeal', () => {
     fake.deleteAccount('ada')
     await service.grantSignupPromotions('ada#2')
 
-    await expect(service.getActiveSignupDeal()).resolves.not.toBeNull()
     await expect(service.getGrantedSignupDeal('ada#2')).resolves.toBeNull()
   })
 
@@ -846,7 +802,8 @@ describe('the module exports', () => {
     expect(typeof mod.grantSignupPromotions).toBe('function')
     expect(typeof mod.healPromotionGrants).toBe('function')
     expect(typeof mod.redeemPromotionCode).toBe('function')
-    expect(typeof mod.getActiveSignupDeal).toBe('function')
     expect(typeof mod.getGrantedSignupDeal).toBe('function')
+    // A deal is named only to an account that was given it.
+    expect(Object.keys(mod)).not.toContain('getActiveSignupDeal')
   })
 })

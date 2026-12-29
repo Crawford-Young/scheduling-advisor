@@ -46,8 +46,6 @@ export interface PromotionStore {
   activeSignupPromotionIds(): Promise<string[]>
   /** The code promotion whose code matches case-insensitively, active or not. */
   findCodePromotionId(code: string): Promise<string | null>
-  /** The soonest-ending signup promotion inside its window and under its cap, or null. */
-  activeSignupDeal(): Promise<SignupDeal | null>
   /** The soonest-ending signup promotion inside its window that this user has a grant of, or null. */
   grantedSignupDeal(userId: string): Promise<SignupDeal | null>
 }
@@ -212,16 +210,6 @@ export const dbPromotionStore: PromotionStore = {
       .where(and(eq(promotions.kind, 'code'), sql`lower(${promotions.code}) = lower(${code})`))
       .limit(1)
     return row?.id ?? null
-  },
-
-  async activeSignupDeal() {
-    const [row] = await db
-      .select({ label: promotions.label, tokens: promotions.tokens })
-      .from(promotions)
-      .where(and(eq(promotions.kind, 'signup'), isActive, hasRoom))
-      .orderBy(asc(promotions.endsAt))
-      .limit(1)
-    return row ?? null
   },
 
   async grantedSignupDeal(userId) {
