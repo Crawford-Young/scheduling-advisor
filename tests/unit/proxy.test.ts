@@ -74,6 +74,8 @@ const PUBLIC_PATHS = [
   '/api/v1/habits',
   '/api/v1/events/7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   '/api/v1/events/7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c/check-in',
+  // The extension's read (#841): a bearer client, answered by the route itself.
+  '/api/site-blocking',
   // Vercel Cron (#405): the cron runner has no session; each route checks the
   // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
@@ -119,6 +121,8 @@ const PROTECTED_PATHS = [
   '/api/v1',
   '/api/v1x/profile',
   '/api/v2/profile',
+  '/api/site-blocking/extra',
+  '/api/site-blockingx',
   '/api/oauth',
   '/api/oauth/',
   '/api/oauthx/token',

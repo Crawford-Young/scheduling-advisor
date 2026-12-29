@@ -10,6 +10,7 @@ import { logger } from '@/lib/logger'
 import {
   apiReadRatelimit,
   apiWriteRatelimit,
+  blockerReadRatelimit,
   googleDisconnectRatelimit,
   googleSyncNowRatelimit,
   mcpReadRatelimit,
@@ -47,6 +48,7 @@ function spentKeys(userId: string, accessTokenIds: readonly string[]): readonly 
     { limiter: mcpWriteRatelimit, identifier: `mcp-w:u:${userId}` },
     { limiter: apiReadRatelimit, identifier: `api:u:${userId}` },
     { limiter: apiWriteRatelimit, identifier: `api-w:u:${userId}` },
+    { limiter: blockerReadRatelimit, identifier: `blocker:u:${userId}` },
     ...accessTokenIds.map((id) => ({ limiter: mcpTokenRatelimit, identifier: `mcp:t:${id}` })),
   ]
 }

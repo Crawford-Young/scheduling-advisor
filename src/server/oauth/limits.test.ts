@@ -22,6 +22,7 @@ const limiters = vi.hoisted(() => ({
   mcpReadRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
+  blockerReadRatelimit: { limit: vi.fn() },
   ratelimit: { limit: vi.fn() },
 }))
 const reportError = vi.hoisted(() => vi.fn())
@@ -37,6 +38,7 @@ import {
   apiIpSpend,
   apiReadLimit,
   apiWriteLimit,
+  blockerReadLimit,
   cimdFetchLimit,
   mcpBearerPeek,
   mcpBearerSpend,
@@ -313,6 +315,21 @@ describe('mcpTokenLimit', () => {
   it('fails OPEN when the limiter is down (design §9: per token fails open)', async () => {
     limiters.mcpTokenRatelimit.limit.mockImplementation(outage)
     expect(await mcpTokenLimit('token-1')).toBe('ok')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('blockerReadLimit', () => {
+  it('keys every /api/site-blocking request by user on its own limiter', async () => {
+    limiters.blockerReadRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await blockerReadLimit('user-1')).toBe('limited')
+    expect(limiters.blockerReadRatelimit.limit).toHaveBeenCalledWith('blocker:u:user-1')
+    expect(limiters.mcpReadRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is down, as the other reads do', async () => {
+    limiters.blockerReadRatelimit.limit.mockImplementation(outage)
+    expect(await blockerReadLimit('user-1')).toBe('ok')
     expect(reportError).toHaveBeenCalled()
   })
 })

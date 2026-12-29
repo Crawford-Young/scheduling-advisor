@@ -55,6 +55,9 @@ const PHONE_APP: FirstParty = {
   owns: ({ protocol }) => protocol === `${APP_REDIRECT_SCHEME}:`,
 }
 
+/** The one kind of token `/api/site-blocking` takes. */
+export const EXTENSION_ACCESS: ClientAccess = EXTENSION.access
+
 /** The one kind of token `/api/v1` takes. */
 export const APP_ACCESS: ClientAccess = PHONE_APP.access
 

@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 26, 2026'
+const EFFECTIVE_DATE = 'December 29, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -90,7 +90,9 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               <strong className="text-foreground">Your content.</strong> Habits, events, and chat
               conversations you create are stored so the product can function. They are visible only
-              to you unless you explicitly mark an event public or share your profile.
+              to you unless you explicitly mark an event public or share your profile. Sites you
+              choose to block, and the event titles that open them, are stored too and are visible
+              only to you.
             </li>
             <li>
               <strong className="text-foreground">Cy chat.</strong> When you send a message to Cy,
@@ -196,6 +198,12 @@ export default function PrivacyPage(): React.JSX.Element {
               list.
             </li>
             <li>
+              <strong className="text-foreground">Browser extension.</strong> If you connect the
+              Cybond browser extension and an imported event&apos;s title is one you chose to open a
+              blocked site, its title, start and end time are sent to the extension in your own
+              browser.
+            </li>
+            <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores
               your name, email address, and profile image, and the access and refresh tokens Google
               issues so the calendar connection keeps working. The tokens are encrypted with AES-256
@@ -247,6 +255,48 @@ export default function PrivacyPage(): React.JSX.Element {
                 Google API Services User Data Policy
               </ExternalLink>
               , including the Limited Use requirements.
+            </li>
+          </ul>
+        </section>
+
+        <section id="browser-extension">
+          <h2 className="text-foreground mb-3 text-xl font-semibold">Browser extension</h2>
+          <p>
+            The Cybond Site Blocker is an optional browser extension. It blocks the sites you list
+            in Settings, under Site blocking, except during the events you choose. It does nothing
+            with your account until you connect it by signing in to Cybond.
+          </p>
+          <ul className="mt-3 list-disc space-y-3 pl-5">
+            <li>
+              <strong className="text-foreground">What it reads.</strong> From Cybond, the extension
+              reads the sites you chose to block, with the event titles that open each, and the
+              start, end and title of your events in the next 24 hours whose titles match. No other
+              events, and no other details of an event, are sent to it. It cannot change anything in
+              Cybond. It asks about every 5 minutes, and when one of those events starts or ends.
+            </li>
+            <li>
+              <strong className="text-foreground">What it stores on your device.</strong> The
+              extension keeps your sign-in to Cybond, your blocked sites and the last event times it
+              read, so it can keep working between requests. They stay in the browser you installed
+              it in, and are sent nowhere except the sign-in, which goes to Cybond with each
+              request.
+            </li>
+            <li>
+              <strong className="text-foreground">What it never does.</strong> The sites you open
+              are checked against your list on your device. It never sends the pages you visit, your
+              browsing history, or whether a site was blocked to Cybond or to anyone else. What it
+              reads is not sold, used for advertising, or shared with anyone.
+            </li>
+            <li>
+              <strong className="text-foreground">What Cybond records.</strong> Cybond keeps when
+              the extension was connected and last used, and shows you both in Settings. Its
+              requests appear in the server logs described above, like any other request.
+            </li>
+            <li>
+              <strong className="text-foreground">How to remove it.</strong> Remove it in your
+              browser, on its extensions page: that deletes what it stored on your device. To end
+              its access to your account, disconnect it in Settings, under Connected apps. Your list
+              of sites stays under Site blocking until you remove the sites or delete your account.
             </li>
           </ul>
         </section>
@@ -352,8 +402,8 @@ export default function PrivacyPage(): React.JSX.Element {
           <h2 className="text-foreground mb-3 text-xl font-semibold">Data deletion</h2>
           <p>
             Deleting your account removes the content stored against it — your habits, events, chat
-            conversations, profile, and preferences — along with the Google tokens held for any
-            calendar connection you granted.
+            conversations, profile, preferences, and blocked sites — along with the Google tokens
+            held for any calendar connection you granted.
           </p>
           <p className="mt-3">
             You can delete your account yourself in Settings, under Delete account. It is deleted

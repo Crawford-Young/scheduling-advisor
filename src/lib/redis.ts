@@ -251,6 +251,20 @@ export const apiWriteRatelimit = new Ratelimit({
   analytics: true,
 })
 
+/** The extension reads about every 5 minutes and at each window's edge, from each browser. */
+const BLOCKER_READS_PER_MINUTE = 30
+
+/**
+ * `/api/site-blocking`, every read of one user (fails open in its seam). It
+ * notes no reminder activity: the extension polls whether or not its owner is there.
+ */
+export const blockerReadRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(BLOCKER_READS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:blocker-read',
+  analytics: false,
+})
+
 // `POST /api/client-errors`, per caller IP (fails open in the route). Its own
 // limiter so the shared one, keyed on user ids elsewhere, is not the one that
 // sees IPs, and analytics stay off for them.

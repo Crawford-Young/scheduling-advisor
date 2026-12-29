@@ -58,6 +58,10 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'machine clients with no session; the route checks the OAuth bearer and challenges',
   },
+  '/api/site-blocking': {
+    via: 'matcher',
+    reason: 'the browser extension has no session; the route checks its OAuth bearer itself',
+  },
   '/api/oauth/register': {
     via: 'matcher',
     reason: 'OAuth dynamic client registration: a machine client with no session',
@@ -135,6 +139,7 @@ const SEGMENT_SAMPLES = [
   '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   'mcp',
   'v1',
+  'site-blocking',
   'client-errors',
   'health',
   'auth-x',

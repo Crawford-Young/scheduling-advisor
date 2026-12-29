@@ -96,6 +96,66 @@ describe('PrivacyPage', () => {
     )
   })
 
+  describe('the browser extension', () => {
+    function extensionText(): string {
+      render(<PrivacyPage />)
+      const section = screen.getByRole('heading', { name: 'Browser extension' }).closest('section')!
+      // The anchor a store listing links to.
+      expect(section).toHaveAttribute('id', 'browser-extension')
+      return section.textContent!
+    }
+
+    it('says what it reads from Cybond, how often, and that it changes nothing', () => {
+      const text = extensionText()
+      expect(text).toContain('the sites you chose to block, with the event titles that open each')
+      expect(text).toContain(
+        'the start, end and title of your events in the next 24 hours whose titles match',
+      )
+      expect(text).toContain('No other events, and no other details of an event')
+      expect(text).toContain('It cannot change anything in Cybond')
+      expect(text).toContain('about every 5 minutes, and when one of those events starts or ends')
+    })
+
+    it('says what it keeps on the device', () => {
+      const text = extensionText()
+      expect(text).toContain('your sign-in to Cybond, your blocked sites and the last event times')
+      expect(text).toContain('stay in the browser')
+    })
+
+    it('says that no browsing leaves the device', () => {
+      const text = extensionText()
+      expect(text).toContain('checked against your list on your device')
+      expect(text).toContain(
+        'It never sends the pages you visit, your browsing history, or whether a site was blocked',
+      )
+      expect(text).toContain('not sold, used for advertising')
+    })
+
+    it('says how to remove it, and its access', () => {
+      const text = extensionText()
+      expect(text).toContain('Remove it in your browser')
+      expect(text).toContain('Connected apps')
+      expect(text).toContain('Site blocking')
+    })
+  })
+
+  it('lists blocked sites among what is stored and what deleting the account removes', () => {
+    render(<PrivacyPage />)
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    expect(collected.textContent).toMatch(
+      /Sites you choose to block, and the event titles that open them, are stored too and are visible only to you\./,
+    )
+    const deletion = screen.getByRole('heading', { name: 'Data deletion' }).parentElement!
+    expect(deletion.textContent).toMatch(/profile, preferences, and blocked sites/)
+  })
+
+  it('says in the Google section that an imported event can open a blocked site', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Browser extension.')).toMatch(
+      /its title, start and end time are sent to the extension in your own browser/,
+    )
+  })
+
   it('covers GDPR, CCPA, and data deletion', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /your rights \(GDPR\)/i })).toBeInTheDocument()
@@ -422,9 +482,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 26, 2026', () => {
+  it('is effective December 29, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 26, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 29, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.

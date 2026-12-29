@@ -11,6 +11,7 @@ import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
 import { DeleteAccountSection } from './delete-account-section'
 import { SettingsSection } from './settings-section'
+import { SiteBlockingSection } from './site-blocking-section'
 import { ScrollToHash } from '@/components/common/scroll-to-hash'
 import { BackLink } from '@/components/layout/back-link'
 import { ListRowLink } from '@/components/ui-shims/list-row'
@@ -26,6 +27,7 @@ import {
 import { hasSelectedImportCalendars, listImportCalendars } from '@/server/google-import/manage'
 import { listConnections } from '@/server/oauth/store'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { listSeriesTitles, listSiteRules } from '@/server/site-blocking/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
 import {
@@ -77,10 +79,12 @@ export default async function SettingsPage({
   const importWithoutConnection = googleConnected
     ? false
     : await hasSelectedImportCalendars(session.user.id)
-  const [connections, timeZone, credits] = await Promise.all([
+  const [connections, timeZone, credits, siteRules, seriesTitles] = await Promise.all([
     listConnections(session.user.id),
     getViewerTimeZone(),
     getTokenBalance(session.user.id),
+    listSiteRules(session.user.id),
+    listSeriesTitles(session.user.id),
   ])
   const plan = user?.plan ?? null
   const hasStripeCustomer = Boolean(user?.stripeCustomerId)
@@ -149,6 +153,8 @@ export default async function SettingsPage({
               use24h={prefs?.use24h ?? false}
             />
           ) : null}
+          {/* Each site saves on its own: nothing here joins the sticky Save. */}
+          <SiteBlockingSection rules={siteRules} seriesTitles={seriesTitles} />
           {/* Disconnect is its own action: nothing here joins the sticky Save. */}
           <ConnectedAppsSection
             connections={connections}
