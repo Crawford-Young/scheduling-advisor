@@ -81,7 +81,12 @@ const ROUTES = [
 
 beforeEach(() => {
   vi.clearAllMocks()
-  store.findAccessToken.mockResolvedValue({ userId: 'user-1', grantId: 'grant-1' })
+  store.findAccessToken.mockResolvedValue({
+    userId: 'user-1',
+    grantId: 'grant-1',
+    clientId: 'cybond-phone-app',
+    scopes: ['app:use'],
+  })
   for (const read of Object.values(reads)) read.mockResolvedValue({ data: { mine: true } })
 })
 

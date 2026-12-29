@@ -17,7 +17,7 @@ const DONE = { itemId: 'squat', status: 'done' } as const
 const SKIPPED = { itemId: 'row', status: 'skipped' } as const
 
 beforeEach(() => {
-  reportMessage.mockReset()
+  vi.resetAllMocks()
 })
 
 describe('toApiCheckIn', () => {

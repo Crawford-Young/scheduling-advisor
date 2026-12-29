@@ -30,6 +30,7 @@ const EVENT = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const UPDATED = '2026-01-05 09:30:00.123+00'
 
 beforeEach(() => {
+  vi.resetAllMocks()
   proxy.calls.length = 0
   proxy.rows = []
 })
