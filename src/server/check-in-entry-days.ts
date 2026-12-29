@@ -1,7 +1,9 @@
 // Keeping a check-in's goal values on the session's own day (#249). A PLAIN
 // server module, never 'use server' and never client-reachable: it takes the
-// caller's `userId`, so only a server action that derived it from auth() may
-// call it (saveCheckIn, saveDayCheckIn). Every read and write binds the user.
+// caller's `userId`, so only a caller that derived it from a verified identity
+// may call it: the actions saveCheckIn and saveDayCheckIn, from auth(), and the
+// phone app's save (src/server/core/app-check-in.ts), from the token row. Every
+// read and write binds the user.
 //
 // A value logged with a check-in is stamped with the session's start
 // (`logCheckInMeasures`). The action reads its check-ins' times before the
@@ -58,6 +60,7 @@ export async function restampCheckInEntries(
   userId: string,
   before: readonly CheckInTime[],
   now: Date = new Date(),
+  readTimeZone: () => Promise<string> = getViewerTimeZone,
 ): Promise<void> {
   if (before.length === 0) return
   try {
@@ -73,7 +76,7 @@ export async function restampCheckInEntries(
         : [{ id, from, occurredAt }]
     })
     if (moved.length === 0) return
-    const timeZone = await getViewerTimeZone()
+    const timeZone = await readTimeZone()
     const today = localDateKey(now, timeZone)
     const stamps = moved.flatMap((stamp) => {
       const localDate = localDateKey(stamp.occurredAt, timeZone)

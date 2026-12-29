@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The phone app's read core (docs/agents/api-v1.md): what it asks the shared
 // queries for and the shape it answers in. That each query binds its owner is
-// read-rows.test.ts, reads.test.ts and tests/integration/app-reads.pg.test.ts.
+// read-rows.test.ts, reads.test.ts and tests/integration/api-v1-reads.pg.test.ts.
 
 const rows = vi.hoisted(() => ({
   personRow: vi.fn(),

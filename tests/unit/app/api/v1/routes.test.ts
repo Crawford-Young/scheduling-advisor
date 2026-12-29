@@ -12,6 +12,7 @@ const reads = vi.hoisted(() => ({
   getAppHabitsFor: vi.fn(),
   getAppEventFor: vi.fn(),
 }))
+const saveAppCheckInFor = vi.hoisted(() => vi.fn())
 const syncAfterRead = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
@@ -21,7 +22,12 @@ vi.mock('@/lib/redis', () => {
     limit: () => Promise.resolve({ success: true }),
     getRemaining: () => Promise.resolve({ remaining: 1 }),
   }
-  return { apiIpRatelimit: limiter, apiBearerRatelimit: limiter, apiReadRatelimit: limiter }
+  return {
+    apiIpRatelimit: limiter,
+    apiBearerRatelimit: limiter,
+    apiReadRatelimit: limiter,
+    apiWriteRatelimit: limiter,
+  }
 })
 vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/server/oauth/store', async (importOriginal) => ({
@@ -29,12 +35,14 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
   ...store,
 }))
 vi.mock('@/server/core/app-reads', () => reads)
+vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
 
 const profile = await import('@/app/api/v1/profile/route')
 const schedule = await import('@/app/api/v1/schedule/route')
 const habits = await import('@/app/api/v1/habits/route')
 const event = await import('@/app/api/v1/events/[eventId]/route')
+const checkIn = await import('@/app/api/v1/events/[eventId]/check-in/route')
 
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -132,5 +140,69 @@ describe('/api/v1/schedule: the Google import', () => {
     expect((await schedule.GET(get(`/schedule?${WEEK}`))).status).toBe(500)
     expect((await schedule.GET(get('/schedule?from=2026-01-05&to=2026-02-05'))).status).toBe(400)
     expect(syncAfterRead).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/v1/events/[eventId]/check-in', () => {
+  const BODY = { kind: 'day', answer: 'did', checkedInAt: '2026-01-05T09:00:00.000Z' } as const
+  const SAVED = {
+    outcome: 'saved',
+    checkIn: { kind: 'day', answer: 'did', note: null, checkedInAt: BODY.checkedInAt },
+  }
+
+  function put(body: unknown, token: string | null = TOKEN): Promise<Response> {
+    const req = new Request(`https://cybond.test/api/v1/events/${EVENT_ID}/check-in`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify(body),
+    })
+    return checkIn.PUT(req, { params: Promise.resolve({ eventId: EVENT_ID }) })
+  }
+
+  beforeEach(() => {
+    saveAppCheckInFor.mockResolvedValue({ data: SAVED })
+  })
+
+  it('saves for the token’s user and the path’s event, never cached', async () => {
+    const answer = await put(BODY)
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('Cache-Control')).toBe('no-store')
+    expect(await answer.json()).toEqual(SAVED)
+    expect(saveAppCheckInFor).toHaveBeenCalledExactlyOnceWith('user-1', EVENT_ID, BODY)
+  })
+
+  it('answers the save’s refusal by its code', async () => {
+    saveAppCheckInFor.mockResolvedValue({ refusal: 'plan_mismatch' })
+    const answer = await put(BODY)
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ error: { code: 'plan_mismatch' } })
+  })
+
+  it('saves nothing with no token, a dead one, or a body that names a user', async () => {
+    expect((await put({ ...BODY, userId: 'user-2' })).status).toBe(400)
+    store.findAccessToken.mockResolvedValue(null)
+    expect((await put(BODY)).status).toBe(401)
+    expect((await put(BODY, null)).status).toBe(401)
+    expect(saveAppCheckInFor).not.toHaveBeenCalled()
+  })
+
+  it('exports PUT, the refused methods and the duration cap only', () => {
+    expect(Object.keys(checkIn).sort()).toEqual(
+      ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'maxDuration'].sort(),
+    )
+    expect(checkIn.maxDuration).toBe(MAX_DURATION_SECONDS)
+    for (const refuse of [
+      checkIn.GET,
+      checkIn.POST,
+      checkIn.PATCH,
+      checkIn.DELETE,
+      checkIn.OPTIONS,
+    ]) {
+      expect(refuse().status).toBe(405)
+      expect(refuse().headers.get('Allow')).toBe('PUT')
+    }
   })
 })

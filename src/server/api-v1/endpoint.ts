@@ -5,13 +5,19 @@ import { clientIp } from '@/lib/client-ip'
 import { NOT_FOUND } from '@/lib/refusals'
 import type { ReadResult } from '@/server/core/read-rows'
 import { API_RESOURCE } from '@/server/oauth/config'
-import { NO_STORE_HEADERS } from '@/server/oauth/http'
+import {
+  hasContentType,
+  JSON_CONTENT_TYPE,
+  NO_STORE_HEADERS,
+  readCappedText,
+} from '@/server/oauth/http'
 import {
   apiBearerPeek,
   apiBearerSpend,
   apiIpPeek,
   apiIpSpend,
   apiReadLimit,
+  apiWriteLimit,
 } from '@/server/oauth/limits'
 import { reportRedacted } from '@/server/oauth/report'
 import { touchGrant, type AccessTokenRecord } from '@/server/oauth/store'
@@ -27,6 +33,8 @@ import { verifyAccessToken } from '@/server/oauth/tokens'
 // neither borrow a person's sign-in nor read an answer.
 
 const RETRY_AFTER_SECONDS = 60
+/** Room for the longest session check-in, notes included. */
+export const API_BODY_MAX_BYTES = 256 * 1024
 /** RFC 6750 §2.1; the scheme's case does not matter (RFC 9110 §11.1). */
 const BEARER = /^Bearer +(\S+)$/i
 
@@ -138,6 +146,36 @@ export function serveQuery<Query, T>(
     const query = schema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
     if (!query.success) return invalidRequest(query.error)
     return readResponse(await read(userId, query.data))
+  })
+}
+
+/** The parsed JSON, or undefined (which no JSON text parses to) when it is not JSON. */
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * `serveApi` for a write with a JSON body: `write` gets it parsed by the
+ * contract. The user's write limit counts on top of the one every request
+ * counts against, and the body is read only once both let it through.
+ */
+export function serveWrite<Body>(
+  req: Request,
+  schema: z.ZodType<Body>,
+  write: (userId: string, body: Body) => Promise<Response>,
+): Promise<Response> {
+  return serveApi(req, async (userId) => {
+    if ((await apiWriteLimit(userId)) !== 'ok') return apiError('too_many_requests')
+    if (!hasContentType(req, JSON_CONTENT_TYPE)) return apiError('unsupported_media_type')
+    const text = await readCappedText(req, API_BODY_MAX_BYTES)
+    if (text === null) return apiError('payload_too_large')
+    const body = schema.safeParse(parsedJson(text))
+    if (!body.success) return invalidRequest(body.error)
+    return write(userId, body.data)
   })
 }
 

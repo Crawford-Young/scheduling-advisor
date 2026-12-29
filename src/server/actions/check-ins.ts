@@ -11,15 +11,8 @@ import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry
 import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
 import { progressUpcomingSessions, type RouteResults } from '@/server/session-progression'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
-import {
-  checkInResultsSchema,
-  sessionRouteSchema,
-  type CheckInActual,
-  type CheckInResults,
-  type Dose,
-  type SessionPlan,
-  type SessionRoute,
-} from '@/lib/schemas/session-plan'
+import { checkInResultsSchema, sessionRouteSchema } from '@/lib/schemas/session-plan'
+import { resolveRoute, resultsMismatch, sessionStatus } from '@/lib/session-results'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside the function; the client supplies the event id,
@@ -41,77 +34,6 @@ interface Failure {
   readonly error: unknown
 }
 type SaveCheckInResult = CheckInSaved | Failure
-
-function resolveRoute(plan: SessionPlan, routeId: string | undefined): SessionRoute | string {
-  if (routeId === undefined) {
-    return plan.routes.length > 1 ? 'Choose a route' : plan.routes[0]!
-  }
-  return plan.routes.find((r) => r.id === routeId) ?? 'Unknown route'
-}
-
-// Per-side doses record left then right, so each set or hold has two values.
-const PER_SIDE_FACTOR = 2
-
-/** Values a sets or hold actual must hold: one per set or hold, two when per side. */
-function expectedValueCount(count: number, perSide: boolean | undefined): number {
-  return perSide === true ? count * PER_SIDE_FACTOR : count
-}
-
-/**
- * A sets or hold actual must record exactly one value per planned set or hold,
- * two when per side. `perSide` is the dose's own flag, or — for a circuit
- * part — the part's flag OR its circuit's, since a per-side circuit runs every
- * part on each side.
- */
-function countMismatch(
-  name: string,
-  dose: Dose,
-  actual: CheckInActual,
-  perSide: boolean | undefined = dose.perSide,
-): string | null {
-  let expected: number
-  let actualCount: number
-  if (dose.kind === 'sets' && actual.kind === 'sets') {
-    expected = expectedValueCount(dose.sets, perSide)
-    actualCount = actual.reps.length
-  } else if (dose.kind === 'hold' && actual.kind === 'hold') {
-    expected = expectedValueCount(dose.holds, perSide)
-    actualCount = actual.holdSec.length
-  } else {
-    return null
-  }
-  return actualCount === expected ? null : `${name} needs ${expected} values`
-}
-
-function actualMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
-  if (actual.kind !== dose.kind) return `${name} is measured as ${dose.kind}`
-  if (actual.kind !== 'circuit' || dose.kind !== 'circuit') {
-    return countMismatch(name, dose, actual)
-  }
-  for (const { partId, actual: partActual } of actual.parts ?? []) {
-    const part = dose.parts.find((p) => p.id === partId)
-    if (part === undefined) return `Unknown part: ${partId}`
-    if (partActual.kind !== part.dose.kind) return `${part.name} is measured as ${part.dose.kind}`
-    const partPerSide = part.dose.perSide === true || dose.perSide === true
-    const count = countMismatch(part.name, part.dose, partActual, partPerSide)
-    if (count !== null) return count
-  }
-  return null
-}
-
-/** Every result must name an item on the route, in that item's own measure. */
-function resultsMismatch(route: SessionRoute, results: CheckInResults): string | null {
-  if (results.length === 0) return 'Nothing to check in'
-  for (const result of results) {
-    const item = route.items.find((i) => i.id === result.itemId)
-    if (item === undefined) return `Unknown item: ${result.itemId}`
-    if (result.actual !== undefined) {
-      const mismatch = actualMismatch(item.name, item.dose, result.actual)
-      if (mismatch !== null) return mismatch
-    }
-  }
-  return null
-}
 
 /** What the session's check-in holds now, on whichever route; null when there is none to read. */
 async function readPrevious(userId: string, eventId: string): Promise<RouteResults | null> {
@@ -166,7 +88,7 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   if (mismatch !== null) return { error: mismatch }
 
   const now = new Date()
-  const status = results.some((r) => r.status !== 'skipped') ? 'completed' : 'pending'
+  const status = sessionStatus(results)
   const fields = {
     routeId: route.id,
     occurredAt: event.startAt,

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // The queries only the phone app's reads need, as the SQL that would reach
 // Postgres: each names its owner. The ones the MCP reads share are run against
 // two people's rows in reads.test.ts, and all of them against a real Postgres
-// in tests/integration/app-reads.pg.test.ts.
+// in tests/integration/api-v1-reads.pg.test.ts.
 
 interface Call {
   readonly sql: string

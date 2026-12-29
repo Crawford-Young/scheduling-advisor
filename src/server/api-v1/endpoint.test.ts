@@ -10,6 +10,7 @@ const limiters = vi.hoisted(() => ({
   apiIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   apiBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   apiReadRatelimit: { limit: vi.fn() },
+  apiWriteRatelimit: { limit: vi.fn() },
 }))
 const store = vi.hoisted(() => ({ findAccessToken: vi.fn(), touchGrant: vi.fn() }))
 const afterTasks = vi.hoisted((): (() => Promise<unknown>)[] => [])
@@ -32,12 +33,14 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
 import { API_ERROR_CODES, API_ERROR_STATUS, apiErrorSchema } from '@/lib/api-v1/contract'
 import { NOT_FOUND } from '@/lib/refusals'
 import {
+  API_BODY_MAX_BYTES,
   apiError,
   invalidRequest,
   readResponse,
   refuseAllBut,
   serveApi,
   serveQuery,
+  serveWrite,
 } from '@/server/api-v1/endpoint'
 import { READ_FAILED } from '@/server/core/read-rows'
 import { hashSecret } from '@/server/oauth/crypto'
@@ -193,6 +196,48 @@ describe('serveQuery', () => {
     })
     await expectError(answer, 'invalid_request')
     expect(read).not.toHaveBeenCalled()
+  })
+})
+
+describe('serveWrite', () => {
+  const schema = z.strictObject({ day: z.iso.date() })
+  const write = vi.fn<(userId: string, body: { day: string }) => Promise<Response>>()
+
+  function put(body: string, type = 'application/json; charset=utf-8'): Request {
+    return new Request(URL_BASE, {
+      method: 'PUT',
+      headers: { 'content-type': type, authorization: `Bearer ${TOKEN}` },
+      body,
+    })
+  }
+
+  beforeEach(() => {
+    write.mockImplementation(async () => Response.json({ ok: true }))
+  })
+
+  it('hands the write the token’s user and the parsed body', async () => {
+    expect((await serveWrite(put('{"day":"2026-01-05"}'), schema, write)).status).toBe(200)
+    expect(write).toHaveBeenCalledExactlyOnceWith('user-1', { day: '2026-01-05' })
+    expect(limiters.apiWriteRatelimit.limit).toHaveBeenCalledExactlyOnceWith('api-w:u:user-1')
+  })
+
+  it.each([
+    ['text that is no JSON', put('{'), 'invalid_request'],
+    ['no body', put(''), 'invalid_request'],
+    ['a body outside the contract', put('{"day":"monday"}'), 'invalid_request'],
+    ['another content type', put('{"day":"2026-01-05"}', 'text/plain'), 'unsupported_media_type'],
+    ['a body over the cap', put(' '.repeat(API_BODY_MAX_BYTES + 1)), 'payload_too_large'],
+  ] as const)('refuses %s, writing nothing', async (_, req, code) => {
+    await expectError(await serveWrite(req, schema, write), code)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('refuses a user over their write limit before it reads the body', async () => {
+    limiters.apiWriteRatelimit.limit.mockResolvedValue({ success: false })
+    const req = put('{"day":"2026-01-05"}')
+    await expectError(await serveWrite(req, schema, write), 'too_many_requests')
+    expect(req.bodyUsed).toBe(false)
+    expect(write).not.toHaveBeenCalled()
   })
 })
 

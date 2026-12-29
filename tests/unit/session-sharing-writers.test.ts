@@ -202,6 +202,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: 'new events of no series',
   },
   'src/server/actions/check-ins.ts saveCheckIn': { writes: [], why: 'no sharing: a status' },
+  'src/server/core/app-check-in.ts writeCheckIn': { writes: [], why: 'no sharing: a status' },
   'src/server/core/check-ins.ts updateStatus': { writes: [], why: 'no sharing: a status' },
   'src/server/core/events.ts createEventFor': {
     writes: ['...data.id', ...ALL_PARTS, 'startAt'],
