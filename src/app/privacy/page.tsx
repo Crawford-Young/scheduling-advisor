@@ -149,17 +149,19 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
               and profile image identify your account and are shown to you in the app; your name and
               profile image also appear on your Cybond profile, in user search, and to your friends.
-              If you delete an account that got free tokens from a deal, Cybond makes a code from
-              your email address, as described under Data deletion. Cybond uses calendar access only
-              to provide features you can see in the app: adding an event to your primary Google
-              Calendar when you accept a suggested time, and, if you turn on the import, copying
-              events from the calendars you picked into your Cybond calendar. The import checks
-              Google for changes when you pick a calendar, when you first load the calendar list and
-              it picks your primary calendar, when you press Sync now, and when you open your
-              calendar, or Cy or an app you connected reads your schedule, and the last sync is more
-              than an hour old. There is no background schedule: while you are not using Cybond,
-              nothing is synced. Google user data is not used for advertising, and it is not used to
-              develop or train AI models.
+              Cybond makes a code from your email address when your account is created during a
+              sign-up deal, when you enter a deal code, and when you delete your account. The first
+              two are only compared with the codes kept of deleted accounts, and are not stored. The
+              last is kept only if your account got free tokens from a deal, as described under Data
+              deletion. Cybond uses calendar access only to provide features you can see in the app:
+              adding an event to your primary Google Calendar when you accept a suggested time, and,
+              if you turn on the import, copying events from the calendars you picked into your
+              Cybond calendar. The import checks Google for changes when you pick a calendar, when
+              you first load the calendar list and it picks your primary calendar, when you press
+              Sync now, and when you open your calendar, or Cy or an app you connected reads your
+              schedule, and the last sync is more than an hour old. There is no background schedule:
+              while you are not using Cybond, nothing is synced. Google user data is not used for
+              advertising, and it is not used to develop or train AI models.
             </li>
             <li>
               <strong className="text-foreground">Who it is shared with.</strong> Imported events

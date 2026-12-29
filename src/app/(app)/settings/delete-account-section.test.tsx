@@ -27,7 +27,7 @@ type Props = React.ComponentProps<typeof DeleteAccountSection>
 const GOES =
   'This deletes your profile, calendar, check-ins, goals, friends, chats with Cy and connected apps. You will be signed out on every device. You cannot undo this.'
 const DEALS =
-  'If you got free tokens from a deal, we keep a code made from your email, so the same email does not get the same deal, or a second sign-up deal. It does not contain your email.'
+  'If you got free tokens from a deal, we keep a code made from your email, to stop the same email from getting that deal or a second sign-up deal. We delete it after 12 months, or when the deal ends if that is later. It does not contain your email.'
 const SUBSCRIPTION = 'Your subscription ends now.'
 const ANY_SUBSCRIPTION = 'Any subscription you still have ends now.'
 const NO_REFUND = "There's no automatic refund."

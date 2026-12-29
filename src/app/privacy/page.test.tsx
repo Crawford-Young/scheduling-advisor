@@ -459,7 +459,7 @@ describe('PrivacyPage', () => {
     }
     const used = screen.getByText('How it is used.').closest('li')!
     expect(used.textContent!.replace(/\s+/g, ' ')).toContain(
-      'and to your friends. If you delete an account that got free tokens from a deal, Cybond makes a code from your email address, as described under Data deletion. Cybond uses calendar access only',
+      'and to your friends. Cybond makes a code from your email address when your account is created during a sign-up deal, when you enter a deal code, and when you delete your account. The first two are only compared with the codes kept of deleted accounts, and are not stored. The last is kept only if your account got free tokens from a deal, as described under Data deletion. Cybond uses calendar access only',
     )
     const retained = screen.getByText('Retention and deletion.').closest('li')!
     expect(retained.textContent!.replace(/\s+/g, ' ')).toContain(
