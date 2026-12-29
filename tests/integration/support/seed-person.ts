@@ -36,6 +36,7 @@ import {
   seriesMerges,
   sessions,
   sessionSharingChoices,
+  siteBlockRules,
   tokenLedger,
   userGear,
   users,
@@ -199,6 +200,9 @@ async function seedCalendar(userId: string): Promise<CalendarRows> {
     onRule: true,
     visibility: 'private',
   })
+  await db
+    .insert(siteBlockRules)
+    .values({ userId, domain: 'chess.example', unblockTitles: ['Puzzles'] })
   return { seriesId, eventId }
 }
 

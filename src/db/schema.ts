@@ -952,6 +952,37 @@ export const eventTemplates = pgTable(
   ],
 )
 
+// ── Site blocking (#841) ─────────────────────────────────────────────────────
+// The sites a person blocks, one row per domain, with the event titles during
+// which each is open (an empty list: never). Titles, not ids, so a rule holds
+// for every event of that name. OWNER-ONLY: never in a friend, profile, search,
+// Cy or MCP shape. Guard: tests/unit/site-blocking-privacy.test.ts. Account
+// deletion cascades. The unique index serves the per-person read.
+const SITE_DOMAIN_MAX_LENGTH = 253
+
+export const siteBlockRules = pgTable(
+  'site_block_rules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    domain: text('domain').notNull(), // a bare host name, lower case, punycode
+    unblockTitles: jsonb('unblock_titles').$type<readonly string[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('site_block_rules_user_domain_unq').on(t.userId, t.domain),
+    check(
+      'site_block_rules_domain_length',
+      sql`char_length(${t.domain}) BETWEEN 1 AND ${sql.raw(String(SITE_DOMAIN_MAX_LENGTH))}`,
+    ),
+    check('site_block_rules_domain_lowercase', sql`${t.domain} = lower(${t.domain})`),
+    check('site_block_rules_unblock_titles_array', sql`jsonb_typeof(${t.unblockTitles}) = 'array'`),
+  ],
+)
+
 // ── Connections (cybond-specs#63) ─────────────────────────────────────────────
 
 const CONNECTION_PROVIDER_LITERALS = sql.raw(CONNECTION_PROVIDERS.map((p) => `'${p}'`).join(','))

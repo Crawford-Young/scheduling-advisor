@@ -477,6 +477,13 @@
       "when": 1798245986580,
       "tag": "0067_session_sharing_choices",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798577702869,
+      "tag": "0068_site_block_rules",
+      "breakpoints": true
     }
   ]
 }
