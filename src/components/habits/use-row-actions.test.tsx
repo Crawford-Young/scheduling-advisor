@@ -2633,14 +2633,14 @@ describe('a title stored past the cap (#423)', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('says the series was deleted elsewhere', async () => {
+  it('says the series has been deleted', async () => {
     updateSeriesMock.mockResolvedValueOnce({ error: 'Not found' })
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
     await user.click(screen.getByRole('button', { name: 'edit-series' }))
     await user.click(screen.getByRole('button', { name: 'series-save-new-time' }))
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This series was deleted elsewhere.'),
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This series has been deleted.'),
     )
   })
 

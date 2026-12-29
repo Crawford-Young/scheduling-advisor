@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  NOTHING_MOVED,
   TIME_CHANGED_ELSEWHERE,
   currentTimeOf,
   landedElsewhereText,
@@ -105,20 +106,26 @@ describe('timeRefusalText', () => {
 
   it('says an event on another weekday was moved, an all-day one and one with no time too', () => {
     expect(timeRefusalText(current, 'other-weekday', false)).toBe(
-      'The event was moved elsewhere to Thu, Jan 8, 10:00 AM - 11:00 AM. Nothing was saved. Check the day and save again.',
+      'The event is now Thu, Jan 8, 10:00 AM - 11:00 AM. Nothing was saved. Check the day and save again.',
     )
     expect(timeRefusalText({ ...current, allDay: true }, 'other-weekday', false)).toContain(
-      'to Thu, Jan 8, all day.',
+      'now Thu, Jan 8, all day.',
     )
     expect(
       timeRefusalText({ startAt: null, endAt: null, allDay: false }, 'other-weekday', false),
-    ).toContain('to no time.')
+    ).toContain('now no time.')
   })
 
   it('says nothing moved when All day changed under a drag', () => {
     expect(timeRefusalText({ ...current, allDay: true }, 'all-day-changed', false)).toBe(
       'The event is now Thu, Jan 8, all day. Nothing was moved.',
     )
+  })
+})
+
+describe('NOTHING_MOVED', () => {
+  it('says why without saying who', () => {
+    expect(NOTHING_MOVED).toBe('Nothing was moved: a time had changed.')
   })
 })
 
@@ -142,18 +149,18 @@ describe('landedElsewhereText', () => {
     ['day', written(8, 9, 13, true), 'Thu, Jan 8, all day'],
   ])('names where one event was saved when its %s is not the drop', (_part, time, words) => {
     expect(landedElsewhereText([dropped], [time], false)).toBe(
-      `Saved as ${words}: the time was changed elsewhere.`,
+      `Saved as ${words}: the time had changed.`,
     )
   })
 
   it('reads the clock as the person set it', () => {
     expect(landedElsewhereText([dropped], [written(6, 14, 15)], true)).toBe(
-      'Saved as Tue, Jan 6, 14:00 - 15:00: the time was changed elsewhere.',
+      'Saved as Tue, Jan 6, 14:00 - 15:00: the time had changed.',
     )
   })
 
   it('names no one time for a group', () => {
-    const text = 'Saved, but not every event is where you dropped it: a time was changed elsewhere.'
+    const text = 'Saved, but not every event is where you dropped it: a time had changed.'
     expect(
       landedElsewhereText([dropped, dropped], [written(6, 9, 13), written(6, 9, 12)], false),
     ).toBe(text)

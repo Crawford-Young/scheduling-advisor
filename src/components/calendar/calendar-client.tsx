@@ -68,6 +68,7 @@ import {
 import {
   saveMovesOnCurrentTime,
   saveOnCurrentTime,
+  type DraggedMove,
   saveOnSeenTime,
   timeRefusalOf,
   type CurrentTimeSave,
@@ -100,7 +101,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { EVENT_DELETED_ELSEWHERE, NOT_FOUND, isFixedSessionInTheWay } from '@/lib/refusals'
+import { EVENT_GONE, NOT_FOUND, isFixedSessionInTheWay } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -580,12 +581,20 @@ const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
+const GROUP_GONE = 'Nothing was moved: an event has been deleted.'
+
+// Why a drag moved nothing. A chip with no stored row yet (`opening`) was never
+// there to be deleted.
+function moveFailureText(error: unknown, moves: readonly DraggedMove[]): string {
+  if (error !== NOT_FOUND || moves.some(({ opening }) => opening === undefined)) return MOVE_FAILED
+  return moves.length > 1 ? GROUP_GONE : EVENT_GONE
+}
 /** "Keep private" was recorded, the series write it came with was not. */
 const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
 
 /** What a refused series write says: `refusals` as they are, null for any other. */
 function namedRefusal(error: unknown, refusals: readonly string[]): string | null {
-  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  if (error === NOT_FOUND) return EVENT_GONE
   return typeof error === 'string' && refusals.includes(error) ? error : null
 }
 
@@ -1293,7 +1302,7 @@ export function CalendarClient({
         if (!('error' in result)) return
         // Never saved, a chip has no stored row to have been deleted.
         const gone = result.error === NOT_FOUND && opening !== undefined
-        toast.error(gone ? EVENT_DELETED_ELSEWHERE : EDIT_FAILED)
+        toast.error(gone ? EVENT_GONE : EDIT_FAILED)
       },
       keepDraft,
     )
@@ -1393,7 +1402,7 @@ export function CalendarClient({
           // A group moves whole or not at all, so its refusal names no one time.
           if (moves.length > 1 && timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
           else if (refusedForTime(result, false)) return
-          else if ('error' in result) toast.error(MOVE_FAILED)
+          else if ('error' in result) toast.error(moveFailureText(result.error, moves))
           else sayIfLandedElsewhere(moves, written)
         },
       )

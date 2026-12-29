@@ -2068,7 +2068,7 @@ describe('CalendarClient — move and resize', () => {
 
     await waitFor(() =>
       expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
-        'Saved, but not every event is where you dropped it: a time was changed elsewhere.',
+        'Saved, but not every event is where you dropped it: a time had changed.',
       ),
     )
     expect(toastErrorMock).not.toHaveBeenCalled()
@@ -2084,6 +2084,46 @@ describe('CalendarClient — move and resize', () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(NOTHING_MOVED))
     expect(moveEventsMock).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
+  it.each([
+    ['dragged', 'trigger-resize', 'This event has been deleted.'],
+    ['group-dragged', 'trigger-group-move', 'Nothing was moved: an event has been deleted.'],
+  ])('says an event that is gone has been deleted when %s', async (_name, button, words) => {
+    moveEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: button }))
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(words))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
+  // A chip with no stored row yet was never there to be deleted.
+  it('says only that the move failed for a chip that was never stored', async () => {
+    moveEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={[]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'trigger-resize' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        'Could not reschedule — calendar restored',
+      ),
+    )
   })
 
   it('does not resize an event whose All day changed elsewhere, and says what it is now', async () => {
@@ -5091,7 +5131,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       const dialog = await findKeptDraft('edit')
       expect(updateSeriesDayMock).toHaveBeenCalledTimes(1)
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The event was moved elsewhere to Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
+        'The event is now Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
           'Nothing was saved. Check the day and save again.',
       )
       // The person's end, on the day the event has now.
@@ -5343,7 +5383,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
         timeSeen: OPENED,
       })
       expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
-        'The event was moved elsewhere to Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
+        'The event is now Thu, Jan 8, 9:00 AM - 10:00 AM. ' +
           'Nothing was saved. Check the day and save again.',
       )
       expect(dialog.dataset.initialTitle).toBe('Mine')
@@ -5364,7 +5404,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       await user.click(await screen.findByRole('button', { name: EVERY_TUESDAY }))
 
       await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
-      expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The event was moved elsewhere to Thu/)
+      expect(toastErrorMock.mock.lastCall![0]).toMatch(/^The event is now Thu/)
       expect(updateSeriesDayMock).toHaveBeenCalledExactlyOnceWith({
         eventId: 'evt-1',
         startAt: at(6, 11),
@@ -5461,7 +5501,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       expect(moveEventsMock).toHaveBeenNthCalledWith(2, move(time(6, 8, 13), time(6, 8, 10)))
       expect(toastErrorMock).not.toHaveBeenCalled()
       expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
-        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time was changed elsewhere.',
+        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time had changed.',
       )
     })
 
@@ -5470,7 +5510,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
       expect(moveEventsMock).toHaveBeenLastCalledWith(move(time(8, 14, 16), time(6, 14, 16)))
       expect(toastErrorMock).not.toHaveBeenCalled()
       expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
-        'Saved as Thu, Jan 8, 2:00 PM - 4:00 PM: the time was changed elsewhere.',
+        'Saved as Thu, Jan 8, 2:00 PM - 4:00 PM: the time had changed.',
       )
     })
 
@@ -5501,7 +5541,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
 
     await waitFor(() =>
       expect(toastInfoMock).toHaveBeenCalledExactlyOnceWith(
-        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time was changed elsewhere.',
+        'Saved as Tue, Jan 6, 8:00 AM - 1:00 PM: the time had changed.',
       ),
     )
     expect(updateSeriesDayMock).toHaveBeenCalledTimes(2)
@@ -5524,13 +5564,13 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
     ['this event', SERIES, updateEventMock, 'This event'],
     ['all in series', SERIES, updateSeriesOccurrencesMock, 'All in series'],
     ['every weekday', SERIES, updateSeriesDayMock, 'Every Tuesday, 9:00 AM'],
-  ] as const)('says a %s event was deleted elsewhere', async (_name, row, action, scope) => {
+  ] as const)('says a %s event has been deleted', async (_name, row, action, scope) => {
     action.mockResolvedValueOnce({ error: 'Not found' })
     const { user } = await open(row)
     await save(user, { title: 'Mine' }, scope)
 
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event was deleted elsewhere.'),
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event has been deleted.'),
     )
   })
 

@@ -50,10 +50,10 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import {
-  EVENT_DELETED_ELSEWHERE,
+  EVENT_GONE,
   NOT_FOUND,
   SERIES_CHANGED,
-  SERIES_DELETED_ELSEWHERE,
+  SERIES_GONE,
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
   isFixedSessionInTheWay,
@@ -906,7 +906,7 @@ function refusedAsChanged(error: unknown): error is string {
 
 /** The toast for a refused event save. */
 function eventSaveRefusal(error: unknown): string {
-  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  if (error === NOT_FOUND) return EVENT_GONE
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save event'
 }
 
@@ -919,7 +919,7 @@ function seriesSaveRefusal(error: unknown): string {
   // A Fixed session keeps a time another session would go without.
   if (isFixedSessionInTheWay(error)) return error
   if (refusedAsChanged(error)) return error
-  if (error === NOT_FOUND) return SERIES_DELETED_ELSEWHERE
+  if (error === NOT_FOUND) return SERIES_GONE
   if (refusedSlotClash(error)) return SERIES_SLOT_CLASH_ERROR
   // Nothing was written, and saving again is the fix.
   if (error === OCCURRENCES_UPDATE_ERROR) return OCCURRENCES_UPDATE_ERROR

@@ -11,8 +11,11 @@ const MINUTES_PER_HOUR = 60
 /** The refusal of a time edit whose `timeSeen` is not the time stored now. */
 export const TIME_CHANGED_ELSEWHERE = 'The time was changed elsewhere. Nothing was saved.'
 
-/** A drag or Move to… that wrote nothing for that, however many events it held. */
-export const NOTHING_MOVED = 'Nothing was moved: a time was changed elsewhere.'
+/**
+ * A drag or Move to… that wrote nothing for that, however many events it held.
+ * It does not say who changed it: it can be this tab's own earlier write.
+ */
+export const NOTHING_MOVED = 'Nothing was moved: a time had changed.'
 
 /** An event's time, both instants null when it has none. */
 export interface EventTime {
@@ -107,7 +110,7 @@ export function timeRefusalText(
     case 'ends-before-start':
       return `The time is now ${now}. Your change would end before it starts.`
     case 'other-weekday':
-      return `The event was moved elsewhere to ${now}. Nothing was saved. Check the day and save again.`
+      return `The event is now ${now}. Nothing was saved. Check the day and save again.`
     case 'series-shift':
       return `The time is now ${now}, so the series was not changed. Check the time and save again.`
     case 'all-day-changed':
@@ -139,7 +142,7 @@ export function landedElsewhereText(
   })
   if (asDropped) return null
   if (dropped.length > 1) {
-    return 'Saved, but not every event is where you dropped it: a time was changed elsewhere.'
+    return 'Saved, but not every event is where you dropped it: a time had changed.'
   }
-  return `Saved as ${timeWords(written[0]!, use24h)}: the time was changed elsewhere.`
+  return `Saved as ${timeWords(written[0]!, use24h)}: the time had changed.`
 }
