@@ -38,6 +38,12 @@ import {
 } from '@/lib/mcp/untrusted-content'
 import { reportMessage } from '@/lib/report-error'
 import { instantSchema } from '@/lib/schemas/instant'
+import {
+  MAX_DATE_YEAR,
+  MIN_DATE_YEAR,
+  localDateSchema,
+  namedZoneSchema,
+} from '@/lib/schemas/local-date'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import { wallClockToUtc } from '@/lib/series-generation'
@@ -47,7 +53,7 @@ import { mergeRoots } from '@/lib/series-merge'
 import { escapeLikePattern } from '@/lib/sql-like'
 import { NOT_FOUND } from '@/lib/refusals'
 import { minutesToTimeString } from '@/lib/time-of-day'
-import { resolveTimeZone, resolveViewerTimeZone } from '@/lib/viewer-time-zone'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekBounds } from '@/lib/weekly-fit'
 import { cursorSchema, encodeCursor, fitPage, pageLimitSchema } from '@/server/core/paging'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -84,14 +90,11 @@ export const MAX_SCHEDULE_DAYS = 31
 /** The longest span `getDayRatingsFor` reads, both end dates included. */
 export const MAX_DAY_RATING_DAYS = 92
 
-/** The years a date may fall in: wide for a calendar, and far inside what `Date` can hold. */
-export const MIN_DATE_YEAR = 2000
-export const MAX_DATE_YEAR = 2100
+export { MAX_DATE_YEAR, MIN_DATE_YEAR }
 
 const SINGLE_ROW_LIMIT = 1
 /** One row past the page is asked for, so a cut is known without a count query. */
 const NEXT_PAGE_PROBE_ROWS = 1
-const YEAR_DIGITS = 4
 /** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
 const NUL = String.fromCodePoint(0)
 /** Hour, minute, second and millisecond of the start of a day. */
@@ -257,27 +260,6 @@ export const SERIES_UNTRUSTED_FIELDS = Object.freeze([
 /** A rating is a date and a number: no typed text. */
 export const DAY_RATING_UNTRUSTED_FIELDS = Object.freeze([] as const)
 
-// A zone is any name Intl accepts (`resolveTimeZone`; the `tz` cookie also
-// refuses a raw offset), read in any letter case and answered in the spelling
-// Intl resolves, so the raw input is never echoed.
-const timeZoneSchema = z
-  .string()
-  .trim()
-  .transform((zone, context) => {
-    const resolved = resolveTimeZone(zone)
-    if (resolved !== null) return resolved
-    context.issues.push({ code: 'custom', message: 'Unknown time zone', input: zone })
-    return z.NEVER
-  })
-
-// `z.iso.date()` is strict `YYYY-MM-DD` and refuses impossible dates (Feb 30).
-// The year bound keeps every date, and the day after it, an instant `Date`
-// can hold: year 9999 plus a day is not one.
-const dateSchema = z.iso.date().refine((date) => {
-  const year = Number(date.slice(0, YEAR_DIGITS))
-  return year >= MIN_DATE_YEAR && year <= MAX_DATE_YEAR
-}, `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`)
-
 interface DateRange {
   readonly from: string
   readonly to: string
@@ -303,13 +285,13 @@ const searchCursor = cursorSchema('search', {
 })
 const habitsCursor = cursorSchema('habits', { offset: z.int().positive() })
 const seriesCursor = cursorSchema('series', { id: z.guid() })
-const ratingsCursor = cursorSchema('ratings', { date: dateSchema })
+const ratingsCursor = cursorSchema('ratings', { date: localDateSchema })
 
 const scheduleSchema = z
   .strictObject({
-    from: dateSchema,
-    to: dateSchema,
-    timeZone: timeZoneSchema.optional(),
+    from: localDateSchema,
+    to: localDateSchema,
+    timeZone: namedZoneSchema.optional(),
     limit: pageLimitSchema,
     cursor: scheduleCursor.optional(),
   })
@@ -334,7 +316,7 @@ const searchSchema = z.strictObject({
 const eventIdSchema = z.strictObject({ id: z.guid() })
 
 const habitsSchema = z.strictObject({
-  timeZone: timeZoneSchema.optional(),
+  timeZone: namedZoneSchema.optional(),
   limit: pageLimitSchema,
   cursor: habitsCursor.optional(),
 })
@@ -346,8 +328,8 @@ const seriesSchema = z.strictObject({
 
 const dayRatingsSchema = z
   .strictObject({
-    from: dateSchema,
-    to: dateSchema,
+    from: localDateSchema,
+    to: localDateSchema,
     limit: pageLimitSchema,
     cursor: ratingsCursor.optional(),
   })
