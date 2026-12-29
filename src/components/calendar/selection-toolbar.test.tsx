@@ -283,8 +283,22 @@ describe('SelectionToolbar', () => {
       expect(ctx.clear).not.toHaveBeenCalled()
     })
 
-    it('toasts a failed move, keeps the selection and still resyncs', async () => {
+    it.each([
+      ['Nothing was moved: an event has been deleted.', [WORK, RUN]],
+      ['This event has been deleted.', [RUN]],
+    ])('says "%s" for a move of what is gone, and resyncs', async (text, events) => {
       moveEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ events })
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(text))
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it('toasts a failed move, keeps the selection and still resyncs', async () => {
+      moveEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
       const user = userEvent.setup()
       const { ctx, onChanged } = setup()
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))

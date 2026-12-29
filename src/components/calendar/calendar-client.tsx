@@ -101,7 +101,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { EVENT_GONE, NOT_FOUND, isFixedSessionInTheWay } from '@/lib/refusals'
+import { EVENT_GONE, NOT_FOUND, isFixedSessionInTheWay, movesGoneText } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -581,13 +581,12 @@ const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
-const GROUP_GONE = 'Nothing was moved: an event has been deleted.'
 
 // Why a drag moved nothing. A chip with no stored row yet (`opening`) was never
 // there to be deleted.
 function moveFailureText(error: unknown, moves: readonly DraggedMove[]): string {
   if (error !== NOT_FOUND || moves.some(({ opening }) => opening === undefined)) return MOVE_FAILED
-  return moves.length > 1 ? GROUP_GONE : EVENT_GONE
+  return movesGoneText(moves.length)
 }
 /** "Keep private" was recorded, the series write it came with was not. */
 const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
