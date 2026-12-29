@@ -168,7 +168,7 @@ describe('saveSessionsFor', () => {
     expect(texts()[0]).toMatch(/^update "events" set "title"/)
   })
 
-  it('runs the save alone when no series is linked to Google or has choices stored', async () => {
+  it('runs the save alone when no series was imported, is linked to Google or has choices stored', async () => {
     stored({ series: [] })
 
     await save({ visibility: 'private' })
@@ -177,6 +177,7 @@ describe('saveSessionsFor', () => {
     expect(texts()[0]).toMatch(/^select .* from "event_series" where .*"kind" = /)
     expect(texts()[0]).not.toContain('"state"')
     expect(texts()[0]).toMatch(/ or exists \(select .* from "session_sharing_choices"/)
+    expect(texts()[0]).toContain('("event_series"."was_imported" = $')
     expect(texts()[1]).toMatch(/^update "events"/)
   })
 
@@ -211,6 +212,16 @@ describe('saveSessionsFor', () => {
       },
     ])
     expect(recorded()!.params).toEqual(expect.arrayContaining([EVENT, SERIES, USER, 1]))
+  })
+
+  it('marks the series as imported with the choice, and no other column of it', async () => {
+    stored({})
+
+    await save({ visibility: 'private' })
+
+    expect(recorded()!.sql).toMatch(
+      /"marked" as \(update "event_series" set "was_imported" = \$\d+ where \("event_series"\."user_id" = \$\d+ and "event_series"\."id" in \(\$\d+\) and "event_series"\."was_imported" = \$\d+ and \(select count\(\*\) from "saved"/,
+    )
   })
 
   it('stores an added date off the rule, in UTC for a series with no zone', async () => {
