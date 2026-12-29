@@ -57,6 +57,7 @@ import {
 } from './support/table-rows'
 
 const SHARED_TABLES: Readonly<Record<string, string>> = {
+  deleted_account_grants: 'which deals went to an account now gone, by a hash; it names no person',
   'drizzle.__drizzle_migrations': 'the list of applied migrations',
   oauth_clients: 'an app registers itself here before anyone connects it; it names no person',
   promotions: 'a deal offered to everyone; who was granted it is in promotion_grants',

@@ -291,6 +291,28 @@ export const promotionGrants = pgTable(
   ],
 )
 
+// What stays of a deleted account's deals (cybond-specs#21): one row per deal it
+// was credited with, so there is one signup deal per sign-in email and a deal's
+// limit counts every grant given. A keyed hash of the email, the deal and the
+// day: no user id, no email. The deal stays while a row points at it. Read and
+// written by the server only; guard: tests/unit/deleted-account-grants-boundary.test.ts.
+// Rules: docs/agents/promotions.md.
+export const deletedAccountGrants = pgTable(
+  'deleted_account_grants',
+  {
+    emailHash: text('email_hash').notNull(), // HMAC-SHA256, lower case hex
+    promotionId: uuid('promotion_id')
+      .notNull()
+      .references(() => promotions.id),
+    deletedOn: date('deleted_on', { mode: 'string' }).notNull(), // the UTC day
+  },
+  (t) => [
+    primaryKey({ columns: [t.emailHash, t.promotionId] }),
+    index('deleted_account_grants_promotion_id_idx').on(t.promotionId),
+    check('deleted_account_grants_hash_format', sql`${t.emailHash} ~ '^[0-9a-f]{64}$'`),
+  ],
+)
+
 // ── Event series (Wave 4) ────────────────────────────────────────────────────
 // A recurrence RULE plus fill fields and a `generatedThrough` high-water mark.
 // The sliding-window sweep materialises independent `events` rows from it — no
