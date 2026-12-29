@@ -93,6 +93,7 @@ export const seriesOccurrenceFieldsSchema = updateEventSchema
     fixed: true,
     details: true,
     detailsSharedChanged: true,
+    detailsBase: true,
     remindMinutesBefore: true,
   })
   .strict()
@@ -139,11 +140,13 @@ export const updateSeriesOccurrencesSchema = z
       new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
     { message: 'endAt must be after startAt', path: ['endAt'] },
   )
-  // `detailsSharedChanged` names blocks in `details`; it changes nothing alone.
+  // `detailsSharedChanged` and `detailsBase` are about `details`; they change nothing alone.
   .refine(
     (u) =>
       u.startAt !== undefined ||
-      Object.keys(u.fields ?? {}).some((key) => key !== 'detailsSharedChanged'),
+      Object.keys(u.fields ?? {}).some(
+        (key) => key !== 'detailsSharedChanged' && key !== 'detailsBase',
+      ),
     { message: 'Nothing to change' },
   )
 

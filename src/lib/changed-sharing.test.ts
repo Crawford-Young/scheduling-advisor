@@ -99,10 +99,12 @@ describe('changedDetails', () => {
     expect(changedDetails(retexted, opened)).toEqual({
       details: retexted,
       detailsSharedChanged: [],
+      detailsBase: { opened: ['n1'], edited: ['n1'] },
     })
     expect(changedDetails([block('n1', false)], opened)).toEqual({
       details: [block('n1', false)],
       detailsSharedChanged: ['n1'],
+      detailsBase: { opened: ['n1'], edited: [] },
     })
   })
 })

@@ -72,7 +72,7 @@ import {
   deleteEventFor,
   updateEventFor,
 } from '@/server/core/events'
-import { PLAN_CHANGED } from '@/lib/refusals'
+import { DETAILS_FULL, NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
@@ -536,6 +536,58 @@ describe('updateEventFor with ifDetails and unlessFixed', () => {
     )
 
     expect(result).toEqual({ error })
+  })
+})
+
+describe('updateEventFor with the list a form opened with', () => {
+  const note = (id: string, text: string): Record<string, unknown> => ({
+    id,
+    kind: 'note',
+    text,
+    shared: false,
+  })
+  const save = {
+    id: EVENT_ID,
+    details: [note('y', 'mine')],
+    detailsBase: { opened: ['y'], edited: ['y'] },
+  }
+  const written = (at: number): unknown => mockUpdateSet.mock.calls[at]![0].details
+
+  it('works the list out again when it moved as it was writing', async () => {
+    const before = storedRow({ details: null })
+    const after = storedRow({ details: [note('z', 'theirs')] })
+    mockSelectLimit
+      .mockResolvedValueOnce([before])
+      .mockResolvedValueOnce([{ details: after.details }])
+      .mockResolvedValueOnce([after])
+    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([after])
+
+    const result = await updateEventFor(USER_B, save)
+
+    expect(result).toEqual({ data: after })
+    expect(written(0)).toEqual([note('y', 'mine')])
+    expect(written(1)).toEqual([note('y', 'mine'), note('z', 'theirs')])
+  })
+
+  it.each([
+    ['is gone', []],
+    ['holds the same list', [{ details: null }]],
+  ])('does not try again when the row %s', async (_label, rows) => {
+    mockSelectLimit
+      .mockResolvedValueOnce([storedRow({ details: null })])
+      .mockResolvedValueOnce(rows)
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    expect(await updateEventFor(USER_B, save)).toEqual({ error: NOT_FOUND })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes nothing when the two lists do not fit together', async () => {
+    const theirs = Array.from({ length: 20 }, (_, at) => note(`t${at}`, 'theirs'))
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ details: theirs })])
+
+    expect(await updateEventFor(USER_B, save)).toEqual({ error: DETAILS_FULL })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 

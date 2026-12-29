@@ -89,7 +89,7 @@ import { events, eventSeries } from '@/db/schema'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
+import { DETAILS_FULL, NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { revalidatePath } from 'next/cache'
 import {
@@ -342,6 +342,33 @@ describe('updateSeriesOccurrencesFor and the series the page showed (cybond-spec
     expect(await updateSeriesOccurrencesFor(USER_B, SAME_TIME, options)).toEqual({ error })
     expect(mockBatch).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrencesFor over a list changed since the form opened', () => {
+  const note = (id: string): Record<string, unknown> => ({
+    id,
+    kind: 'note',
+    text: 'kept',
+    shared: false,
+  })
+  const theirs = Array.from({ length: 20 }, (_, at) => note(`t${at}`))
+  const base = { opened: [], edited: [] }
+
+  it('writes nothing when the two no longer fit', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: theirs },
+      ])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [] }])
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { details: [note('mine')], detailsBase: base },
+    })
+
+    expect(result).toEqual({ error: DETAILS_FULL })
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 

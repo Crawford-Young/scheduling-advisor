@@ -813,6 +813,7 @@ describe('useEventActions (one-off events)', () => {
         descriptionVisible: true,
         details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
         detailsSharedChanged: [],
+        detailsBase: { opened: ['n1'], edited: [] },
         remindMinutesBefore: 10,
       }),
     )
@@ -1810,8 +1811,8 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
       { weekday: 5, details: [] },
     ])
     expect(payload.dayVariantsSharedChanged).toEqual([
-      { weekday: 3, ids: ['n1'] },
-      { weekday: 5, ids: [] },
+      { weekday: 3, ids: ['n1'], base: { opened: ['n1'], edited: [] } },
+      { weekday: 5, ids: [], base: { opened: ['c1'], edited: [] } },
     ])
   })
 
@@ -1821,14 +1822,18 @@ describe('useSeriesActions — Per day from a stale dialog (#932)', () => {
     const evening = { weekday: 3, slot: 1, details: [flipped] }
     const payload = await savePerDay((seeded) => [...seeded, evening])
     expect(payload.dayVariants).toEqual([evening])
-    expect(payload.dayVariantsSharedChanged).toEqual([{ weekday: 3, slot: 1, ids: [flipped.id] }])
+    expect(payload.dayVariantsSharedChanged).toEqual([
+      { weekday: 3, slot: 1, ids: [flipped.id], base: { opened: [flipped.id], edited: [] } },
+    ])
   })
 
   it('compares a weekday’s first own blocks with the series’, and names none without details', async () => {
     const [seriesBlock] = SERIES_DETAILS
     const flipped = { ...seriesBlock!, shared: !seriesBlock!.shared }
     const payload = await savePerDay((seeded) => [...seeded, { weekday: 5, details: [flipped] }])
-    expect(payload.dayVariantsSharedChanged).toEqual([{ weekday: 5, ids: [flipped.id] }])
+    expect(payload.dayVariantsSharedChanged).toEqual([
+      { weekday: 5, ids: [flipped.id], base: { opened: [flipped.id], edited: [] } },
+    ])
 
     updateSeriesMock.mockClear()
     cleanup()
@@ -2030,6 +2035,7 @@ describe('useSeriesActions', () => {
         { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
       ],
       detailsSharedChanged: [],
+      detailsBase: { opened: ['c1'], edited: [] },
       remindMinutesBefore: 0,
     })
     // Left as the dialog opened, so it is not sent.

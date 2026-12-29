@@ -35,6 +35,7 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
 import { changedText } from '@/lib/changed-text'
 import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
+import { detailsBase } from '@/lib/details-merge'
 import { sameDetails } from '@/lib/detail-blocks-draft'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { changedFields } from '@/lib/series-scope-edit'
@@ -245,7 +246,8 @@ function variantsSharedChanged(
     if (details === undefined) return []
     const opened = sameDayTime(seeded, variant)?.details ?? seriesDetails
     const ids = sharedChanges(details, opened)
-    return [{ weekday, ...(slot === undefined ? {} : { slot }), ids }]
+    const base = detailsBase(details, opened)
+    return [{ weekday, ...(slot === undefined ? {} : { slot }), ids, base }]
   })
   return changed.length > 0 ? { dayVariantsSharedChanged: changed } : {}
 }

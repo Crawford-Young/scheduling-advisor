@@ -41,6 +41,7 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
+import { mergeDetails } from '@/lib/details-merge'
 import {
   NOT_FOUND,
   SERIES_CHANGED,
@@ -48,6 +49,7 @@ import {
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
   fixedSessionInTheWay,
+  DETAILS_FULL,
 } from '@/lib/refusals'
 import {
   findExerciseBlock,
@@ -963,15 +965,23 @@ function variantsKeepingShared(
   sent: readonly DayVariant[],
   stored: { readonly dayVariants: readonly DayVariant[]; readonly details: DetailBlock[] },
   changed: NonNullable<UpdateSeries['dayVariantsSharedChanged']>,
-): DayVariant[] {
-  return sent.map((variant) => {
-    if (variant.details === undefined) return variant
+): DayVariant[] | null {
+  const kept: DayVariant[] = []
+  for (const variant of sent) {
+    if (variant.details === undefined) {
+      kept.push(variant)
+      continue
+    }
     const at = [variant.weekday, slotOf(variant)] as const
     const own = variantAt(stored.dayVariants, ...at)?.details
     const before = own === undefined ? stored.details : parseStoredDetails(own, 'series')
-    const ids = variantAt(changed, ...at)?.ids ?? []
-    return { ...variant, details: keepStoredShared(variant.details, before, ids) }
-  })
+    const { ids = [], base } = variantAt(changed, ...at) ?? {}
+    const details =
+      base === undefined ? variant.details : mergeDetails(variant.details, before, base, ids)
+    if (details === null) return null
+    kept.push({ ...variant, details: keepStoredShared(details, before, ids) })
+  }
+  return kept
 }
 
 /**
@@ -2743,6 +2753,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     expectedSlots,
     expectedTime,
     detailsSharedChanged,
+    detailsBase,
     dayVariantsSharedChanged,
     replaceEditedPlans,
     ...sent
@@ -2780,22 +2791,28 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   const onRuleChanged = timesSent ? SERIES_TIMES_CHANGED : SERIES_CHANGED
 
-  // A form's blocks keep the stored Shared where the person did not change it.
+  // A form's lists go over the ones stored now (`mergeDetails`), and their
+  // blocks keep the stored Shared where the person did not change it.
   const storedDetails = parseStoredDetails(current.details, 'series')
+  const details =
+    sent.details === undefined || detailsBase === undefined
+      ? sent.details
+      : mergeDetails(sent.details, storedDetails, detailsBase, detailsSharedChanged)
+  const dayVariants =
+    sent.dayVariants === undefined || dayVariantsSharedChanged === undefined
+      ? sent.dayVariants
+      : variantsKeepingShared(
+          sent.dayVariants,
+          { ...current, details: storedDetails },
+          dayVariantsSharedChanged,
+        )
+  if (details === null || dayVariants === null) return { error: DETAILS_FULL }
   const fields = {
     ...sent,
-    ...(sent.details === undefined
+    ...(details === undefined
       ? {}
-      : { details: keepStoredShared(sent.details, storedDetails, detailsSharedChanged) }),
-    ...(sent.dayVariants === undefined || dayVariantsSharedChanged === undefined
-      ? {}
-      : {
-          dayVariants: variantsKeepingShared(
-            sent.dayVariants,
-            { ...current, details: storedDetails },
-            dayVariantsSharedChanged,
-          ),
-        }),
+      : { details: keepStoredShared(details, storedDetails, detailsSharedChanged) }),
+    ...(dayVariants === undefined ? {} : { dayVariants }),
   }
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce

@@ -1792,6 +1792,7 @@ describe('CalendarClient — edit persistence', () => {
         descriptionVisible: true,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
         detailsSharedChanged: [],
+        detailsBase: { opened: ['n1'], edited: [] },
         remindMinutesBefore: 30,
       }),
     )
@@ -5912,6 +5913,7 @@ describe('CalendarClient — This event / All in series', () => {
           descriptionVisible: true,
           details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
           detailsSharedChanged: [],
+          detailsBase: { opened: ['n1'], edited: [] },
           remindMinutesBefore: 30,
         },
       }),

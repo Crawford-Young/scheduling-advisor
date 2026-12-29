@@ -20,7 +20,8 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
+import { mergeSeriesDetails } from '@/lib/details-merge'
+import { DETAILS_FULL, NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
   MAX_DETAIL_BLOCKS,
@@ -807,7 +808,7 @@ export async function updateSeriesOccurrencesFor(
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { eventId, startAt, endAt, allDay, allowFixed, wallClockSlot } = parsed.data
-  const { detailsSharedChanged, ...sent } = parsed.data.fields ?? {}
+  const { detailsSharedChanged: switched, detailsBase, ...sent } = parsed.data.fields ?? {}
   const [edited] = await db
     .select({
       seriesId: events.seriesId,
@@ -884,7 +885,20 @@ export async function updateSeriesOccurrencesFor(
   const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
-  const fields: SeriesOccurrenceFields = sent
+  // A form's list goes over the ones stored now (`mergeSeriesDetails`).
+  const typedOver =
+    sent.details === undefined || detailsBase === undefined
+      ? undefined
+      : mergeSeriesDetails(
+          sent.details,
+          editedSharing.details,
+          seriesSharing.details,
+          detailsBase,
+          switched,
+        )
+  if (typedOver === null) return { error: DETAILS_FULL }
+  const detailsSharedChanged = typedOver?.sharedChanged ?? switched
+  const fields: SeriesOccurrenceFields = typedOver ? { ...sent, details: typedOver.details } : sent
   const details = fields.details ?? []
   const keptIds = keptBlockIds(details, detailsSharedChanged)
   // `list` with the Shared of the blocks the save did not change as the series
