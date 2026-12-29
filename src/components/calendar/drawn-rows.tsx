@@ -93,3 +93,52 @@ export function GridSeed({ token, rows, onSeed }: GridSeedProps): null {
   }, [token, rows, onSeed])
   return null
 }
+
+/** A chip's short form (or the grid's new-event form), which sits in a popover. */
+const SHORT_FORM = '[data-radix-popper-content-wrapper] form'
+
+export interface HeldReseed {
+  /** Re-seeds now, or once the open short form has closed. */
+  readonly ask: () => void
+  /**
+   * Drops a waiting re-seed, for a caller that re-seeds on its own later. True
+   * when one was waiting: the rows are then newer than the grid's copy.
+   */
+  readonly take: () => boolean
+}
+
+/**
+ * A re-seed draws a chip that changed day inside another column, which would
+ * close its short form with what was typed in it. So it waits for that form.
+ */
+export function useHeldReseed(reseed: () => void): HeldReseed {
+  const watchRef = React.useRef<MutationObserver | null>(null)
+  React.useEffect(() => () => watchRef.current?.disconnect(), [])
+  return React.useMemo(() => {
+    const open = (): boolean => document.querySelector(SHORT_FORM) !== null
+    const stop = (): void => {
+      watchRef.current?.disconnect()
+      watchRef.current = null
+    }
+    return {
+      ask: () => {
+        stop()
+        if (!open()) {
+          reseed()
+          return
+        }
+        watchRef.current = new MutationObserver(() => {
+          if (open()) return
+          stop()
+          reseed()
+        })
+        watchRef.current.observe(document.body, { childList: true, subtree: true })
+      },
+      take: () => {
+        const waiting = watchRef.current !== null
+        stop()
+        return waiting
+      },
+    }
+  }, [reseed])
+}

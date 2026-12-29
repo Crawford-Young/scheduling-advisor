@@ -34,7 +34,7 @@ import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
-import { GridSeed, useDrawnRows } from '@/components/calendar/drawn-rows'
+import { GridSeed, useDrawnRows, useHeldReseed } from '@/components/calendar/drawn-rows'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
@@ -774,7 +774,11 @@ export function CalendarClient({
   // restore the view. Bumping the token forces a re-seed while preserving
   // in-calendar week navigation. confirmedRef keeps a confirmed delete's
   // onOpenChange(false) close from firing a second immediate bump.
+  // A re-seed a refresh brings waits for an open short form (`useHeldReseed`).
   const [resyncToken, setResyncToken] = useState(0)
+  const bumpResyncToken = React.useCallback(() => setResyncToken((t) => t + 1), [])
+  const heldReseed = useHeldReseed(bumpResyncToken)
+  const { ask: askReseed } = heldReseed
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   // Tracks the router.refresh transition so the token bump waits until the
@@ -849,17 +853,17 @@ export function CalendarClient({
   React.useEffect(() => {
     if (seenDrawnRef.current === drawn) return
     seenDrawnRef.current = drawn
-    if (!isPending && !holdsUnsaved && !refreshQueuedRef.current) setResyncToken((t) => t + 1)
-  }, [drawn, isPending, holdsUnsaved])
+    if (!isPending && !holdsUnsaved && !refreshQueuedRef.current) askReseed()
+  }, [drawn, isPending, holdsUnsaved, askReseed])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
   React.useEffect(() => {
     if (!isRefreshing && refreshQueuedRef.current) {
       refreshQueuedRef.current = false
-      setResyncToken((t) => t + 1)
+      askReseed()
     }
-  }, [isRefreshing])
+  }, [isRefreshing, askReseed])
 
   // Every server-mutating path (success OR error) ends here: refresh, then bump
   // the token once the new events prop has arrived.
@@ -874,7 +878,7 @@ export function CalendarClient({
   // cancel and a dropped recurrence edit, where the props already hold server
   // truth and only the library's own optimistic change needs reverting.
   function resyncNow(): void {
-    setResyncToken((t) => t + 1)
+    bumpResyncToken()
   }
 
   // Every save runs here: `settle` reads the result, then refreshAndResync().
@@ -942,6 +946,9 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
+    // A re-seed held for this form: the sheet's close re-seeds, and the rows,
+    // not the grid's older copy, are what the event is now.
+    if (heldReseed.take()) drawnRows.seeded(events)
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
     setEditSeed(seed)

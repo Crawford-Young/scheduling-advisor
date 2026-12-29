@@ -1,7 +1,7 @@
-import { render, renderHook } from '@testing-library/react'
+import { render, renderHook, waitFor } from '@testing-library/react'
 import type * as React from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { GridSeed, useDrawnRows, type DrawnRow } from './drawn-rows'
+import { GridSeed, useDrawnRows, useHeldReseed, type DrawnRow } from './drawn-rows'
 
 const ROW: DrawnRow = {
   id: 'evt-1',
@@ -77,5 +77,56 @@ describe('GridSeed', () => {
     rerender(<GridSeed token={1} rows={[MOVED]} onSeed={onSeed} />)
     expect(onSeed).toHaveBeenLastCalledWith([MOVED])
     expect(onSeed).toHaveBeenCalledTimes(2)
+  })
+})
+
+/** A popover holding a form, as an open short form sits in the document. */
+function openShortForm(): HTMLElement {
+  const popover = document.createElement('div')
+  popover.setAttribute('data-radix-popper-content-wrapper', '')
+  popover.append(document.createElement('form'))
+  document.body.append(popover)
+  return popover
+}
+
+/** A MutationObserver reports after the current task. */
+const observed = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('useHeldReseed', () => {
+  it('re-seeds at once with no short form open', () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useHeldReseed(reseed))
+    result.current.ask()
+    expect(reseed).toHaveBeenCalledTimes(1)
+    expect(result.current.take()).toBe(false)
+  })
+
+  it('waits while the form is open, through other changes, and re-seeds once it goes', async () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useHeldReseed(reseed))
+    const popover = openShortForm()
+    result.current.ask()
+    result.current.ask()
+    const other = document.createElement('div')
+    document.body.append(other)
+    await observed()
+    expect(reseed).not.toHaveBeenCalled()
+
+    popover.remove()
+    await waitFor(() => expect(reseed).toHaveBeenCalledTimes(1))
+    expect(result.current.take()).toBe(false)
+    other.remove()
+  })
+
+  it.each(['taken', 'unmounted'])('does not re-seed once the wait is %s', async (end) => {
+    const reseed = vi.fn()
+    const { result, unmount } = renderHook(() => useHeldReseed(reseed))
+    const popover = openShortForm()
+    result.current.ask()
+    if (end === 'taken') expect(result.current.take()).toBe(true)
+    else unmount()
+    popover.remove()
+    await observed()
+    expect(reseed).not.toHaveBeenCalled()
   })
 })
