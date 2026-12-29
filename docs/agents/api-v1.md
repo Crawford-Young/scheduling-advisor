@@ -24,7 +24,7 @@ The phone app reads a person's week, one session with its plan, their habits and
 
 1. **Bearer present**, in the `Authorization` header only: a token in the URL is never read. Without one → 401.
 2. **Budgets read before the lookup**, caller IP then bearer; an empty one → 429 `Retry-After: 60`.
-3. **The token.** Missing, unknown, expired, revoked, another resource's: one 401 `unauthorized` with `WWW-Authenticate: Bearer`, which never says which, and never a redirect to the login page. A failed bearer spends the caller IP's budget.
+3. **The token.** Unknown, expired, revoked, for another resource, held by another client, or with any scope but `app:use` alone: one 401 `unauthorized` with `WWW-Authenticate: Bearer`, which never says which, and never a redirect to the login page. A failed bearer spends the caller IP's budget.
 4. **The user's limit**; a refusal spends the bearer's budget. A write then counts against the write limit too.
 5. **The body** of a write: not `application/json` → 415, over 256 KiB → 413, off the contract → 400.
 6. **The route**, with the `userId` of the verified token row. No route reads an identity from the request.
@@ -42,6 +42,24 @@ The write limit fails open, unlike the MCP one: a check-in is the person's own t
 - **`src/proxy.ts` lets `/api/v1` through** so it answers its own 401. A new route there MUST go through `serveApi`: `tests/unit/api-auth-gate.test.ts` lists each one.
 - **Layers.** Route files name a handler from `src/server/api-v1/`, which calls the core. Only `src/server/**` may import the core. The app's readers share the row queries of the MCP readers (`src/server/core/read-rows.ts`) and shape them apart, so a change for one never changes what the other answers.
 - **Faults** are reported by name only, never with a query, a bound value or a token.
+
+## Signing in
+
+The app is one of Cybond's own OAuth clients (`src/server/oauth/first-party-clients.ts`; the server's rules are in `docs/agents/mcp-oauth.md`), so it never registers:
+
+| Parameter               | Value                                                       |
+| ----------------------- | ----------------------------------------------------------- |
+| `client_id`             | `cybond-phone-app` (public: it has no secret)               |
+| `redirect_uri`          | `dev.crawfordyoung.cybond:/oauth/callback`, matched exactly |
+| `scope`                 | `app:use`, and nothing beside it                            |
+| `resource`              | `https://cybond.crawfordyoung.dev/api/v1`                   |
+| `code_challenge_method` | `S256`                                                      |
+
+- **The flow.** The app opens `/oauth/authorize` in the system browser, the person signs in and presses Allow, and the code comes back on the redirect. `/api/oauth/token` trades it for a 30-minute access token and a refresh token; each refresh replaces both, and a refresh token used twice ends the sign-in. Signing out posts the refresh token to `/api/oauth/revoke`.
+- **No plan is needed**, as on the website: `mayConnect` says so to the consent page, its action, the code exchange and the refresh. MCP clients and the browser extension still need one.
+- **One token, one door.** `serveApi` checks the token with `verifyClientToken(token, APP_ACCESS)`: this client, this resource and exactly this scope. The app's token opens nothing at `/api/mcp` or for the browser extension, and theirs open nothing here.
+- **Settings → Connected apps** lists it as "Cybond phone app" and Disconnect signs it out. A person has one grant per client, so that is every phone they signed in on.
+- **What a custom scheme does not prove.** Another app on the phone could claim it. PKCE stops that app from using a code it catches, but not from starting a sign-in of its own under this name, so consent is asked every time and says to go on only when the person just started it.
 
 ## The check-in
 
@@ -66,4 +84,4 @@ Without a stored answer to give, an event with no start is refused with 409 `no_
 
 ## Tests
 
-`src/server/api-v1/endpoint.test.ts` (order, limits, headers), `tests/unit/app/api/v1/routes.test.ts` (each route), `src/server/core/app-{reads,check-in}.test.ts`, and on a real Postgres `tests/integration/api-v1-reads.pg.test.ts` and `api-v1-check-in.pg.test.ts` (every route with no token and with an unknown, expired, revoked, MCP or other person's one; the check-in races).
+`src/server/api-v1/endpoint.test.ts` (order, limits, headers), `tests/unit/app/api/v1/routes.test.ts` (each route), `src/server/core/app-{reads,check-in}.test.ts`, and on a real Postgres `tests/integration/api-v1-reads.pg.test.ts` and `api-v1-check-in.pg.test.ts` (every route with no token and with an unknown, expired, revoked or other person's one, and with every kind that is not the app's; the check-in races) and `api-v1-sign-in.pg.test.ts` (the whole sign-in without a plan, refresh, replay, disconnect, and each client's token at the others' doors). `tests/integration/support/app-token.ts` makes their tokens: a new route's test runs through its `NOT_THE_APPS` too.

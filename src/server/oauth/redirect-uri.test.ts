@@ -86,6 +86,12 @@ describe('redirect hosts', () => {
     expect(redirectHostOf('http://127.0.0.1:33418/callback')).toBe('127.0.0.1:33418')
   })
 
+  it('names the scheme of the phone app’s redirect, which has no host', () => {
+    expect(redirectHostOf('dev.crawfordyoung.cybond:/oauth/callback')).toBe(
+      'dev.crawfordyoung.cybond',
+    )
+  })
+
   it('tells loopback redirects apart', () => {
     expect(isLoopbackRedirect('http://localhost:6274/cb')).toBe(true)
     expect(isLoopbackRedirect('http://[::1]:8080/cb')).toBe(true)

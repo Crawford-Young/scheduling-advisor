@@ -17,6 +17,22 @@ Cybond is its own OAuth 2.1 authorization server for the hosted MCP route (cybon
 - **CORS and methods.** Discovery documents are GET with `Access-Control-Allow-Origin: *` and `max-age=3600`. The token, revoke and register endpoints send no CORS headers. Every route exports `OPTIONS` answering 405 (`methodNotAllowed`), because Next otherwise auto-answers it with 204.
 - **Proxy.** `src/proxy.ts` lets `/api/mcp` and exactly `/api/oauth/token`, `/api/oauth/revoke` and `/api/oauth/register` through (any other route under `/api/oauth/` is gated, #347) (machine clients need an OAuth answer, not the proxy's own 401, which carries no challenge; `docs/agents/routes-and-public-pages.md`); `/.well-known/*` and `/oauth/authorize` are outside the matcher. `tests/unit/proxy.test.ts` pins these paths.
 
+## Cybond's own clients (`first-party-clients.ts`)
+
+Two clients are built in, one row each in one table; no request can register, change or replace them.
+
+| Client id             | What it is                                               | Scope          | Resource                   | Needs a plan |
+| --------------------- | -------------------------------------------------------- | -------------- | -------------------------- | ------------ |
+| `cybond-site-blocker` | the browser extension (`extension-client.ts`)            | `blocker:read` | `BLOCKER_RESOURCE`         | yes          |
+| `cybond-phone-app`    | the phone app (`app-client.ts`, `docs/agents/api-v1.md`) | `app:use`      | `API_RESOURCE` (`/api/v1`) | no           |
+
+- **The client decides its world.** `scopesAskedBy`, `resourceOf` and `namesResourceOf` give one of these its one scope on its one resource and nothing else, and every other client the calendar scopes on `/api/mcp` and nothing else. A refresh is held to its token's client, resource and scopes, so nothing crosses later.
+- **One bearer check.** `verifyClientToken(token, access)` (`tokens.ts`) takes a live token only from that client, for that resource, with exactly that scope. It stands on `verifyAccessToken`, the MCP server's own check, and an endpoint for one of these clients uses it, never a check of its own.
+- **Redirects.** `isClientRedirect` sends one of these only to the redirect in its row, exactly, and goes by the table even when the stored row says otherwise. `isReservedRedirect` keeps the extension's host and the app's scheme from every other client, at registration and again at authorize.
+- **The plan.** `mayConnect(clientId, plan)` is the only plan check: the consent page, its action, the code exchange and the refresh all ask it.
+- **The words** a person reads about them, on the consent page and in Settings, are in `src/components/oauth/first-party-copy.ts`. The consent page shows their one scope ticked and locked; Settings shows no host and no activity for them, since only MCP calls are recorded.
+- **To add one**, write a file with its facts and a row in the table, a scope in `FIRST_PARTY_SCOPES` (`config.ts`), and its copy in `scope-copy.ts` and `first-party-copy.ts`.
+
 ## The /api/mcp route (`src/server/mcp/endpoint.ts`)
 
 `handleMcp` refuses in a fixed order; each step answers before the next runs:
@@ -62,12 +78,13 @@ The route (`src/app/api/mcp/route.ts`) sets `maxDuration = 30` seconds, so a stu
 
 | File                                                                                                                          | What it holds                                                                                                                     |
 | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `config.ts`                                                                                                                   | `ISSUER`, `MCP_RESOURCE`, the three scopes, scope parsing                                                                         |
+| `config.ts`                                                                                                                   | `ISSUER`, the resources, the scopes, scope parsing                                                                                |
 | `crypto.ts`                                                                                                                   | minting (`cyb_at_`, `cyb_rt_`, `dcr_`, codes), `hashSecret`, PKCE checks                                                          |
 | `store.ts`                                                                                                                    | every SQL statement, one statement each (`listConnections` for Settings); integration: `tests/integration/oauth-store.pg.test.ts` |
 | `tokens.ts`                                                                                                                   | the token service: issue code, exchange, refresh, revoke, verify access token                                                     |
 | `clients.ts`                                                                                                                  | `resolveClient`: stored DCR or fresh CIMD row, else limited fetch and upsert                                                      |
 | `cimd.ts`, `cimd-transport.ts`                                                                                                | CIMD id check, SSRF guard, document fetch and parsing                                                                             |
+| `first-party-clients.ts`, `extension-client.ts`, `app-client.ts`                                                              | Cybond's own clients: the table and its rules, and each one's facts                                                               |
 | `client-metadata.ts`, `redirect-uri.ts`                                                                                       | client name cleaning, redirect-URI rules                                                                                          |
 | `http.ts`                                                                                                                     | form reading, body cap, query refusal, RFC 6749 errors, `methodNotAllowed`                                                        |
 | `token-endpoint.ts`, `revoke-endpoint.ts`, `register-endpoint.ts`                                                             | the endpoint handlers                                                                                                             |
@@ -81,3 +98,4 @@ The route (`src/app/api/mcp/route.ts`) sets `maxDuration = 30` seconds, so a stu
 | `src/server/actions/oauth-connections.ts`                                                                                     | `revokeConnection(grantId)`: the Settings Disconnect action (`sessionUserId`, fails open)                                         |
 | `src/app/(app)/settings/connected-apps-section.tsx`                                                                           | Settings → Connected apps: rows, scopes, recent activity, Disconnect confirm                                                      |
 | `src/components/oauth/scope-copy.ts`                                                                                          | the scopes in plain words, shared by the consent screen and Settings                                                              |
+| `src/components/oauth/first-party-copy.ts`                                                                                    | what the consent screen and Settings say about Cybond's own clients                                                               |

@@ -32,6 +32,12 @@ export const SCOPE_COPY: readonly ScopeCopy[] = [
     detail:
       'The sites you block and the start, end and title of the events that unblock them, for the next 24 hours.',
   },
+  {
+    scope: 'app:use',
+    title: 'See your calendar and log check-ins.',
+    detail:
+      'Your events (including private ones), session plans and habits, and the check-ins you make in the app.',
+  },
 ]
 
 /** The copy for the scopes given, in canonical order; unknown names are dropped. */

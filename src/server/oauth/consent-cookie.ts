@@ -7,7 +7,7 @@ import {
   ticketKey,
   type TicketKind,
 } from '@/server/signed-ticket'
-import { BLOCKER_SCOPE, OAUTH_SCOPES, type OAuthScope } from './config'
+import { FIRST_PARTY_SCOPES, OAUTH_SCOPES, type OAuthScope } from './config'
 
 // The consent cookie (cybond-specs#37, design note §2.3, §11 "Consent CSRF").
 // A PLAIN server-only module. GET /oauth/authorize validates the request and
@@ -53,7 +53,7 @@ export interface ConsentTicket extends AuthorizationRequest {
   readonly expiresAt: number
 }
 
-const scopeSchema = z.enum([BLOCKER_SCOPE, ...OAUTH_SCOPES])
+const scopeSchema = z.enum([...FIRST_PARTY_SCOPES, ...OAUTH_SCOPES])
 
 const ticketSchema = z.strictObject({
   clientId: z.string().min(1),

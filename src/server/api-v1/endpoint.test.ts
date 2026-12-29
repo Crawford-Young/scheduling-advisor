@@ -48,7 +48,12 @@ import { hashSecret } from '@/server/oauth/crypto'
 const URL_BASE = 'https://cybond.test/api/v1/schedule'
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
 const IP = '203.0.113.7'
-const RECORD = { userId: 'user-1', grantId: 'grant-1' }
+const RECORD = {
+  userId: 'user-1',
+  grantId: 'grant-1',
+  clientId: 'cybond-phone-app',
+  scopes: ['app:use'],
+}
 
 function request(authorization: string | null = `Bearer ${TOKEN}`, url = URL_BASE): Request {
   return new Request(url, {
@@ -120,6 +125,19 @@ describe('serveApi: who is asking', () => {
     await expectError(dead, 'unauthorized')
     await expectError(refresh, 'unauthorized')
     expect(limiters.apiIpRatelimit.limit.mock.calls).toEqual([[`api:ip:${IP}`], [`api:ip:${IP}`]])
+    expect(handle).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another client', { clientId: 'dcr_other' }],
+    ['the browser extension', { clientId: 'cybond-site-blocker', scopes: ['blocker:read'] }],
+    ['a calendar scope', { scopes: ['cybond.read'] }],
+    ['more than its scope', { scopes: ['app:use', 'cybond.read'] }],
+    ['no scope', { scopes: [] }],
+  ])('answers 401 to a live token with %s, like a dead one', async (_, change) => {
+    store.findAccessToken.mockResolvedValue({ ...RECORD, ...change })
+    await expectError(await serveApi(request(), handle), 'unauthorized')
+    expect(limiters.apiIpRatelimit.limit).toHaveBeenCalledOnce()
     expect(handle).not.toHaveBeenCalled()
   })
 

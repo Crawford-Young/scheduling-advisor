@@ -7,7 +7,7 @@ import {
   type AuthorizationRequest,
 } from './consent-cookie'
 import { isCodeChallenge } from './crypto'
-import { isClientRedirect, namesResourceOf, resourceOf, scopesAskedBy } from './extension-client'
+import { isClientRedirect, namesResourceOf, resourceOf, scopesAskedBy } from './first-party-clients'
 import type { OAuthClient } from './store'
 
 // GET /oauth/authorize (cybond-specs#37, design note §2.3, §10, §11). A PLAIN
@@ -125,7 +125,7 @@ type CheckResult =
   | { readonly ok: true; readonly scopes: OAuthScope[] }
   | { readonly ok: false; readonly error: AuthorizeErrorCode }
 
-/** The scopes asked for, on the client's own terms (extension-client.ts), or the error. */
+/** The scopes asked for, on the client's own terms (first-party-clients.ts), or the error. */
 function checkParameters(query: URLSearchParams, clientId: string, stateOk: boolean): CheckResult {
   const fail = (error: AuthorizeErrorCode): CheckResult => ({ ok: false, error })
   if (isRepeated(query) || !stateOk) return fail('invalid_request')

@@ -29,7 +29,7 @@ vi.mock('@/lib/redis', async (importOriginal) => {
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, oauthClients, oauthTokens, users } from '@/db/schema'
+import { checkIns, events, eventSeries, oauthTokens, users } from '@/db/schema'
 import { GET as getEvent } from '@/app/api/v1/events/[eventId]/route'
 import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
@@ -45,52 +45,18 @@ import {
   type ApiSchedule,
 } from '@/lib/api-v1/contract'
 import { wholeEventResults } from '@/lib/day-check-in'
-import { API_RESOURCE, MCP_RESOURCE } from '@/server/oauth/config'
 import { hashSecret, mintAccessToken } from '@/server/oauth/crypto'
-import { revokeConnection, upsertGrant } from '@/server/oauth/store'
+import { revokeConnection } from '@/server/oauth/store'
 import { resetDatabase } from '../e2e/support/database'
+import { NOT_THE_APPS, seedTokenClients, tokenFor } from './support/app-token'
 
 const OWNER = '1a000000-0000-4000-8000-00000000001a'
 const OTHER = '1b000000-0000-4000-8000-00000000001b'
-const CLIENT = 'dcr_pg-api-client'
 const DAY = '2027-05-10'
 const DAY_START = new Date(`${DAY}T09:00:00Z`)
 const DAY_END = new Date(`${DAY}T10:00:00Z`)
 const MS_PER_HOUR = 3_600_000
 const CHECKED_AT = new Date('2027-05-10T10:30:00.250Z')
-
-interface NewToken {
-  readonly token: string
-  readonly grantId: string
-}
-
-async function tokenFor(
-  userId: string,
-  { resource = API_RESOURCE, expiresInMs = MS_PER_HOUR } = {},
-): Promise<NewToken> {
-  const grantId = await upsertGrant({
-    userId,
-    clientId: CLIENT,
-    clientName: 'PG app',
-    redirectHost: 'app.example.test',
-    scopes: ['cybond.read'],
-  })
-  const token = mintAccessToken()
-  await db.insert(oauthTokens).values({
-    id: randomUUID(),
-    tokenHash: hashSecret(token),
-    kind: 'access',
-    grantId,
-    userId,
-    clientId: CLIENT,
-    familyId: randomUUID(),
-    scopes: ['cybond.read'],
-    resource,
-    expiresAt: new Date(Date.now() + expiresInMs),
-    familyExpiresAt: new Date(Date.now() + MS_PER_HOUR),
-  })
-  return { token, grantId }
-}
 
 function request(path: string, token?: string): Request {
   return new Request(`https://cybond.example.test/api/v1${path}`, {
@@ -131,9 +97,7 @@ beforeAll(async () => {
     { id: OTHER, email: 'pg-api-other@example.test', name: 'Other', timezone: 'Asia/Tokyo' },
     { id: OWNER, email: 'pg-api-owner@example.test', name: 'Owner', timezone: 'Europe/Paris' },
   ])
-  await db
-    .insert(oauthClients)
-    .values({ id: CLIENT, kind: 'dcr', clientName: 'PG app', redirectUris: ['app.test:/cb'] })
+  await seedTokenClients()
   const series = async (userId: string, title: string): Promise<string> => {
     const [row] = await db
       .insert(eventSeries)
@@ -217,8 +181,7 @@ describe.each(ROUTES)('%s: whose token opens it', (_, ask) => {
       .update(oauthTokens)
       .set({ revokedAt: new Date(), revokedReason: 'client_revoked' })
       .where(eq(oauthTokens.tokenHash, hashSecret(revoked.token)))
-    const mcp = await tokenFor(OWNER, { resource: MCP_RESOURCE })
-    for (const token of [undefined, mintAccessToken(), expired.token, revoked.token, mcp.token]) {
+    for (const token of [undefined, mintAccessToken(), expired.token, revoked.token]) {
       const answer = await ask(token)
       expect(answer.status).toBe(401)
       expect(answer.headers.get('Location')).toBeNull()
@@ -226,6 +189,14 @@ describe.each(ROUTES)('%s: whose token opens it', (_, ask) => {
         error: { code: 'unauthorized', message: 'Sign in again' },
       })
     }
+  })
+
+  it.each(NOT_THE_APPS)('refuses %s like an unknown one', async (_name, kind) => {
+    const answer = await ask((await tokenFor(OWNER, kind)).token)
+    const unknown = await ask(mintAccessToken())
+    expect(answer.status).toBe(401)
+    expect([...answer.headers]).toEqual([...unknown.headers])
+    expect(await answer.json()).toEqual(await unknown.json())
   })
 
   it('closes to a token when its connection is disconnected', async () => {

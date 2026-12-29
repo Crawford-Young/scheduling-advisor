@@ -8,6 +8,7 @@ import { Checkbox, Label } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { OAuthScope } from '@/server/oauth/config'
+import { firstPartyCopyOf } from './first-party-copy'
 import { scopeCopyOf } from './scope-copy'
 
 // The consent screen (cybond-specs#37, design note §5). Every value arrives
@@ -17,7 +18,7 @@ import { scopeCopyOf } from './scope-copy'
 
 export interface ConsentScreenProps {
   readonly clientName: string
-  /** Cybond's own extension, decided by the server from the client id. */
+  /** One of Cybond's own clients, decided by the server from the client id. */
   readonly firstParty: boolean
   readonly redirectHost: string
   readonly runsLocally: boolean
@@ -26,8 +27,8 @@ export interface ConsentScreenProps {
   readonly nonce: string
 }
 
-/** Ticked, disabled and always granted (Q3); the extension's one scope too (#841). */
-const LOCKED_SCOPES: ReadonlySet<OAuthScope> = new Set(['cybond.read', 'blocker:read'])
+/** Ticked, disabled and always granted (Q3); so is the one scope of a client of Cybond's own. */
+const ALWAYS_LOCKED: OAuthScope = 'cybond.read'
 
 type Decision = 'allow' | 'deny'
 
@@ -56,6 +57,7 @@ export function ConsentScreen({
   const [pending, startTransition] = useTransition()
   const [leaving, setLeaving] = useState(false)
   const offered = scopeCopyOf(scopes)
+  const own = firstParty ? firstPartyCopyOf(scopes) : null
 
   function toggle(scope: OAuthScope, on: boolean): void {
     setTicked((current) => {
@@ -92,13 +94,10 @@ export function ConsentScreen({
           id={`${baseId}-title`}
           className="text-foreground text-2xl font-semibold tracking-tight"
         >
-          Connect {clientName} to Cybond?
+          {own === null ? `Connect ${clientName} to Cybond?` : own.heading}
         </h1>
-        {firstParty ? (
-          <p className="text-foreground text-sm leading-relaxed">
-            {clientName} is a browser extension made by Cybond. It blocks the sites on your list
-            except during the events you choose.
-          </p>
+        {own !== null ? (
+          <p className="text-foreground text-sm leading-relaxed">{own.intro}</p>
         ) : (
           <>
             <p className="text-foreground text-sm leading-relaxed">
@@ -123,14 +122,15 @@ export function ConsentScreen({
           </legend>
           {offered.map(({ scope, title, detail }) => {
             const id = `${baseId}-${scope}`
+            const locked = own !== null || scope === ALWAYS_LOCKED
             return (
               <div key={scope} className="flex items-start gap-3">
                 <Checkbox
                   id={id}
                   aria-describedby={`${id}-detail`}
                   className="mt-0.5"
-                  checked={LOCKED_SCOPES.has(scope) || ticked.has(scope)}
-                  disabled={LOCKED_SCOPES.has(scope) || busy}
+                  checked={locked || ticked.has(scope)}
+                  disabled={locked || busy}
                   onCheckedChange={(next) => toggle(scope, next === true)}
                 />
                 <div className="flex flex-col gap-1">
@@ -160,8 +160,8 @@ export function ConsentScreen({
       <div className="flex flex-col gap-2 text-sm">
         <p className="text-foreground">
           <strong className="font-semibold">It will never:</strong>{' '}
-          {firstParty
-            ? 'see any other event, change your calendar, or tell Cybond which sites you visit.'
+          {own !== null
+            ? own.never
             : 'see your friends or their events, see your email or payment details, use your Cy tokens, or change your sharing settings.'}
         </p>
         <p className="text-muted-foreground">

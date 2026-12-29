@@ -4,7 +4,7 @@ import { API_ERROR_STATUS, type ApiError, type ApiErrorCode } from '@/lib/api-v1
 import { clientIp } from '@/lib/client-ip'
 import { NOT_FOUND } from '@/lib/refusals'
 import type { ReadResult } from '@/server/core/read-rows'
-import { API_RESOURCE } from '@/server/oauth/config'
+import { APP_ACCESS } from '@/server/oauth/first-party-clients'
 import {
   hasContentType,
   JSON_CONTENT_TYPE,
@@ -21,7 +21,7 @@ import {
 } from '@/server/oauth/limits'
 import { reportRedacted } from '@/server/oauth/report'
 import { touchGrant, type AccessTokenRecord } from '@/server/oauth/store'
-import { verifyAccessToken } from '@/server/oauth/tokens'
+import { verifyClientToken } from '@/server/oauth/tokens'
 
 // What every `/api/v1` route does around its own work (cybond-specs#67,
 // docs/agents/api-v1.md). A plain server-only module, never 'use server'. The
@@ -83,8 +83,8 @@ export function invalidRequest(error: z.ZodError): Response {
 
 /**
  * The live token the request carries, or the answer that refuses it. Missing,
- * unknown, expired, revoked and another resource's tokens all get the same
- * 401, so an answer never says which. Only a failed bearer spends the caller
+ * unknown, expired and revoked tokens, and any token that is not the phone
+ * app's own, all get the same 401, so an answer never says which. Only a failed bearer spends the caller
  * IP's budget, so people behind one address cannot lock each other out.
  */
 async function authenticate(req: Request): Promise<AccessTokenRecord | Response> {
@@ -94,7 +94,7 @@ async function authenticate(req: Request): Promise<AccessTokenRecord | Response>
   if ((await apiIpPeek(ip)) !== 'ok') return apiError('too_many_requests')
   if ((await apiBearerPeek(token)) !== 'ok') return apiError('too_many_requests')
 
-  const record = await verifyAccessToken(token, API_RESOURCE)
+  const record = await verifyClientToken(token, APP_ACCESS)
   if (record === null) {
     await apiIpSpend(ip)
     return apiError('unauthorized')

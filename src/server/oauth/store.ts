@@ -363,7 +363,7 @@ export async function insertDcrClient(input: ClientMetadata): Promise<OAuthClien
 }
 
 /**
- * The row a built-in client's grants point at (extension-client.ts), written
+ * The row a built-in client's grants point at (first-party-clients.ts), written
  * at each approval. Only the foreign key reads it: the client itself is
  * answered from code. Its age starts again each time, so a `sweep` running
  * alongside leaves it for the grant that follows.

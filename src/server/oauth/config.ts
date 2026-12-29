@@ -10,7 +10,7 @@ import type { McpScope } from '@/server/mcp/actor'
 
 export const ISSUER = SITE_URL
 export const MCP_RESOURCE = `${SITE_URL}/api/mcp`
-/** The phone app's API: the app's one resource (docs/agents/api-v1.md). */
+/** The phone app's API: the app's one resource (app-client.ts, docs/agents/api-v1.md). */
 export const API_RESOURCE = `${SITE_URL}${API_V1_PATH}`
 /** The site blocking endpoint: the browser extension's one resource (extension-client.ts). */
 export const BLOCKER_RESOURCE = `${SITE_URL}/api/site-blocking`
@@ -30,8 +30,15 @@ export const OAUTH_SCOPES: readonly McpScope[] = Object.freeze([
  */
 export const BLOCKER_SCOPE = 'blocker:read'
 
-/** What a grant, code or token row can hold: calendar scopes, or the extension's one. */
-export type OAuthScope = McpScope | typeof BLOCKER_SCOPE
+/** The phone app's one scope: what `/api/v1` answers. Not in OAUTH_SCOPES, like the extension's. */
+export const APP_SCOPE = 'app:use'
+
+/** The scopes only Cybond's own clients hold, one each (first-party-clients.ts). */
+export const FIRST_PARTY_SCOPES = [BLOCKER_SCOPE, APP_SCOPE] as const
+export type FirstPartyScope = (typeof FIRST_PARTY_SCOPES)[number]
+
+/** What a grant, code or token row can hold: calendar scopes, or one of Cybond's own clients' one. */
+export type OAuthScope = McpScope | FirstPartyScope
 
 /** Every calendar grant holds it: the consent screen shows it ticked and locked (Q3). */
 export const ALWAYS_GRANTED_SCOPE: McpScope = 'cybond.read'

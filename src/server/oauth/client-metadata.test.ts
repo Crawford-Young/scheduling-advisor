@@ -6,6 +6,7 @@ import {
   checkedClientMetadata,
   sanitizeClientName,
 } from './client-metadata'
+import { APP_REDIRECT_URI } from './app-client'
 import { EXTENSION_REDIRECT_URI } from './extension-client'
 
 // Design §2.2: what a DCR request or a CIMD document may register. The name
@@ -138,7 +139,7 @@ describe('checkedClientMetadata', () => {
   })
 })
 
-describe("the browser extension's host (#841)", () => {
+describe("the ground of Cybond's own clients (#841)", () => {
   const { host } = new URL(EXTENSION_REDIRECT_URI)
 
   it.each([
@@ -147,6 +148,8 @@ describe("the browser extension's host (#841)", () => {
     [`https://${host.toUpperCase()}/cybond`],
     [`https://${host}./cybond`],
     [`https://${host}:444/cybond`],
+    [APP_REDIRECT_URI],
+    ['dev.crawfordyoung.cybond://oauth/callback'],
   ])('is no other client’s to register: %s', (uri) => {
     expect(checkedClientMetadata({ redirect_uris: [APP, uri] })).toEqual({
       ok: false,

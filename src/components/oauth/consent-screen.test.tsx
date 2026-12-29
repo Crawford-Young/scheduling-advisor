@@ -299,6 +299,41 @@ describe('ConsentScreen for Cybond’s own extension (#841)', () => {
   })
 })
 
+describe('ConsentScreen for Cybond’s own phone app', () => {
+  const PHONE_APP: Partial<ConsentScreenProps> = {
+    clientName: 'Cybond phone app',
+    firstParty: true,
+    redirectHost: 'dev.crawfordyoung.cybond',
+    scopes: ['app:use'],
+  }
+
+  it('names the app plainly and says to go on only when the person started it', () => {
+    renderScreen(PHONE_APP)
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Sign in to the Cybond phone app?' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Cybond's own app for your phone/)).toHaveTextContent(
+      /Only continue if you just chose to sign in from the app/,
+    )
+    expect(screen.queryByText(/browser extension|hasn.t checked who made/)).not.toBeInTheDocument()
+  })
+
+  it('lists what it can do, ticked and locked, and what it never does', () => {
+    renderScreen(PHONE_APP)
+    const box = screen.getByRole('checkbox', { name: 'See your calendar and log check-ins.' })
+    expect(box).toBeChecked()
+    expect(box).toBeDisabled()
+    expect(box).toHaveAccessibleDescription(/including private ones/)
+    const never = screen.getByText('It will never:').closest('p')
+    expect(never).toHaveTextContent(/see your friends.*change your sharing settings/)
+  })
+
+  it('has no axe violations', async () => {
+    const { container } = renderScreen(PHONE_APP)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
 describe('ConsentScreen with an inactive plan (§8)', () => {
   it('replaces the permissions with the plan notice, an Upgrade link and Cancel only', async () => {
     mockDecide.mockResolvedValue({ redirectTo: 'https://claude.ai/cb?error=access_denied' })

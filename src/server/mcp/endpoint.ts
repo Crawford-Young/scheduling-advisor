@@ -127,7 +127,7 @@ async function authenticate(
   const verifier: OAuthTokenVerifier = {
     async verifyAccessToken(token) {
       const record = await verifyAccessToken(token, MCP_RESOURCE)
-      // The resource already keeps the extension's tokens out; so do their scopes.
+      // The resource already keeps the tokens of Cybond's own clients out; so do their scopes.
       if (record === null || !record.scopes.every(isMcpScope)) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid access token')
       }

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { logger } from '@/lib/logger'
-import { isActivePlan } from '@/lib/plan'
 import {
   ACCESS_TOKEN_PREFIX,
   hashSecret,
@@ -10,6 +9,7 @@ import {
   pkceMatches,
 } from './crypto'
 import type { OAuthScope } from './config'
+import { mayConnect } from './first-party-clients'
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   findAccessToken,
@@ -149,7 +149,11 @@ export async function exchangeCode(input: CodeExchange): Promise<TokenResult> {
     (input.resource === null || input.resource === code.resource) &&
     pkceMatches(input.codeVerifier, code.codeChallenge)
   const error: TokenError | null =
-    !matches || !code.grantLive ? 'invalid_grant' : isActivePlan(code.plan) ? null : 'plan_inactive'
+    !matches || !code.grantLive
+      ? 'invalid_grant'
+      : mayConnect(code.clientId, code.plan)
+        ? null
+        : 'plan_inactive'
   if (error) {
     if (!(await spendCode(codeHash))) await codeReplayed(codeHash, code.userId, code.grantId)
     return { ok: false, error }
@@ -180,7 +184,7 @@ export async function refreshTokens(input: RefreshExchange): Promise<TokenResult
   }
   if (token.clientId !== input.clientId) return INVALID_GRANT
   if (!token.live || !token.grantLive) return INVALID_GRANT
-  if (!isActivePlan(token.plan)) return { ok: false, error: 'plan_inactive' }
+  if (!mayConnect(token.clientId, token.plan)) return { ok: false, error: 'plan_inactive' }
   if (input.resource !== null && input.resource !== token.resource) {
     return { ok: false, error: 'invalid_target' }
   }
@@ -227,7 +231,7 @@ export interface ClientAccess {
 
 /**
  * The bearer check of an endpoint that serves one first-party client
- * (extension-client.ts): `verifyAccessToken` for its resource, then its client
+ * (first-party-clients.ts): `verifyAccessToken` for its resource, then its client
  * and its one scope with no other. Null for every other token.
  */
 export async function verifyClientToken(

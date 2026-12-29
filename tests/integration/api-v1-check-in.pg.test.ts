@@ -34,7 +34,7 @@ import { eq } from 'drizzle-orm'
 import { PUT } from '@/app/api/v1/events/[eventId]/check-in/route'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, oauthClients, oauthTokens, users } from '@/db/schema'
+import { checkIns, events, eventSeries, users } from '@/db/schema'
 import {
   saveCheckInResponseSchema,
   type SaveCheckInRequest,
@@ -44,15 +44,14 @@ import {
 import { logger } from '@/lib/logger'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { saveCheckIn } from '@/server/actions/check-ins'
-import { API_RESOURCE, MCP_RESOURCE } from '@/server/oauth/config'
-import { hashSecret, mintAccessToken } from '@/server/oauth/crypto'
-import { revokeConnection, upsertGrant } from '@/server/oauth/store'
+import { mintAccessToken } from '@/server/oauth/crypto'
+import { revokeConnection } from '@/server/oauth/store'
 import { resetDatabase } from '../e2e/support/database'
+import { NOT_THE_APPS, seedTokenClients, tokenFor } from './support/app-token'
 import { holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
 
 const OWNER = '67a00000-0000-4000-8000-00000000067a'
 const OTHER = '67b00000-0000-4000-8000-00000000067b'
-const CLIENT = 'dcr_pg-api-check-in'
 const MS_PER_MINUTE = 60_000
 const MS_PER_HOUR = 60 * MS_PER_MINUTE
 const MS_PER_DAY = 24 * MS_PER_HOUR
@@ -110,34 +109,6 @@ const day = (at: string, answer: 'did' | 'didnt' = 'did'): SaveDayCheckInRequest
   note: null,
   checkedInAt: at,
 })
-
-async function tokenFor(
-  userId: string,
-  { resource = API_RESOURCE, expiresInMs = MS_PER_HOUR } = {},
-): Promise<{ readonly token: string; readonly grantId: string }> {
-  const grantId = await upsertGrant({
-    userId,
-    clientId: CLIENT,
-    clientName: 'PG app',
-    redirectHost: 'app.example.test',
-    scopes: ['cybond.read'],
-  })
-  const token = mintAccessToken()
-  await db.insert(oauthTokens).values({
-    id: randomUUID(),
-    tokenHash: hashSecret(token),
-    kind: 'access',
-    grantId,
-    userId,
-    clientId: CLIENT,
-    familyId: randomUUID(),
-    scopes: ['cybond.read'],
-    resource,
-    expiresAt: new Date(Date.now() + expiresInMs),
-    familyExpiresAt: new Date(Date.now() + MS_PER_HOUR),
-  })
-  return { token, grantId }
-}
 
 let token = ''
 let seriesId = ''
@@ -209,9 +180,7 @@ beforeAll(async () => {
     { id: OTHER, email: 'pg-67-other@example.test', name: 'Other', timezone: 'Asia/Tokyo' },
     { id: OWNER, email: 'pg-67-owner@example.test', name: 'Owner', timezone: 'Europe/Paris' },
   ])
-  await db
-    .insert(oauthClients)
-    .values({ id: CLIENT, kind: 'dcr', clientName: 'PG app', redirectUris: ['app.test:/cb'] })
+  await seedTokenClients()
 })
 
 beforeEach(async () => {
@@ -452,16 +421,16 @@ describe('who is asking', () => {
     expect(await statusOf()).toBe('completed')
   })
 
-  it('no token, an unknown, expired, MCP or revoked one: 401, nothing written', async () => {
+  it('no token, an unknown, expired, revoked or another kind of one: 401, nothing written', async () => {
     const revoked = await tokenFor(OWNER)
-    const dead: readonly (string | null)[] = [
+    const dead: (string | null)[] = [
       null,
       mintAccessToken(),
       (await tokenFor(OWNER, { expiresInMs: -MS_PER_MINUTE })).token,
-      (await tokenFor(OWNER, { resource: MCP_RESOURCE })).token,
       revoked.token,
     ]
     await revokeConnection(OWNER, revoked.grantId)
+    for (const [, kind] of NOT_THE_APPS) dead.push((await tokenFor(OWNER, kind)).token)
     for (const bearer of dead) {
       await refused(await put(day(tap(1)), eventId, bearer), 401, 'unauthorized')
     }
