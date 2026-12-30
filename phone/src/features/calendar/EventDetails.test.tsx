@@ -71,6 +71,24 @@ it('checks in on a habit without a plan', async () => {
   expect(onOpenSession).toHaveBeenCalledWith(event)
 })
 
+it('offers no plain answer over one with exercises whose plan is gone', async () => {
+  const checkedInAt = at('18:40')
+  const day = { kind: 'day', answer: 'did', note: null, checkedInAt } as const
+  const session = {
+    kind: 'session',
+    answer: 'did',
+    routeId: 'r',
+    results: [],
+    checkedInAt,
+  } as const
+  await show({ event: { ...POTTERY, tracked: true, checkIn: day } })
+  expect(screen.getByRole('button', { name: 'Check in' })).toBeOnTheScreen()
+  await screen.unmount()
+
+  await show({ event: { ...POTTERY, tracked: true, checkIn: session } })
+  expect(screen.queryByRole('button', { name: 'Check in' })).toBeNull()
+})
+
 it('closes, with a target that is large enough', async () => {
   const { onClose } = await show()
   const close = screen.getByRole('button', { name: 'Close' })

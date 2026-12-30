@@ -219,13 +219,38 @@ it('goes back to signing in when Cybond ended the sign-in', async () => {
   expect(screen.getByText('You were signed out. Sign in again.')).toBeOnTheScreen()
 })
 
+async function toNextWeek(): Promise<void> {
+  await press(/^Calendar, tab/)
+  await userEvent.press(screen.getByRole('radio', { name: 'Week' }))
+  await settle()
+  await press('Next week')
+}
+
+it('leaves nothing of the calendar when Cybond ends the sign-in while it is open', async () => {
+  giveWeek('Sam', 'Lunch with Kim', 7)
+  await openApp()
+  await signIn()
+  await toNextWeek()
+  const accepts = jest.spyOn(phone.server, 'accepts').mockReturnValue(false)
+  phone.server.next(ENDED)
+  await press(/^Lunch with Kim/)
+  expect(screen.getByText('You were signed out. Sign in again.')).toBeOnTheScreen()
+  expect(screen.queryByText('Lunch with Kim')).toBeNull()
+
+  accepts.mockRestore()
+  giveWeek('Alex', 'Dentist', 7)
+  await signIn()
+  const release = phone.holdApi()
+  await toNextWeek()
+  expect(screen.queryByText('Lunch with Kim')).toBeNull()
+  release()
+  await settle()
+  expect(screen.getByRole('button', { name: /^Dentist/ })).toBeOnTheScreen()
+  expect(screen.queryByText('Lunch with Kim')).toBeNull()
+  expect(JSON.stringify([...phone.store.entries])).not.toContain('Lunch with Kim')
+})
+
 it('has none of the weeks the one before looked at in the calendar', async () => {
-  const toNextWeek = async (): Promise<void> => {
-    await press(/^Calendar, tab/)
-    await userEvent.press(screen.getByRole('radio', { name: 'Week' }))
-    await settle()
-    await press('Next week')
-  }
   giveWeek('Sam', 'Lunch with Kim', 7)
   await openApp()
   await signIn()

@@ -3,9 +3,12 @@ import { router } from 'expo-router'
 
 import type { ScheduleEvent } from '@/pure/types'
 
-/** Whether there is anything to do or to answer. */
-export function hasSession({ hasPlan, tracked }: ScheduleEvent): boolean {
-  return hasPlan || tracked
+/**
+ * Whether an event's details lead to its session, answered or not. A check-in with exercises
+ * whose plan is gone stays as it is: Cybond takes no plain answer over it.
+ */
+export function hasSession({ hasPlan, tracked, checkIn }: ScheduleEvent): boolean {
+  return hasPlan || (tracked && checkIn?.kind !== 'session')
 }
 
 /** What the button says. */

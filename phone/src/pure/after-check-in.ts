@@ -67,8 +67,11 @@ function againOf(input: AfterCheckInInput): NextOfHabit | null {
     )
     .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))[0]
   // The week's events are all here, so for this week the habit has nothing to add to them.
+  // The API's next start can be the one that was just checked in ahead of time.
   const later =
-    habit.nextStartAt !== null && dateOf(habit.nextStartAt) > habits.weekEnd
+    habit.nextStartAt !== null &&
+    dateOf(habit.nextStartAt) > habits.weekEnd &&
+    Date.parse(habit.nextStartAt) !== Date.parse(event.startAt ?? '')
       ? habit.nextStartAt
       : null
   const startAt = inWeek?.startAt ?? later

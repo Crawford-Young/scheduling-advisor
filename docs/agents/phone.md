@@ -139,7 +139,7 @@ pre-commit tasks; `just phone` checks them.
 
 ## Session
 
-- `features/session/way-in.ts` says which events have a session, what the button is called and how it opens. Today's path has the button on the step itself, the calendar in the details that a tap on an event opens.
+- `features/session/way-in.ts` says what the button to a session is called and how it opens. Today's path has it on the steps that are next or were missed. The calendar has it in an event's details, answered or not, for the events `hasSession` names.
 - `/session/[eventId]` is one route (`features/session/SessionScreen.tsx`). The exercises, the check-in, the done screen and a refusal are phases inside it, so nothing typed travels in a URL. An event without a plan starts at the day check-in. From the check-in on, the event is the one the form was opened with: a reload never changes a form that is being filled in, and an event on the screen stays there when a reload fails.
 - `features/session/` holds the exercises and the run, `features/session/check-in/` the forms, the done screen and the refusal, `pure/after-check-in.ts` what the done screen says.
 - **Saving a check-in has one seam: `data/useSaveCheckIn.ts`.** No screen calls `source.saveCheckIn` itself. Signed in, every save goes through the queue, which owns the `checkedInAt`; the demo saves straight to its source. It answers `sent`, `waiting` (no final answer, or none within 4 seconds), refused, or not kept when the phone couldn't store it.

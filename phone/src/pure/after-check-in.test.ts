@@ -134,6 +134,15 @@ describe('the next one of the habit', () => {
     expect(after({ habits: habits({ nextStartAt: row.startAt }) }).again).toBeNull()
   })
 
+  it('is never the one that was just checked in, in a later week either', () => {
+    const early = event('early', at('17:30', '2027-01-12'), {
+      seriesId: 'rowing',
+      status: 'completed',
+    })
+    const next = habits({ nextStartAt: '2027-01-12T17:30:00Z' })
+    expect(after({ event: early, habits: next }).again).toBeNull()
+  })
+
   it('is nothing for an event without a habit', () => {
     const alone = event('alone', at('17:30'))
     expect(after({ event: alone, events: [alone, event('b', at('20:00'))] }).again).toBeNull()
