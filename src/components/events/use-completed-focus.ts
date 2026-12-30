@@ -6,7 +6,6 @@ import { useAnnouncement } from '@/components/common/use-announcement'
 import { focusFell } from './focus-fell'
 
 interface MarkedRow {
-  readonly id: string
   readonly group: keyof EventGroupsData
   readonly index: number
 }
@@ -57,7 +56,7 @@ export function useCompletedFocus(
     // Some browsers focus no button on a tap: there is no focus to keep then.
     if (focusFell()) return
     const group = groups.past.rows.some(isRowOf(id)) ? 'past' : 'upcoming'
-    markedRef.current = { id, group, index: groups[group].rows.findIndex(isRowOf(id)) }
+    markedRef.current = { group, index: groups[group].rows.findIndex(isRowOf(id)) }
   }
 
   return { announcement, completeSaved }
