@@ -29,7 +29,7 @@ interface StickyActionBarProps {
  * top-level container. That padding is the Cy fab's clearance and the fab
  * lifts above the bar by its height, so a page that needs the clearance above
  * the bar passes it (Settings: `md:mt-24`); the bar adds no top margin itself.
- * In a window under 25rem tall it does not stick, and publishes no height.
+ * In a window under 18rem tall (page zoom, large text) it does not stick, and publishes no height.
  */
 export function StickyActionBar({
   label,
@@ -73,7 +73,7 @@ export function StickyActionBar({
       role="group"
       aria-label={label}
       className={cn(
-        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(height<25rem)]:static',
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(height<18rem)]:static',
         STICKY_BAR_BLEED_CLASS,
         className,
       )}

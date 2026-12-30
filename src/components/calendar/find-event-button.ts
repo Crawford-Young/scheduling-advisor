@@ -22,8 +22,10 @@ function namesEvent(button: Element, title: string): boolean {
   return [button, ...button.querySelectorAll('*')].some((part) => part.textContent === title)
 }
 
-// A timed chip holds its range ("2:00–3:00 PM", "11:00 AM–1:00 PM", "14:00–15:00").
+// A timed chip holds its range ("2:00–3:00 PM", "11:00 AM–1:00 PM", "14:00–15:00"),
+// or says it continues when it fills the day from midnight to midnight.
 function startsAt(text: string, { start, use24h }: EventButtonQuery): boolean {
+  if (text.includes(', continues all day')) return start.getHours() + start.getMinutes() === 0
   const minutes = pad(start.getMinutes())
   if (use24h) return text.includes(`${pad(start.getHours())}:${minutes}–`)
   const range = new RegExp(

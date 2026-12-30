@@ -7,8 +7,10 @@ import { settle } from '../support/settle'
 // per-day hours in their own section with 44px targets. Nothing here saves: the specs share one
 // database, so every change is discarded.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
-// Under 25rem tall, where a stuck bar would cover most of the page.
-const SHORT_VIEWPORT_HEIGHT_PX = 380
+// A phone held sideways, where the bar must stay in sight.
+const SIDEWAYS_VIEWPORT = { width: 844, height: 340 }
+// Under 18rem tall (400% zoom), where a stuck bar would cover most of the page.
+const ZOOMED_VIEWPORT = { width: 320, height: 256 }
 const MIN_TOUCH_TARGET_PX = 44
 // Each hydration probe waits this long for the bar before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
@@ -114,10 +116,11 @@ test('a change shows the bar pinned to the bottom of the scroller; Discard hides
   await expect(overrides(page)).toHaveCount(0)
 })
 
-test('the save bar scrolls with the page in a short window', async ({ page }) => {
+test('the save bar scrolls with the page only in a very short window', async ({ page }) => {
   await addDayAfterHydration(page, 'Wednesday')
+  await page.setViewportSize(SIDEWAYS_VIEWPORT)
   await expect(saveBar(page)).toHaveCSS('position', 'sticky')
-  await page.setViewportSize({ ...PHONE_VIEWPORT, height: SHORT_VIEWPORT_HEIGHT_PX })
+  await page.setViewportSize(ZOOMED_VIEWPORT)
   await expect(saveBar(page)).toHaveCSS('position', 'static')
   await saveBar(page).getByRole('button', { name: 'Discard' }).click()
 })

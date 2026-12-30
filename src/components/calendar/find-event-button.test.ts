@@ -61,6 +61,15 @@ describe('findEventButton in a week or day grid', () => {
     expect(found({ use24h: true, start: at(8, 4) })).toBeUndefined()
   })
 
+  it('takes a chip that fills the day from midnight, which shows no range', () => {
+    week([chip('full', 'Call', 'continues all day'), chip('next', 'Call', 'continues all day')])
+    expect(found({ start: at(8, 0) })).toBe('full')
+    expect(found({ start: at(8, 0), use24h: true })).toBe('full')
+    expect(found({ start: at(8, 14) })).toBeUndefined()
+    week([chip('fixed', 'Call', 'continues all day, locked'), ''])
+    expect(found({ start: at(8, 0) })).toBe('fixed')
+  })
+
   it('takes an all-day entry by its title, in that day’s column', () => {
     week(['', ''], {
       allDay: ['<button id="a">Call</button>', '<button id="b">Call</button>'],
