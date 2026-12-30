@@ -5,7 +5,7 @@
 // series a merge refuses (cybond-specs#57). A plain server-only module, never
 // 'use server' and never client-reachable: it takes the caller's `userId`. Only
 // a boolean and a colour per row, and the merge's refusal sentence, leave the
-// server, for the owner's own pages; `importedRowIds`' ids stay on it. Model:
+// server, for the owner's own pages and phone app; `importedRowIds`' ids stay on it. Model:
 // docs/agents/google-import.md.
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'

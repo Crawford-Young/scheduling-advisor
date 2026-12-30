@@ -214,6 +214,14 @@
           "description": "The series it belongs to; null for a one-off event"
         },
         "location": { "type": ["string", "null"] },
+        "color": {
+          "description": "Its own colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia). Draw it when `colorHex` is null; when both are null, or the name is one the client does not know, draw the default colour",
+          "type": ["string", "null"]
+        },
+        "colorHex": {
+          "anyOf": [{ "type": "string", "pattern": "^#[0-9a-f]{6}$" }, { "type": "null" }],
+          "description": "The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour"
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -235,6 +243,8 @@
         "tracked",
         "seriesId",
         "location",
+        "color",
+        "colorHex",
         "hasPlan",
         "checkIn",
         "startAt",
@@ -259,6 +269,14 @@
           "description": "The series it belongs to; null for a one-off event"
         },
         "location": { "type": ["string", "null"] },
+        "color": {
+          "description": "Its own colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia). Draw it when `colorHex` is null; when both are null, or the name is one the client does not know, draw the default colour",
+          "type": ["string", "null"]
+        },
+        "colorHex": {
+          "anyOf": [{ "type": "string", "pattern": "^#[0-9a-f]{6}$" }, { "type": "null" }],
+          "description": "The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour"
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -281,6 +299,8 @@
         "tracked",
         "seriesId",
         "location",
+        "color",
+        "colorHex",
         "hasPlan",
         "checkIn",
         "startAt",
