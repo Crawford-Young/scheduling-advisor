@@ -25,6 +25,11 @@ describe('DenyReasonForm', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
+  it('takes focus as it opens, so Deny is heard to have asked something', () => {
+    renderForm()
+    expect(screen.getByRole('textbox', { name: 'Why not? (optional)' })).toHaveFocus()
+  })
+
   it('cancels without sending', async () => {
     const user = userEvent.setup()
     const { onSend, onCancel } = renderForm()

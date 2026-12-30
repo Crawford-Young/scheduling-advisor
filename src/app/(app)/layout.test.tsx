@@ -551,3 +551,13 @@ describe('AppLayout sidebar initial', () => {
     expect(sidebar.getAllByText('🌻').length).toBeGreaterThan(0)
   })
 })
+
+describe('AppLayout skip link', () => {
+  it('puts "Skip to content" before everything else that takes focus', async () => {
+    authMock.mockResolvedValue(SIGNED_IN)
+    storedZoneMock.mockResolvedValue(null)
+    prefsMock.mockResolvedValue(null)
+    const { container } = render(await AppLayout({ children: <p>page</p> }))
+    expect(container.querySelector('a[href], button, input')).toHaveTextContent('Skip to content')
+  })
+})

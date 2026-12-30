@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
@@ -44,6 +45,8 @@ import { menuTemplates } from '@/lib/event-templates'
 import { officialTemplate } from '@/lib/official-templates'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
+
+export const metadata: Metadata = { title: 'Calendar | Cybond' }
 
 const MINUTES_PER_HOUR = 60
 

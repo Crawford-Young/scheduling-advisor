@@ -304,6 +304,7 @@ describe('CheckInProposalCard', () => {
       render(<CheckInProposalCard proposal={PROPOSAL} />)
       deny()
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      ;(document.activeElement as HTMLElement).blur()
       expect(document.body).toHaveFocus()
       confirm()
       await screen.findByRole('alert')

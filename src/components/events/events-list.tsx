@@ -336,6 +336,8 @@ function JumpChips({ groups, view, pastOpen, onJump }: JumpChipsProps): React.JS
   )
 }
 
+const NO_MATCH_ANNOUNCEMENT = 'No events match.'
+
 interface NoResultsProps {
   readonly view: EventsView
 }
@@ -420,16 +422,29 @@ export function EventsList({
     return () => window.removeEventListener('popstate', travelled)
   }, [])
 
-  if (groups.upcoming.count + groups.recurring.count + groups.past.count === 0) {
-    return hasActiveFilters(view) ? (
-      <NoResults view={view} />
-    ) : (
-      <EmptyPanel
-        icon={CalendarRange}
-        title="No events yet"
-        description="Add a habit or ask Cy to plan your week."
-        action={<OpenChatButton label="Plan with Cy" />}
-      />
+  const isEmpty = groups.upcoming.count + groups.recurring.count + groups.past.count === 0
+  // First in both returns, so it is mounted before the list turns empty.
+  const noMatch = (
+    <p role="status" data-no-match-announcer="" className="sr-only">
+      {isEmpty && hasActiveFilters(view) ? NO_MATCH_ANNOUNCEMENT : ''}
+    </p>
+  )
+
+  if (isEmpty) {
+    return (
+      <>
+        {noMatch}
+        {hasActiveFilters(view) ? (
+          <NoResults view={view} />
+        ) : (
+          <EmptyPanel
+            icon={CalendarRange}
+            title="No events yet"
+            description="Add a habit or ask Cy to plan your week."
+            action={<OpenChatButton label="Plan with Cy" />}
+          />
+        )}
+      </>
     )
   }
 
@@ -484,7 +499,7 @@ export function EventsList({
     onCompleteSaved: completeSaved,
   }
 
-  return (
+  const list = (
     <div ref={listRef} className="space-y-6">
       <p role="status" className="sr-only">
         {announcement}
@@ -515,5 +530,12 @@ export function EventsList({
         />
       )}
     </div>
+  )
+
+  return (
+    <>
+      {noMatch}
+      {list}
+    </>
   )
 }

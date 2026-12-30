@@ -11,6 +11,7 @@ import { SplashAnimationClient } from '@/components/splash/splash-animation-clie
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
 import { SignOutForm } from '@/components/layout/sign-out-form'
+import { SkipLink } from '@/components/layout/skip-link'
 import { QuoteLine } from '@/components/layout/quote-line'
 import { ClockSettingProvider } from '@/components/chat/clock-setting'
 import { ChatPopup } from '@/components/chat/chat-popup'
@@ -142,6 +143,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           404 (#117). */}
         <SplashAnimationClient />
         <NavProgressProvider>
+          <SkipLink />
           {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
             min-height) on every ancestor of its slot (#152), never the insets.
             On phones it ends where the tab bar starts: both read the one

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
 import { redirectToLoginAt } from '@/server/login-redirect'
@@ -31,6 +32,8 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { listSeriesTitles, listSiteRules } from '@/server/site-blocking/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
+
+export const metadata: Metadata = { title: 'Settings | Cybond' }
 
 /**
  * Seconds this page's server actions may run (Next takes their `maxDuration`

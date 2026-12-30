@@ -636,6 +636,7 @@ describe('EventsList — empty', () => {
     )
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText('No events match this search and filters.')).toBeInTheDocument()
+    expect(screen.getByText('No events match.')).toHaveAttribute('role', 'status')
     expect(screen.getByRole('link', { name: 'Clear filters' })).toHaveAttribute(
       'href',
       '/events?past=1',
@@ -752,14 +753,14 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
     }
     render(<Page />)
     // Mounted before there is anything to say, so filling it is announced.
-    // The list's own region, then one per series.
+    // The list's own two regions, then one per series.
     const before = screen.getAllByRole('status')
-    expect(before).toHaveLength(3)
+    expect(before).toHaveLength(4)
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
     expect(announced()).toEqual(['Loading events…'])
-    expect(before[1]).toHaveTextContent('Loading events…')
+    expect(before[2]).toHaveTextContent('Loading events…')
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
@@ -1208,5 +1209,24 @@ describe('EventsList — marking an event complete', () => {
     rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
 
     expect(document.body).toHaveFocus()
+  })
+})
+
+describe('EventsList — announcing no matches', () => {
+  it('fills a region that was mounted while there were matches', () => {
+    const none = { rows: [], count: 0 }
+    const some = { rows: [seriesTableRow()], count: 1 }
+    const view = render(
+      <EventsList {...props({ groups: { upcoming: none, recurring: some, past: none } })} />,
+    )
+    const region = view.container.querySelector('[data-no-match-announcer]')!
+    expect(region).toBeEmptyDOMElement()
+    view.rerender(
+      <EventsList
+        {...props({ groups: { upcoming: none, recurring: none, past: none } }, { q: 'zzz' })}
+      />,
+    )
+    expect(view.container.querySelector('[data-no-match-announcer]')).toBe(region)
+    expect(region).toHaveTextContent('No events match.')
   })
 })

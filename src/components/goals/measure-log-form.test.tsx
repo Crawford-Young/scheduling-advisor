@@ -662,3 +662,47 @@ describe('MeasureLogForm typed numbers', () => {
     expect(logMock).not.toHaveBeenCalled()
   })
 })
+
+describe('MeasureLogForm — a refused value', () => {
+  it('moves focus from Log to the field at fault, which carries the error', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    f.getByRole('button', { name: 'Log' }).focus()
+    await user.keyboard('{Enter}')
+    const field = f.getByLabelText('Value (lb)')
+    expect(field).toHaveFocus()
+    expect(field).toHaveAccessibleDescription('Enter a value')
+    expect(f.queryByRole('alert')).toBeNull()
+  })
+
+  it('says the error when Enter is pressed in the field itself, each time', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    await user.type(f.getByLabelText('Value (lb)'), '-1{Enter}')
+    const first = f.getByRole('alert').firstChild
+    expect(f.getByRole('alert')).not.toBeEmptyDOMElement()
+    await user.keyboard('{Enter}')
+    expect(f.getByRole('alert').firstChild).not.toBe(first)
+    expect(f.getByLabelText('Value (lb)')).toHaveFocus()
+    await user.clear(f.getByLabelText('Value (lb)'))
+    await user.type(f.getByLabelText('Value (lb)'), '5{Enter}')
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(f.queryByRole('alert')).toBeNull()
+  })
+
+  it('moves focus to the minutes box when only minutes are wrong', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    const f = form('Log Run')
+    await user.type(f.getByLabelText('Minutes'), '-5')
+    await user.click(f.getByRole('button', { name: 'Log' }))
+    expect(f.getByLabelText('Minutes')).toHaveFocus()
+  })
+})

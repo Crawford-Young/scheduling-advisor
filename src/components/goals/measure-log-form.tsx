@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import { logMeasureEntry, saveMeasureEntryChanges } from '@/server/actions/measures'
 import { UnsureSave } from '@/components/forms/unsure-save'
@@ -164,6 +165,8 @@ export function MeasureLogForm({
   const [faulty, setFaulty] = React.useState<readonly DurationField[]>([])
   const [formError, setFormError] = React.useState<string | null>(null)
   const [logged, setLogged] = React.useState(false)
+  // A refusal with focus already on the field: moving focus would say nothing.
+  const [repeat, setRepeat] = React.useState({ count: 0, say: false })
   const [pending, startTransition] = React.useTransition()
 
   React.useEffect(() => {
@@ -212,10 +215,19 @@ export function MeasureLogForm({
     // A value left as it opened is not sent, so display rounding never moves it.
     const result = entry !== undefined && !valueTouched() ? null : parsed()
     if (result !== null && 'error' in result) {
-      setFieldError(result.error)
-      setFaulty(result.fields ?? [])
+      const form = event.currentTarget
+      // Drawn at once, so the field has its error when focus reaches it.
+      flushSync(() => {
+        setFieldError(result.error)
+        setFaulty(result.fields ?? [])
+      })
+      const field = form.querySelector<HTMLElement>('[aria-invalid="true"]')!
+      const say = field === document.activeElement
+      setRepeat(({ count }) => ({ count: count + 1, say }))
+      field.focus()
       return
     }
+    setRepeat(({ count }) => ({ count, say: false }))
     setFieldError(undefined)
     setFaulty([])
     const typed: DayAndNote = { date, note: note.trim() || null }
@@ -381,6 +393,11 @@ export function MeasureLogForm({
           {logged ? 'Logged.' : ''}
         </p>
         {unknown && (entry === undefined ? <UnsureLog /> : <UnsureSave />)}
+        {repeat.say && (
+          <p role="alert" className="sr-only">
+            <span key={repeat.count}>{fieldError}</span>
+          </p>
+        )}
         {formError !== null && (
           <p role="alert" className="text-destructive-text text-sm">
             {formError}

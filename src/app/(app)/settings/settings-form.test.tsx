@@ -1700,3 +1700,19 @@ describe('Day overrides before the page is running', () => {
     }
   })
 })
+
+describe('SettingsForm — unsaved changes are announced', () => {
+  it('fills a region that was already there when the bar appears, and empties it after', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const region = screen
+      .getAllByRole('status')
+      .find((node) => node.hasAttribute('data-unsaved-announcer'))!
+    expect(region).toBeEmptyDOMElement()
+    await user.type(screen.getByDisplayValue('Ada Lovelace'), ' B')
+    expect(bar()).not.toBeNull()
+    expect(region).toHaveTextContent('You have unsaved changes.')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(region).toBeEmptyDOMElement()
+  })
+})

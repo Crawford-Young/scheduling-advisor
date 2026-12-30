@@ -32,6 +32,8 @@ export function DenyReasonForm({
       }}
     >
       <Input
+        // Deny opens this: focus goes to the question, and Cancel hands it back.
+        autoFocus
         value={reason}
         onChange={(e) => onReasonChange(e.target.value)}
         placeholder="Why not? (optional)"
