@@ -367,3 +367,57 @@ describe('a list another save changes while this one is in flight', () => {
     expect(await eventDetails(first!.id)).toEqual(BOTH)
   })
 })
+
+const LATER = note('later', 'added to the series', true)
+const RETYPED = [note('x', 'x two'), OPENED[1]!]
+
+const sessionRows = async (seriesId: string): Promise<unknown[]> =>
+  (await sessions(seriesId)).map(({ visibility, details }) => ({ visibility, details }))
+
+// A list edit of every session, from a form that never showed the series' `LATER`.
+async function editAllAfterSeriesAdded(fields: Record<string, unknown> = {}): Promise<string> {
+  const seriesId = await weekly()
+  const [first] = await sessions(seriesId)
+  await setSeriesList(seriesId, [...OPENED, LATER])
+
+  expect(
+    await updateSeriesOccurrencesFor(OWNER, {
+      eventId: first!.id,
+      fields: { ...form(RETYPED), ...fields },
+    }),
+  ).not.toHaveProperty('error')
+  return seriesId
+}
+
+describe('a block only the series has', () => {
+  it('stays on the series through "All in series", and reaches no session', async () => {
+    const seriesId = await editAllAfterSeriesAdded()
+
+    expect((await seriesRow(seriesId)).details).toEqual([...RETYPED, LATER])
+    for (const row of await sessionRows(seriesId)) {
+      expect(row).toEqual({ visibility: 'private', details: RETYPED })
+    }
+  })
+
+  it('is not shared by a save that shows the series to more people', async () => {
+    const seriesId = await editAllAfterSeriesAdded({ visibility: 'friends' })
+
+    expect((await seriesRow(seriesId)).details).toEqual([...RETYPED, { ...LATER, shared: false }])
+    for (const row of await sessionRows(seriesId)) {
+      expect(row).toEqual({ visibility: 'friends', details: RETYPED })
+    }
+  })
+
+  it('goes once the person removes it from a list that showed it', async () => {
+    const seriesId = await weekly([...OPENED, LATER])
+    const [first] = await sessions(seriesId)
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, {
+        eventId: first!.id,
+        fields: form(OPENED, [...OPENED, LATER]),
+      }),
+    ).not.toHaveProperty('error')
+    expect((await seriesRow(seriesId)).details).toEqual(OPENED)
+  })
+})

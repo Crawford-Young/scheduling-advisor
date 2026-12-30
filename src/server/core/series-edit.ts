@@ -346,6 +346,7 @@ function sentLists(
   offIds: readonly string[],
   editedDetails: unknown,
   seriesDetails: unknown,
+  seriesOnly: readonly DetailBlock[],
 ): SentLists | undefined {
   if (sent === undefined) return undefined
   const stored = parseStoredDetails(editedDetails, 'event')
@@ -355,14 +356,14 @@ function sentLists(
     return {
       edited: sql`CASE WHEN ${asRead} THEN ${jsonbSql(markEdited(sent, stored))} ELSE ${others} END`,
       others,
-      series: withOwnPlan(eventSeries.details, sent, offIds),
+      series: withOwnPlan(eventSeries.details, [...sent, ...seriesOnly], offIds),
     }
   }
   const plain = dropMarks(sent)
   return {
     edited: plain,
     others: plain,
-    series: markEdited(sent, parseStoredDetails(seriesDetails, 'series')),
+    series: [...markEdited(sent, parseStoredDetails(seriesDetails, 'series')), ...seriesOnly],
   }
 }
 
@@ -1211,7 +1212,21 @@ export async function updateSeriesOccurrencesFor(
   const offIds = details
     .filter(({ id, shared }) => !shared && !keptIds.includes(id))
     .map(({ id }) => id)
-  const sentAs = sentLists(eventId, fields.details, offIds, edited.details, series.details)
+  // The series' own blocks the form never showed stay on its row alone, and are
+  // not shared by a save that shows the series to more people.
+  const opening =
+    fields.visibility !== undefined && isStricter(series.visibility, fields.visibility)
+  const seriesOnly = (typedOver?.seriesOnly ?? []).map((block) =>
+    opening ? { ...block, shared: false } : block,
+  )
+  const sentAs = sentLists(
+    eventId,
+    fields.details,
+    offIds,
+    edited.details,
+    series.details,
+    seriesOnly,
+  )
   const seriesBlocks = storedBlocks(eventSeries, seriesId, userId)
   const lists = sentAs && {
     edited: listedWith(sentAs.edited, seriesBlocks),

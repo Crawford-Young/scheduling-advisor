@@ -64,13 +64,17 @@ export function mergeDetails(
 export interface SeriesDetailsMerge {
   readonly details: DetailBlock[]
   readonly sharedChanged: string[]
+  /** The series' own blocks the form never showed, for the series row alone. */
+  readonly seriesOnly?: DetailBlock[]
 }
 
 /**
  * `mergeDetails` for a save that writes every session: over the edited session's
  * list, plus the series' own blocks the form showed that only that session has
  * lost. A block the form never showed reaches the other sessions private unless
- * the series has it shared.
+ * the series has it shared. One that only the series has stays there
+ * (`seriesOnly`); an exercise block is the plan, which the write keeps by its
+ * own rule.
  */
 export function mergeSeriesDetails(
   sent: readonly DetailBlock[],
@@ -88,8 +92,12 @@ export function mergeSeriesDetails(
   const unseen = new Set(
     merged.filter(({ id }) => !listed.has(id) && !open.has(id)).map(({ id }) => id),
   )
+  const known = new Set([...base.opened, ...listed, ...merged.map(({ id }) => id)])
+  const seriesOnly = series.filter(({ id, kind }) => kind !== 'exercise' && !known.has(id))
+  if (!detailBlocksSchema.safeParse([...merged, ...seriesOnly]).success) return null
   return {
     details: merged.map((block) => (unseen.has(block.id) ? { ...block, shared: false } : block)),
     sharedChanged: [...sharedChanged, ...unseen],
+    ...(seriesOnly.length === 0 ? {} : { seriesOnly }),
   }
 }

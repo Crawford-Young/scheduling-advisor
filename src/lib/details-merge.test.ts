@@ -13,6 +13,13 @@ const note = (id: string, text: string, shared = false): DetailBlock => ({
 const X = note('x', 'x one')
 const Y = note('y', 'y one')
 const OPENED = [X, Y]
+const SQUAT = { id: 'i', name: 'Squat', dose: { kind: 'duration' as const, minutes: 1 }, cues: [] }
+const plan = (id: string): DetailBlock => ({
+  id,
+  kind: 'exercise',
+  plan: { routes: [{ id: 'r', name: 'Main', items: [SQUAT] }] },
+  shared: false,
+})
 const base = (typed: readonly DetailBlock[]) => detailsBase(typed, OPENED)
 
 describe('detailsBase', () => {
@@ -98,6 +105,33 @@ describe('mergeSeriesDetails', () => {
       details: [X, note('y', 'y two'), note('alone', 'one session'), all],
       sharedChanged: ['alone'],
     })
+  })
+
+  it('keeps a block the form never showed for the series alone', () => {
+    const later = note('later', 'added to the series', true)
+
+    expect(run([X], OPENED, [...OPENED, later])).toEqual({
+      details: [X],
+      sharedChanged: [],
+      seriesOnly: [later],
+    })
+  })
+
+  it('removes from the series a block the form showed and the person removed', () => {
+    expect(run([X], OPENED, OPENED)).toEqual({ details: [X], sharedChanged: [] })
+  })
+
+  it('leaves the series’ exercise block to the plan’s own rule', () => {
+    expect(run([...OPENED, plan('mine')], OPENED, [...OPENED, plan('theirs')])).toEqual({
+      details: [...OPENED, plan('mine')],
+      sharedChanged: [],
+    })
+  })
+
+  it('answers null when a series’ own block no longer fits', () => {
+    const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`m${at}`, 'mine'))
+
+    expect(run(full, [], [note('later', 'added to the series')])).toBeNull()
   })
 
   it('answers null when the lists do not fit together', () => {
