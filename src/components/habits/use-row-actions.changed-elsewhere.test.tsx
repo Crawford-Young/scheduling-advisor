@@ -230,6 +230,28 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await waitFor(() => expect(screen.getByRole('button', { name: 'edit' })).toHaveFocus())
   })
 
+  it.each([
+    ['the text fields', false],
+    ['the end retyped too', true],
+  ])('keeps what is typed while the refused save is in flight: %s', async (_name, retimed) => {
+    let answer: (result: object) => void = () => undefined
+    updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const { user } = await open()
+    await typeHour(user, 'End', 12)
+    await pressSave(user)
+    await typeText(user, 'Title', 'Typed later')
+    await typeText(user, 'Location', 'Room ')
+    if (retimed) await typeHour(user, 'End', 16)
+    const location = textBox('Location')
+    await act(async () => answer(elsewhere(time(13, 14))))
+
+    expect(textBox('Title').value).toBe('Typed later')
+    expect(textBox('Location')).toBe(location)
+    expect(location.value).toBe('Room ')
+    expect(clock('Start time hour').value).toBe('13')
+    expect(clock('End time hour').value).toBe(retimed ? '16' : '14')
+  })
+
   it('names the time stored now on a 12-hour clock unless told otherwise', async () => {
     updateEventMock.mockResolvedValueOnce(elsewhere(time(13, 14)))
     const user = userEvent.setup()
@@ -532,6 +554,22 @@ describe('useSeriesActions: a save refused as changed', () => {
     await pressSave(user)
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
     expect(sentSeries(1)).toEqual({ id: 'ser-1', title: 'Mine', location: 'Room 12' })
+  })
+
+  it('keeps what is typed while the save is in flight and the row lands first', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    let answer: (result: object) => void = () => undefined
+    updateSeriesMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await typeText(user, 'Title', 'Mine')
+    await pressSave(user)
+    await typeText(user, 'Location', 'Pool ')
+    rerender(latest({ startMinutes: 600 }))
+    await act(async () => answer({ error: SERIES_CHANGED }))
+
+    expect(textBox('Title').value).toBe('Mine')
+    expect(textBox('Location').value).toBe('Pool ')
+    expect(clock('Start time hour').value).toBe('10')
   })
 
   it('returns focus from the next dialog after one closed before the latest row', async () => {
