@@ -155,11 +155,13 @@ describe('the reads answer the token’s person and nobody else', () => {
     }
     const again = (await tokenFor(OWNER)).token
     expect(again).not.toBe(myToken)
-    expect(await Promise.all([myToken, again, theirToken].map(idFor))).toEqual([
-      OWNER,
-      OWNER,
-      OTHER,
-    ])
+    const [mine, mineAgain, theirs] = await Promise.all([myToken, again, theirToken].map(idFor))
+    expect(mineAgain).toBe(mine)
+    expect(theirs).not.toBe(mine)
+    for (const id of [mine, theirs]) {
+      expect(id).not.toContain(OWNER)
+      expect(id).not.toContain(OTHER)
+    }
     const asked = await getProfile(request(`/profile?id=${OTHER}`, myToken))
     expect(asked.status).toBe(400)
   })

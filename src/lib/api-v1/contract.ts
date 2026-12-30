@@ -123,7 +123,7 @@ export const profileSchema = z.object({
     .string()
     .min(1)
     .describe(
-      'Whose data this is: opaque, the same at every sign-in of one person, never another person’s',
+      'An opaque string, stable for one person: it tells two accounts on one phone apart. Not usable in any other request.',
     ),
   name: z.string().nullable(),
   timeZone: answeredZoneSchema,

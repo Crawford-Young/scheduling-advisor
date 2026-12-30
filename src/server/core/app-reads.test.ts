@@ -37,6 +37,7 @@ import {
 } from '@/lib/api-v1/contract'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { NOT_FOUND } from '@/lib/refusals'
+import { appAccountId } from '@/server/core/app-account-id'
 import {
   getAppEventFor,
   getAppHabitsFor,
@@ -116,7 +117,7 @@ afterEach(() => {
 })
 
 describe('getAppProfileFor', () => {
-  it('answers the id asked for, the name, zone, units and clock, and nothing else', async () => {
+  it('answers the account id, the name, zone, units and clock, and nothing else', async () => {
     rows.personRow.mockResolvedValue({
       name: null,
       timezone: 'Not/AZone',
@@ -125,7 +126,7 @@ describe('getAppProfileFor', () => {
     })
     rows.readsOn24hClock.mockResolvedValue(true)
     const data = {
-      id: USER,
+      id: appAccountId(USER),
       name: null,
       timeZone: 'UTC',
       massUnit: 'kg',

@@ -248,7 +248,7 @@
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "Whose data this is: opaque, the same at every sign-in of one person, never another person’s"
+          "description": "An opaque string, stable for one person: it tells two accounts on one phone apart. Not usable in any other request."
         },
         "name": { "type": ["string", "null"] },
         "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
