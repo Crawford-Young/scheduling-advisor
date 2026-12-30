@@ -696,3 +696,44 @@ describe('FirstRun: buttons while saving', () => {
     expect(next).toHaveFocus()
   })
 })
+
+describe('FirstRun: focus once it is finished', () => {
+  const inMain = (show: boolean): React.JSX.Element => (
+    <main>
+      <button type="button">Menu</button>
+      {show && <FirstRun {...PROPS} />}
+    </main>
+  )
+
+  async function skip(): Promise<ReturnType<typeof render>> {
+    const view = render(inMain(true))
+    await userEvent.click(screen.getByRole('button', { name: 'Skip setup' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    return view
+  }
+
+  it('goes to the main content when the step it was on is replaced', async () => {
+    const view = await skip()
+
+    view.rerender(inMain(false))
+
+    expect(screen.getByRole('main')).toHaveFocus()
+  })
+
+  it('leaves focus the person has moved', async () => {
+    const view = await skip()
+    screen.getByRole('button', { name: 'Menu' }).focus()
+
+    view.rerender(inMain(false))
+
+    expect(screen.getByRole('button', { name: 'Menu' })).toHaveFocus()
+  })
+
+  it('moves nothing when it is left without finishing', () => {
+    const view = render(inMain(true))
+
+    view.rerender(inMain(false))
+
+    expect(document.body).toHaveFocus()
+  })
+})

@@ -316,3 +316,63 @@ describe('SharingSetupDialog — where focus goes after it closes', () => {
     await waitFor(() => expect(screen.getByRole('main')).toHaveFocus())
   })
 })
+
+describe('SharingSetupDialog — the page it hands focus to', () => {
+  const inMain = (): void => {
+    splash.splashSettled = true
+    render(
+      <main>
+        <button>Elsewhere</button>
+        <SharingSetupDialog />
+      </main>,
+    )
+  }
+
+  it('leaves the main content as it was once focus moves on', async () => {
+    inMain()
+    await userEvent.keyboard('{Escape}')
+    const main = screen.getByRole('main')
+    await waitFor(() => expect(main).toHaveFocus())
+
+    act(() => screen.getByRole('button', { name: 'Elsewhere' }).focus())
+
+    expect(main).not.toHaveAttribute('tabindex')
+    expect(main.style.outline).toBe('')
+  })
+
+  it('leaves focus to the chat that opened over it', async () => {
+    inMain()
+    const composer = document.body.appendChild(document.createElement('textarea'))
+
+    act(() => setChatOpen(true))
+    composer.focus()
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+
+    expect(composer).toHaveFocus()
+    composer.remove()
+  })
+
+  it('goes to the main content when the page itself had focus before it', async () => {
+    splash.splashSettled = false
+    const tree = (
+      <main tabIndex={-1}>
+        <SharingSetupDialog />
+      </main>
+    )
+    const view = render(tree)
+    const main = screen.getByRole('main')
+    main.focus()
+    main.addEventListener('blur', () => main.removeAttribute('tabindex'), { once: true })
+    splash.splashSettled = true
+    view.rerender(
+      <main tabIndex={-1}>
+        <SharingSetupDialog />
+      </main>,
+    )
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() => expect(main).toHaveFocus())
+    expect(main).toHaveAttribute('tabindex', '-1')
+  })
+})

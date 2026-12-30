@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -117,6 +117,7 @@ interface Setup {
   readonly ctx: EventSelectionContext
   readonly confirmFixed: ReturnType<typeof vi.fn<(c: LockedChangeContext) => Promise<boolean>>>
   readonly onChanged: ReturnType<typeof vi.fn<() => void>>
+  readonly onDeleted: ReturnType<typeof vi.fn<(count: number) => void>>
 }
 
 function setup({
@@ -144,6 +145,7 @@ function setup({
     Promise.resolve(answer),
   )
   const onChanged = vi.fn<() => void>()
+  const onDeleted = vi.fn<(count: number) => void>()
   render(
     <main>
       <SelectionToolbar
@@ -151,10 +153,11 @@ function setup({
         confirmFixed={confirmFixed}
         onChanged={onChanged}
         ownDays={ownDays}
+        onDeleted={onDeleted}
       />
     </main>,
   )
-  return { ctx, confirmFixed, onChanged }
+  return { ctx, confirmFixed, onChanged, onDeleted }
 }
 
 /** An event's time as its chip shows it, sent with a move. */
@@ -666,9 +669,14 @@ describe('SelectionToolbar', () => {
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await waitFor(() => expect(deleteEventsMock).toHaveBeenCalledTimes(1))
 
-      for (const name of ['Move to…', 'Edit…', 'Delete']) {
+      for (const name of ['Move to…', 'Edit…']) {
         expect(screen.getByRole('button', { name })).toBeDisabled()
       }
+      // Held, so it keeps the focus the question handed back.
+      expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      )
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
       expect(deleteEventsMock).toHaveBeenCalledTimes(1)
@@ -740,5 +748,54 @@ describe('SelectionToolbar', () => {
       expect(onChanged).not.toHaveBeenCalled()
       expect(ctx.clear).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('SelectionToolbar — focus around Delete', () => {
+  const bin = (): HTMLElement => screen.getByRole('button', { name: 'Delete' })
+  const inDialog = async (name: string): Promise<HTMLElement> =>
+    within(await screen.findByRole('alertdialog')).getByRole('button', { name })
+
+  it('returns to Delete on Cancel', async () => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(bin())
+
+    await user.click(await inDialog('Cancel'))
+
+    await waitFor(() => expect(bin()).toHaveFocus())
+  })
+
+  it('stays on Delete while it saves, then says how many went', async () => {
+    const user = userEvent.setup()
+    let done: (value: unknown) => void = () => undefined
+    deleteEventsMock.mockReturnValue(new Promise((resolve) => (done = resolve)))
+    const { onDeleted, ctx } = setup()
+    await user.click(bin())
+
+    await user.click(await inDialog('Delete'))
+
+    await waitFor(() => expect(bin()).toHaveFocus())
+    expect(bin()).toHaveAttribute('aria-disabled', 'true')
+    await user.click(bin())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await act(async () => done({ data: { count: 2 } }))
+    expect(onDeleted).toHaveBeenCalledWith(2)
+    // Before the selection goes, so the events are still drawn to be counted.
+    expect(onDeleted.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ctx.clear).mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('says nothing went when the delete is refused', async () => {
+    const user = userEvent.setup()
+    deleteEventsMock.mockResolvedValue({ error: 'no' })
+    const { onDeleted, onChanged } = setup()
+    await user.click(bin())
+
+    await user.click(await inDialog('Delete'))
+
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(onDeleted).not.toHaveBeenCalled()
   })
 })

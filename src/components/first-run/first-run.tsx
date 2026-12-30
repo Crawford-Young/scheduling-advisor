@@ -36,6 +36,8 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { FirstRunStartStep } from './first-run-start-step'
 import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
+import { focusFell } from '@/components/events/focus-fell'
+import { focusMain } from '@/lib/focus-main'
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'
@@ -149,6 +151,15 @@ export function FirstRun({
     setStep(next)
   }
 
+  // The refresh replaces this whole step, and whatever had focus with it.
+  const finishedRef = React.useRef(false)
+  React.useEffect(
+    () => () => {
+      if (finishedRef.current && focusFell()) focusMain()
+    },
+    [],
+  )
+
   // The action revalidates nothing, so `refresh: false` really keeps this page
   // mounted (Connect, until the redirect to Google).
   async function finish(options: { readonly refresh?: boolean } = {}): Promise<boolean> {
@@ -158,7 +169,10 @@ export function FirstRun({
       fail(FINISH_ERROR)
       return false
     }
-    if (options.refresh !== false) router.refresh()
+    if (options.refresh !== false) {
+      finishedRef.current = true
+      router.refresh()
+    }
     return true
   }
 

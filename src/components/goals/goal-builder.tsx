@@ -52,6 +52,7 @@ import {
   type GoalKind,
   type TemplateKey,
 } from '@/lib/schemas/goals'
+import { useAnnouncement } from '@/components/common/use-announcement'
 import { UnsureSave } from '@/components/forms/unsure-save'
 import { mayBeStored } from '@/lib/may-be-stored'
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
@@ -223,10 +224,13 @@ export function GoalBuilder({
     setDrafts((prev) => [...prev, newTargetDraft(key)])
   }
 
+  const { announcement, announce } = useAnnouncement()
+
   function removeTarget(key: string): void {
     const index = drafts.findIndex((d) => d.key === key)
     // Applied at once, so focus can move off the button that leaves with the target.
     flushSync(() => setDrafts((prev) => prev.filter((d) => d.key !== key)))
+    announce('Target removed.')
     if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
     const left = document.querySelectorAll<HTMLElement>('[data-remove-target]')
     const next = left[Math.min(index, left.length - 1)]
@@ -383,6 +387,9 @@ export function GoalBuilder({
   const shownDateError = dateError ?? errors.targetDate
   return (
     <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-6">
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       {edit === undefined && (
         <TemplatePicker
           selected={templateKeys}

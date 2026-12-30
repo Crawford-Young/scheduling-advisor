@@ -1,5 +1,5 @@
-import { fireEvent, render, renderHook, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FollowCalendar, useCalendarReturn } from './use-calendar-return'
 
 const ANCHOR = new Date(2027, 0, 15)
@@ -25,7 +25,7 @@ function Month({ events, add = true }: MonthProps): React.JSX.Element {
           ))}
         </div>
       </div>
-      <div role="dialog">
+      <div role="dialog" data-state="closed">
         <button>In the dialog</button>
       </div>
     </>
@@ -40,8 +40,15 @@ function setup(events: readonly string[]) {
   render(<FollowCalendar follow={result.current.follow} view="month" anchor={ANCHOR} />)
   const redraw = (next: readonly string[], add?: boolean): void =>
     view.rerender(<Month events={next} add={add} />)
-  const openDialog = (): void => screen.getByRole('button', { name: 'In the dialog' }).focus()
-  const closeDialog = (): void => (document.activeElement as HTMLElement).blur()
+  const dialog = (): HTMLElement => screen.getByRole('dialog')
+  const openDialog = (): void => {
+    dialog().dataset.state = 'open'
+    screen.getByRole('button', { name: 'In the dialog' }).focus()
+  }
+  const closeDialog = (): void => {
+    ;(document.activeElement as HTMLElement).blur()
+    dialog().dataset.state = 'closed'
+  }
   return { result, redraw, openDialog, closeDialog }
 }
 
@@ -159,5 +166,107 @@ describe('useCalendarReturn and the page itself', () => {
     result.current.restore()
 
     expect(chip('A')).toHaveFocus()
+  })
+})
+
+describe('useCalendarReturn while a dialog is open', () => {
+  it.each(['dialog', 'alertdialog'])('moves nothing under an open %s', (role) => {
+    const { result, openDialog } = setup(['A'])
+    chip('A').focus()
+    openDialog()
+    screen.getByRole('dialog').setAttribute('role', role)
+
+    result.current.restore()
+
+    expect(screen.getByRole('button', { name: 'In the dialog' })).toHaveFocus()
+  })
+
+  it('still moves with the chat open, which covers nothing', () => {
+    const { result, openDialog } = setup(['A'])
+    chip('A').focus()
+    openDialog()
+    const panel = screen.getByRole('dialog')
+    panel.dataset.testid = 'chat-popup-panel'
+    ;(document.activeElement as HTMLElement).blur()
+
+    result.current.restore()
+
+    expect(chip('A')).toHaveFocus()
+  })
+})
+
+describe('useCalendarReturn and scrolling', () => {
+  it.each([
+    ['pointerDown', true],
+    ['keyDown', false],
+  ] as const)('after a %s focuses with preventScroll %s', (input, preventScroll) => {
+    const { result } = setup(['A'])
+    chip('A').focus()
+    chip('A').blur()
+    fireEvent[input](document.body, { key: 'Escape' })
+    const focus = vi.spyOn(chip('A'), 'focus')
+
+    result.current.restore()
+
+    expect(focus).toHaveBeenCalledWith({ preventScroll })
+  })
+})
+
+describe('useCalendarReturn after several events are deleted', () => {
+  const status = (result: { readonly current: ReturnType<typeof useCalendarReturn> }) =>
+    render(<p role="status">{result.current.announcement}</p>)
+  const settled = (): Promise<void> =>
+    act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+
+  it.each([
+    [['B', 'C'], ['A'], 'A'],
+    [['A', 'B'], ['C'], 'C'],
+  ])('with %s selected goes to the nearest one left', async (gone, left, next) => {
+    const { result, redraw } = setup(['A', 'B', 'C'])
+    chip(gone[0]!).focus()
+    chip(gone[0]!).blur()
+
+    act(() => result.current.eventsDeleted(gone.length))
+    redraw(['A', 'B', 'C'])
+    await settled()
+    expect(document.body).toHaveFocus()
+    redraw(left)
+    await settled()
+
+    expect(chip(next)).toHaveFocus()
+    status(result)
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted 2 events.')
+  })
+
+  it('goes to the date title when none is left, or none had focus', async () => {
+    const { result, redraw } = setup(['A'])
+
+    act(() => result.current.eventsDeleted(1))
+    redraw([])
+    await settled()
+
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveFocus()
+    status(result)
+    expect(screen.getByRole('status')).toHaveTextContent('Deleted 1 event.')
+  })
+
+  it('leaves focus the person moved meanwhile', async () => {
+    const { result, redraw } = setup(['A', 'B'])
+    chip('A').focus()
+    act(() => result.current.eventsDeleted(1))
+    screen.getByRole('button', { name: 'Add' }).focus()
+
+    redraw(['B'])
+    await settled()
+
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
+  })
+
+  it('does nothing before the calendar says what it draws', () => {
+    const { result } = renderHook(() => useCalendarReturn())
+
+    act(() => result.current.eventsDeleted(2))
+
+    expect(document.body).toHaveFocus()
   })
 })

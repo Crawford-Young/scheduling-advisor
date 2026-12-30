@@ -516,3 +516,23 @@ describe('EntryList — after a delete', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.')
   })
 })
+
+describe('EntryList — a second delete', () => {
+  it('is announced again', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: {} })
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const remove = async (): Promise<Element | null> => {
+      await user.click(screen.getAllByRole('button', { name: /^Delete / })[0]!)
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.'))
+      return screen.getByRole('status').firstElementChild
+    }
+
+    const first = await remove()
+    const second = await remove()
+
+    // A new node: a live region says nothing for text that stays as it was.
+    expect(second).not.toBe(first)
+  })
+})

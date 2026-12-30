@@ -1,7 +1,9 @@
 'use client'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useTransition, useState, useRef } from 'react'
+import { useTransition, useState, useRef, useEffect } from 'react'
+import { useAnnouncement } from '@/components/common/use-announcement'
+import { focusFell } from '@/components/events/focus-fell'
 import { deleteConversation } from '@/server/actions/conversations'
 import type { ConversationRow } from '@/server/queries/conversations'
 import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
@@ -80,7 +82,17 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
   const returnFocus = useReturnFocus()
   // The row a confirmed delete took, by place: its neighbor gets focus.
   const deletedIndex = useRef<number | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  const { announcement, announce } = useAnnouncement()
+  // A refused delete brings its row back; focus may have gone with the empty panel.
+  const refusedId = useRef<string | null>(null)
+
+  useEffect(() => {
+    const index = rows.findIndex((row) => row.id === refusedId.current)
+    if (index < 0) return
+    refusedId.current = null
+    if (!focusFell()) return
+    rootRef.current!.querySelectorAll<HTMLElement>('[data-row-control]')[index]!.focus()
+  })
 
   function handleCloseAutoFocus(event: Event): void {
     const index = deletedIndex.current
@@ -98,12 +110,12 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
     const id = pendingDeleteId
     if (id === null) return
     deletedIndex.current = rows.findIndex((row) => row.id === id)
-    setAnnouncement('')
     setPendingDeleteId(null)
     setDeletedIds((prev) => new Set(prev).add(id))
     startTransition(async () => {
       // The optimistic hide was wrong: bring the row back.
       function restore(rowId: string): void {
+        refusedId.current = rowId
         setDeletedIds((prev) => {
           const next = new Set(prev)
           next.delete(rowId)
@@ -117,7 +129,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
         else {
           clearComposerDraft(id)
           announceConversationDeleted(id)
-          setAnnouncement('Conversation deleted.')
+          announce('Conversation deleted.')
         }
       } catch (error) {
         noticeActionError(error)

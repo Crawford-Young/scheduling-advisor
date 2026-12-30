@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { deleteConversation } from '@/server/actions/conversations'
 import { ConversationTable } from './conversation-table'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
@@ -47,6 +48,43 @@ describe('ConversationTable — focus after the delete question', () => {
     await waitFor(() =>
       expect(document.activeElement).toContainElement(screen.getByTestId('reflections-empty')),
     )
+  })
+
+  it('returns focus to the only row when its delete is refused', async () => {
+    let refuse: (value: { error: string }) => void = () => undefined
+    vi.mocked(deleteConversation).mockReturnValueOnce(
+      new Promise((resolve) => {
+        refuse = resolve as typeof refuse
+      }) as never,
+    )
+    render(<ConversationTable conversations={rows.slice(0, 1)} />)
+    fireEvent.click(bin('a'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(document.activeElement).toContainElement(screen.getByTestId('reflections-empty')),
+    )
+
+    await act(async () => refuse({ error: 'no' }))
+
+    expect(bin('a')).toHaveFocus()
+  })
+
+  it('leaves focus on the neighbor when a refused row returns', async () => {
+    let refuse: (value: { error: string }) => void = () => undefined
+    vi.mocked(deleteConversation).mockReturnValueOnce(
+      new Promise((resolve) => {
+        refuse = resolve as typeof refuse
+      }) as never,
+    )
+    render(<ConversationTable conversations={rows} />)
+    fireEvent.click(bin('a'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(bin('b')).toHaveFocus())
+
+    await act(async () => refuse({ error: 'no' }))
+
+    expect(bin('a')).toBeInTheDocument()
+    expect(bin('b')).toHaveFocus()
   })
 
   it('returns focus to the row it was asked from on Cancel', async () => {

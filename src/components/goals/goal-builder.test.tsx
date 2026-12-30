@@ -280,6 +280,21 @@ describe('GoalBuilder — focus after removing a target', () => {
     expect(screen.getByRole('button', { name: next })).toHaveFocus()
   })
 
+  it('says each removal, the second one again', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    const said = (): HTMLElement => screen.getByText('Target removed.')
+
+    await user.click(screen.getByRole('button', { name: 'Remove target 3' }))
+    const first = said()
+    await user.click(screen.getByRole('button', { name: 'Remove target 2' }))
+
+    expect(said()).not.toBe(first)
+    expect(said().closest('[role="status"]')).not.toBeNull()
+  })
+
   it('focuses Add target when one target is left', async () => {
     const user = userEvent.setup()
     render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)

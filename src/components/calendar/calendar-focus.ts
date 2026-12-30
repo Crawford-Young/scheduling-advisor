@@ -1,3 +1,4 @@
+import { focusFell } from '@/components/events/focus-fell'
 import { viewRange, type CalendarView } from '@/lib/calendar-view'
 
 // The wrappers the calendar page puts around the library's two views.
@@ -186,22 +187,61 @@ export function placeOf(
   return { element, spot, index }
 }
 
+// Still open. The chat popup is non-modal and covers nothing.
+const OPEN_DIALOG =
+  '[role="dialog"]:not([data-state="closed"]):not([data-testid="chat-popup-panel"]), ' +
+  '[role="alertdialog"]:not([data-state="closed"])'
+
+/** A pointer user's page stays where it is; a keyboard user is scrolled to their focus. */
+function focusPlace(element: Element | null | undefined, byPointer: boolean): void {
+  ;(element as HTMLElement | null | undefined)?.focus({ preventScroll: byPointer })
+}
+
+/** The drawn event at `index`, or the last one before it; none for a place off the events. */
+function eventNear(events: readonly Element[], index: number): Element | undefined {
+  return index < 0 ? undefined : events[Math.min(index, events.length - 1)]
+}
+
 /**
  * Once an overlay has closed: the control the person was on, else the same event
  * redrawn, else (it was deleted) a neighboring event, else the date title.
- * Focus the person has since moved is left alone.
+ * Nothing moves under an open dialog, or once the person has moved focus.
  */
 export function returnTo(
   { element, spot, index }: CalendarPlace,
   view: CalendarView,
   anchor: Date,
+  byPointer: boolean,
 ): void {
+  if (document.querySelector(OPEN_DIALOG)) return
   const active = document.activeElement
   if (active !== document.body && !active?.closest(OVERLAY)) return
-  if (element.isConnected) return element.focus()
-  const events = eventButtons(view, anchor)
+  if (element.isConnected) return focusPlace(element, byPointer)
   const found =
     (spot ? buttonFor(spot, drawnDays(view, anchor)) : undefined) ??
-    (index < 0 ? undefined : events[Math.min(index, events.length - 1)])
-  ;((found as HTMLElement | undefined) ?? document.querySelector<HTMLElement>(DATE_TITLE))?.focus()
+    eventNear(eventButtons(view, anchor), index)
+  focusPlace(found ?? document.querySelector(DATE_TITLE), byPointer)
+}
+
+/**
+ * For events that leave the calendar with no question open, as a selection's do:
+ * once fewer are drawn, focus that fell goes to the one now at `index`, else the
+ * date title. Returns a way to stop waiting.
+ */
+export function returnOnceFewer(
+  index: number,
+  view: CalendarView,
+  anchor: Date,
+  byPointer: boolean,
+): () => void {
+  const before = eventButtons(view, anchor).length
+  const observer = new MutationObserver(() => {
+    const events = eventButtons(view, anchor)
+    if (events.length >= before) return
+    observer.disconnect()
+    if (!focusFell() || document.querySelector(OPEN_DIALOG)) return
+    focusPlace(eventNear(events, index) ?? document.querySelector(DATE_TITLE), byPointer)
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+  return () => observer.disconnect()
 }

@@ -15,6 +15,7 @@ import { useSplash } from '@/components/splash/splash-provider'
 import { answerSharingSetup, type SharingSetupErrorCode } from '@/server/actions/sharing-setup'
 import { isChatOpen, isChatOpenOnServer, subscribeToChatOpen } from '@/lib/chat/chat-open'
 import { NOTICED, noticeElse } from '@/lib/action-error-notice'
+import { focusMain } from '@/lib/focus-main'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
 const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
@@ -49,16 +50,12 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
   // Nothing opens this dialog, so Radix has nowhere to send focus back to.
   function returnFocus(event: Event): void {
     event.preventDefault()
-    if (before instanceof HTMLElement && before !== document.body && before.isConnected) {
-      before.focus()
-      return
-    }
-    const main = document.querySelector('main')
-    if (main === null) return
-    // Focusable from script only, and unmarked: it is a place to start from, not a control.
-    main.tabIndex = -1
-    main.style.outline = 'none'
-    main.focus()
+    // Chat opened over this step: focus is in its composer now.
+    if (isChatOpen()) return
+    // The page itself, or the main content it was parked on, is not a control to return to.
+    const control = before !== document.body && before?.tagName !== 'MAIN'
+    if (control && before instanceof HTMLElement && before.isConnected) before.focus()
+    else focusMain()
   }
 
   function answer(accept: boolean): void {

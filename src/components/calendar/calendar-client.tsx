@@ -48,6 +48,7 @@ import { FollowCalendar, useCalendarReturn } from '@/components/calendar/use-cal
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
 import { ownDaysOf } from '@/components/calendar/own-days'
+import { focusFell } from '@/components/events/focus-fell'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -141,7 +142,6 @@ import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
-import { useAnnouncement } from '@/components/common/use-announcement'
 
 const SAVED_NOTE = 'Event saved.'
 
@@ -821,7 +821,6 @@ export function CalendarClient({
   // dismiss-without-submit fires onCreateRequestDismiss, submit flows through
   // onEventCreate.
   const [duplicate, setDuplicate] = useState<Duplicate | null>(null)
-  const { announcement: savedNote, announce: announceSaved } = useAnnouncement()
   // resyncToken re-seeds WeekCalendarView from the events prop WITHOUT
   // remounting: the library applies move/resize/edit/delete optimistically and
   // never re-derives from props on its own, so router.refresh() alone cannot
@@ -974,7 +973,7 @@ export function CalendarClient({
     keepDraft?: () => void,
   ): void {
     // The last "saved" is not about this save.
-    announceSaved('')
+    calendarReturn.announce('')
     startTransition(async () => {
       const result = await save().catch(noticeUnconfirmed)
       if (result === NOTICED || result === UNCONFIRMED) {
@@ -1000,7 +999,7 @@ export function CalendarClient({
       () => sendTry(form, kind, save),
       (result) => {
         if (!('error' in result)) {
-          announceSaved(SAVED_NOTE)
+          calendarReturn.announce(SAVED_NOTE)
           return
         }
         noticeNotCreated(result, form, failure, use24h)
@@ -1463,6 +1462,7 @@ export function CalendarClient({
       () => deleteEvent({ id: target.id }),
       (result) => {
         if ('error' in result) toast.error('Could not delete event')
+        else calendarReturn.announce(`Deleted ${target.title}.`)
       },
     )
   }
@@ -1677,7 +1677,7 @@ export function CalendarClient({
           }),
         (result) => {
           if ('error' in result) toast.error('Could not create events — calendar restored')
-          else announceSaved(SAVED_NOTE)
+          else calendarReturn.announce(SAVED_NOTE)
         },
       )
       return
@@ -1749,8 +1749,9 @@ export function CalendarClient({
 
   function openNewEvent(): void {
     // The `c` shortcut: the closed form returns to whatever had focus.
-    dialogReturnFocus.current = document.activeElement as HTMLElement | null
-    setOpenedFromTemplate(false)
+    const nothing = focusFell()
+    dialogReturnFocus.current = nothing ? null : (document.activeElement as HTMLElement)
+    setOpenedFromTemplate(nothing)
     setNewEventDefaults(newEventValues())
   }
 
@@ -1771,8 +1772,8 @@ export function CalendarClient({
     dialogReturnFocus.current = addTrigger.current
     setNewEventDefaults(values)
   }
-  // A form a template link opened has no element to go back to, and focus would
-  // fall to the page: it goes to the visible Add button.
+  // A form opened by a template link, or by `c` with nothing focused, has no
+  // element to go back to, and focus would fall: it goes to the visible Add button.
   const [openedFromTemplate, setOpenedFromTemplate] = useState(false)
   React.useEffect(() => {
     if (newEventDefaults !== null) return
@@ -1975,9 +1976,11 @@ export function CalendarClient({
                 ctx={ctx}
                 confirmFixed={fixed.confirm}
                 onChanged={() => {
-                  announceSaved('')
+                  // Only a saved line: a delete has just said its own.
+                  calendarReturn.retract(SAVED_NOTE)
                   refreshAndResync()
                 }}
+                onDeleted={calendarReturn.eventsDeleted}
                 ownDays={ownDays}
               />
             )}
@@ -2083,9 +2086,10 @@ export function CalendarClient({
   return (
     <>
       {/* First: the page's column spaces every child but the last, so a hidden
-          line placed last would push the calendar taller. */}
+          line placed last would push the calendar taller. It has no status role,
+          which the page's own lines have, and says saves and deletes. */}
       <p aria-live="polite" data-saved-announcer="" className="sr-only">
-        {savedNote}
+        {calendarReturn.announcement}
       </p>
       {/* The first-run cue: a row of its own, 16px over the header (which
           holds every control, #803), only while the calendar is empty. It
