@@ -6,6 +6,7 @@ import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
+import { agreeToSignOut, type SignOutQuestion } from './sign-out'
 import { getSignedIn, type SignedIn } from './signed-in'
 
 const KEY = 'cybond.session'
@@ -28,6 +29,8 @@ export interface Session {
   /** The browser is open, or its answer is being checked. */
   readonly signingIn: boolean
   readonly signingOut: boolean
+  /** Set while a sign-out waits for the person to say what becomes of their check-ins. */
+  readonly signOutQuestion: SignOutQuestion | null
   readonly notice: Notice | null
   /** How many tries of `restore` the keychain did not open for. */
   readonly unreadable: number
@@ -44,6 +47,7 @@ export interface Session {
   readonly signIn: () => Promise<void>
   /** The redirect as the phone handed it to the app. Answers what became of it. */
   readonly completeFromLink: (link: string) => Promise<SignInResult['kind']>
+  /** Asks with `signOutQuestion` first when it would lose check-ins. */
   readonly signOut: () => Promise<void>
 }
 
@@ -61,11 +65,17 @@ export function createSessionStore(
   store: KeyValueStore,
   getSignedIn: () => SignedIn | null,
 ): UseBoundStore<StoreApi<Session>> {
-  return create<Session>()((set, get) => {
+  return create<Session>()((set, get, api) => {
     let phone: SignedIn | null | undefined
     /** The redirect can come in two ways at once, and only one of them does the work. */
     let running = 0
     let restoring: Promise<void> | null = null
+
+    // Whoever was asked is gone: the question is not for the next person.
+    api.subscribe((now, before) => {
+      if (now.mode === before.mode && now.signIns === before.signIns) return
+      now.signOutQuestion?.answer('stay')
+    })
 
     /** Listens before the first use: a sign-in can end with any request. */
     function thisPhone(): SignedIn | null {
@@ -136,6 +146,7 @@ export function createSessionStore(
       signIns: 0,
       signingIn: false,
       signingOut: false,
+      signOutQuestion: null,
       notice: null,
       unreadable: 0,
       restore() {
@@ -173,9 +184,15 @@ export function createSessionStore(
         if (app === null || get().signingOut) return
         set({ signingOut: true })
         const before = get()
-        // `confirm` is where the check-ins still waiting to be sent will ask first.
-        const needs = { confirm: [], clearCaches: app.clearData }
-        const result = await app.auth.session.signOut(needs)
+        const { session } = app.auth
+        const mark = session.mark()
+        const agree = (): Promise<boolean> =>
+          agreeToSignOut({
+            queue: app.openData().queue,
+            isCurrent: () => session.isCurrent(mark),
+            show: (signOutQuestion) => set({ signOutQuestion }),
+          })
+        const result = await session.signOut({ confirm: [agree], clearCaches: app.clearData })
         set({ signingOut: false })
         if (result.kind === 'kept') return
         // The sign-in ended by itself meanwhile, and perhaps the demo or another one began.

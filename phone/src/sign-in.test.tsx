@@ -426,3 +426,133 @@ describe('a keychain that does not open', () => {
     expect(onSignIn()).toBeEnabled()
   })
 })
+
+describe('check-ins that are not sent yet', () => {
+  const EARLIER = /^There are check-ins on this phone from before you signed in\./
+  const WAITING = '1 check-in waits to be sent.'
+  let sent: string[]
+
+  const goOffline = (): void => {
+    phone.onSave = () => {
+      throw new Error('no network')
+    }
+  }
+  const goOnline = (): void => {
+    phone.onSave = (path, token) => void sent.push(`${path} ${token}`)
+  }
+  const checkIn = (eventId: string) =>
+    act(async () => {
+      await mockApp.openData().queue.enqueue(eventId, { kind: 'day', answer: 'did' })
+    })
+  const leave = () => screen.queryByRole('button', { name: 'Sign out and delete them' })
+
+  beforeEach(async () => {
+    sent = []
+    goOffline()
+    await openApp()
+    await signIn()
+  })
+
+  describe('at a sign-out', () => {
+    beforeEach(async () => {
+      await checkIn('run')
+      await signOut()
+      expect(screen.getByText(WAITING)).toBeOnTheScreen()
+    })
+
+    it('are deleted when the person says so', async () => {
+      await press('Sign out and delete them')
+      expect(onSignIn()).toBeEnabled()
+      expect(leave()).toBeNull()
+
+      goOnline()
+      await signIn()
+      expect(screen.queryByText(EARLIER)).toBeNull()
+      expect(sent).toEqual([])
+    })
+
+    it('are sent by another try, which signs out', async () => {
+      goOnline()
+      await press('Try again')
+      expect(onSignIn()).toBeEnabled()
+      expect(sent).toEqual(['/events/run/check-in access-1'])
+    })
+
+    it('keep the person signed in, with a line on Me', async () => {
+      await press('Stay signed in')
+      expect(leave()).toBeNull()
+      expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled()
+      expect(screen.getByText('1 check-in waits to be sent')).toBeOnTheScreen()
+      await checkIn('swim')
+      expect(screen.getByText('2 check-ins wait to be sent')).toBeOnTheScreen()
+
+      goOnline()
+      await act(() => mockApp.openData().queue.flush({ retryNow: true }))
+      expect(screen.queryByText(/to be sent$/)).toBeNull()
+    })
+
+    it('are asked about on every screen', async () => {
+      await act(() => router.navigate('/'))
+      expect(leave()).toBeOnTheScreen()
+    })
+
+    it('are asked about again when they could not be sent', async () => {
+      await press('Try again')
+      expect(screen.getByText('Tried again. This is still left.')).toBeOnTheScreen()
+      expect(leave()).toBeEnabled()
+    })
+
+    it('go to the question of the next person when a newer sign-in lands', async () => {
+      giveWeek('Alex', 'Dentist')
+      goOnline()
+      await act(() => mockSession.getState().signIn())
+      await settle()
+      expect(leave()).toBeNull()
+      await press(/^Today, tab/)
+      expect(screen.getByText('Dentist')).toBeOnTheScreen()
+      expect(screen.getByText(EARLIER)).toBeOnTheScreen()
+      expect(sent).toEqual([])
+    })
+  })
+
+  it('are only ever "some" on Me when they cannot be read', async () => {
+    await press(/^Me, tab/)
+    expect(screen.queryByText(/check-in/)).toBeNull()
+    const unreadable = ['made up', 'made up too']
+    await act(() => mockApp.openData().queue.take({ waiting: [], refused: [], unreadable }))
+    expect(screen.getByText("Some check-ins on this phone can't be read")).toBeOnTheScreen()
+  })
+
+  describe('from an earlier sign-in', () => {
+    beforeEach(async () => {
+      await checkIn('run')
+      await act(() => mockSession.getState().signIn())
+      await settle()
+      expect(screen.getByText(EARLIER)).toBeOnTheScreen()
+      goOnline()
+    })
+
+    it('are sent to this account after a yes', async () => {
+      await press('Send')
+      expect(screen.queryByText(EARLIER)).toBeNull()
+      expect(sent).toEqual(['/events/run/check-in access-2'])
+    })
+
+    it('are deleted after a no', async () => {
+      await press('Delete')
+      expect(screen.queryByText(EARLIER)).toBeNull()
+      expect(sent).toEqual([])
+      expect(JSON.stringify([...phone.store.entries])).not.toContain('cybond.check-ins')
+    })
+
+    it.each(['Send', 'Delete'])('stay a question when "%s" did not work', async (answer) => {
+      phone.store.locked = true
+      await press(answer)
+      expect(screen.getByText(/^That did not work\./)).toBeOnTheScreen()
+      phone.store.locked = false
+      await press('Send')
+      expect(screen.queryByText(EARLIER)).toBeNull()
+      expect(sent).toEqual(['/events/run/check-in access-2'])
+    })
+  })
+})

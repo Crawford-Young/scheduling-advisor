@@ -21,6 +21,11 @@ interface Marked {
   readonly demo: boolean
 }
 
+interface Topped {
+  /** Above the day, and scrolled with it. */
+  readonly first?: ReactNode
+}
+
 interface TitleProps {
   readonly text: string
   readonly spoken?: string
@@ -77,13 +82,14 @@ const NOT_LOADED = {
   failed: 'Your day did not load.',
 } as const
 
-interface LoadFailedProps extends Marked {
+interface LoadFailedProps extends Marked, Topped {
   readonly week: Extract<WeekState, { readonly status: 'error' }>
 }
 
-function LoadFailed({ week: { reason, retry }, demo }: LoadFailedProps): ReactElement {
+function LoadFailed({ week: { reason, retry }, demo, first }: LoadFailedProps): ReactElement {
   return (
     <ScrollView>
+      {first}
       <Title text="Today" demo={demo} />
       <View className="items-start gap-4 px-4">
         <Announced text={NOT_LOADED[reason]} className="font-sans text-base text-foreground" />
@@ -98,11 +104,11 @@ function lineOf({ path, rest, line }: Day, isToday: boolean): string {
   return isToday ? 'Nothing planned today.' : 'Nothing planned on this day.'
 }
 
-interface LoadedProps extends Marked {
+interface LoadedProps extends Marked, Topped {
   readonly week: Extract<WeekState, { readonly status: 'ready' }>
 }
 
-function Loaded({ week, demo }: LoadedProps): ReactElement {
+function Loaded({ week, demo, first }: LoadedProps): ReactElement {
   const { color } = useTheme()
   const { events, habits, today, nowMs, timeZone, use24h, refreshing, refresh } = week
   // A choice counts on the day it was made: at midnight the screen moves on to the new today.
@@ -124,6 +130,7 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
         />
       }
     >
+      {first}
       <Title text={formatDayTitle(date)} spoken={formatDayLabel(date)} demo={demo} />
       <DayStrip
         today={today}
@@ -139,29 +146,29 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
   )
 }
 
-function content(week: WeekState, demo: boolean): ReactNode {
+function content(week: WeekState, demo: boolean, first: ReactNode): ReactNode {
   switch (week.status) {
     case 'loading':
       return <Loading demo={demo} />
     case 'error':
-      return <LoadFailed week={week} demo={demo} />
+      return <LoadFailed week={week} demo={demo} first={first} />
     case 'ready':
-      return <Loaded week={week} demo={demo} />
+      return <Loaded week={week} demo={demo} first={first} />
   }
 }
 
-export interface TodayViewProps {
+export interface TodayViewProps extends Topped {
   readonly demo?: boolean
   readonly week: WeekState
 }
 
 /** One day of the week: Cy's line, the habits as a path, and everything else below. */
-export function TodayView({ week, demo = false }: TodayViewProps): ReactElement {
+export function TodayView({ week, demo = false, first }: TodayViewProps): ReactElement {
   const insets = useSafeAreaInsets()
 
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
-      {content(week, demo)}
+      {content(week, demo, first)}
     </View>
   )
 }

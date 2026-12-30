@@ -124,6 +124,9 @@ describe('on a phone', () => {
     const opened = open(phone)
     await opened.session().restore()
     await opened.session().signIn()
+    // As the app does at once, so the check-ins on the phone are read.
+    opened.app.openData()
+    await nextTick()
     return { phone, ...opened }
   }
 

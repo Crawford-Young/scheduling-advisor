@@ -78,8 +78,14 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   queue; the next sign-in does the move.
 - `openData().earlier` is for the unknown ones, which are never sent before the person says so:
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
-- No screen uses these yet, nothing calls `flush()`, and a sign-out doesn't ask about what waits: it
-  stays on the phone and is asked about at the next sign-in.
+  Today asks, in `EarlierCheckIns`.
+- Screens get both from `useSignedInData()` (null in the demo), never from `openData()`.
+- A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits, a
+  session check-in was refused, or something can't be read, it asks: try again, sign out and delete
+  them, or stay signed in. A refused yes or no is dropped without a question. The question is
+  `signOutQuestion` in `useSession`, and `SignOutDialog` draws it over every screen. It closes by
+  itself when everything got sent (the sign-out goes on) or when that sign-in is over (no sign-out).
+- Nothing else calls `flush()` yet.
 
 ## Commands
 
