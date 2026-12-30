@@ -957,6 +957,20 @@ describe('when it tries again', () => {
     expect(queue.list().waiting).toEqual([])
   })
 
+  it('still tries again when a plain flush follows the request to, before the answer', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => (server.calls.length === 1 ? OFFLINE : undefined)
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    void queue.flush({ retryNow: true })
+    void queue.flush()
+    gate.open()
+    expect((await flushed).sent).toHaveLength(1)
+  })
+
   it('lets one event wait without holding back the others', async () => {
     const queue = open()
     await queue.enqueue('run', DID)

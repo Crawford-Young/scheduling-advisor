@@ -11,7 +11,10 @@ export interface CheckInQueueView {
   readonly stuckCount: number
   /** To be shown until dismissed. */
   readonly refused: readonly RefusedCheckIn[]
-  /** Stored check-ins this version of the app can't read. */
+  /**
+   * Pieces of the store this version of the app can't read. Not a number to show: a whole damaged
+   * list counts as one, however many check-ins it holds.
+   */
   readonly unreadableCount: number
   readonly dismiss: (refusal: RefusedCheckIn) => Promise<void>
   /** Forgets the check-ins `unreadableCount` counts, and nothing else. */
