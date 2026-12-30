@@ -42,6 +42,8 @@ export interface ItemDraft {
 export interface SavedCheckIn {
   readonly routeId: string | null
   readonly results: CheckInResults
+  /** When it was last saved, as an ISO instant: of two readings, the later one holds. */
+  readonly updatedAt: string
 }
 
 interface CheckInBuilt {
@@ -119,7 +121,7 @@ function plannedValues(dose: Dose): number[] {
   }
 }
 
-function actualValues(actual: CheckInActual): readonly number[] {
+export function actualValues(actual: CheckInActual): readonly number[] {
   switch (actual.kind) {
     case 'sets':
       return actual.reps
@@ -217,7 +219,7 @@ function parseValues(dose: Dose, values: readonly string[]): number[] | UnreadVa
   return numbers
 }
 
-function toActual(dose: Dose, numbers: readonly number[], weight: string): CheckInActual {
+export function toActual(dose: Dose, numbers: readonly number[], weight: string): CheckInActual {
   switch (dose.kind) {
     case 'sets':
       return weight === ''

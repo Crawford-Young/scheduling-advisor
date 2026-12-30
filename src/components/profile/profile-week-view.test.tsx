@@ -214,13 +214,19 @@ describe('ProfileWeekView', () => {
     expect(screen.queryByTestId('profile-week-empty')).not.toBeInTheDocument()
   })
 
-  it('threads resyncToken as weekStart, so a server-refetched week re-seeds localEvents', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
-
-    expect(screen.getByTestId('week-calendar-view')).toHaveAttribute(
-      'data-resync-token',
-      '2026-07-19',
+  it('gives each week and each zone its own resyncToken, so their events re-seed localEvents', () => {
+    const tokenOf = (): string | undefined =>
+      screen.getByTestId('week-calendar-view').dataset.resyncToken
+    const { rerender } = render(
+      <ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />,
     )
+    const first = tokenOf()
+    // The zone refresh on a first load: the same week, its all-day events on other midnights.
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="Europe/Paris" />)
+    const zoned = tokenOf()
+    rerender(<ProfileWeekView events={[]} weekStart="2026-07-26" timeZone="Europe/Paris" />)
+
+    expect(new Set([first, zoned, tokenOf()]).size).toBe(3)
   })
 
   it('remounts the calendar when weekStart changes, so its seeded default week follows the prop', () => {
@@ -359,6 +365,23 @@ describe('ProfileWeekView', () => {
     ])
   })
 
+  it('draws an all-day event on the days the server sent', () => {
+    const birthday: ProfileWeekEvent = {
+      ...PUBLIC_EVENT,
+      allDay: true,
+      startAt: new Date(2026, 6, 20, 0, 0),
+      endAt: new Date(2026, 6, 20, 23, 59),
+    }
+    render(<ProfileWeekView events={[birthday]} weekStart="2026-07-19" timeZone="UTC" />)
+
+    const [drawn] = JSON.parse(screen.getByTestId('week-calendar-view').dataset.events ?? '[]')
+    expect(drawn).toMatchObject({
+      allDay: true,
+      start: birthday.startAt.toISOString(),
+      end: birthday.endAt.toISOString(),
+    })
+  })
+
   it('falls back to the default color swatch when a public event has no color', () => {
     render(
       <ProfileWeekView
@@ -482,6 +505,7 @@ describe('ProfileWeekView', () => {
       const { rerender } = render(
         <ProfileWeekView events={[SHARED]} weekStart="2026-07-19" timeZone="UTC" />,
       )
+      const token = screen.getByTestId('week-calendar-view').dataset.resyncToken
       rerender(
         <ProfileWeekView
           events={[{ ...SHARED, details: [{ id: 'n2', kind: 'note', text: 'Room moved' }] }]}
@@ -489,10 +513,7 @@ describe('ProfileWeekView', () => {
           timeZone="UTC"
         />,
       )
-      expect(screen.getByTestId('week-calendar-view')).toHaveAttribute(
-        'data-resync-token',
-        '2026-07-19',
-      )
+      expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe(token)
       const popover = screen.getByTestId('popover-evt-1')
       expect(within(popover).getByText('Room moved')).toBeInTheDocument()
       expect(within(popover).queryByText('Bring a laptop')).not.toBeInTheDocument()

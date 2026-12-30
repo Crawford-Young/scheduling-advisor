@@ -3,25 +3,27 @@ import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Dose, SessionPlan } from '@/lib/schemas/session-plan'
+import type { CheckInResults, Dose, SessionPlan } from '@/lib/schemas/session-plan'
 import type { SavedCheckIn } from '@/lib/check-in-draft'
 import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
-import { saveCheckIn } from '@/server/actions/check-ins'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
+import { saveCheckInChanges } from '@/server/actions/check-ins'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { PULL_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { SessionPlanView } from './session-plan-view'
 
+const READ_AT = '2026-11-30T09:00:00.000Z'
 const { saveSessionPlan } = vi.hoisted(() => ({
   saveSessionPlan: vi.fn<(input: unknown) => Promise<unknown>>(),
 }))
 
 vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan }))
-vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckInChanges: vi.fn() }))
 vi.mock('@/server/actions/session-walk', () => ({ startSessionWalk: vi.fn() }))
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -40,6 +42,25 @@ vi.mock('@/lib/timer-audio', () => ({
   playDoneCue: vi.fn(),
   playStartCue: vi.fn(),
 }))
+
+const SAVED_AT = '2026-12-01T09:00:00.000Z'
+
+type SaveAnswer = Awaited<ReturnType<typeof saveCheckInChanges>>
+
+/** The answer of a save, with the check-in as it is stored after it. */
+function answerWith(results: CheckInResults): SaveAnswer {
+  return { data: { savedAt: SAVED_AT, results } }
+}
+
+/** A save nobody else's change meets: what was sent is what is stored. */
+async function storesWhatWasSent(input: unknown): Promise<SaveAnswer> {
+  return answerWith((input as { results: CheckInResults }).results)
+}
+
+/** What the page sent in its last save. */
+function lastSave(): unknown {
+  return vi.mocked(saveCheckInChanges).mock.lastCall![0]
+}
 
 const ONE_ROUTE: SessionPlan = {
   routes: [
@@ -1079,11 +1100,9 @@ describe('SessionPlanView — hydration', () => {
 })
 
 describe('SessionPlanView — check-in', () => {
-  const SAVED_AT = '2026-12-01T09:00:00.000Z'
-
   beforeEach(() => {
-    vi.mocked(saveCheckIn).mockReset()
-    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+    vi.mocked(saveCheckInChanges).mockReset()
+    vi.mocked(saveCheckInChanges).mockImplementation(storesWhatWasSent)
   })
 
   /** The sticky bar: Save check-in, its status and its error. */
@@ -1144,7 +1163,7 @@ describe('SessionPlanView — check-in', () => {
     })
 
     it('is not offered on a session already checked in', () => {
-      view({ checkIn: { routeId: 'main', results: [] } })
+      view({ checkIn: { updatedAt: READ_AT, routeId: 'main', results: [] } })
       expect(start()).toBeNull()
     })
 
@@ -1201,9 +1220,10 @@ describe('SessionPlanView — check-in', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
 
-    expect(saveCheckIn).toHaveBeenCalledWith({
+    expect(saveCheckInChanges).toHaveBeenCalledWith({
       eventId: EVENT_ID,
       routeId: 'wt',
+      routeChanged: true,
       results: [
         {
           itemId: 'goblet',
@@ -1211,6 +1231,10 @@ describe('SessionPlanView — check-in', () => {
           actual: { kind: 'sets', reps: [8, 8, 8], weight: '25 lb' },
         },
         { itemId: 'rdl', status: 'skipped' },
+      ],
+      changed: [
+        { itemId: 'goblet', fields: ['status'] },
+        { itemId: 'rdl', fields: ['status'] },
       ],
     })
     expect(await within(checkIn()).findByText('Saved.')).toBeInTheDocument()
@@ -1225,6 +1249,7 @@ describe('SessionPlanView — check-in', () => {
         title={TITLE}
         startAt={START_AT}
         checkIn={{
+          updatedAt: READ_AT,
           routeId: 'wt',
           results: [
             {
@@ -1264,7 +1289,11 @@ describe('SessionPlanView — check-in', () => {
         eventId={EVENT_ID}
         title={TITLE}
         startAt={START_AT}
-        checkIn={{ routeId: null, results: [{ itemId: 'squat', status: 'skipped' }] }}
+        checkIn={{
+          updatedAt: READ_AT,
+          routeId: null,
+          results: [{ itemId: 'squat', status: 'skipped' }],
+        }}
         plan={TWO_ROUTES}
         durationMin={30}
       />,
@@ -1282,7 +1311,7 @@ describe('SessionPlanView — check-in', () => {
         eventId={EVENT_ID}
         title={TITLE}
         startAt={START_AT}
-        checkIn={{ routeId: 'gone', results: [] }}
+        checkIn={{ updatedAt: READ_AT, routeId: 'gone', results: [] }}
         plan={TWO_ROUTES}
         durationMin={30}
       />,
@@ -1304,6 +1333,7 @@ describe('SessionPlanView — check-in', () => {
         title={TITLE}
         startAt={START_AT}
         checkIn={{
+          updatedAt: READ_AT,
           routeId: 'bw',
           results: [{ itemId: 'squat', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
         }}
@@ -1326,10 +1356,82 @@ describe('SessionPlanView — check-in', () => {
     ).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('names what was changed here, shows what is stored, and counts from that next', async () => {
+    const user = userEvent.setup()
+    const gobletWith = (weight: string): CheckInResults[number] => ({
+      itemId: 'goblet',
+      status: 'done',
+      actual: { kind: 'sets', reps: [8, 8, 8], weight },
+    })
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={{
+          updatedAt: READ_AT,
+          routeId: 'wt',
+          results: [gobletWith('25 lb'), { itemId: 'rdl', status: 'skipped' }],
+        }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    const note = within(checkInItem('Goblet squat')).getByLabelText('Note (optional)')
+    await user.type(note, 'Slow')
+    // Another page raised the weight and noted the deadlift since this one loaded.
+    const raised = { ...gobletWith('30 lb'), note: 'Slow' }
+    vi.mocked(saveCheckInChanges).mockResolvedValueOnce(
+      answerWith([raised, { itemId: 'rdl', status: 'skipped', note: 'Back' }]),
+    )
+    await user.click(save)
+
+    expect(lastSave()).toMatchObject({
+      routeChanged: false,
+      changed: [{ itemId: 'goblet', fields: ['note'] }],
+    })
+    expect(await within(checkIn()).findByText('Saved.')).toBeInTheDocument()
+    expect(within(checkInItem('Goblet squat')).getByLabelText('Weight')).toHaveValue('30 lb')
+    const deadlift = within(checkInItem('Romanian deadlift'))
+    expect(deadlift.getByLabelText('Note (optional)')).toHaveValue('Back')
+
+    await user.click(deadlift.getByRole('radio', { name: 'Partly' }))
+    await user.click(save)
+    expect(lastSave()).toMatchObject({
+      results: [raised, { itemId: 'rdl', status: 'partial', note: 'Back' }],
+      changed: [{ itemId: 'rdl', fields: ['status'] }],
+    })
+  })
+
+  it('counts a route as chosen here until it is saved', async () => {
+    const user = userEvent.setup()
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={{ updatedAt: READ_AT, routeId: 'wt', results: [] }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    await user.click(screen.getByRole('radio', { name: 'Bodyweight' }))
+    await user.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Done' }))
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    await user.click(save)
+    expect(lastSave()).toMatchObject({ routeId: 'bw', routeChanged: true })
+    await user.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Partly' }))
+    await user.click(save)
+    expect(lastSave()).toMatchObject({ routeId: 'bw', routeChanged: false })
+  })
+
   it('stays unsaved when an item is edited while the save is in flight', async () => {
     const user = userEvent.setup()
-    let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
-    vi.mocked(saveCheckIn).mockReturnValueOnce(
+    let resolve: (value: Awaited<ReturnType<typeof saveCheckInChanges>>) => void = () => {}
+    vi.mocked(saveCheckInChanges).mockReturnValueOnce(
       new Promise((r) => {
         resolve = r
       }),
@@ -1350,14 +1452,21 @@ describe('SessionPlanView — check-in', () => {
     expect(within(checkIn()).getByText('Saving…')).toBeInTheDocument()
 
     await user.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Partly' }))
-    await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
+    await act(async () =>
+      resolve(answerWith([{ itemId: 'squat', status: 'done', note: 'From the phone' }])),
+    )
 
     expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+    // What changed meanwhile stays; the rest shows what is stored.
+    const squat = checkInItem('Air squat')
+    expect(within(squat).getByRole('radio', { name: 'Partly' })).toBeChecked()
+    expect(within(squat).getByLabelText('Note (optional)')).toHaveValue('From the phone')
     // The save itself landed, so the session is checked in.
     expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
   })
 
   const SAVED_WEIGHTS: SavedCheckIn = {
+    updatedAt: READ_AT,
     routeId: 'wt',
     results: [
       {
@@ -1921,11 +2030,9 @@ describe('SessionPlanView — details column on wide screens', () => {
 })
 
 describe('SessionPlanView — action bar', () => {
-  const SAVED_AT = '2026-12-01T09:00:00.000Z'
-
   beforeEach(() => {
-    vi.mocked(saveCheckIn).mockReset()
-    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+    vi.mocked(saveCheckInChanges).mockReset()
+    vi.mocked(saveCheckInChanges).mockImplementation(storesWhatWasSent)
   })
 
   function bar(): HTMLElement {
@@ -2048,7 +2155,7 @@ describe('SessionPlanView — action bar', () => {
       'aria-describedby',
     )
     expect(screen.getByRole('group', { name: 'Details, Side plank' })).toBeInTheDocument()
-    expect(saveCheckIn).not.toHaveBeenCalled()
+    expect(saveCheckInChanges).not.toHaveBeenCalled()
 
     // The next edit hides it.
     await user.click(within(sidePlank).getByRole('radio', { name: 'Skipped' }))
@@ -2089,8 +2196,8 @@ describe('SessionPlanView — action bar', () => {
 
   it('ignores a second press while a save is in flight, keeping focus on the button', async () => {
     const user = userEvent.setup()
-    let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
-    vi.mocked(saveCheckIn).mockReturnValueOnce(
+    let resolve: (value: Awaited<ReturnType<typeof saveCheckInChanges>>) => void = () => {}
+    vi.mocked(saveCheckInChanges).mockReturnValueOnce(
       new Promise((r) => {
         resolve = r
       }),
@@ -2112,9 +2219,15 @@ describe('SessionPlanView — action bar', () => {
     expect(save).toHaveAttribute('aria-disabled', 'true')
     expect(within(bar()).getByText('Saving…')).toBeInTheDocument()
     await user.click(save)
-    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
 
-    await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
+    await act(async () =>
+      resolve(
+        answerWith([
+          { itemId: 'push', status: 'done', actual: { kind: 'sets', reps: [10, 10, 10] } },
+        ]),
+      ),
+    )
     expect(save).toHaveAttribute('aria-disabled', 'false')
     expect(save).toHaveFocus()
     expect(within(bar()).getByText('Saved.')).toBeInTheDocument()
@@ -2138,8 +2251,8 @@ describe('SessionPlanView — goal values', () => {
   }
 
   beforeEach(() => {
-    vi.mocked(saveCheckIn).mockReset()
-    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: '2026-12-01T09:00:00.000Z' } })
+    vi.mocked(saveCheckInChanges).mockReset()
+    vi.mocked(saveCheckInChanges).mockImplementation(storesWhatWasSent)
     vi.mocked(logCheckInMeasures).mockReset()
     vi.mocked(logCheckInMeasures).mockResolvedValue({ data: { saved: 1 } })
   })
@@ -2164,25 +2277,76 @@ describe('SessionPlanView — goal values', () => {
     expect(screen.queryByRole('group', { name: 'For your goals' })).not.toBeInTheDocument()
   })
 
-  it('saves the check-in, then the value; a failed value retries alone', async () => {
+  it('saves the check-in, then the value; a refused value is sent again alone', async () => {
     const user = userEvent.setup()
     renderView()
     await user.click(screen.getByRole('radio', { name: 'Done' }))
     await user.type(screen.getByRole('textbox', { name: 'Run distance (km)' }), '8')
-    vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: 'Failed to save measures' })
+    vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: 'Too many requests' })
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    expect(await screen.findByText('Failed to save measures')).toBeInTheDocument()
-    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('Too many requests')).toBeInTheDocument()
+    expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
     // The error can paint while the save is still pending ("Saving…").
     expect(await screen.findByText('Not saved yet.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
-    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
     expect(logCheckInMeasures).toHaveBeenLastCalledWith({
       eventId: EVENT_ID,
       entries: [{ measureId: DISTANCE_ID, value: 8, unit: 'km' }],
     })
+  })
+
+  it.each([
+    ['the call failed', () => Promise.reject(new Error('network'))],
+    ['the write failed', () => Promise.resolve({ error: 'Failed to save measures' })],
+  ])('sends nothing more once a value may be stored: %s', async (_label, end) => {
+    const user = userEvent.setup()
+    vi.mocked(logCheckInMeasures).mockImplementationOnce(end)
+    renderView()
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    const distance = screen.getByRole('textbox', { name: 'Run distance (km)' })
+    await user.type(distance, '8')
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(screen.getByRole('button', { name: 'Save check-in' })).toHaveClass('opacity-50')
+    expect(distance).toHaveValue('8')
+    await user.clear(distance)
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+    expect(saveCheckInChanges).toHaveBeenCalledOnce()
+    expect(logCheckInMeasures).toHaveBeenCalledOnce()
+  })
+
+  it('shows a newer value once the one typed here is saved, and keeps one that is not', async () => {
+    const user = userEvent.setup()
+    const page = (saved: number | null) => (
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={ONE_ITEM}
+        durationMin={30}
+        measureFields={FIELDS.map((field) => ({
+          ...field,
+          initial: { ...field.initial, amount: saved === null ? '' : String(saved) },
+        }))}
+      />
+    )
+    const { rerender } = render(page(null))
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    const distance = screen.getByRole('textbox', { name: 'Run distance (km)' })
+    await user.type(distance, '8')
+    rerender(page(3))
+    expect(distance).toHaveValue('8')
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    rerender(page(12))
+    expect(distance).toHaveValue('12')
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
   })
 
   it('reads "Not saved yet." again when a value changes after the save', async () => {
@@ -2198,7 +2362,7 @@ describe('SessionPlanView — goal values', () => {
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
     // The route is saved as it is, so only the value goes.
-    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
     expect(logCheckInMeasures).toHaveBeenCalledTimes(1)
   })
 
@@ -2211,7 +2375,7 @@ describe('SessionPlanView — goal values', () => {
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Enter zero or more for Run distance')).toBeInTheDocument()
     expect(distance).toHaveAttribute('aria-invalid', 'true')
-    expect(saveCheckIn).not.toHaveBeenCalled()
+    expect(saveCheckInChanges).not.toHaveBeenCalled()
   })
 })
 
@@ -2232,6 +2396,7 @@ describe('SessionPlanView — day check-in answer', () => {
 
   it('reads "Did it" for a done whole-event check-in, with its note', () => {
     renderWith({
+      updatedAt: READ_AT,
       routeId: null,
       results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done', note: 'felt <b>strong</b>' }],
     })
@@ -2242,17 +2407,32 @@ describe('SessionPlanView — day check-in answer', () => {
   })
 
   it('reads "Didn\'t" for a skipped whole-event check-in without a note', () => {
-    renderWith({ routeId: null, results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' }] })
+    renderWith({
+      updatedAt: READ_AT,
+      routeId: null,
+      results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' }],
+    })
     expect(screen.getByTestId('day-check-in-answer').textContent).toBe("Day check-in: Didn't")
   })
 
   it('shows it with no plan too', () => {
-    renderWith({ routeId: null, results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done' }] }, null)
+    renderWith(
+      {
+        updatedAt: READ_AT,
+        routeId: null,
+        results: [{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done' }],
+      },
+      null,
+    )
     expect(screen.getByTestId('day-check-in-answer')).toHaveTextContent('Day check-in: Did it')
   })
 
   it('is absent for a route check-in', () => {
-    renderWith({ routeId: 'main', results: [{ itemId: 'pushup', status: 'done' }] })
+    renderWith({
+      updatedAt: READ_AT,
+      routeId: 'main',
+      results: [{ itemId: 'pushup', status: 'done' }],
+    })
     expect(screen.queryByTestId('day-check-in-answer')).not.toBeInTheDocument()
   })
 
@@ -2265,13 +2445,11 @@ describe('SessionPlanView — day check-in answer', () => {
 // Editing the plan by hand (cybond-specs#2): the session view's side of it. The
 // editor's own behaviour is in plan-editor.test.tsx.
 describe('SessionPlanView — editing the plan', () => {
-  const SAVED_AT = '2026-12-01T09:00:00.000Z'
-
   beforeEach(() => {
     saveSessionPlan.mockReset()
     saveSessionPlan.mockResolvedValue({ data: { success: true } })
-    vi.mocked(saveCheckIn).mockReset()
-    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+    vi.mocked(saveCheckInChanges).mockReset()
+    vi.mocked(saveCheckInChanges).mockImplementation(storesWhatWasSent)
   })
 
   function view(
@@ -2458,7 +2636,7 @@ describe('SessionPlanView — editing the plan', () => {
       }
       expect(announced()).toContain('All exercises marked skipped')
       expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
-      expect(saveCheckIn).not.toHaveBeenCalled()
+      expect(saveCheckInChanges).not.toHaveBeenCalled()
     })
 
     it('keeps the typed numbers, and saves only on Save check-in', async () => {
@@ -2474,15 +2652,25 @@ describe('SessionPlanView — editing the plan', () => {
       press('Skip session')
       await act(async () => press('Save check-in'))
 
-      expect(saveCheckIn).toHaveBeenCalledWith({
+      expect(saveCheckInChanges).toHaveBeenCalledWith({
         eventId: EVENT_ID,
         routeId: 'main',
+        routeChanged: false,
         results: [
           { itemId: 'pushup', status: 'skipped' },
           { itemId: 'plank', status: 'skipped' },
           { itemId: 'finisher', status: 'skipped' },
         ],
+        changed: [
+          { itemId: 'pushup', fields: ['status'] },
+          { itemId: 'plank', fields: ['status'] },
+          { itemId: 'finisher', fields: ['status'] },
+        ],
       })
+      // The skip is stored without numbers; those typed here are still at hand.
+      expect(screen.getByText('Saved.')).toBeInTheDocument()
+      fireEvent.click(within(result).getByRole('radio', { name: 'Done' }))
+      expect(screen.getByLabelText('Set 1')).toHaveValue('7')
     })
 
     it('marks only the chosen route', () => {
@@ -2580,6 +2768,7 @@ describe('SessionPlanView — editing the plan', () => {
     })
 
     const COVERING: SavedCheckIn = {
+      updatedAt: READ_AT,
       routeId: 'main',
       results: [
         { itemId: 'pushup', status: 'done', actual: { kind: 'sets', reps: [5, 5, 5] } },
@@ -2688,13 +2877,13 @@ describe('SessionPlanView — editing the plan', () => {
 
       press('Save check-in')
       expect(screen.getByText('Choose Done, Partly or Skipped for Push-up.')).toBeInTheDocument()
-      expect(saveCheckIn).not.toHaveBeenCalled()
+      expect(saveCheckInChanges).not.toHaveBeenCalled()
 
       fireEvent.click(result('Push-up', 'Done'))
       await act(async () => press('Save check-in'))
 
-      expect(saveCheckIn).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(saveCheckIn).mock.calls[0]![0]).toMatchObject({
+      expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(saveCheckInChanges).mock.calls[0]![0]).toMatchObject({
         results: [
           {
             itemId: 'pushup',
@@ -2705,6 +2894,9 @@ describe('SessionPlanView — editing the plan', () => {
           { itemId: 'plank', status: 'skipped' },
           { itemId: 'finisher', status: 'skipped' },
         ],
+      })
+      expect(lastSave()).toMatchObject({
+        changed: [{ itemId: 'pushup', fields: ['status', 'weight', 'value0', 'value1', 'value2'] }],
       })
       expect(screen.getByText('Saved.')).toBeInTheDocument()
     })
@@ -2720,6 +2912,7 @@ describe('SessionPlanView — editing the plan', () => {
 
     it('leaves the other route, its result and its Saved, alone', async () => {
       const stored: SavedCheckIn = {
+        updatedAt: READ_AT,
         routeId: 'bw',
         results: [{ itemId: 'squat', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
       }
@@ -2760,8 +2953,8 @@ describe('SessionPlanView — editing the plan', () => {
     })
 
     it('stays unsaved when a check-in sent before the plan edit lands after it', async () => {
-      let land: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
-      vi.mocked(saveCheckIn).mockReturnValueOnce(
+      let land: (value: Awaited<ReturnType<typeof saveCheckInChanges>>) => void = () => {}
+      vi.mocked(saveCheckInChanges).mockReturnValueOnce(
         new Promise((resolve) => {
           land = resolve
         }),
@@ -2775,11 +2968,13 @@ describe('SessionPlanView — editing the plan', () => {
       type('Rest (seconds)', '45')
       // The plan's answer comes first; the editor closes once both have answered.
       await act(async () => press('Save plan'))
-      await act(async () => land({ data: { savedAt: SAVED_AT } }))
+      await act(async () => land(answerWith([{ itemId: 'pushup', status: 'partial' }])))
       rerender(view(sent().plan, COVERING))
 
       expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
       expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+      // The answer was for the old dose, so the exercise still asks for a new one.
+      expect(result('Push-up', 'Partly')).not.toBeChecked()
     })
   })
 })
