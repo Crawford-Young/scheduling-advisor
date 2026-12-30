@@ -13,6 +13,12 @@ const reads = vi.hoisted(() => ({
   getAppEventFor: vi.fn(),
 }))
 const saveAppCheckInFor = vi.hoisted(() => vi.fn())
+const writes = vi.hoisted(() => ({
+  createAppEventFor: vi.fn(),
+  editAppEventFor: vi.fn(),
+  deleteAppEventFor: vi.fn(),
+  getSeriesDeletePreviewFor: vi.fn(),
+}))
 const syncAfterRead = vi.hoisted(() => vi.fn())
 const reportError = vi.hoisted(() => vi.fn())
 
@@ -38,14 +44,24 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
 }))
 vi.mock('@/server/core/app-reads', () => reads)
 vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
+vi.mock('@/server/core/app-calendar-writes', () => writes)
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
 
-import type { ApiEvent, ApiHabits, ApiProfile, ApiSchedule } from '@/lib/api-v1/contract'
+import type {
+  ApiEvent,
+  ApiHabits,
+  ApiProfile,
+  ApiSchedule,
+  SeriesDeletePreview,
+} from '@/lib/api-v1/contract'
+import { API_BODY_MAX_BYTES } from '@/server/api-v1/endpoint'
 
 const profile = await import('@/app/api/v1/profile/route')
 const schedule = await import('@/app/api/v1/schedule/route')
 const habits = await import('@/app/api/v1/habits/route')
 const event = await import('@/app/api/v1/events/[eventId]/route')
+const events = await import('@/app/api/v1/events/route')
+const preview = await import('@/app/api/v1/events/[eventId]/series-delete-preview/route')
 const checkIn = await import('@/app/api/v1/events/[eventId]/check-in/route')
 
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
@@ -59,8 +75,9 @@ function get(path: string, token: string | null = TOKEN): Request {
   })
 }
 
-const getEvent = (req: Request): Promise<Response> =>
-  event.GET(req, { params: Promise.resolve({ eventId: EVENT_ID }) })
+const params = Promise.resolve({ eventId: EVENT_ID })
+const getEvent = (req: Request): Promise<Response> => event.GET(req, { params })
+const getPreview = (req: Request): Promise<Response> => preview.GET(req, { params })
 
 const PROFILE: ApiProfile = {
   name: 'Robin',
@@ -100,6 +117,14 @@ const EVENT: ApiEvent = {
   plan: null,
 }
 
+const PREVIEW: SeriesDeletePreview = {
+  seriesId: EVENT_ID,
+  title: 'Core',
+  fixed: false,
+  keptSessions: 2,
+  keptAddedEvents: 0,
+}
+
 const ROUTES = [
   ['profile', profile, profile.GET, '/profile', reads.getAppProfileFor, [], PROFILE],
   [
@@ -129,6 +154,15 @@ const ROUTES = [
     [EVENT_ID],
     EVENT,
   ],
+  [
+    'events/[eventId]/series-delete-preview',
+    preview,
+    getPreview,
+    `/events/${EVENT_ID}/series-delete-preview`,
+    writes.getSeriesDeletePreviewFor,
+    [EVENT_ID],
+    PREVIEW,
+  ],
 ] as const
 
 beforeEach(() => {
@@ -142,7 +176,7 @@ beforeEach(() => {
   for (const [, , , , read, , data] of ROUTES) read.mockResolvedValue({ data })
 })
 
-describe.each(ROUTES)('/api/v1/%s', (_, route, GET, path, read, args, data) => {
+describe.each(ROUTES)('/api/v1/%s', (_, _route, GET, path, read, args, data) => {
   it('answers its read for the token’s user, never cached', async () => {
     const answer = await GET(get(path))
     expect(answer.status).toBe(200)
@@ -179,15 +213,28 @@ describe.each(ROUTES)('/api/v1/%s', (_, route, GET, path, read, args, data) => {
     expect(await answer.json()).toMatchObject({ error: { code: 'invalid_request' } })
     expect(read).not.toHaveBeenCalled()
   })
+})
 
-  it('exports GET, the refused methods and the duration cap only', async () => {
-    expect(Object.keys(route).sort()).toEqual(
-      ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'maxDuration'].sort(),
+describe('/api/v1: the methods of each route', () => {
+  it.each([
+    ['profile', profile, ['GET']],
+    ['schedule', schedule, ['GET']],
+    ['habits', habits, ['GET']],
+    ['events', events, ['POST']],
+    ['events/[eventId]', event, ['GET', 'PATCH', 'DELETE']],
+    ['events/[eventId]/series-delete-preview', preview, ['GET']],
+    ['events/[eventId]/check-in', checkIn, ['PUT']],
+  ])('%s exports them, the refused ones and the duration cap only', (_name, route, allowed) => {
+    const { maxDuration, ...handlers } = route
+    expect(maxDuration).toBe(MAX_DURATION_SECONDS)
+    expect(Object.keys(handlers).sort()).toEqual(
+      ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT'].sort(),
     )
-    expect(route.maxDuration).toBe(MAX_DURATION_SECONDS)
-    for (const refuse of [route.POST, route.PUT, route.PATCH, route.DELETE, route.OPTIONS]) {
+    for (const [method, handler] of Object.entries(handlers)) {
+      if (allowed.includes(method)) continue
+      const refuse = handler as () => Response
       expect(refuse().status).toBe(405)
-      expect(refuse().headers.get('Allow')).toBe('GET')
+      expect(refuse().headers.get('Allow')).toBe(allowed.join(', '))
     }
   })
 })
@@ -275,21 +322,108 @@ describe('/api/v1/events/[eventId]/check-in', () => {
     expect((await put(BODY, null)).status).toBe(401)
     expect(saveAppCheckInFor).not.toHaveBeenCalled()
   })
+})
 
-  it('exports PUT, the refused methods and the duration cap only', () => {
-    expect(Object.keys(checkIn).sort()).toEqual(
-      ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'maxDuration'].sort(),
-    )
-    expect(checkIn.maxDuration).toBe(MAX_DURATION_SECONDS)
-    for (const refuse of [
-      checkIn.GET,
-      checkIn.POST,
-      checkIn.PATCH,
-      checkIn.DELETE,
-      checkIn.OPTIONS,
-    ]) {
-      expect(refuse().status).toBe(405)
-      expect(refuse().headers.get('Allow')).toBe('PUT')
-    }
+describe('the calendar writes', () => {
+  const SERIES_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0d'
+  const TIME = { startAt: '2026-01-05T09:00:00.000Z', endAt: '2026-01-05T10:00:00.000Z' }
+  const NEW = { id: EVENT_ID, title: 'Core', ...TIME }
+  const EDIT = { scope: 'event', timeSeen: { ...TIME, allDay: false }, title: 'Core' }
+  const JSON_TYPE = 'application/json'
+
+  interface Sent {
+    readonly token?: string | null
+    readonly query?: string
+    readonly body?: unknown
+    readonly type?: string
+  }
+  function request(method: string, path: string, sent: Sent): Request {
+    const { token = TOKEN, query = '', body, type = JSON_TYPE } = sent
+    return new Request(`https://cybond.test/api/v1${path}${query}`, {
+      method,
+      headers: {
+        ...(body !== undefined && { 'content-type': type }),
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    })
+  }
+  const post = (sent: Sent = {}) => events.POST(request('POST', '/events', { body: NEW, ...sent }))
+  const patch = (sent: Sent = {}) =>
+    event.PATCH(request('PATCH', `/events/${EVENT_ID}`, { body: EDIT, ...sent }), { params })
+  const remove = (sent: Sent = {}) =>
+    event.DELETE(request('DELETE', `/events/${EVENT_ID}`, { query: '?scope=event', ...sent }), {
+      params,
+    })
+
+  const WRITES = [
+    ['POST', post, writes.createAppEventFor, [NEW], { event: EVENT }],
+    ['PATCH', patch, writes.editAppEventFor, [EVENT_ID, EDIT], { outcome: 'saved', event: EVENT }],
+    [
+      'DELETE',
+      remove,
+      writes.deleteAppEventFor,
+      [EVENT_ID, { scope: 'event' }],
+      { outcome: 'deleted' },
+    ],
+  ] as const
+
+  describe.each(WRITES)('%s', (method, send, write, args, data) => {
+    beforeEach(() => {
+      write.mockResolvedValue({ data })
+    })
+
+    it('writes for the token’s user and answers as stored, never cached', async () => {
+      const answer = await send()
+      expect(answer.status).toBe(200)
+      expect(answer.headers.get('Cache-Control')).toBe('no-store')
+      expect(await answer.json()).toEqual(data)
+      expect(write).toHaveBeenCalledExactlyOnceWith('user-1', ...args)
+    })
+
+    it('answers a refusal by its code, with the event as it is now', async () => {
+      write.mockResolvedValue({ refusal: 'event_changed', event: EVENT })
+      const answer = await send()
+      expect(answer.status).toBe(409)
+      expect(await answer.json()).toEqual({
+        error: { code: 'event_changed', message: expect.any(String) },
+        event: EVENT,
+      })
+    })
+
+    it('writes nothing with no token, a dead one, or a request that names a user', async () => {
+      const more = args.at(-1) as object
+      expect((await send({ query: '?scope=event&userId=user-2' })).status).toBe(400)
+      if (method !== 'DELETE') {
+        expect((await send({ body: { ...more, userId: 'user-2' } })).status).toBe(400)
+        expect((await send({ type: 'text/plain' })).status).toBe(415)
+        expect(
+          (await send({ body: { ...more, title: 'x'.repeat(API_BODY_MAX_BYTES) } })).status,
+        ).toBe(413)
+      }
+      store.findAccessToken.mockResolvedValue(null)
+      expect((await send()).status).toBe(401)
+      expect((await send({ token: null })).status).toBe(401)
+      expect(write).not.toHaveBeenCalled()
+    })
+  })
+
+  it('takes a series scope only with the series that was shown', async () => {
+    writes.deleteAppEventFor.mockResolvedValue({ data: { outcome: 'deleted' } })
+    expect((await remove({ query: '?scope=series' })).status).toBe(400)
+    const query = `?scope=series&seriesSeen=${SERIES_ID}&allowFixed=true`
+    expect((await remove({ query })).status).toBe(200)
+    expect(writes.deleteAppEventFor).toHaveBeenCalledExactlyOnceWith('user-1', EVENT_ID, {
+      scope: 'series',
+      seriesSeen: SERIES_ID,
+      allowFixed: 'true',
+    })
+  })
+
+  it('names why a series cannot be deleted', async () => {
+    writes.getSeriesDeletePreviewFor.mockResolvedValue({ refusal: 'not_in_series' })
+    const answer = await getPreview(get(`/events/${EVENT_ID}/series-delete-preview`))
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ error: { code: 'not_in_series' } })
   })
 })
