@@ -373,6 +373,16 @@ describe('what a screen reader says', () => {
     ])
   })
 
+  it('says of a step whose time passed without an answer that it is not checked in', () => {
+    const walk = event('Walk', at('06:00'), { seriesId: 's' })
+    const list = habits({ id: 's', weeklyTarget: 3, completedThisWeek: 1 })
+    const result = day([walk, strength], { habits: list })
+    expect(result.path.map(stepLabel)).toEqual([
+      'Walk, 6:00 AM, not checked in, 1 of 3 this week',
+      'Strength, next, 5:30 PM',
+    ])
+  })
+
   it('reads a row of the rest of the day, and says when it is fixed', () => {
     const rows = day([
       event('Call', at('20:00'), { tracked: false, fixed: true }),
