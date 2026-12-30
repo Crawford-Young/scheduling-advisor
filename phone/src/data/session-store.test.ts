@@ -51,16 +51,15 @@ it('reads a stored mode it does not know as signed out', async () => {
 it('clears the week kept for the demo when leaving, and no other', async () => {
   const store = createMemoryStore()
   const week = { timeZone: 'Etc/UTC', from: '2027-01-02', to: '2027-01-09', truncated: false }
-  const loaded = { week: { ...week, events: [] }, profile: null, habits: null }
-  await createWeekCache(store, 'demo').save(loaded)
-  await createWeekCache(store, 'live').save(loaded)
+  await createWeekCache(store, 'demo').save('week', { ...week, events: [] }, 0)
+  await createWeekCache(store, 'live').save('week', { ...week, events: [] }, 0)
   const session = inBrowser(store)
   await session.getState().startDemo()
 
   await session.getState().leaveDemo()
 
-  expect(await createWeekCache(store, 'demo').read()).toBeNull()
-  expect(await createWeekCache(store, 'live').read()).not.toBeNull()
+  expect((await createWeekCache(store, 'demo').read()).week).toBeNull()
+  expect((await createWeekCache(store, 'live').read()).week).not.toBeNull()
 })
 
 it('removes the runs the demo kept when leaving, and no other', async () => {

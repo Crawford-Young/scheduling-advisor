@@ -1,5 +1,11 @@
 import type { Habits, ScheduleEvent } from '@/pure/types'
 
+export interface OlderHabits {
+  readonly loadedAtMs: number
+  /** Their last load failed for a reason other than the network, so trying again may help. */
+  readonly failed: boolean
+}
+
 /** What `useWeek` hands a screen: the current week and the day before it. */
 export type WeekState =
   | { readonly status: 'loading' }
@@ -13,11 +19,10 @@ export type WeekState =
   | {
       readonly status: 'ready'
       readonly events: readonly ScheduleEvent[]
+      /** Whatever was loaded last, which can be of an earlier week. */
       readonly habits: Habits | null
-      /** Why the last load of the habits failed; with no habits and none, they are on their way. */
-      readonly habitsError: 'offline' | 'failed' | null
-      /** When `habits` were loaded, which can be before the week was. */
-      readonly habitsLoadedAtMs: number
+      /** Set when `habits` are from before the shown week was asked for, and may stay so. */
+      readonly olderHabits: OlderHabits | null
       /** YYYY-MM-DD in `timeZone`. */
       readonly today: string
       readonly nowMs: number

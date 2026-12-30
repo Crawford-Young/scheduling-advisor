@@ -3,7 +3,8 @@
 
 import { addDays, formatDayTitle, localDateOf, todayIn } from './days'
 import { formatTime } from './event-time'
-import { buildDay, type DayInput, type StepIcon, type WeekProgress } from './today'
+import { buildDay, type DayInput, type StepIcon } from './today'
+import type { WeekProgress } from './week-progress'
 import type { EventDetail, ScheduleEvent } from './types'
 
 /** From the seventh day on, a weekday's name could mean today's. */

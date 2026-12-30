@@ -11,15 +11,26 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
+  never from the week. The Calendar and Cy tabs are still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
-  and the zone), `useWeek`, `useProfile`, `session-store.ts` (who uses the app: nobody, the demo or
-  a signed-in person) and `signed-in.ts` (that person's API and storage). `src/demo/`: made-up data
-  that answers as the API would. `src/storage/`: the key-value store and the week cache.
+  and the zone), `useWeek`, `useHabits`, `useProfile`, `session-store.ts` (who uses the app:
+  nobody, the demo or a signed-in person) and `signed-in.ts` (that person's API and storage).
+  `src/demo/`: made-up data that answers as the API would. `src/storage/`: the key-value store and
+  the phone's copy (`week-cache.ts`: the week, the profile and the habits each under
+  their own key and time). Only `data/keep-loaded.ts` writes to the copy, as each load comes in;
+  `clear()` removes all of it and rejects when something stays behind.
+- **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
+  another screen's state never hides it; a small line says it is old or that the refresh failed.
+  Only the first load, with nothing saved on the phone, shows the loading shape. Every screen that
+  loads holds this with `describeStays` from `src/data/testing-stays.tsx`. A day that was never
+  loaded (Saturday to Sunday at midnight, or a restart in a new week) shows the loading shape or the
+  error, since last week's day isn't today.
 - `src/auth/`: signing in and out, without React. See "Signing in".
 - `src/config.ts`: the API's address.
 
@@ -31,6 +42,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   sign-in. Use `getPhoneAuth()`, and never make a second instance.
 - Tokens and the sign-in under way live only in the phone's secure storage. No result, error, log
   line or test name carries a token, a code or a verifier.
+- The API and the token server are asked through `src/api/phone-fetch.ts` only: Expo's `fetch` by
+  name, with `redirect: 'error'`, so a token never follows a redirect. Read in its iOS and Android
+  source for SDK 58, not tried on a phone; look again at each SDK step.
 - Screens use `useSession` (`src/data/session-store.ts`): its calls never reject, and `mode` and
   `notice` say how it went. `src/features/sign-in/notice-text.ts` has the sentence for each notice.
 - Each sign-in opens its own data (`openData()`) under its own `DataProvider`, keyed by `signIns`

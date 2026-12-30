@@ -1,0 +1,49 @@
+import type { ReactElement } from 'react'
+import { Announced } from '@/components/Announced'
+import { Button } from '@/components/Button'
+import { formatDayTitle, localDateOf } from '@/pure/days'
+import { formatTime } from '@/pure/event-time'
+
+const WHY = { offline: 'Offline. ', failed: 'Could not refresh. ', kept: '' } as const
+
+export interface StaleNoticeProps {
+  /** `kept`: read from the phone, and being loaded. */
+  readonly stale: keyof typeof WHY
+  readonly loadedAtMs: number
+  /** YYYY-MM-DD in `timeZone`. */
+  readonly today: string
+  readonly timeZone: string
+  readonly use24h: boolean
+  readonly refresh: () => void
+}
+
+/** "at 7:40 AM", with the day when that was not today. */
+export function whenLoaded({
+  loadedAtMs,
+  today,
+  timeZone,
+  use24h,
+}: Pick<StaleNoticeProps, 'loadedAtMs' | 'today' | 'timeZone' | 'use24h'>): string {
+  const time = formatTime(new Date(loadedAtMs).toISOString(), timeZone, use24h)
+  const date = localDateOf(loadedAtMs, timeZone)
+  return date === today ? `at ${time}` : `on ${formatDayTitle(date)} at ${time}`
+}
+
+/** A quiet line about what is shown. */
+export function Notice({ text }: { readonly text: string }): ReactElement {
+  return (
+    <Announced text={text} className="font-sans text-[13px] leading-[18px] text-muted-foreground" />
+  )
+}
+
+/** Why what is shown may be old, with a way to try again after a failure. */
+export function StaleNotice(props: StaleNoticeProps): ReactElement {
+  const { stale, refresh } = props
+
+  return (
+    <>
+      <Notice text={`${WHY[stale]}Loaded ${whenLoaded(props)}.`} />
+      {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
+    </>
+  )
+}

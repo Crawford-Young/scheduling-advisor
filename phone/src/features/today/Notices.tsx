@@ -1,41 +1,50 @@
 import type { ReactElement } from 'react'
 import { View } from 'react-native'
-import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
-import type { WeekState } from '@/data/week-state'
-import { formatDayTitle, localDateOf } from '@/pure/days'
-import { formatTime } from '@/pure/event-time'
+import { Notice, StaleNotice, whenLoaded } from '@/components/StaleNotice'
+import type { OlderHabits, WeekState } from '@/data/week-state'
 
 type ReadyWeek = Extract<WeekState, { readonly status: 'ready' }>
 
-const WHY = { offline: 'Offline. ', failed: 'Could not refresh. ', kept: '' } as const
-
-/** "Loaded at 7:40 AM.", with the day when that was not today. */
-function loadedText({ loadedAtMs, today, timeZone, use24h }: ReadyWeek): string {
-  const time = formatTime(new Date(loadedAtMs).toISOString(), timeZone, use24h)
-  const date = localDateOf(loadedAtMs, timeZone)
-  return date === today ? `Loaded at ${time}.` : `Loaded on ${formatDayTitle(date)} at ${time}.`
+export interface NoticesProps {
+  readonly week: ReadyWeek
+  /** Some habit on screen says how often it was done this week. */
+  readonly showsCounts: boolean
 }
 
-function Notice({ text }: { readonly text: string }): ReactElement {
+type OlderCountsProps = Pick<ReadyWeek, 'today' | 'timeZone' | 'use24h' | 'refresh'> & OlderHabits
+
+/** The habit counts are older than the week they are shown with. */
+function OlderCounts(props: OlderCountsProps): ReactElement {
+  const { failed, refresh } = props
+
   return (
-    <Announced text={text} className="font-sans text-[13px] leading-[18px] text-muted-foreground" />
+    <>
+      <Notice text={`Habit counts loaded ${whenLoaded(props)}.`} />
+      {failed ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
+    </>
   )
 }
 
-export interface NoticesProps {
-  readonly week: ReadyWeek
-}
-
 /** Why what is shown may be old or not all of it. Nothing for a fresh, whole week. */
-export function Notices({ week }: NoticesProps): ReactElement | null {
-  const { stale, truncated, refresh } = week
-  if (stale === null && !truncated) return null
+export function Notices({ week, showsCounts }: NoticesProps): ReactElement | null {
+  const { stale, truncated } = week
+  const older = showsCounts ? week.olderHabits : null
+  // Counts as new as the week need no line of their own: the week's line speaks for them.
+  const olderCounts = older !== null && older.loadedAtMs < week.loadedAtMs ? older : null
+  if (stale === null && olderCounts === null && !truncated) return null
 
   return (
     <View className="items-start gap-2 px-4 pb-3">
-      {stale === null ? null : <Notice text={`${WHY[stale]}${loadedText(week)}`} />}
-      {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
+      {stale === null ? null : <StaleNotice {...week} stale={stale} />}
+      {olderCounts === null ? null : (
+        <OlderCounts
+          {...week}
+          {...olderCounts}
+          // A failed week has its own "Try again", which loads the counts too.
+          failed={olderCounts.failed && stale !== 'failed'}
+        />
+      )}
       {truncated ? <Notice text="Some events are left out." /> : null}
     </View>
   )

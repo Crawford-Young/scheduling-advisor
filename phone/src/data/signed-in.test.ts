@@ -7,7 +7,7 @@ import { reply } from '@/auth/testing'
 import { API_BASE_URL } from '@/config'
 import type { TappedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { createGate } from '@/features/check-in-queue/testing'
-import { createWeekCache, type LoadedWeek } from '@/storage/week-cache'
+import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
 import { createFakePhone, PROFILE, type FakePhone } from './testing'
@@ -15,11 +15,14 @@ import { createFakePhone, PROFILE, type FakePhone } from './testing'
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }))
 jest.mock('@/auth/phone-auth', () => ({ getPhoneAuth: jest.fn() }))
 
-const WEEK: LoadedWeek = {
-  week: { timeZone: 'Etc/UTC', from: '2027-01-02', to: '2027-01-09', truncated: false, events: [] },
-  profile: PROFILE,
-  habits: null,
+const WEEK: KeptWeek = {
+  timeZone: 'Etc/UTC',
+  from: '2027-01-02',
+  to: '2027-01-09',
+  truncated: false,
+  events: [],
 }
+const KEPT = { week: { data: WEEK, loadedAtMs: 0 }, profile: null, habits: null }
 
 const nextTick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -67,21 +70,21 @@ it('answers nothing of a sign-in that is over', async () => {
 
 it('keeps the week for the sign-in it was loaded for', async () => {
   const { phone, app, data } = await signedInPhone()
-  await createWeekCache(data.store, 'live').save(WEEK)
-  expect(await createWeekCache(data.store, 'live').read()).toMatchObject(WEEK)
+  await createWeekCache(data.store, 'live').save('week', WEEK, 0)
+  expect(await createWeekCache(data.store, 'live').read()).toEqual(KEPT)
 
   await signOut(app)
   expect(phone.store.entries.size).toBe(0)
 
   // A screen that has not gone yet.
-  await createWeekCache(data.store, 'live').save(WEEK)
+  await createWeekCache(data.store, 'live').save('week', WEEK, 0)
   expect(phone.store.entries.size).toBe(0)
 
   await signIn(app)
   const next = app.openData()
-  await createWeekCache(next.store, 'live').save(WEEK)
-  expect(await createWeekCache(data.store, 'live').read()).toBeNull()
-  expect(await createWeekCache(next.store, 'live').read()).toMatchObject(WEEK)
+  await createWeekCache(next.store, 'live').save('week', WEEK, 0)
+  expect(await createWeekCache(data.store, 'live').read()).toMatchObject({ week: null })
+  expect(await createWeekCache(next.store, 'live').read()).toEqual(KEPT)
   await next.store.removeItem('cybond.week.live')
   expect(phone.store.entries.size).toBe(0)
 })
@@ -97,7 +100,7 @@ it('empties the week after a save that had begun', async () => {
     await slow
     await write(key, value)
   }
-  const saved = createWeekCache(data.store, 'live').save(WEEK)
+  const saved = createWeekCache(data.store, 'live').save('week', WEEK, 0)
   const cleared = app.clearData()
   finish()
   await Promise.all([saved, cleared])

@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
-import type { WeekProgress } from '@/pure/today'
+import type { WeekProgress } from '@/pure/week-progress'
 import { useTheme } from '@/theme/useTheme'
 
 export interface WeekBarsProps {

@@ -131,7 +131,7 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
         busy={datesWithEvents(events, timeZone)}
         onSelect={(chosen) => setChoice({ madeOn: today, date: chosen })}
       />
-      <Notices week={week} />
+      <Notices week={week} showsCounts={day.path.some(({ progress }) => progress !== null)} />
       <CyLine line={lineOf(day, date === today)} />
       {day.path.length > 0 ? <HabitPath steps={day.path} /> : null}
       {day.rest.length > 0 ? <RestOfDay rows={day.rest} /> : null}
