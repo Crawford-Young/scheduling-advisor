@@ -482,9 +482,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 29, 2026', () => {
+  it('is effective December 30, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 29, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 30, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
@@ -503,6 +503,28 @@ describe('PrivacyPage', () => {
       'Our payment provider keeps its own records of payments you made.',
     )
     expect(section('Data deletion')).not.toMatch(/refund|price|plan\b/i)
+  })
+
+  it('says which record of a deal is kept after a deletion, why, and for how long', () => {
+    render(<PrivacyPage />)
+    const section = (name: string): string =>
+      screen.getByRole('heading', { name }).parentElement!.textContent!.replace(/\s+/g, ' ')
+    expect(section('Data deletion')).toContain(
+      'Our payment provider keeps its own records of payments you made. Our database provider keeps recovery copies for a limited time, and server logs are kept as described above; both then expire. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving the same deal, or a second sign-up deal, to the same email and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
+    )
+    for (const name of ['Your rights (GDPR)', 'Your rights (CCPA)']) {
+      expect(section(name)).toContain(
+        'yourself in Settings, under Delete account. The records we may keep are described under Data deletion. To ',
+      )
+    }
+    const used = screen.getByText('How it is used.').closest('li')!
+    expect(used.textContent!.replace(/\s+/g, ' ')).toContain(
+      'and to your friends. Cybond makes a code from your email address when your account is created during a sign-up deal, when you enter a deal code, and when you delete your account. The first two are only compared with the codes kept of deleted accounts, and are not stored. The last is kept only if your account got free tokens from a deal, as described under Data deletion. Cybond uses calendar access only',
+    )
+    const retained = screen.getByText('Retention and deletion.').closest('li')!
+    expect(retained.textContent!.replace(/\s+/g, ' ')).toContain(
+      'All of it is deleted with your account. You can delete your account in Settings, under Delete account; what is kept after that is listed under Data deletion. Or email hello@crawfordyoung.dev.',
+    )
   })
 
   it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {

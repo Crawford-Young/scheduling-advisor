@@ -106,7 +106,7 @@ it('events carries a visibility column with the enum values and a private defaul
   expect(events.visibility.enumValues).toEqual(['public', 'friends', 'busy', 'private'])
 })
 
-it('events is indexed for the per-user start read, the per-series slot reads, the series FK, the due reminder read and the push reminder read (#373, #599, #659, #657)', () => {
+it('events is indexed for the per-user start read, the per-series slot reads, the series FK, the due reminder read, the push reminder read and the moved sessions (#373, #599, #659, #657)', () => {
   const indexes = getTableConfig(events).indexes.map((index) => [
     index.config.name,
     index.config.columns.map((column) => ('name' in column ? column.name : null)),
@@ -119,7 +119,18 @@ it('events is indexed for the per-user start read, the per-series slot reads, th
     ['events_series_id_idx', ['series_id'], false, true],
     ['events_user_end_idx', ['user_id', 'end_at'], false, true],
     ['events_push_due_idx', ['start_at'], false, false],
+    ['events_user_moved_from_idx', ['user_id', 'moved_from_at'], false, false],
   ])
+})
+
+it('the moved sessions index holds only sessions a person moved', () => {
+  const index = getTableConfig(events).indexes.find(
+    (i) => i.config.name === 'events_user_moved_from_idx',
+  )
+  expect(new PgDialect().sqlToQuery(index?.config.where as SQL)).toMatchObject({
+    sql: '"events"."moved_from_at" is not null',
+    params: [],
+  })
 })
 
 it('the push reminder index holds only timed events with a lead, whatever their status', () => {

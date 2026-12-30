@@ -49,3 +49,11 @@ describe('events.moved_from_at', () => {
     expect(events.movedFromAt.notNull).toBe(false)
   })
 })
+
+describe('event_series.was_imported', () => {
+  it('is false unless a write says so, and never null', () => {
+    expect(eventSeries.wasImported.getSQLType()).toBe('boolean')
+    expect(eventSeries.wasImported.notNull).toBe(true)
+    expect(eventSeries.wasImported.default).toBe(false)
+  })
+})

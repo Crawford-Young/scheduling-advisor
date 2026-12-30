@@ -123,7 +123,6 @@ function App(): React.JSX.Element {
           }}
           initialMessages={db.rows[id] ?? []}
           tokenBalance={50}
-          signupDeal={null}
           replyPending={false}
           conversations={[]}
         />

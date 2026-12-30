@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Every builder call returns the same chain; awaiting it resolves the next
-// queued result. The SQL itself was checked against Postgres 16 (see the
-// commit body); these tests pin how each method reads its rows.
+// queued result. These tests pin how each method reads its rows.
 const mock = vi.hoisted(() => {
   const results: unknown[][] = []
   const calls: string[] = []
@@ -34,11 +33,13 @@ beforeEach(() => {
   mock.calls.length = 0
 })
 
+// What each statement does is proved on Postgres, in
+// tests/integration/deal-limit.pg.test.ts.
 describe('dbPromotionStore', () => {
   it('claim inserts through a conditional select and reports whether a row came back', async () => {
     mock.results.push([{ ledgerEntryId: 'l1' }], [])
-    await expect(store.claim('u1', 'p1', 'l1')).resolves.toBe(true)
-    await expect(store.claim('u1', 'p1', 'l2')).resolves.toBe(false)
+    await expect(store.claim('u1', 'p1', 'l1', 'hash')).resolves.toBe(true)
+    await expect(store.claim('u1', 'p1', 'l2', 'hash')).resolves.toBe(false)
     expect(mock.calls).toEqual(
       expect.arrayContaining(['insert', 'onConflictDoNothing', 'returning']),
     )
@@ -70,11 +71,19 @@ describe('dbPromotionStore', () => {
     await expect(store.activeSignupPromotionIds()).resolves.toEqual(['p2', 'p3'])
   })
 
-  it('reads the active signup deal as its label and tokens, or null', async () => {
+  it('reads the granted signup deal as its label and tokens, or null', async () => {
     mock.results.push([{ label: 'Launch week', tokens: 50 }], [])
-    await expect(store.activeSignupDeal()).resolves.toEqual({ label: 'Launch week', tokens: 50 })
-    await expect(store.activeSignupDeal()).resolves.toBeNull()
-    expect(mock.calls).toEqual(expect.arrayContaining(['orderBy', 'limit']))
+    await expect(store.grantedSignupDeal('u1')).resolves.toEqual({
+      label: 'Launch week',
+      tokens: 50,
+    })
+    await expect(store.grantedSignupDeal('u1')).resolves.toBeNull()
+  })
+
+  it('reads the sign-in email, and rejects when there is no such account', async () => {
+    mock.results.push([{ email: 'ada@example.com' }], [])
+    await expect(store.signInEmail('u1')).resolves.toBe('ada@example.com')
+    await expect(store.signInEmail('u1')).rejects.toThrow('no account')
   })
 
   it('finds a code promotion, or null', async () => {

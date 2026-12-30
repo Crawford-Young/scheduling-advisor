@@ -484,6 +484,20 @@
       "when": 1798577702869,
       "tag": "0068_site_block_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798578052928,
+      "tag": "0069_moved_session_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1798581797253,
+      "tag": "0070_deleted_account_grants",
+      "breakpoints": true
     }
   ]
 }

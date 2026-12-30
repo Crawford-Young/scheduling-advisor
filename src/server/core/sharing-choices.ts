@@ -123,10 +123,12 @@ function sendsSharing(sent: SentSharing): boolean {
 }
 
 /**
- * Those of `userId`'s series `which` keeps whose choices are recorded: a Google
- * link names the series, whatever its state, or choices are already stored for
- * it. A disconnect can free the link and leave both, and the stored ones still
- * apply, so a later save has to reach them.
+ * Those of `userId`'s series `which` keeps whose choices are recorded: an import
+ * made or was linked to the series (`was_imported`), a Google link names it,
+ * whatever its state, or choices are already stored for it. A disconnect can
+ * free the link and leave the series and its choices, which still apply, so a
+ * later save has to reach them. The last two count for a series from before the
+ * column (migration 0069): it reads false until a write marks it.
  */
 async function recordableSeries(userId: string, which: SQL): Promise<readonly SeriesRow[]> {
   const link = db
@@ -151,7 +153,13 @@ async function recordableSeries(userId: string, which: SQL): Promise<readonly Se
   return db
     .select()
     .from(eventSeries)
-    .where(and(eq(eventSeries.userId, userId), which, or(exists(link), exists(stored))))
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        which,
+        or(eq(eventSeries.wasImported, true), exists(link), exists(stored)),
+      ),
+    )
 }
 
 async function readChoices(
@@ -378,7 +386,7 @@ function writesOf(
  * What a save that sends `sent` for the events `ids` records: each part made
  * stricter is chosen for that session, even one it already has, and each part
  * shared again is no longer chosen. Null for a save with no sharing part, and
- * for sessions of no series linked to Google or with choices stored.
+ * for sessions of no series whose choices are recorded (`recordableSeries`).
  */
 async function chosenSharing(
   userId: string,
@@ -514,7 +522,9 @@ const stricterStored = {
  * which is named `saved` there: they write only when it wrote every event they
  * are for, so a save that is refused stores nothing. A choice another save
  * wrote since the read is never removed or loosened: it takes the stricter of
- * each part.
+ * each part. They also mark each series as imported (`was_imported`), since only
+ * such a series has choices: removing its last one then ends no record. The
+ * batch already holds those series' rows.
  */
 function choiceStatements({ userId, seriesIds, eventIds, ...change }: ChoiceWrites) {
   const table = sessionSharingChoices
@@ -545,7 +555,23 @@ function choiceStatements({ userId, seriesIds, eventIds, ...change }: ChoiceWrit
       setWhere: eq(table.userId, userId),
     })
     .returning({ id: table.id })
-  return [db.$with('removed').as(removed), db.$with('stored').as(stored)] as const
+  const marked = db
+    .update(eventSeries)
+    .set({ wasImported: true })
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        inArray(eventSeries.id, [...seriesIds]),
+        eq(eventSeries.wasImported, false),
+        saved,
+      ),
+    )
+    .returning({ id: eventSeries.id })
+  return [
+    db.$with('removed').as(removed),
+    db.$with('stored').as(stored),
+    db.$with('marked').as(marked),
+  ] as const
 }
 
 /** The UPDATE of `events` a save runs, with what it records, in one statement; it returns the rows it wrote. */

@@ -52,7 +52,7 @@ export interface FirstRunProps {
   readonly shareDetailsByDefault: boolean
   /** Whether the user has tokens left: Cy is offered on step 3 only then. */
   readonly hasTokens: boolean
-  /** The active signup deal (cybond-specs#21), named on step 3; null when none. */
+  /** The signup deal this account was given (cybond-specs#21), named on step 3; null when none. */
   readonly signupDeal: SignupDeal | null
 }
 

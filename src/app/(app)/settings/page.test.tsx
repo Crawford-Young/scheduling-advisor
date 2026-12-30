@@ -377,13 +377,18 @@ describe('SettingsPage', () => {
   it.each([
     ['starter', CUSTOMER, 0, /Your subscription ends now\. There's/],
     ['pro', CUSTOMER, 40, /Your subscription ends now\. Your 40 unused tokens are lost\./],
-    [null, null, 40, /undo this\.\s*Your 40 unused tokens are lost\./],
+    [null, null, 40, /contain your email\.\s*Your 40 unused tokens are lost\./],
     // A failed payment or an ended plan leaves the customer and no plan.
-    [null, CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\. There's/],
+    [
+      null,
+      CUSTOMER,
+      0,
+      /contain your email\.\s*Any subscription you still have ends now\. There's/,
+    ],
     // A plan that was given, not paid for, is no subscription.
-    ['comped', null, 0, /undo this\.$/],
-    ['comped', CUSTOMER, 0, /undo this\.\s*Any subscription you still have ends now\./],
-    [null, null, 0, /undo this\.$/],
+    ['comped', null, 0, /contain your email\.$/],
+    ['comped', CUSTOMER, 0, /contain your email\.\s*Any subscription you still have ends now\./],
+    [null, null, 0, /contain your email\.$/],
   ])(
     'says in the delete dialog what applies on plan %s, customer %s, %i credits',
     async (plan, stripeCustomerId, credits, text) => {
