@@ -1176,7 +1176,8 @@ describe('updateSeriesOccurrences — fields', () => {
       fixed: true,
       details: [{ id: 'n1', kind: 'note', text: 'Bring water', shared: false }],
     }
-    const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
+    const input = { eventId: EVENT, fields, upcomingSharing: 'share' }
+    const result = await updateSeriesOccurrences(input)
     expect(result).toEqual({ data: { count: 2 } })
 
     // The last three are the stricter level's, onto the series' other rows, the

@@ -9,6 +9,7 @@ import {
   type KeptFixedCountResult,
   type SeriesResult,
 } from '@/server/core/series'
+import { countOpenedSessionsFor, type OpenedCountResult } from '@/server/core/series-opened-count'
 import { sessionUserId } from '@/server/session-user'
 
 // Thin wrappers (cybond-specs#37): identity comes only from auth() (through
@@ -51,4 +52,15 @@ export async function countKeptFixedOccurrences(input: unknown): Promise<KeptFix
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   return countKeptFixedOccurrencesFor(userId, input)
+}
+
+/**
+ * How many upcoming sessions of one of the session user's series a save would
+ * open when it shares them too (`countOpenedSessionsFor`). The answer is a
+ * number alone; the save decides for itself.
+ */
+export async function countOpenedSessions(input: unknown): Promise<OpenedCountResult> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  return countOpenedSessionsFor(userId, input)
 }

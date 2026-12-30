@@ -66,6 +66,7 @@ import {
 } from '@/lib/series-slots'
 import {
   isStricter,
+  loosensSharing,
   sharingCut,
   stricterOf,
   type Sharing,
@@ -102,6 +103,7 @@ import {
   withStoredShared,
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { heldOnUpcoming } from '@/server/core/series-keep'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
 import { openedSharing, sendsOpening, withChoices } from '@/server/core/sharing-choices'
 import {
@@ -380,7 +382,7 @@ const listSql = (list: BlockList): SQL => (Array.isArray(list) ? jsonbSql(list) 
 // save did not change the Shared of (`keptIds`) keeps each row's own flag, the
 // edited row's too, and that of `lists` (what the rows take of the sent list,
 // `sentLists`) on a row that has no such block.
-function sharingFill(
+export function sharingFill(
   { visibility, locationVisible, descriptionVisible, details = [] }: SeriesOccurrenceFields,
   eventId: string,
   before: Sharing,
@@ -1254,7 +1256,11 @@ export async function updateSeriesOccurrencesFor(
     ...(merging ? [detailsStill(eventSeries.details, series.details)] : []),
   ])
   const editedHeld = merging ? [editedListHeld(eventId, userId, edited.details)] : []
-  const occurrenceValues = {
+  const loosening = { ...fields, ...(detailsSharedChanged && { detailsSharedChanged }) }
+  const keepsSharing =
+    parsed.data.upcomingSharing !== 'share' &&
+    [seriesSharing, editedSharing].some((before) => loosensSharing(before, loosening))
+  const filled = {
     ...occurrenceFill(
       fields,
       clock,
@@ -1266,10 +1272,13 @@ export async function updateSeriesOccurrencesFor(
     ...rearm,
     updatedAt: now,
   }
+  const occurrenceValues = keepsSharing ? heldOnUpcoming(filled, now) : filled
+  // Held back, the row the save names takes what it really opens, as any other.
+  const named = keepsSharing ? {} : { named: { eventId, sent: fields } }
   const choices = sendsOpening(fields)
     ? await openedSharing(
         userId,
-        { seriesId, set: occurrenceValues, rows: writable, named: { eventId, sent: fields } },
+        { seriesId, set: occurrenceValues, rows: writable, ...named },
         now,
       )
     : null

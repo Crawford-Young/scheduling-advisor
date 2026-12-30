@@ -294,7 +294,12 @@ describe('updateSeries — location/description visibility rebuild nothing', () 
     mockUpdateReturning.mockResolvedValue([{ ...current, locationVisible: true }])
     mockBatch.mockResolvedValueOnce([[{ ...current, locationVisible: true }]])
 
-    await updateSeries({ id: SERIES_ID, locationVisible: true, descriptionVisible: true })
+    await updateSeries({
+      id: SERIES_ID,
+      locationVisible: true,
+      descriptionVisible: true,
+      upcomingSharing: 'share',
+    })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ locationVisible: true, descriptionVisible: true }),
@@ -304,7 +309,7 @@ describe('updateSeries — location/description visibility rebuild nothing', () 
     )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
-    // The series row, its commit point, the upcoming sessions it opens and its
+    // The series row, its commit point, the upcoming sessions it shares too and its
     // merge's mark (cybond-specs#57).
     const mark = { op: 'mark', userId: 'user-123', seriesId: SERIES_ID }
     const write = expect.not.objectContaining({ op: 'mark' })

@@ -150,6 +150,7 @@ import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { addedAtDelete, deleteWithAdded } from '@/server/core/series-added-delete'
+import { keepUpcomingSharing } from '@/server/core/series-keep'
 import {
   addedSharingSet,
   sharingSetMark,
@@ -383,6 +384,51 @@ function rowsWithBlock(
   }))
 }
 
+/** What an opening asks of a row: where it sat before, part by part, and whether it opens. */
+interface OpeningRows {
+  readonly atOldLevel: SQL | null
+  readonly stillUnshared: ReturnType<typeof rowsWithBlock>
+  readonly rows: SQL
+}
+
+/**
+ * The rows of `upcoming` an opening reaches, as `openingCarry` opens them and
+ * `countOpenedSessionsFor` (src/server/core/series-opened-count.ts) counts them.
+ */
+function openingRows(upcoming: SQL, from: SeriesOpening['from'], clock: ZoneClock): OpeningRows {
+  const { visibility, locationOff, descriptionOff, blocks } = from
+  const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
+  const stillUnshared = rowsWithBlock(
+    blocks,
+    (weekday) => onWeekday(clock, weekday),
+    (id) => blockUnshared(events.details, id),
+  )
+  const toOpen = or(
+    ...(atOldLevel === null ? [] : [atOldLevel]),
+    ...(locationOff ? [eq(events.locationVisible, false)] : []),
+    ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
+    ...stillUnshared.map(({ rows }) => rows),
+  )
+  const rows = allOf(
+    upcoming,
+    eq(events.fixed, false),
+    or(sql`${events.visibility} <> 'private'`, notLinked()),
+    toOpen,
+  )
+  return { atOldLevel, stillUnshared, rows }
+}
+
+/**
+ * The upcoming rows of the series `read` that a save giving it `after`'s
+ * sharing opens, or null when it opens nothing.
+ */
+export function openedUpcomingRows(read: SeriesRow, after: SharingSource, now: Date): SQL | null {
+  const opening = seriesOpening(read, after, read.slots)
+  if (opening === null) return null
+  const upcoming = futurePendingOccurrences(read.id, read.userId, now)
+  return openingRows(upcoming, opening.from, zoneClock(read.timeZone ?? DEFAULT_TIME_ZONE)).rows
+}
+
 /** The rows a series' new sharing is carried to. */
 interface OpeningReach {
   readonly userId: string
@@ -412,13 +458,8 @@ async function openingCarry(
   clock: ZoneClock,
   now: Date,
 ): Promise<readonly BatchItem<'pg'>[]> {
-  const { visibility, locationOff, descriptionOff, blocks } = from
-  const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  const stillUnshared = rowsWithBlock(
-    blocks,
-    (weekday) => onWeekday(clock, weekday),
-    (id) => blockUnshared(events.details, id),
-  )
+  const { locationOff, descriptionOff, blocks } = from
+  const { atOldLevel, stillUnshared, rows } = openingRows(upcoming, from, clock)
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -437,18 +478,6 @@ async function openingCarry(
         }),
     updatedAt: now,
   }
-  const toOpen = or(
-    ...(atOldLevel === null ? [] : [atOldLevel]),
-    ...(locationOff ? [eq(events.locationVisible, false)] : []),
-    ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
-    ...stillUnshared.map(({ rows }) => rows),
-  )
-  const rows = allOf(
-    upcoming,
-    eq(events.fixed, false),
-    or(sql`${events.visibility} <> 'private'`, notLinked()),
-    toOpen,
-  )
   const staying = allOf(rows, ...leaving.map((gone) => sql`(${gone}) is not true`))
   const choices = await openedSharing(userId, { seriesId, set, rows: staying }, now)
   // In a list: a statement given back on its own would run when awaited.
@@ -1187,6 +1216,8 @@ interface SaveFills {
   readonly replaceEditedPlans?: readonly string[] | undefined
   readonly cut: SeriesCut | null
   readonly opening: SeriesOpening | null
+  /** Whether it opens the series alone, its upcoming rows keeping the sharing they have. */
+  readonly keepsSharing: boolean
 }
 
 function renames({ days, base }: SaveFills): boolean {
@@ -2509,14 +2540,26 @@ async function editRule(
       next,
       counted,
     )
+    const keeping = fills.keepsSharing
+      ? await keepUpcomingSharing({
+          current,
+          planned: plannedRows.rows,
+          bases: plannedRows.bases,
+          counted,
+          pairing: plan.pairing,
+          removed,
+          removable,
+          now,
+        })
+      : { ...plannedRows, held: null }
     // Last on the new rows, whatever else the save opens: a session keeps the
     // sharing chosen for it alone (cybond-specs#64).
     const heldTo = (stored: readonly SessionSharingChoice[]) =>
       applyChoices({
         rule: next,
         choices: stored,
-        rows: plannedRows.rows,
-        baseOf: (row) => plannedRows.bases.get(row) ?? levelOf(row),
+        rows: keeping.rows,
+        baseOf: (row) => keeping.bases.get(row) ?? levelOf(row),
         stored: shared,
       })
     const applied = heldTo(choices)
@@ -2646,6 +2689,7 @@ async function editRule(
       ...(Object.keys(plannedRows.days).length > 0
         ? [sharingAsRead(removable, clock, plannedRows)]
         : []),
+      ...(keeping.held ? [keeping.held] : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, clock, now) : []),
       // Before the other carries, on the rows as they stood: one of them first
@@ -2932,6 +2976,7 @@ export async function updateSeriesFor(
     detailsBase,
     dayVariantsSharedChanged,
     replaceEditedPlans,
+    upcomingSharing,
     ...sent
   } = parsed.data
 
@@ -3185,13 +3230,16 @@ export async function updateSeriesFor(
   // (#887), on the saved rule's days alone (#888); the series' own reaches the rest.
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))
   const saved = { ...merged, details: merged.details ?? current.details }
+  const opening = seriesOpening(current, saved, current.slots)
+  const shares = upcomingSharing === 'share'
   const fills: SaveFills = {
     days: dayFills,
     base: baseFills(current, merged),
     daysFillCheckedIn: false,
     replaceEditedPlans,
     cut: seriesCut(current, saved, current.slots),
-    opening: seriesOpening(current, saved, current.slots),
+    opening: shares ? opening : null,
+    keepsSharing: opening !== null && !shares,
   }
   const scope = Object.keys(changedFill).length > 0 ? undefined : rebuildScope(current, rule, moved)
   let updated: SeriesRow
@@ -3263,7 +3311,7 @@ export async function updateSeriesFor(
       dayFills.length > 0 ||
       fills.base.length > 0 ||
       fills.cut !== null ||
-      fills.opening !== null ||
+      opening !== null ||
       sharingHeld.length > 0
     ) {
       const carriedSave = await carryToOccurrences(userId, current, values, now, {
@@ -3345,6 +3393,7 @@ export async function rebuildSeriesWeekday(
     replaceEditedPlans: change.replaceEditedPlans,
     cut: null,
     opening: null,
+    keepsSharing: false,
   }
   const scope = { ...change, slots: [change.slot] }
   return editRule(userId, current, values, editWindow, now, scope, fills, OCCURRENCES_UPDATE_ERROR)

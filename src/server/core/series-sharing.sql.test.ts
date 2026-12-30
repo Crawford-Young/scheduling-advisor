@@ -231,6 +231,42 @@ describe('a rule change and the sessions it replaces', () => {
     expect(Object.keys(JSON.parse(days as string) as object)).toEqual(['2026-1-6'])
   })
 
+  it('kept as they are, reads the upcoming sessions and compares them before the DELETE', async () => {
+    const UPCOMING_READ = 'select "id", "start_at", "moved_from_at"'
+    const HELD = "jsonb_build_object('at', floor("
+    proxy.respond = ({ sql, params }) =>
+      sql.startsWith(UPCOMING_READ)
+        ? [[STANDING_ID, STANDING_START, null, 0, 'private', false, true, [note(true)], true]]
+        : answers([])({ sql, params })
+    vi.mocked(planSeriesGeneration).mockResolvedValue({
+      rows: [
+        { userId: USER, title: 'Gym', startAt: PLANNED_START, ...SHARED, visibility: 'public' },
+      ],
+      generatedThrough: NEXT_DAY,
+    } as Awaited<ReturnType<typeof planSeriesGeneration>>)
+    const change = { id: SERIES, startMinutes: 1080, visibility: 'public' }
+
+    expect(await updateSeriesFor(USER, change)).toHaveProperty('data')
+
+    const inserted = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+    expect(inserted.params).toContain('private')
+    expect(inserted.params).not.toContain('public')
+    const read = proxy.calls.findIndex(({ sql }) => sql.startsWith(UPCOMING_READ))
+    const checked = proxy.calls.findIndex(({ sql }) => sql.includes(HELD))
+    const removed = proxy.calls.findIndex(({ sql }) => sql.startsWith('delete from "events"'))
+    expect(read).toBeGreaterThan(-1)
+    expect(checked).toBeGreaterThan(read)
+    expect(removed).toBeGreaterThan(checked)
+
+    // Shared too: planned as the series is now, with nothing kept to compare.
+    proxy.calls = []
+    await updateSeriesFor(USER, { ...change, upcomingSharing: 'share' })
+    const shared = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+    expect(shared.params).toContain('public')
+    expect(proxy.calls.some(({ sql }) => sql.startsWith(UPCOMING_READ))).toBe(false)
+    expect(proxy.calls.some(({ sql }) => sql.includes(HELD))).toBe(false)
+  })
+
   describe('with a sharing choice stored for one of its sessions', () => {
     const CHOICE = '44444444-4444-4444-8444-dddddddddddd'
     const VERSION = '731'
@@ -336,7 +372,7 @@ describe('a rule change and the sessions it replaces', () => {
         return [[...row, 'friends', false, ...shares, 'public', false, ...shares]]
       })
 
-      const input = { ...TO_WEDNESDAY, visibility: 'public' }
+      const input = { ...TO_WEDNESDAY, visibility: 'public', upcomingSharing: 'share' }
       expect(await updateSeriesFor(USER, input)).toHaveProperty('data')
 
       const kept = proxy.calls
@@ -367,7 +403,8 @@ describe('a rule change and the sessions it replaces', () => {
     plans(PLANNED_START)
 
     const input = { id: SERIES, startMinutes: 1080, visibility: 'friends' }
-    expect(await updateSeriesFor(USER, input)).toHaveProperty('data')
+    const saved = await updateSeriesFor(USER, { ...input, upcomingSharing: 'share' })
+    expect(saved).toHaveProperty('data')
 
     const inserted = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
     const kept = linked && level === 'private'
@@ -747,8 +784,10 @@ describe('"All in series" and what the other sessions keep', () => {
     }
   }
 
+  /** Saves `fields`, sharing the upcoming sessions too where they open. */
   function save(fields: Record<string, unknown>, options = {}): Promise<unknown> {
-    return updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields }, options)
+    const input = { eventId: EVENT, fields, upcomingSharing: 'share' }
+    return updateSeriesOccurrencesFor(USER, input, options)
   }
 
   /** What each `update "events"` sets, without its stamp, and its whole statement. */
@@ -801,6 +840,39 @@ describe('"All in series" and what the other sessions keep', () => {
       'private',
       'public',
     ])
+  })
+
+  describe('with the upcoming sessions kept as they are', () => {
+    const keep = (fields: Record<string, unknown>): Promise<unknown> =>
+      updateSeriesOccurrencesFor(USER, { eventId: EVENT, fields })
+
+    it('an upcoming row takes no part looser than its own, the edited one too', async () => {
+      stored({ series: { locationVisible: false }, edited: { locationVisible: false } })
+      expect(await keep({ locationVisible: true })).toEqual({ data: { count: 1 } })
+
+      expect(sets()).toEqual([
+        '"location_visible" = case when "events"."start_at" > ? then "events"."location_visible" and ?::boolean else ?::boolean end',
+      ])
+      const { params } = occurrenceUpdates()[0]!.call
+      expect(params.slice(0, 3)).toEqual([NOW.toISOString(), true, true])
+    })
+
+    it('an edit that opens the edited row alone is held as well', async () => {
+      stored({ edited: { locationVisible: false } })
+      await keep({ locationVisible: true })
+
+      expect(sets()[0]).toMatch(/^"location_visible" = case when "events"\."start_at" > \? then /)
+    })
+
+    it('an edit that opens nothing writes what it writes otherwise', async () => {
+      stored()
+      await keep({ locationVisible: false })
+      const kept = proxy.calls
+      proxy.calls = []
+      await save({ locationVisible: false })
+
+      expect(kept).toEqual(proxy.calls)
+    })
   })
 
   it('the shares switched on that the series had on before: a row keeps its own', async () => {
