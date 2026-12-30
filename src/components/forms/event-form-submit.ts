@@ -247,9 +247,8 @@ export function rebaseTime(
 
 /**
  * `rebaseTime` for what a form shows rather than sends, so it always answers.
- * Where the result would end before it starts, a changed end clock is the next
- * day's, as the form reads it, and an end left alone keeps the stored length
- * after the start.
+ * Where the result would end before it starts, the stored length follows the
+ * start.
  */
 export function typedTimeOver(
   values: TypedTime,
@@ -307,13 +306,8 @@ function rebasedTime(values: TypedTime, opening: EventTime, current: EventTime):
     const gap = { startMinutes: startFrom.startMinutes, durationMin: length }
     return { time: slotStands ? { ...time, wallClockSlot: gap } : time, fits: true }
   }
-  const fitted = endTouched
-    ? clockOn(
-        localMidnight(day, formEndDays(startFrom.startMinutes, endFrom.endMinutes)),
-        endFrom.endMinutes,
-        endFrom.end,
-      )
-    : new Date(start.getTime() + (stored.end.getTime() - stored.start.getTime()))
+  // The stored length, so that an update alone never gives the next day.
+  const fitted = new Date(start.getTime() + (stored.end.getTime() - stored.start.getTime()))
   return { time: { ...time, endAt: fitted.toISOString() }, fits: false }
 }
 

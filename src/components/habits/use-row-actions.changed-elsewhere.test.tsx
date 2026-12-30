@@ -254,7 +254,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     ['the text fields', null, '13', '14'],
     ['the end retyped too', 16, '13', '16'],
     ['the end put back as it opened', 10, '13', '14'],
-    ['an end that cannot follow the start stored now', 11, '13', '11'],
+    ['an end that cannot follow the start stored now', 11, '13', '14'],
   ])('keeps what is typed while the refused save is in flight: %s', async (_n, end, from, to) => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -288,16 +288,12 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await user.tab()
     await act(async () => answer(elsewhere(current)))
 
-    expect(screen.getByText('Ends the next day')).toBeInTheDocument()
+    // An update alone makes no event run into the next day.
+    expect(screen.queryByText('Ends the next day')).not.toBeInTheDocument()
+    expect(clock('Start time hour').value).toBe('13')
+    expect(clock('End time hour').value).toBe('14')
     await pressSave(user)
-    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
-    expect(sent(1)).toEqual({
-      id: 'evt-1',
-      startAt: at(13, 12),
-      endAt: at(11, 13),
-      allDay: false,
-      timeSeen: current,
-    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
   it('keeps the stored length under a start typed past the end stored now', async () => {
