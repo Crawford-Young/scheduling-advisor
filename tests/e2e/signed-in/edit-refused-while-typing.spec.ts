@@ -204,7 +204,10 @@ for (const viewport of WIDTHS) {
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await expect(dialog).toBeHidden()
 
-      await page.goto('/events')
+      // Saving may still be navigating, which aborts a load started now.
+      await expect(async () => {
+        await page.goto('/events')
+      }).toPass()
       await page.waitForLoadState('networkidle')
       await edit.click()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
