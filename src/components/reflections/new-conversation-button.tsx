@@ -56,7 +56,7 @@ export function NewConversationButton({
         type="button"
         onClick={handleClick}
         aria-disabled={isPending}
-        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 max-[20rem]:h-auto max-[20rem]:whitespace-normal"
       >
         <MessageSquarePlus className="mr-1 h-4 w-4" aria-hidden />
         New conversation

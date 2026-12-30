@@ -53,6 +53,7 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
       <StaggerReveal className="space-y-6">
         <PageHeader
           title="Friends"
+          className="max-[20rem]:flex-wrap max-[20rem]:gap-3"
           action={
             <Button type="button" className="min-h-11" onClick={() => setAddOpen(true)}>
               <UserPlus className="h-4 w-4" />
@@ -61,7 +62,7 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
           }
         />
         <Tabs defaultValue="friends" className="space-y-4">
-          <TabsList className="h-auto min-h-11">
+          <TabsList className="h-auto min-h-11 max-[20rem]:flex-wrap">
             <TabsTrigger value="friends" className="min-h-11">
               Friends
               <span className="text-muted-foreground ml-1.5 text-xs tabular-nums">

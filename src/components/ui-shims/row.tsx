@@ -39,7 +39,7 @@ export function Row({
   return (
     <div className={cn('flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 py-2', className)}>
       {leading}
-      <div className="min-w-0 flex-1 space-y-0.5">
+      <div className="min-w-0 flex-1 space-y-0.5 max-[20rem]:min-w-[min(7rem,100%)]">
         {htmlFor ? (
           <label htmlFor={htmlFor} className={labelClass}>
             {label}

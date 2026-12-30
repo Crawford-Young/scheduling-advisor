@@ -459,7 +459,7 @@ export function SeriesActions({
   className,
 }: ActionsProps & { readonly entry: SeriesEntry }): React.JSX.Element {
   return (
-    <div className={cn('flex justify-end', className)}>
+    <div className={cn('flex justify-end max-[20rem]:flex-wrap', className)}>
       <IconAction tooltip="Edit" label={`Edit series: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
@@ -490,7 +490,7 @@ export function OneOffActions({
   className,
 }: ActionsProps & { readonly entry: OneOffEntry }): React.JSX.Element {
   return (
-    <div className={cn('flex justify-end', className)}>
+    <div className={cn('flex justify-end max-[20rem]:flex-wrap', className)}>
       {entry.addToSeries !== null && (
         <IconAction
           tooltip="Add to series"

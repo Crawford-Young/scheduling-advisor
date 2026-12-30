@@ -49,6 +49,7 @@ import {
   type MeasureDrafts,
 } from '@/lib/goals/check-in-measures'
 import type { CheckInMeasureEntryInput } from '@/lib/schemas/goals'
+import { cn } from '@/lib/utils'
 import { useDayEventsOpen } from '@/hooks/use-day-events-open'
 import { saveDayCheckInChanges, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
@@ -107,6 +108,8 @@ const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 /** A pending button stays focusable (aria-disabled), so it has to look held, too. */
 const PENDING_STYLE = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
+// Large text on a phone: a long label takes a second line instead of the page's width.
+const LONG_LABEL_STYLE = 'max-[20rem]:h-auto max-[20rem]:whitespace-normal max-[20rem]:min-h-12'
 
 const ANSWER_OPTIONS = [
   { value: 'did', label: 'Did' },
@@ -438,7 +441,7 @@ function AnswersDisclosure({
     <Button
       type="button"
       variant="ghost"
-      className="-ml-3 min-h-11 gap-2 px-3"
+      className="-ml-3 min-h-11 gap-2 px-3 max-[20rem]:h-auto max-[20rem]:whitespace-normal"
       aria-expanded={open}
       aria-controls={controls}
       onClick={onToggle}
@@ -966,7 +969,7 @@ export function DayCheckIn({
             size="lg"
             variant="outline"
             aria-disabled={waiting}
-            className={PENDING_STYLE}
+            className={cn(PENDING_STYLE, LONG_LABEL_STYLE)}
             onClick={talkToCy}
           >
             Talk it through with Cy

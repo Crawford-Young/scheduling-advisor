@@ -30,15 +30,15 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-4 max-[20rem]:flex-col max-[20rem]:items-start">
         <Avatar size="lg">
           {image !== null && <AvatarImage src={image} alt={displayName} data-feedback-widget="" />}
           <AvatarFallback className="bg-surface-raised">
             {computeInitials(name, username ?? '')}
           </AvatarFallback>
         </Avatar>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 max-[20rem]:w-full">
+          <div className="flex items-center justify-between gap-3 max-[20rem]:flex-wrap">
             <h2 className="text-foreground min-w-0 text-xl font-semibold wrap-anywhere">
               {displayName}
             </h2>
@@ -69,7 +69,11 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
         </p>
       )}
       {username !== null && (
-        <Button asChild variant="outline" className="h-11 w-full sm:w-auto">
+        <Button
+          asChild
+          variant="outline"
+          className="h-11 w-full max-[20rem]:h-auto max-[20rem]:min-h-11 max-[20rem]:whitespace-normal sm:w-auto"
+        >
           <Link href={friendPreviewHref(username)}>
             <Eye aria-hidden="true" />
             Preview as a friend sees it

@@ -506,7 +506,12 @@ export function CalendarNavigator({
       <div className="@container flex min-w-0 grow flex-col">
         {/* One row at every width (#803): the steps, the title, the view
             controls and Add. */}
-        <div className={cn('mb-4 flex items-center', phone ? 'gap-0.5' : 'gap-2')}>
+        <div
+          className={cn(
+            'mb-4 flex items-center max-[20rem]:flex-wrap',
+            phone ? 'gap-0.5' : 'gap-2',
+          )}
+        >
           <div
             role="group"
             aria-label="Move the date"
@@ -561,7 +566,7 @@ export function CalendarNavigator({
               row sets it a step smaller). A flex slot: as an inline box on a
               text line the button would sit on the baseline and the strut's
               descender would make the row 45-46px. */}
-          <div className="flex min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 max-[20rem]:basis-full">
             <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
               <PopoverTrigger
                 asChild
