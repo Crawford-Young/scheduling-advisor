@@ -5,6 +5,7 @@ import { createGestureController } from 'react-native-gesture-handler/jest-utils
 
 import { DataProvider } from '@/data/DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from '@/data/source'
+import { createDemoSource } from '@/demo/demo-source'
 import { localDateOf } from '@/pure/days'
 import type { EventDetail, Schedule, ScheduleEvent } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
@@ -264,6 +265,18 @@ describe('an event that is open', () => {
     expect(block('Laps')).toBeOnTheScreen()
   })
 
+  it('closes when it is saved with no time left', async () => {
+    source.editEvent.mockResolvedValue(saved({ ...detailOf(SWIM), startAt: null, endAt: null }))
+    await open()
+    await press(/^Swim/)
+    await press('Edit')
+    await type('Laps')
+    await press('Save')
+
+    expect(screen.queryByLabelText('Title')).toBeNull()
+    expect(details('Swim')).toBeNull()
+  })
+
   it('goes back to its details when the editor is closed', async () => {
     await open()
     await press(/^Swim/)
@@ -316,6 +329,41 @@ describe('an event that is open', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
   })
 
+  it('that did not load can still be deleted', async () => {
+    source.getEvent.mockResolvedValue({ ok: false, error: { kind: 'server' } })
+    await open()
+    await press(/^Swim/)
+    await pass(60_000)
+    await press('Delete')
+    await press('Delete event')
+
+    expect(source.deleteEvent).toHaveBeenCalledWith('Swim', { scope: 'event' })
+    expect(block('Swim')).toBeNull()
+  })
+
+  it('keeps its buttons while a load that failed is tried again, which starts once', async () => {
+    source.getEvent.mockResolvedValue({ ok: false, error: { kind: 'server' } })
+    await open()
+    await press(/^Swim/)
+    await pass(60_000)
+    let answer: (value: ApiResult<EventDetail>) => void = () => undefined
+    source.getEvent.mockClear()
+    source.getEvent.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await press('Edit')
+
+    expect(screen.getByText(/did not load/)).toBeOnTheScreen()
+    await press('Edit')
+    expect(source.getEvent).toHaveBeenCalledTimes(1)
+    expect(screen.queryByLabelText('Title')).toBeNull()
+    expect(button('Delete')).toBeOnTheScreen()
+
+    await act(async () => answer({ ok: true, data: detailOf(SWIM) }))
+    await pass()
+    expect(screen.queryByText(/did not load/)).toBeNull()
+    await press('Edit')
+    expect(screen.getByDisplayValue('Swim')).toBeOnTheScreen()
+  })
+
   it.each([
     ['offline', 'There is no connection, so this event can’t be edited now.'],
     ['server', 'This event did not load, so it can’t be edited now.'],
@@ -333,6 +381,39 @@ describe('an event that is open', () => {
     expect(source.getEvent.mock.calls.length).toBeGreaterThan(asked)
     await pass(60_000)
     expect(button('Delete')).toBeOnTheScreen()
+  })
+})
+
+describe('a session of a series that was dropped', () => {
+  it('takes this and the later sessions along when "All in series" is answered', async () => {
+    const demo = createDemoSource({ now: () => new Date(at('12:05')), timeZone: 'UTC' })
+    source = demo as jest.Mocked<CybondSource>
+    const title = 'Strength at home'
+    const times = async (): Promise<readonly string[]> => {
+      const answer = await demo.getSchedule({ from: '2027-01-03', to: '2027-01-09' })
+      if (!answer.ok) throw new Error('refused')
+      const found = answer.data.events.filter((event) => event.title === title)
+      return found.map(({ startAt }) => startAt)
+    }
+    const listed = await demo.getSchedule({ from: TODAY, to: TODAY })
+    const session = listed.ok && listed.data.events.find((event) => event.title === title)
+    expect(await times()).toEqual(
+      ['03', '05', '07', '09'].map((day) => at('17:30', `2027-01-${day}`)),
+    )
+    await open()
+    await drag((session as ScheduleEvent).id, 1)
+    await pass()
+    await press('All in series')
+
+    expect(await times()).toEqual([
+      at('17:30', '2027-01-03'),
+      ...['05', '07', '09'].map((day) => at('18:30', `2027-01-${day}`)),
+    ])
+    const moved = () => screen.getByRole('button', { name: /^Strength at home, .*6:30 to 7:30 PM/ })
+    expect(moved()).toBeOnTheScreen()
+    await press(/^Next/)
+    await press(/^Next/)
+    expect(moved()).toBeOnTheScreen()
   })
 })
 

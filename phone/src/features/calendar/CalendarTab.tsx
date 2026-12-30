@@ -70,6 +70,12 @@ function Opened({ onEdit, onDelete, ...props }: OpenedProps): ReactElement {
   const [trouble, setTrouble] = useState<string | null>(null)
   useSheetBack(props.onClose)
 
+  // A load that is tried again reads as a first one, and the buttons stay through it.
+  const [failure, setFailure] = useState<keyof typeof NOT_LOADED | null>(null)
+  const reason = state.status === 'error' && state.reason !== 'gone' ? state.reason : null
+  if (reason !== null && reason !== failure) setFailure(reason)
+  const failed = reason ?? (state.status === 'loading' ? failure : null)
+
   if (state.status === 'ready') {
     const { event } = state
     return (
@@ -81,14 +87,12 @@ function Opened({ onEdit, onDelete, ...props }: OpenedProps): ReactElement {
       />
     )
   }
-  if (state.status === 'loading' || state.reason === 'gone') {
-    return <EventDetails {...props} description={null} trouble={trouble} />
-  }
+  if (failed === null) return <EventDetails {...props} description={null} trouble={trouble} />
   // The form needs all of the event; a delete only what the list has of it.
-  const { reason, retry } = state
   const explain = (): void => {
-    setTrouble(NOT_LOADED[reason])
-    retry()
+    setTrouble(NOT_LOADED[failed])
+    // While it is tried again there is nothing to start.
+    if (state.status === 'error') state.retry()
   }
   return (
     <EventDetails

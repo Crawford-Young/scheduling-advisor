@@ -57,6 +57,8 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
   const { onOpenSession, onEdit, onDelete, trouble, onClose } = props
   const insets = useSafeAreaInsets()
   const { scheme } = useTheme()
+  // While the event loads there may be nothing to do with it yet.
+  const hasActions = Boolean(trouble || onEdit || onDelete) || hasSession(event)
 
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
@@ -92,31 +94,34 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
           </Fact>
         ) : null}
       </ScrollView>
-      <View
-        className="gap-3 border-t border-border px-4 pt-3"
-        style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
-      >
-        {trouble ? (
-          <Announced text={trouble} className="font-sans text-base text-foreground" />
-        ) : null}
-        {hasSession(event) ? (
-          <Button label={sessionLabel(event)} onPress={() => onOpenSession(event)} />
-        ) : null}
-        <View className="flex-row flex-wrap gap-3">
-          {onEdit ? (
-            <Button label="Edit" look="outline" icon={Pencil} className="grow" onPress={onEdit} />
+      {hasActions ? (
+        <View
+          testID="event-actions"
+          className="gap-3 border-t border-border px-4 pt-3"
+          style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
+        >
+          {trouble ? (
+            <Announced text={trouble} className="font-sans text-base text-foreground" />
           ) : null}
-          {onDelete ? (
-            <Button
-              label="Delete"
-              look="outline"
-              icon={Trash2}
-              className="grow"
-              onPress={onDelete}
-            />
+          {hasSession(event) ? (
+            <Button label={sessionLabel(event)} onPress={() => onOpenSession(event)} />
           ) : null}
+          <View className="flex-row flex-wrap gap-3">
+            {onEdit ? (
+              <Button label="Edit" look="outline" icon={Pencil} className="grow" onPress={onEdit} />
+            ) : null}
+            {onDelete ? (
+              <Button
+                label="Delete"
+                look="outline"
+                icon={Trash2}
+                className="grow"
+                onPress={onDelete}
+              />
+            ) : null}
+          </View>
         </View>
-      </View>
+      ) : null}
     </View>
   )
 }

@@ -251,7 +251,7 @@ describe('an event', () => {
     await open()
     await press(/^Swim/)
 
-    await fireEvent(screen.getByRole('header', { name: 'Swim' }), 'requestClose')
+    await fireEvent(screen.container.queryAll(({ type }) => type === 'Modal')[0]!, 'requestClose')
 
     expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
   })

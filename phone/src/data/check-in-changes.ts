@@ -6,7 +6,7 @@ import { localDateOf } from '@/pure/days'
 import type { CheckIn, EventDetail, Habits, ScheduleEvent } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
-import { eventKey, habitsKey, type LoadedSchedule } from './queries'
+import { eventKey, habitsKey, patchLoaded, type LoadedSchedule } from './queries'
 
 type AnyEvent = EventDetail | ScheduleEvent
 
@@ -89,11 +89,10 @@ export function withCounts<T extends Habits>(habits: T, changes: CountChanges): 
 
 /** Puts a check-in the server holds into what is loaded, so it shows before the reload. */
 function apply(client: QueryClient, mode: CacheMode, { eventId, checkIn }: EventCheckIn): void {
-  /** Keeps the time of the load: this is not a newer one. */
   const change = <T>(key: readonly unknown[], update: (data: T) => T): void => {
-    for (const { queryKey, state } of client.getQueryCache().findAll({ queryKey: key })) {
-      if (state.data === undefined) continue
-      client.setQueryData(queryKey, update(state.data as T), { updatedAt: state.dataUpdatedAt })
+    for (const query of client.getQueryCache().findAll({ queryKey: key })) {
+      if (query.state.data === undefined) continue
+      patchLoaded(client, query, update(query.state.data as T))
     }
   }
   // The habits first: their change is told from the event as it was.

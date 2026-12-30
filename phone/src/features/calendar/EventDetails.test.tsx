@@ -52,6 +52,15 @@ it.each([undefined, null, ''])('leaves out what it does not know (%s)', async (d
   expect(screen.getAllByRole('button')).toHaveLength(1)
 })
 
+it('has no bar at the bottom with nothing to put in it, as while it loads', async () => {
+  await show()
+  expect(screen.queryByTestId('event-actions')).toBeNull()
+  await screen.unmount()
+
+  await show({ onDelete: jest.fn() })
+  expect(screen.getByTestId('event-actions')).toBeOnTheScreen()
+})
+
 it('opens the session of an event with a plan', async () => {
   const event = { ...POTTERY, hasPlan: true, tracked: true }
   const { onOpenSession } = await show({ event })

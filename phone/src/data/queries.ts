@@ -5,6 +5,7 @@ import {
   onlineManager,
   QueryClient,
   type FetchQueryOptions,
+  type Query as HeldQuery,
 } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
@@ -48,6 +49,22 @@ export async function dataOf<T>(call: Promise<ApiResult<T>>): Promise<T> {
   const answer = await call
   if (!answer.ok) throw new LoadError(answer.error)
   return answer.data
+}
+
+/**
+ * Puts a change into what is loaded. It is no newer load of it: it keeps the time of the last one,
+ * and a failed refresh since then still says so.
+ */
+export function patchLoaded(client: QueryClient, query: HeldQuery, data: unknown): void {
+  const { queryKey, state } = query
+  const { dataUpdatedAt, error, errorUpdatedAt, status } = state
+  client.setQueryData(queryKey, data, { updatedAt: dataUpdatedAt })
+  if (error !== null) {
+    client
+      .getQueryCache()
+      .find({ queryKey, exact: true })
+      ?.setState({ error, errorUpdatedAt, status })
+  }
 }
 
 /** What a screen says about a failure: only a missing network has a name of its own. */
