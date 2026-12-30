@@ -12,7 +12,7 @@ vi.mock('@/lib/rate-limit-guard', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn() }))
 vi.mock('@/server/session-walk', () => ({ readSessionWalk: vi.fn(), findWalkChat: vi.fn() }))
-vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckInChanges: vi.fn() }))
 vi.mock('@/server/core/session-plan', () => ({ saveSessionPlanFor: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
@@ -28,6 +28,7 @@ import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { auth } from '@/auth'
 import { conversations, messages } from '@/db/schema'
+import { everyChange } from '@/lib/check-in-merge'
 import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
 import type { PlanChangeProposal } from '@/lib/chat/plan-change'
 import { buildPlanChangeProposal } from '@/lib/chat/plan-change-proposal'
@@ -35,8 +36,8 @@ import { WALK_REFUSALS, type SessionWalk } from '@/lib/chat/session-walk'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
-import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
-import { saveCheckIn } from '@/server/actions/check-ins'
+import type { CheckInResults, SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
+import { saveCheckInChanges } from '@/server/actions/check-ins'
 import { saveSessionPlanFor } from '@/server/core/session-plan'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { findWalkChat, readSessionWalk } from '@/server/session-walk'
@@ -77,7 +78,7 @@ beforeEach(() => {
   vi.mocked(auth).mockResolvedValue({ user: { id: USER } } as never)
   vi.mocked(checkRateLimit).mockResolvedValue('ok' as never)
   vi.mocked(getTokenBalance).mockResolvedValue(5)
-  vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: START } })
+  vi.mocked(saveCheckInChanges).mockResolvedValue({ data: { savedAt: START, results: [] } })
   mockBatch.mockResolvedValue([])
   mockUpdate.mockResolvedValue([])
   vi.mocked(findWalkChat).mockResolvedValue(null)
@@ -220,9 +221,9 @@ describe('startSessionWalk', () => {
 })
 
 describe('saveWalkCheckIn', () => {
-  const RESULTS = [
+  const RESULTS: CheckInResults = [
     { itemId: 'jog', status: 'done', actual: { kind: 'duration', minutes: 20 } },
-  ] as const
+  ]
   const CARD = {
     eventId: EVENT,
     startAt: START,
@@ -232,21 +233,23 @@ describe('saveWalkCheckIn', () => {
   }
   const refusesWith = async (refusal: object, input: unknown = CARD): Promise<void> => {
     expect(await saveWalkCheckIn(input)).toEqual(refusal)
-    expect(saveCheckIn).not.toHaveBeenCalled()
+    expect(saveCheckInChanges).not.toHaveBeenCalled()
   }
 
   it('saves through the session page’s own check-in action', async () => {
-    expect(await saveWalkCheckIn(CARD)).toEqual({ data: { savedAt: START } })
+    expect(await saveWalkCheckIn(CARD)).toEqual({ data: { savedAt: START, results: [] } })
     expect(readSessionWalk).toHaveBeenCalledWith(USER, EVENT)
-    expect(saveCheckIn).toHaveBeenCalledWith({
+    expect(saveCheckInChanges).toHaveBeenCalledWith({
       eventId: EVENT,
       routeId: 'main',
+      routeChanged: true,
       results: RESULTS,
+      changed: everyChange(RESULTS),
     })
   })
 
   it('passes that action’s refusal on', async () => {
-    vi.mocked(saveCheckIn).mockResolvedValue({ error: 'Too many requests' })
+    vi.mocked(saveCheckInChanges).mockResolvedValue({ error: 'Too many requests' })
     expect(await saveWalkCheckIn(CARD)).toEqual({ error: 'Too many requests' })
   })
 
