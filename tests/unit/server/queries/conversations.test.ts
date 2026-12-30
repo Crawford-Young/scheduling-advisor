@@ -164,6 +164,72 @@ describe('listConversations', () => {
   })
 })
 
+// A reply that stored a card reads "Proposed: …". The preview reads it as the
+// transcript does, from one more query for the whole list.
+describe('listConversations preview of a card', () => {
+  const DELETE = 'Delete Standup · 2027-01-05'
+  const reply = (id: string) => ({ id, role: 'assistant', content: `Proposed: ${DELETE}` })
+  const saved = (conversationId: string) => ({
+    id: `${conversationId}-saved`,
+    conversationId,
+    role: 'user',
+    content: `[CONFIRMED] ${DELETE}`,
+  })
+  const linesOrderBy = vi.fn()
+  const linesWhere = vi.fn<(condition: SQL) => { orderBy: typeof linesOrderBy }>(() => ({
+    orderBy: linesOrderBy,
+  }))
+
+  /** A list of two chats whose newest rows are `newest`, then the card lines read. */
+  function listing(newest: readonly object[], lines: readonly object[]): void {
+    mockConvLimit.mockResolvedValueOnce([makeConv(), makeConv({ id: 'conv-2' })])
+    newest.forEach((row) => mockMsgLimit.mockResolvedValueOnce([row]))
+    linesOrderBy.mockResolvedValueOnce(lines)
+    for (const from of [mockConvFrom, mockMsgFrom, mockMsgFrom]) {
+      mockSelect.mockReturnValueOnce({ from } as never)
+    }
+    mockSelect.mockReturnValueOnce({ from: () => ({ where: linesWhere }) } as never)
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockSelect.mockReset()
+    selectCallIndex.value = 0
+    mockSelect.mockImplementation(() => {
+      const isConvQuery = selectCallIndex.value % 2 === 0
+      selectCallIndex.value++
+      return { from: isConvQuery ? mockConvFrom : mockMsgFrom }
+    })
+  })
+
+  it('reads a saved card as done and an unsaved one as proposed, in one query for both', async () => {
+    listing(
+      [reply('a'), reply('b')],
+      [
+        { ...reply('a'), conversationId: 'conv-1' },
+        saved('conv-1'),
+        { ...reply('b'), conversationId: 'conv-2' },
+      ],
+    )
+    const result = await listConversations()
+    expect(result.map((row) => row.lastMessagePreview)).toEqual([
+      `Confirmed: ${DELETE}`,
+      `Proposed: ${DELETE}`,
+    ])
+    expect(mockSelect).toHaveBeenCalledTimes(4)
+    const [condition] = linesWhere.mock.calls[0]!
+    const { params } = new PgDialect().sqlToQuery(condition)
+    expect(params).toEqual(expect.arrayContaining(['conv-1', 'conv-2', 'Proposed: ']))
+  })
+
+  it('reads no card lines when no preview holds a proposal', async () => {
+    mockConvLimit.mockResolvedValueOnce([makeConv()])
+    mockMsgLimit.mockResolvedValueOnce([{ id: 'a', role: 'user', content: 'Proposed: a walk' }])
+    await listConversations()
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+})
+
 // #801: the /chat conversation list. Titles only: no preview, so one query.
 describe('listConversationTitles', () => {
   beforeEach(() => {
