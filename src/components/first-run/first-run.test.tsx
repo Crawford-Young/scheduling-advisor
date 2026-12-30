@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { FirstRun, type FirstRunProps } from './first-run'
@@ -156,6 +157,30 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
+  it('caps the name field at the profile limit', () => {
+    renderFirstRun()
+    expect(screen.getByLabelText('Name')).toHaveAttribute('maxlength', String(PROFILE_NAME_MAX))
+  })
+
+  it('names the limit for an edited name that is still over it, without saving', async () => {
+    // A prefilled name can be longer than the field's cap, which only stops typing.
+    const name = 'a'.repeat(PROFILE_NAME_MAX + 5)
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name } })
+    await user.type(screen.getByLabelText('Name'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(`Use ${PROFILE_NAME_MAX} characters at most.`)).toBeVisible()
+    expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
+    expect(saveProfileMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves an untouched long name alone and moves on', async () => {
+    const name = 'a'.repeat(PROFILE_NAME_MAX + 5)
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name } })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    expect(saveProfileMock).not.toHaveBeenCalled()
+  })
+
   it('says so when the name save fails', async () => {
     saveProfileMock.mockRejectedValueOnce(new Error('db'))
     const { user } = renderFirstRun()
@@ -232,8 +257,29 @@ describe('FirstRun step 2: awake hours', () => {
     await user.clear(screen.getByLabelText('I wind down'))
     await user.type(screen.getByLabelText('I wind down'), '05:00')
     await user.click(screen.getByRole('button', { name: 'Next' }))
-    expect(await screen.findByText('Pick a wind-down time after your wake-up time.')).toBeVisible()
+    expect(
+      await screen.findByText('Pick a time after you wake up, midnight at the latest.'),
+    ).toBeVisible()
     expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
+  })
+
+  it('saves a 12:00 AM wind-down as the end of the day', async () => {
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.clear(await screen.findByLabelText('I wind down'))
+    await user.type(screen.getByLabelText('I wind down'), '00:00')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(saveCalendarPrefsMock).toHaveBeenCalledWith({
+      workingHoursStart: 420,
+      workingHoursEnd: 1440,
+    })
+  })
+
+  it('shows a stored end-of-day wind-down as 00:00', async () => {
+    const { user } = renderFirstRun({ sleepMinutes: 1440 })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByLabelText('I wind down')).toHaveValue('00:00')
   })
 
   it('says so when the hours do not save', async () => {
@@ -425,7 +471,7 @@ describe('FirstRun accessibility', () => {
 describe('FirstRun step card and field errors', () => {
   const NAME_REQUIRED = 'Enter your name.'
   const USERNAME_TAKEN = "That username isn't available. Try another."
-  const ORDER = 'Pick a wind-down time after your wake-up time.'
+  const ORDER = 'Pick a time after you wake up, midnight at the latest.'
 
   function expectCard(inside: HTMLElement): void {
     const card = inside.closest('.bg-card.border-border.rounded-xl.border')

@@ -2,6 +2,8 @@
 // empty calendar of a new user. Pure parts only; the read is
 // `src/server/queries/first-run.ts`, the write `src/server/actions/first-run.ts`.
 
+import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+
 export const FIRST_RUN_STEP_COUNT = 3
 
 /** Habit names offered in step 3; each seeds the new-habit dialog's title. */
@@ -22,6 +24,18 @@ interface FirstRunState {
  */
 export function needsFirstRun(state: FirstRunState): boolean {
   return state.firstRunDoneAt === null && !state.hasEvents
+}
+
+const END_OF_DAY_MINUTES = 1440
+
+/** A stored wind-down as the time field's 'HH:MM': the end of the day reads '00:00'. */
+export function windDownTime(sleepMinutes: number): string {
+  return minutesToTimeString(sleepMinutes % END_OF_DAY_MINUTES)
+}
+
+/** The time field's 'HH:MM' as a stored wind-down: '00:00' is the end of the day. */
+export function windDownMinutes(value: string): number {
+  return timeStringToMinutes(value) || END_OF_DAY_MINUTES
 }
 
 /** The same rule `updateWakeSleepSchema` enforces: wind-down after wake-up. */

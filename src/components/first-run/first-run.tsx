@@ -15,7 +15,12 @@ import {
 import { setUsername, saveProfile } from '@/server/actions/profile'
 import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
-import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
+import {
+  FIRST_RUN_STEP_COUNT,
+  isAwakeWindowValid,
+  windDownMinutes,
+  windDownTime,
+} from '@/lib/first-run'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
 import {
   isUsernameFieldError,
@@ -23,6 +28,7 @@ import {
   USERNAME_ERROR_FALLBACK,
 } from '@/lib/username-errors'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
+import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -32,8 +38,9 @@ import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notic
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'
+const NAME_TOO_LONG = `Use ${PROFILE_NAME_MAX} characters at most.`
 const NAME_ERROR = 'Could not save your name. Try again.'
-const HOURS_ORDER_ERROR = 'Pick a wind-down time after your wake-up time.'
+const HOURS_ORDER_ERROR = 'Pick a time after you wake up, midnight at the latest.'
 const HOURS_ERROR = 'Could not save your hours. Try again.'
 const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
@@ -113,7 +120,7 @@ export function FirstRun({
   const [savedName, setSavedName] = useState(profile.name ?? '')
   const [name, setName] = useState(profile.name ?? '')
   const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
-  const [sleep, setSleep] = useState(minutesToTimeString(sleepMinutes))
+  const [sleep, setSleep] = useState(windDownTime(sleepMinutes))
   const [error, setError] = useState<StepError | null>(null)
   const [isPending, startTransition] = useTransition()
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -153,6 +160,11 @@ export function FirstRun({
       fail(NAME_REQUIRED, 'name')
       return
     }
+    // The field's cap stops typing only; a longer prefilled name can still be edited.
+    if (trimmedName !== savedName && trimmedName.length > PROFILE_NAME_MAX) {
+      fail(NAME_TOO_LONG, 'name')
+      return
+    }
     startTransition(async () => {
       if (username !== savedUsername) {
         const result = await setUsername(username).catch(noticeElse(null))
@@ -180,7 +192,7 @@ export function FirstRun({
 
   function saveHours(): void {
     const workingHoursStart = timeStringToMinutes(wake)
-    const workingHoursEnd = timeStringToMinutes(sleep)
+    const workingHoursEnd = windDownMinutes(sleep)
     if (!isAwakeWindowValid(workingHoursStart, workingHoursEnd)) {
       fail(HOURS_ORDER_ERROR, 'hours')
       return
@@ -259,6 +271,7 @@ export function FirstRun({
                 {...fieldErrorAria(error, 'name')}
                 value={name}
                 autoComplete="name"
+                maxLength={PROFILE_NAME_MAX}
                 className="min-h-11"
                 onChange={(e) => setName(e.target.value)}
               />

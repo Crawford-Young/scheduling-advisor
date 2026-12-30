@@ -70,7 +70,8 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
         <DialogHeader>
           <DialogTitle>Share with friends?</DialogTitle>
           <DialogDescription>
-            Show your events and their details to friends. You can change this any time in Settings.
+            Show friends the events you make from now on, with their details; ones already made stay
+            as they are. You can change this any time in Settings.
           </DialogDescription>
         </DialogHeader>
         {/* Always mounted so it is a live region before text arrives. */}

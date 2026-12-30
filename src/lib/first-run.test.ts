@@ -4,6 +4,8 @@ import {
   HABIT_SUGGESTIONS,
   isAwakeWindowValid,
   needsFirstRun,
+  windDownMinutes,
+  windDownTime,
 } from './first-run'
 import { minutesToTimeString, timeStringToMinutes } from './time-of-day'
 
@@ -60,5 +62,18 @@ describe('isAwakeWindowValid', () => {
   it('refuses a wind-down time at or before the wake-up time', () => {
     expect(isAwakeWindowValid(420, 420)).toBe(false)
     expect(isAwakeWindowValid(1380, 60)).toBe(false)
+  })
+})
+
+describe('wind-down at midnight', () => {
+  it('reads 00:00 as the end of the day and other times as they are', () => {
+    expect(windDownMinutes('00:00')).toBe(1440)
+    expect(windDownMinutes('01:00')).toBe(60)
+    expect(windDownMinutes('23:00')).toBe(1380)
+  })
+
+  it('writes the end of the day as 00:00 and other times as they are', () => {
+    expect(windDownTime(1440)).toBe('00:00')
+    expect(windDownTime(1380)).toBe('23:00')
   })
 })
