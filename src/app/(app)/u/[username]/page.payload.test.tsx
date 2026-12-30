@@ -57,11 +57,12 @@ vi.mock('drizzle-orm', () => ({
 
 const VIEWER = 'viewer-1'
 const OWNER = 'owner-1'
+const OWNER_ZONE = 'Pacific/Chatham'
 
 vi.mock('@/auth', () => ({ auth: async () => ({ user: { id: VIEWER } }) }))
 vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: async () => null }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'UTC' }))
-vi.mock('@/server/queries/user-time-zone', () => ({ getStoredTimeZone: async () => 'UTC' }))
+vi.mock('@/server/queries/user-time-zone', () => ({ getStoredTimeZone: async () => OWNER_ZONE }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -239,6 +240,7 @@ describe('the profile page payload for a friend', () => {
     for (const [name, secret] of Object.entries(SECRETS)) {
       expect(payload, name).not.toContain(secret)
     }
+    expect(payload).not.toContain(OWNER_ZONE)
     // Field names as well as values: no id, note, measure, target or event key.
     for (const key of [
       '"id"',
