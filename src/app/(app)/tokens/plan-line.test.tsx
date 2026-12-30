@@ -145,10 +145,11 @@ describe('LatePaymentLine', () => {
     const { container } = render(await LatePaymentNote(late))
     expect(
       screen.getByText(
-        "The last payment for Pro didn't go through. To get Pro back, pay it or update your card in billing.",
+        "The last payment for Pro didn't go through. Pay it in billing to get Pro back.",
       ),
     ).toBeInTheDocument()
     expect(latePaymentMock).toHaveBeenCalledExactlyOnceWith('cus_1')
+    expect(screen.getByRole('alert')).toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
 
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
@@ -157,12 +158,12 @@ describe('LatePaymentLine', () => {
     fetchMock.mockRestore()
   })
 
-  it.each(['price_old', undefined])('says "your plan" for the price %j', async (priceId) => {
+  it.each(['price_old', undefined])('promises no plan back for the price %j', async (priceId) => {
     latePaymentMock.mockResolvedValue({ priceId })
     render(await LatePaymentNote(late))
     expect(
       screen.getByText(
-        "The last payment for your plan didn't go through. To get your plan back, pay it or update your card in billing.",
+        "The last payment for your plan didn't go through. You can see it in billing.",
       ),
     ).toBeInTheDocument()
   })
@@ -171,9 +172,7 @@ describe('LatePaymentLine', () => {
     latePaymentMock.mockResolvedValue({ priceId: 'price_pro' })
     const { container } = render(await LatePaymentNote({ ...late, hasPlan: true }))
     expect(
-      screen.getByText(
-        "The last payment for Pro didn't go through. Pay it or update your card in billing.",
-      ),
+      screen.getByText("The last payment for Pro didn't go through. You can see it in billing."),
     ).toBeInTheDocument()
     expect(container).not.toHaveTextContent('back')
   })

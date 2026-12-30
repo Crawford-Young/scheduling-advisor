@@ -101,15 +101,17 @@ export async function LatePaymentNote({
 }: LatePaymentProps): Promise<React.JSX.Element | null> {
   const late = await latePayment(customerId)
   if (!late) return null
-  const plan = plans.find(({ priceId }) => priceId === late.priceId)?.name ?? 'your plan'
-  const action = hasPlan ? 'Pay it' : `To get ${plan} back, pay it`
+  const plan = plans.find(({ priceId }) => priceId === late.priceId)?.name
+  // Paying gives a plan back only for a price on sale and a person without one.
+  const action =
+    plan && !hasPlan ? `Pay it in billing to get ${plan} back.` : 'You can see it in billing.'
   return (
     <Alert
       variant="warning"
       className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between"
     >
       <AlertDescription>
-        {`The last payment for ${plan} didn't go through. ${action} or update your card in billing.`}
+        {`The last payment for ${plan ?? 'your plan'} didn't go through. ${action}`}
       </AlertDescription>
       <BillingButton label="Open billing" className="shrink-0" />
     </Alert>

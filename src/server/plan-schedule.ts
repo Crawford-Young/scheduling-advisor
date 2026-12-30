@@ -88,5 +88,5 @@ export async function latePayment(customerId: string): Promise<LatePayment | nul
   const [late] = ((await subscriptionsNow(customerId)) ?? [])
     .filter(({ status }) => LATE_STATUSES.includes(status))
     .sort((a, b) => b.created - a.created)
-  return late ? { priceId: late.items.data[0]?.price.id } : null
+  return late ? { priceId: late.items.data[0]?.price?.id } : null
 }
