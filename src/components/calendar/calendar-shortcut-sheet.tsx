@@ -25,16 +25,19 @@ const ROWS: readonly ShortcutRow[] = [
 interface CalendarShortcutSheetProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
+  /** The sheet has no trigger, so its opener says where focus goes back to. */
+  readonly onCloseAutoFocus: (event: Event) => void
 }
 
 /** The `?` sheet listing the calendar's keyboard shortcuts (cybond-specs#18, Q7a). */
 export function CalendarShortcutSheet({
   open,
   onOpenChange,
+  onCloseAutoFocus,
 }: CalendarShortcutSheetProps): React.JSX.Element {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={DIALOG_GUTTER_CLASS}>
+      <DialogContent className={DIALOG_GUTTER_CLASS} onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
           <DialogDescription>On the calendar, when no field has focus.</DialogDescription>
