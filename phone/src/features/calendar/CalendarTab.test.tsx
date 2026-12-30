@@ -1,4 +1,4 @@
-import { act, render, screen, userEvent } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { router } from 'expo-router'
 
 import { DataProvider } from '@/data/DataProvider'
@@ -9,8 +9,20 @@ import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 
 import { CalendarTab } from './CalendarTab'
 import { at, makeEvent } from './testing'
+import type { CalendarProps } from './types'
 
 jest.mock('expo-router', () => ({ router: { navigate: jest.fn() } }))
+/** Every `onDateChange` the screen was drawn with. */
+const mockDateChanges = new Set<unknown>()
+jest.mock('./CalendarScreen', () => {
+  const actual = jest.requireActual<typeof import('./CalendarScreen')>('./CalendarScreen')
+  return {
+    CalendarScreen: (props: CalendarProps) => {
+      mockDateChanges.add(props.onDateChange)
+      return actual.CalendarScreen(props)
+    },
+  }
+})
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 47, left: 0, right: 0, bottom: 34 }),
 }))
@@ -32,6 +44,10 @@ const detailOf = (event: ScheduleEvent): EventDetail => ({
   plan: null,
 })
 
+/** Five days, from two days before this week into it. */
+const TRIP = makeEvent('Trip', at('00:00', '2027-01-01'), at('23:59'), { allDay: true })
+let events: readonly ScheduleEvent[]
+
 const source: CybondSource = {
   getProfile: async () => ({ ok: false, error: { kind: 'refused' } }),
   getHabits: async () => ({ ok: false, error: { kind: 'refused' } }),
@@ -40,7 +56,7 @@ const source: CybondSource = {
       timeZone: 'UTC',
       from,
       to,
-      events: [SWIM, READ].filter((event) => event.localDate >= from && event.localDate <= to),
+      events: events.filter((event) => event.localDate >= from && event.localDate <= to),
       truncated: false,
     }),
   getEvent: async (id) => good(detailOf(id === SWIM.id ? SWIM : READ)),
@@ -75,6 +91,8 @@ beforeEach(() => {
   jest.mocked(router.navigate).mockClear()
   useSession.setState({ mode: 'demo' })
   store = createMemoryStore()
+  events = [SWIM, READ]
+  mockDateChanges.clear()
 })
 
 afterEach(() => {
@@ -160,6 +178,38 @@ describe('the Calendar tab', () => {
     expect(screen.getByRole('button', { name: /^Wednesday, January 6, today/ })).toBeSelected()
   })
 
+  it('follows the day again once today is chosen', async () => {
+    jest.setSystemTime(Date.parse(at('23:59')))
+    await open()
+    await press('Next day')
+    await press('Previous day')
+
+    await pass(2 * 60_000)
+
+    expect(screen.getByRole('button', { name: /^Wednesday, January 6, today/ })).toBeSelected()
+  })
+
+  it('keeps one handler for a new date while the clock moves, so a swipe is not dropped', async () => {
+    await open()
+
+    await pass(5 * 60_000)
+
+    expect(mockDateChanges.size).toBe(1)
+  })
+
+  it.each(['Day', 'Week', 'Agenda'])(
+    'shows in %s an event that began days before the week',
+    async (name) => {
+      events = [TRIP]
+      await open()
+
+      await userEvent.press(view(name))
+      await pass()
+
+      expect(screen.getAllByRole('button', { name: /^Trip/ })[0]).toBeOnTheScreen()
+    },
+  )
+
   it('stays on a chosen date when the day changes', async () => {
     jest.setSystemTime(Date.parse(at('23:59')))
     await open()
@@ -187,6 +237,15 @@ describe('an event', () => {
     await press(/^Swim/)
 
     await press('Close')
+
+    expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+  })
+
+  it('closes by the back gesture of the phone', async () => {
+    await open()
+    await press(/^Swim/)
+
+    await fireEvent(screen.getByRole('header', { name: 'Swim' }), 'requestClose')
 
     expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
   })

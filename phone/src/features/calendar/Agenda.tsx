@@ -133,7 +133,7 @@ export function Agenda(props: AgendaProps): ReactElement {
   function open(): void {
     if (openedRef.current) return
     openedRef.current = true
-    const { section, row } = agendaOpening(sections, today, nowMs)
+    const { section, row } = agendaOpening(sections, today, nowMs, days[0]!.date)
     if (section === 0 && row === 0) return
     listRef.current?.scrollToLocation({
       sectionIndex: section,

@@ -1,6 +1,6 @@
 import { memo, useMemo, type ReactElement } from 'react'
 import { Pressable, View } from 'react-native'
-import { placeParts, type PlacedPart } from '@/pure/calendar-layout'
+import { MIN_BLOCK_MINUTES, placeParts, type PlacedPart } from '@/pure/calendar-layout'
 import { MINUTES_PER_HOUR, partLabel, partTime, type DayPart } from '@/pure/calendar-parts'
 import { formatTime } from '@/pure/event-time'
 import type { ScheduleEvent } from '@/pure/types'
@@ -8,8 +8,6 @@ import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { EventFace } from './EventFace'
 import type { GridSizes } from './sizes'
 
-/** The least a block is drawn with: a line of text. */
-const MIN_BLOCK_MINUTES = 24
 /** Between a block and the next one, below and beside it. */
 const BLOCK_GAP = 2
 const NOW_LINE = 2

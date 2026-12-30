@@ -4,6 +4,9 @@
 
 import { MINUTES_PER_DAY, type DayPart } from './calendar-parts'
 
+/** The least a block is drawn with: a line of text. */
+export const MIN_BLOCK_MINUTES = 24
+
 export interface LayoutSizes {
   /** The least a block is drawn with. */
   readonly minMinutes: number

@@ -1,5 +1,6 @@
 // The agenda: a section for each day that has something, with the texts of its rows.
 
+import { MIN_BLOCK_MINUTES } from './calendar-layout'
 import { addDays, formatDayTitle } from './days'
 import { formatTime, lengthText } from './event-time'
 import { partTime, type DayPart, type DayParts } from './calendar-parts'
@@ -98,18 +99,25 @@ export interface AgendaPlace {
 const TOP: AgendaPlace = { section: 0, row: 0 }
 
 /**
- * Where the list opens when today is in it: at today's first timed event that is not over, else
- * at the next day. The all-day ones stand first and are never over, so they don't count.
+ * Where the list opens. A picked `date` other than today opens at the top, which is that date.
+ * Today opens at its first timed event that is not over, else at the next day. The all-day ones
+ * stand first and are never over, so they don't count. An event without an end runs as long as
+ * its block is drawn.
  */
 export function agendaOpening(
   sections: readonly AgendaSection[],
   today: string,
   nowMs: number,
+  date: string,
 ): AgendaPlace {
-  const section = sections.findIndex(({ date }) => date === today)
+  if (date !== today) return TOP
+  const section = sections.findIndex((candidate) => candidate.date === today)
   if (section === -1) return TOP
   const row = sections[section]!.data.findIndex(({ part: { event } }) => {
-    const endMs = Date.parse(event.endAt ?? event.startAt)
+    const endMs =
+      event.endAt === null
+        ? Date.parse(event.startAt) + MIN_BLOCK_MINUTES * MS_PER_MINUTE
+        : Date.parse(event.endAt)
     return !event.allDay && endMs >= nowMs
   })
   if (row !== -1) return { section, row }

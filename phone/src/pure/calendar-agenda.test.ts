@@ -121,11 +121,25 @@ describe('agendaOpening', () => {
   const lunch = event('lunch', at('12:00'), at('13:00'))
   const swim = event('swim', at('16:30'), at('17:30'))
   const next = event('next', at('09:00', TOMORROW), null)
-  const open = (...events: ScheduleEvent[]): object => agendaOpening(sections(events), TODAY, NOW)
+  const open = (...events: ScheduleEvent[]): object =>
+    agendaOpening(sections(events), TODAY, NOW, TODAY)
 
   it("is today's first event that is not over", () => {
     expect(open(fair, lunch, swim, next)).toEqual({ section: 0, row: 2 })
     expect(open(event('call', at('16:52'), null), next)).toEqual({ section: 0, row: 0 })
+  })
+
+  it('takes an event without an end to run as long as its block is drawn', () => {
+    // 24 minutes: 16:30 runs until 16:54, 16:20 ran until 16:44.
+    expect(open(lunch, event('walk', at('16:30'), null), next)).toEqual({ section: 0, row: 1 })
+    expect(open(lunch, event('walk', at('16:20'), null), next)).toEqual({ section: 1, row: 0 })
+  })
+
+  it('is the top when another date than today was picked', () => {
+    expect(agendaOpening(sections([lunch, swim]), TODAY, NOW, '2027-01-04')).toEqual({
+      section: 0,
+      row: 0,
+    })
   })
 
   it('is the next day once today is over', () => {
@@ -135,7 +149,7 @@ describe('agendaOpening', () => {
   it('is the top when nothing is left, or today is not on show', () => {
     expect(open(lunch)).toEqual({ section: 0, row: 0 })
     expect(open(next)).toEqual({ section: 0, row: 0 })
-    expect(agendaOpening(sections([lunch, next]), '2027-02-01', NOW)).toEqual({
+    expect(agendaOpening(sections([lunch, next]), '2027-02-01', NOW, '2027-02-01')).toEqual({
       section: 0,
       row: 0,
     })

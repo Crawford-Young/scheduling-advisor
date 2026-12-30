@@ -3,13 +3,14 @@ import NetInfo from '@react-native-community/netinfo'
 import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
-import { addDays } from '@/pure/days'
-import type { Habits, Profile, Schedule } from '@/pure/types'
+import { addDays, localDateOf } from '@/pure/days'
+import type { Habits, Profile, Schedule, ScheduleEvent } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import type { ApiFailure, ApiResult, CybondSource } from './source'
 
 const STALE_MS = 60_000
+const DAYS_PER_WEEK = 7
 const LAST_DAY_OF_WEEK = 6
 /** Failures that may be gone a second later. */
 const PASSING: readonly ApiFailure['kind'][] = ['offline', 'server']
@@ -77,9 +78,17 @@ export const eventKey = (mode: CacheMode, eventId: string): readonly string[] =>
 export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
 export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
 
+/** Whether an event from before the week starts on the day before it, or is still running then. */
+function reaches(event: ScheduleEvent, dayBefore: string, timeZone: string): boolean {
+  if (event.localDate === dayBefore) return true
+  // An end at midnight belongs to the day that ends there, all day or not.
+  return event.endAt !== null && localDateOf(Date.parse(event.endAt) - 1, timeZone) >= dayBefore
+}
+
 /**
- * The seven days, and the day before them for what runs past midnight into the first. When only
- * that day fails, the one already held in `previous` stays.
+ * The seven days, and what reaches into them from before: what starts on the day before (`from`),
+ * and what started earlier and still runs then. When only the call for the earlier days fails,
+ * those already held in `previous` stay.
  */
 export async function loadWeek(
   source: CybondSource,
@@ -89,16 +98,19 @@ export async function loadWeek(
 ): Promise<Schedule> {
   const dayBefore = addDays(weekStart, -1)
   // Two calls, because one answers seven days at most.
+  // The API picks by start date, so what started over seven days before the week is not found.
   const [week, before] = await Promise.all([
     dataOf(
       source.getSchedule({ from: weekStart, to: addDays(weekStart, LAST_DAY_OF_WEEK), timeZone }),
     ),
-    source.getSchedule({ from: dayBefore, to: dayBefore, timeZone }),
+    source.getSchedule({ from: addDays(weekStart, -DAYS_PER_WEEK), to: dayBefore, timeZone }),
   ])
   let earlier: Pick<Schedule, 'events' | 'truncated'>
-  if (before.ok) earlier = before.data
-  else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
-    const events = previous.events.filter((event) => event.localDate === dayBefore)
+  if (before.ok) {
+    const events = before.data.events.filter((event) => reaches(event, dayBefore, timeZone))
+    earlier = { events, truncated: before.data.truncated }
+  } else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
+    const events = previous.events.filter((event) => event.localDate < weekStart)
     earlier = { events, truncated: previous.truncated }
   } else return week
   return {

@@ -48,7 +48,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
   }
   if (range.partial) lines.push(MISSING[stale === 'offline' ? 'offline' : 'failed'])
   if (truncated) lines.push('Some events are left out.')
-  if (empty) lines.push('Nothing planned')
+  if (empty && !range.partial) lines.push('Nothing planned')
   if (lines.length === 0) return null
 
   return (

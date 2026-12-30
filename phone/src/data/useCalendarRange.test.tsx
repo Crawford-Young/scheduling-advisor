@@ -89,10 +89,14 @@ let calls: ReturnType<typeof makeCalls>
 let store: KeyValueStore
 const makeSource = (): CybondSource => calls
 
-/** How often the seven days from a Sunday were asked for. */
+/**
+ * How often the seven days from a Sunday were asked for. Each load asks for its week first and the
+ * seven days before second, so only every other call is a week of its own.
+ */
 const loadsOf = (weekStart: string): number =>
   calls.getSchedule.mock.calls.filter(
-    ([{ from, to }]) => from === weekStart && to === addDays(weekStart, 6),
+    ([{ from, to }], index) =>
+      index % 2 === 0 && from === weekStart && to === addDays(weekStart, 6),
   ).length
 
 async function pass(ms: number): Promise<void> {
@@ -186,7 +190,8 @@ describe('a range', () => {
   it('takes an event that came twice as the later load had it', async () => {
     const moved = event('sat', '2027-01-09', 'Moved')
     calls.getSchedule.mockImplementation(async (query) => {
-      if (query.from !== '2027-01-09' || query.to !== '2027-01-09') return answerTo(query)
+      // The seven days before the second week: the call made second.
+      if (calls.getSchedule.mock.calls.length !== 4) return answerTo(query)
       await new Promise((resolve) => setTimeout(resolve, 500))
       return good({
         timeZone: ZONE,
@@ -234,6 +239,48 @@ describe('a range', () => {
     const { result } = await openAndSettle(OVER_THE_EDGE)
 
     expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+  })
+
+  it('says it was loaded when the oldest of its weeks was', async () => {
+    calls.getSchedule.mockImplementation(async (query) => {
+      if (query.from === NEXT_WEEK) await new Promise((resolve) => setTimeout(resolve, 500))
+      return answerTo(query)
+    })
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range).toMatchObject({ status: 'ready', loadedAtMs: NOW })
+  })
+
+  it('loads a week normally when it only failed while loaded ahead', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      query.from === NEXT_WEEK ? bad('refused') : answerTo(query),
+    )
+    const { result, rerender } = await openAndSettle()
+    calls.getSchedule.mockImplementation((query) =>
+      query.from === NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
+    )
+
+    await rerender(OVER_THE_EDGE)
+    await pass(2_000)
+
+    expect(result.current.range).toMatchObject({ status: 'loading', partial: false })
+  })
+
+  it('keeps the rest up while a week that failed here is tried again', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      query.from === NEXT_WEEK ? bad('refused') : answerTo(query),
+    )
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: true })
+    calls.getSchedule.mockImplementation((query) =>
+      query.from === NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
+    )
+
+    await act(() => result.current.range.refresh())
+    await pass(2_000)
+
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: true })
+    expect(ids(result.current)).toEqual(['tue', 'sat'])
   })
 
   it('says when a week was cut short', async () => {

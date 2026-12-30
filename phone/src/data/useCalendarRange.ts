@@ -62,8 +62,10 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   })
 
   const [start, end] = weeks as [Week, Week | undefined]
-  // A week that failed before stays failed while it is tried again, so the rest stays up.
-  const settled = end === undefined || end.data !== undefined || end.errorUpdateCount > 0
+  // A second week that failed while on show doesn't hold the rest back when it is tried again.
+  // One that only failed while loaded ahead is loading, like any other.
+  const settled =
+    end === undefined || end.data !== undefined || end.isError || end.isFetchedAfterMount
   const status = start.data !== undefined && settled ? 'ready' : start.isError ? 'error' : 'loading'
 
   const events = useMemo(

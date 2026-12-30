@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { AppState } from 'react-native'
 
 import type { Habits, Profile, Schedule, ScheduleEvent } from '@/pure/types'
+import { buildDay } from '@/pure/today'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { createWeekCache, type LoadedWeek } from '@/storage/week-cache'
 
@@ -73,7 +74,8 @@ const schedule = (
   truncated = false,
 ): Schedule => ({ timeZone, from, to, events, truncated })
 
-const isDayBefore = ({ from, to }: ScheduleQuery): boolean => from === to
+/** The call for the seven days before the week. */
+const isDayBefore = ({ to }: ScheduleQuery): boolean => to === '2027-01-02'
 
 function makeCalls() {
   return {
@@ -170,7 +172,7 @@ describe('a first load', () => {
       timeZone: ZONE,
     })
     expect(calls.getSchedule).toHaveBeenCalledWith({
-      from: '2027-01-02',
+      from: '2026-12-27',
       to: '2027-01-02',
       timeZone: ZONE,
     })
@@ -214,6 +216,66 @@ describe('a first load', () => {
       from: '2027-01-02',
       events: [LATE, LUNCH],
     })
+  })
+
+  const spanning = (id: string, from: string, to: string, allDay = false): ScheduleEvent => ({
+    ...LATE,
+    id,
+    title: id,
+    startAt: from,
+    localDate: from.slice(0, 10),
+    endAt: to,
+    allDay,
+  })
+  /** Five days, from three days before the week into it. */
+  const TRIP = spanning('trip', '2026-12-31T00:00:00.000Z', '2027-01-04T23:59:00.000Z', true)
+  /** Ends on the day before the week. */
+  const NIGHT = spanning('night', '2027-01-01T04:00:00.000Z', '2027-01-02T06:30:00.000Z')
+  /** Ended four days before the week. */
+  const OVER = spanning('over', '2026-12-30T09:00:00.000Z', '2026-12-30T10:00:00.000Z')
+  /** Ends as the day before the week begins, so it is not on it. */
+  const MIDNIGHT = {
+    ...spanning('midnight', '2027-01-02T04:00:00.000Z', '2027-01-02T06:00:00.000Z'),
+    localDate: '2027-01-01',
+  }
+  const OPEN = { ...spanning('open', '2027-01-01T09:00:00.000Z', ''), endAt: null }
+  const EARLIER = [OVER, TRIP, NIGHT, OPEN, MIDNIGHT, LATE]
+
+  const answering = async (query: ScheduleQuery): Promise<ApiResult<Schedule>> =>
+    good(schedule(query, isDayBefore(query) ? EARLIER : [LUNCH]))
+
+  it('carries in what began earlier and still runs on the day before', async () => {
+    calls.getSchedule.mockImplementation(answering)
+    const { result } = await openAndSettle()
+
+    const { events } = ready(result.current)
+    expect(events.map(({ id }) => id)).toEqual(['trip', 'night', LATE.id, LUNCH.id])
+    const day = buildDay({
+      events,
+      habits: null,
+      date: '2027-01-04',
+      nowMs: NOW,
+      timeZone: ZONE,
+      use24h: true,
+    })
+    expect(day.rest.map(({ event }) => event.id)).toContain('trip')
+  })
+
+  it('keeps all of those when only the earlier call fails later', async () => {
+    calls.getSchedule.mockImplementation(answering)
+    const { result } = await openAndSettle()
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('refused') : good(schedule(query, [LUNCH])),
+    )
+    await act(() => ready(result.current).refresh())
+    await pass(0)
+
+    expect(ready(result.current).events.map(({ id }) => id)).toEqual([
+      'trip',
+      'night',
+      LATE.id,
+      LUNCH.id,
+    ])
   })
 
   it('does not keep a day before that was read in another zone', async () => {

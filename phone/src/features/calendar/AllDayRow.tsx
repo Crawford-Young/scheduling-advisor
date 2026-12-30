@@ -26,6 +26,7 @@ export function AllDayRow(props: AllDayRowProps): ReactElement | null {
 
   return (
     <ScrollView
+      testID="all-day-row"
       className="grow-0 border-b border-border"
       style={{ maxHeight: ROWS_SHOWN * MIN_TOUCH_TARGET }}
     >

@@ -448,6 +448,7 @@ describe('the place in the grid', () => {
   it('goes back to now with Today, also when today is on show', async () => {
     await render(<Held {...makeProps({ range: ready() })} />)
     await scrollGrid(0)
+    scrollTo.mockClear()
     await userEvent.press(button('Today'))
     expect(lastPlace()).toBeCloseTo(NOW_PLACE)
   })
@@ -582,6 +583,27 @@ describe('the agenda', () => {
     )
   })
 
+  it('opens again with Today, also when today is on show', async () => {
+    const jump = jest
+      .spyOn(ReactNative.SectionList.prototype, 'scrollToLocation')
+      .mockImplementation(() => undefined)
+    await show({ view: 'agenda' }, { events })
+    await fireEvent(screen.getByTestId('calendar-agenda'), 'contentSizeChange', 390, 900)
+
+    await userEvent.press(button('Today'))
+    await fireEvent(screen.getByTestId('calendar-agenda'), 'contentSizeChange', 390, 900)
+
+    expect(jump).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens at a picked date, also when today comes later in the list', async () => {
+    const jump = jest.spyOn(ReactNative.SectionList.prototype, 'scrollToLocation')
+    const earlier = makeEvent('Walk', at('09:00', '2027-01-04'), null)
+    await show({ view: 'agenda', date: '2027-01-04' }, { events: [earlier, ...events] })
+    await fireEvent(screen.getByTestId('calendar-agenda'), 'contentSizeChange', 390, 900)
+    expect(jump).not.toHaveBeenCalled()
+  })
+
   it('stays where it is when that row is not drawn yet', async () => {
     await show({ view: 'agenda' }, { events })
     const failed = { index: 40, highestMeasuredFrameIndex: 14, averageItemLength: 56 }
@@ -685,6 +707,34 @@ describe('the narrow blocks of Week', () => {
     const face = screen.getByTestId('event-face')
     expect(face).toHaveStyle({ paddingRight: 0, paddingLeft: 3 })
     expect(within(face).getByText('Pottery class')).toHaveProp('ellipsizeMode', 'clip')
+  })
+})
+
+describe('what is drawn stays small', () => {
+  it.each(['three-days', 'week'] as const)('has no pin in %s', async (view) => {
+    await show({ view }, { events: [HAIRCUT] })
+    const haircut = button(/^Haircut/)
+    expect(within(haircut).getByTestId('event-edge')).toBeOnTheScreen()
+    expect(within(haircut).queryByTestId('event-pin')).toBeNull()
+  })
+
+  it('caps how far the text of a block grows', async () => {
+    setWindow({ fontScale: 3 })
+    const long = makeEvent('Workshop', at('09:00'), at('17:00'))
+    await show({ view: 'week' }, { events: [long] })
+    const title = within(button(/^Workshop/)).getByText('Workshop')
+    expect(title.props.maxFontSizeMultiplier).toBe(SIZES.week.maxTextScale)
+  })
+
+  it('holds the all-day row to three rows and scrolls the rest', async () => {
+    await show()
+    expect(screen.getByTestId('all-day-row')).toHaveStyle({ maxHeight: 132 })
+  })
+
+  it('does not say nothing is planned while some days are missing', async () => {
+    await show({}, { events: [], partial: true })
+    expect(screen.getByText('Some days did not load.')).toBeOnTheScreen()
+    expect(screen.queryByText('Nothing planned')).toBeNull()
   })
 })
 
