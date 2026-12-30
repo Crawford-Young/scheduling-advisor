@@ -237,7 +237,14 @@ const eventFields = {
     .string()
     .nullable()
     .describe(
-      `Its own colour by name (${STORED_EVENT_COLORS.join(', ')}). Null, or a name the client does not know: draw the default colour`,
+      `Its own colour by name (${STORED_EVENT_COLORS.join(', ')}). Draw it when \`colorHex\` is null; when both are null, or the name is one the client does not know, draw the default colour`,
+    ),
+  colorHex: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/)
+    .nullable()
+    .describe(
+      'The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour',
     ),
   hasPlan: z.boolean().describe('Whether `GET /events/{eventId}` answers a plan'),
   checkIn: checkInSchema.nullable(),

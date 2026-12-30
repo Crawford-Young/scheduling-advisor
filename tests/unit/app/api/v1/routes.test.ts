@@ -111,6 +111,7 @@ const EVENT: ApiEvent = {
   seriesId: null,
   location: null,
   color: null,
+  colorHex: null,
   description: null,
   checkIn: null,
   hasPlan: false,

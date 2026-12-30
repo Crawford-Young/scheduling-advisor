@@ -148,6 +148,7 @@ describe('the create request', () => {
     ['the name of the default colour', { color: 'default' }],
     ['a user id', { userId: 'someone' }],
     ['a visibility', { visibility: 'public' }],
+    ['a colour as a code', { colorHex: '#0b8043' }],
   ])('refuses %s', (_, change) => {
     expect(ask({ ...NEW_EVENT, ...change })).toBe(false)
   })
@@ -181,6 +182,7 @@ describe('the edit request', () => {
     ['a confirmation alone', { allowFixed: true }],
     ['no time seen', { title: 'Read', timeSeen: undefined }],
     ['an unknown scope', { title: 'Read', scope: 'day' }],
+    ['a colour as a code', { title: 'Read', colorHex: '#0b8043' }],
     ['a start past the end seen', { startAt: '2027-01-04T18:00:00.000Z' }],
     ['a time taken away', { startAt: null, endAt: null }],
     ['a start alone for an event without a time', { startAt: SEEN.startAt, timeSeen: UNTIMED }],
@@ -236,6 +238,7 @@ describe('the answers', () => {
         seriesId: null,
         location: null,
         color: null,
+        colorHex: null,
         hasPlan: false,
         checkIn: null,
         plan: null,

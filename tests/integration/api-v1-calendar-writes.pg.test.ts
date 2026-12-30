@@ -34,7 +34,14 @@ import { DELETE, GET, PATCH } from '@/app/api/v1/events/[eventId]/route'
 import { GET as GET_PREVIEW } from '@/app/api/v1/events/[eventId]/series-delete-preview/route'
 import { POST } from '@/app/api/v1/events/route'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  users,
+} from '@/db/schema'
 import {
   apiErrorSchema,
   createEventResponseSchema,
@@ -360,6 +367,40 @@ describe('changing one event', () => {
       details: plan(5),
     })
     expect(await startsOf([second])).toEqual([SECOND])
+  })
+
+  it('answers the calendar colour of an imported event, until it has its own', async () => {
+    const calendarId = 'swim@group.calendar.google.test'
+    const id = await seedEvent()
+    await db.insert(googleImportCalendars).values({
+      userId: OWNER,
+      calendarId,
+      summary: 'Swim',
+      accessRole: 'owner',
+      backgroundColor: '#0b8043',
+    })
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId,
+      googleEventId: 'swim',
+      etag: '"1"',
+      kind: 'event',
+      eventId: id,
+    })
+    const answerOf = async (answer: Response) => (await answer.json()) as unknown
+    expect(await answerOf(await patch(id, EDIT))).toMatchObject({
+      outcome: 'saved',
+      event: { color: null, colorHex: '#0b8043' },
+    })
+    const old = { ...FIRST_TIME, ...ELSEWHERE }
+    expect(await answerOf(await patch(id, { ...EDIT, ...LATER, timeSeen: old }))).toMatchObject({
+      error: { code: 'event_changed' },
+      event: { color: null, colorHex: '#0b8043' },
+    })
+    expect(await answerOf(await patch(id, { ...EDIT, color: 'red' }))).toMatchObject({
+      outcome: 'saved',
+      event: { color: 'red', colorHex: null },
+    })
   })
 
   it('takes a move sent twice as done, and writes nothing the second time', async () => {

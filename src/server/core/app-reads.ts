@@ -15,6 +15,7 @@ import {
 } from '@/lib/api-v1/contract'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { shiftDate } from '@/lib/day-rating'
+import { importedEventColor, type ImportedColors } from '@/lib/google-import'
 import type { Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -37,6 +38,7 @@ import {
   type ReadResult,
   type SeriesRow,
 } from '@/server/core/read-rows'
+import { importedColors } from '@/server/google-import/links'
 
 // The read core of `/api/v1`, the phone app's API (cybond-specs#67,
 // docs/agents/api-v1.md). A PLAIN module, never 'use server' and never
@@ -61,7 +63,22 @@ function toApiPlan(details: unknown): ApiPlan | null {
 
 type EventFields = Omit<ApiScheduleEvent, 'startAt' | 'localDate' | 'hasPlan'>
 
-function toEventFields(row: EventRow, checkIn: ApiCheckIn | null): EventFields {
+const NO_IMPORTED_COLORS: ImportedColors = { events: new Map(), series: new Map() }
+
+/**
+ * The calendar page's colour read, for `userId`'s own rows. An event with a
+ * colour of its own never takes a calendar's, so rows that all have one need
+ * no read.
+ */
+async function colorsFor(userId: string, rows: readonly EventRow[]): Promise<ImportedColors> {
+  return rows.some((row) => row.color === null) ? importedColors(userId) : NO_IMPORTED_COLORS
+}
+
+function toEventFields(
+  row: EventRow,
+  checkIn: ApiCheckIn | null,
+  colors: ImportedColors,
+): EventFields {
   return {
     id: row.id,
     title: row.title,
@@ -73,6 +90,7 @@ function toEventFields(row: EventRow, checkIn: ApiCheckIn | null): EventFields {
     seriesId: row.seriesId,
     location: row.location,
     color: row.color,
+    colorHex: importedEventColor(row, colors),
     checkIn,
   }
 }
@@ -112,17 +130,20 @@ export async function getAppScheduleFor(
       MAX_API_SCHEDULE_EVENTS + CUT_PROBE_ROWS,
     )
     const rows = found.slice(0, MAX_API_SCHEDULE_EVENTS)
-    const checkIns = await checkInRows(
-      userId,
-      rows.map((row) => row.id),
-    )
+    const [checkIns, colors] = await Promise.all([
+      checkInRows(
+        userId,
+        rows.map((row) => row.id),
+      ),
+      colorsFor(userId, rows),
+    ])
     const byEvent = new Map(checkIns.map((row) => [row.eventId, row]))
     const toScheduleEvent = (row: EventRow): ApiScheduleEvent => {
       // Every event in a schedule has a start: the range is on `startAt`.
       const startAt = row.startAt as Date
       const checkIn = byEvent.get(row.id)
       return {
-        ...toEventFields(row, checkIn === undefined ? null : toApiCheckIn(checkIn)),
+        ...toEventFields(row, checkIn === undefined ? null : toApiCheckIn(checkIn), colors),
         startAt: startAt.toISOString(),
         localDate: localDateKey(startAt, timeZone),
         hasPlan: resolveExerciseBlock(row.details) !== null,
@@ -155,11 +176,14 @@ export async function getAppEventFor(
   return guarded<ApiEvent>('getAppEventFor', userId, async () => {
     const row = await eventRow(userId, id.data)
     if (row === undefined) return { error: NOT_FOUND }
-    const checkIn = await checkInRow(userId, row.id)
+    const [checkIn, colors] = await Promise.all([
+      checkInRow(userId, row.id),
+      colorsFor(userId, [row]),
+    ])
     const plan = toApiPlan(row.details)
     return {
       data: {
-        ...toEventFields(row, checkIn === undefined ? null : toApiCheckIn(checkIn)),
+        ...toEventFields(row, checkIn === undefined ? null : toApiCheckIn(checkIn), colors),
         startAt: row.startAt?.toISOString() ?? null,
         description: row.description,
         hasPlan: plan !== null,
