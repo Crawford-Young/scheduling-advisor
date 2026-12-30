@@ -1,7 +1,13 @@
 // An edit form's time saved over the one stored now. The calendar and the
 // Events page share it. Client-safe; the day math reads LOCAL Date getters.
 import { rebaseTime, type TypedTime } from '@/components/forms/event-form-submit'
-import { currentTimeOf, type EventTime, type TimeRefusalReason } from '@/lib/time-changed'
+import {
+  currentTimeOf,
+  type EventTime,
+  type MovesRetimed,
+  type RetimedEvent,
+  type TimeRefusalReason,
+} from '@/lib/time-changed'
 
 /** A save that wrote nothing: the person's edit does not go with the time as stored now. */
 export interface TimeRefusal {
@@ -66,6 +72,92 @@ export async function saveOnSeenTime<T extends object>({
   return shownTime === null
     ? { refusedTime: current, shownTime: current, reason: 'ends-before-start' }
     : { refusedTime: current, shownTime, reason: 'series-shift' }
+}
+
+/** One event as a drag, or Move to…, dropped it. */
+export interface DraggedMove {
+  readonly id: string
+  readonly startAt: string
+  readonly endAt: string
+  /** The time it showed before the move; absent, none is known and none is checked. */
+  readonly opening?: EventTime
+}
+
+export interface SentMove {
+  readonly id: string
+  readonly startAt: string
+  readonly endAt: string
+  readonly timeSeen?: EventTime
+}
+
+export interface CurrentMovesSave<T extends object> {
+  readonly moves: readonly DraggedMove[]
+  /** One server call that moves all of them or none. */
+  readonly send: (moves: readonly SentMove[]) => Promise<T>
+}
+
+/** The events a bulk move's refusal names; none for any other answer. */
+function retimedOf(result: object): readonly RetimedEvent[] {
+  return currentTimeOf(result) === null ? [] : (result as MovesRetimed).retimed
+}
+
+function sentMove({ id, startAt, endAt, opening }: DraggedMove): SentMove {
+  return { id, startAt, endAt, ...(opening === undefined ? {} : { timeSeen: opening }) }
+}
+
+function lengthOf(startAt: string, endAt: string): number {
+  return Date.parse(endAt) - Date.parse(startAt)
+}
+
+// The move over the time stored now: the parts the drag changed, else why not.
+function rebasedMove(move: DraggedMove, current: EventTime): SentMove | TimeRefusal {
+  const { id, startAt, endAt, opening } = move
+  const refused = (reason: TimeRefusalReason): TimeRefusal => ({
+    refusedTime: current,
+    shownTime: current,
+    reason,
+  })
+  // Only a move sent with `timeSeen` is ever named as changed.
+  if (current.allDay !== opening!.allDay) return refused('all-day-changed')
+  const time = rebaseTime({ startAt, endAt, allDay: current.allDay }, opening!, current)
+  if (time === null) return refused('ends-before-start')
+  // A move changes where an event is, not how long it is, so the length stored
+  // now stands. All-day lengths are days, which `rebaseTime` already keeps.
+  const moved =
+    !current.allDay && lengthOf(startAt, endAt) === lengthOf(opening!.startAt!, opening!.endAt!)
+  const end = moved
+    ? new Date(Date.parse(time.startAt!) + lengthOf(current.startAt!, current.endAt!)).toISOString()
+    : time.endAt!
+  return { id, startAt: time.startAt!, endAt: end, timeSeen: current }
+}
+
+/**
+ * Sends a drag's moves, each with the time its chip showed. When any time was
+ * changed elsewhere since, the server moves nothing and names those events: the
+ * parts the drag changed go over each (`rebaseTime`), so a resize keeps the
+ * other edge as stored and a move keeps the stored length, and all are sent once
+ * more. One that no longer goes
+ * with the drag, or whose All day changed, refuses the whole move, and so does
+ * a time changed once more while they were resent: there is no third try.
+ */
+export async function saveMovesOnCurrentTime<T extends object>({
+  moves,
+  send,
+}: CurrentMovesSave<T>): Promise<T | TimeRefusal> {
+  const result = await send(moves.map(sentMove))
+  const retimed = retimedOf(result)
+  if (retimed.length === 0) return result
+  const again: SentMove[] = []
+  for (const move of moves) {
+    const changed = retimed.find(({ id }) => id === move.id)
+    const next = changed ? rebasedMove(move, changed.current) : sentMove(move)
+    if ('reason' in next) return next
+    again.push(next)
+  }
+  const second = await send(again)
+  const [twice] = retimedOf(second)
+  if (twice === undefined) return second
+  return { refusedTime: twice.current, shownTime: twice.current, reason: 'changed-again' }
 }
 
 /** The refusal in a save's answer; null for any other answer. */

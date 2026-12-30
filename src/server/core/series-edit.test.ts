@@ -80,16 +80,18 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
+  not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
   sql: vi.fn(() => ({ op: 'sql' })),
   exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
 import { events, eventSeries } from '@/db/schema'
+import { sql } from 'drizzle-orm'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { logger } from '@/lib/logger'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
+import { DETAILS_FULL, NOT_FOUND, SERIES_MERGED } from '@/lib/refusals'
 import { TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { revalidatePath } from 'next/cache'
 import {
@@ -104,7 +106,11 @@ const SERIES_ID = '660e8400-e29b-41d4-a716-446655440001'
 
 beforeEach(() => {
   vi.resetAllMocks()
-  mockSelectWhere.mockReturnValue({ limit: mockSelectLimit })
+  // A locked read stands as the subquery the edited row's commit point reads from.
+  mockSelectWhere.mockReturnValue({
+    limit: mockSelectLimit,
+    for: () => ({ as: () => ({ details: 'locked.details' }) }),
+  })
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
   mockSelect.mockReturnValue({ from: mockSelectFrom })
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
@@ -342,6 +348,125 @@ describe('updateSeriesOccurrencesFor and the series the page showed (cybond-spec
     expect(await updateSeriesOccurrencesFor(USER_B, SAME_TIME, options)).toEqual({ error })
     expect(mockBatch).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrencesFor over a list changed since the form opened', () => {
+  const note = (id: string): Record<string, unknown> => ({
+    id,
+    kind: 'note',
+    text: 'kept',
+    shared: false,
+  })
+  const theirs = Array.from({ length: 20 }, (_, at) => note(`t${at}`))
+  const base = { opened: [], edited: [] }
+
+  it('writes the block this form changed over the list stored now', async () => {
+    const block = (id: string, text: string): Record<string, unknown> => ({
+      id,
+      kind: 'note',
+      text,
+      shared: false,
+    })
+    const stored = [block('a', 'changed since'), block('b', 'as opened')]
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: stored },
+      ])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [], details: stored },
+      ])
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+
+    await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: {
+        details: [block('a', 'as opened'), block('b', 'typed here')],
+        detailsBase: { opened: ['a', 'b'], edited: ['b'] },
+      },
+    })
+
+    // The list is bound into the statements' SQL.
+    const bound = vi.mocked(sql).mock.calls.flatMap((call) => call.slice(1))
+    expect(bound).toContain(JSON.stringify([block('a', 'changed since'), block('b', 'typed here')]))
+  })
+
+  it('writes nothing when the two no longer fit', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: theirs },
+      ])
+      .mockResolvedValueOnce([{ freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [] }])
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { details: [note('mine')], detailsBase: base },
+    })
+
+    expect(result).toEqual({ error: DETAILS_FULL })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrencesFor when a list moves before its write', () => {
+  const block = { id: 'a', kind: 'note', text: 'typed here', shared: false }
+  const save = {
+    eventId: EVENT_ID,
+    fields: { details: [block], detailsBase: { opened: ['a'], edited: ['a'] } },
+  }
+  const commitPoint = new DrizzleQueryError(
+    'select 1',
+    [],
+    Object.assign(new Error('division by zero'), { name: 'NeonDbError', code: '22012' }),
+  )
+  /** One try's two reads: the edited row, then its series. */
+  const reads = (): void => {
+    mockSelectLimit
+      .mockResolvedValueOnce([
+        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: [] },
+      ])
+      .mockResolvedValueOnce([
+        { freq: 'weekly', timeZone: 'UTC', dayVariants: [], slots: [], details: [] },
+      ])
+  }
+  /** The read that finds a list moved, the rule and sharing as they were. */
+  const listMoved = (): void => {
+    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+  }
+
+  beforeEach(() => {
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+  })
+
+  it('merges again over the new lists and writes', async () => {
+    reads()
+    listMoved()
+    reads()
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesOccurrencesFor(USER_B, save)).toEqual({ data: { count: 1 } })
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the refusal after the last try', async () => {
+    reads()
+    listMoved()
+    reads()
+    listMoved()
+    reads()
+    mockBatch.mockRejectedValue(commitPoint)
+
+    expect(await updateSeriesOccurrencesFor(USER_B, save)).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(mockBatch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not try again when something else refused the write', async () => {
+    reads()
+    mockSelectLimit.mockResolvedValueOnce([])
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesOccurrencesFor(USER_B, save)).toEqual({ error: SERIES_EDIT_FAILED })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -6,6 +6,7 @@ import { axe } from 'jest-axe'
 import type { CalendarEvent, EventSelectionContext, LockedChangeContext } from '@/lib/ui'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+import { NOTHING_MOVED, TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
 import { SelectionToolbar } from './selection-toolbar'
 
 // cybond-specs#19: the multi-select toolbar. It calls the bulk server actions
@@ -143,6 +144,11 @@ function setup({
   return { ctx, confirmFixed, onChanged }
 }
 
+/** An event's time as its chip shows it, sent with a move. */
+function seen({ start, end }: CalendarEvent) {
+  return { startAt: start, endAt: end, allDay: false }
+}
+
 function expectNoLibraryFanOut(ctx: EventSelectionContext): void {
   expect(ctx.moveByDays).not.toHaveBeenCalled()
   expect(ctx.deleteSelected).not.toHaveBeenCalled()
@@ -190,11 +196,13 @@ describe('SelectionToolbar', () => {
             id: 'b',
             startAt: new Date(2026, 0, 10, 14).toISOString(),
             endAt: new Date(2026, 0, 10, 15, 30).toISOString(),
+            timeSeen: seen(WORK),
           },
           {
             id: 'a',
             startAt: new Date(2026, 0, 9, 9).toISOString(),
             endAt: new Date(2026, 0, 9, 10).toISOString(),
+            timeSeen: seen(RUN),
           },
         ],
       })
@@ -234,8 +242,63 @@ describe('SelectionToolbar', () => {
       expect(ctx.clear).not.toHaveBeenCalled()
     })
 
-    it('toasts a failed move, keeps the selection and still resyncs', async () => {
+    const refused = (current: object): object => ({
+      error: TIME_CHANGED_ELSEWHERE,
+      current,
+      retimed: [{ id: 'a', current }],
+    })
+
+    it('moves to the picked day keeping a time changed elsewhere since', async () => {
+      const current = { ...seen(RUN), endAt: new Date(2026, 0, 6, 11).toISOString() }
+      moveEventsMock.mockResolvedValueOnce(refused(current))
+      const user = userEvent.setup()
+      const { ctx } = setup()
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+
+      await waitFor(() => expect(ctx.clear).toHaveBeenCalled())
+      expect(moveEventsMock).toHaveBeenCalledTimes(2)
+      expect(moveEventsMock).toHaveBeenLastCalledWith({
+        moves: [
+          expect.objectContaining({ id: 'b', timeSeen: seen(WORK) }),
+          {
+            id: 'a',
+            startAt: new Date(2026, 0, 9, 9).toISOString(),
+            endAt: new Date(2026, 0, 9, 11).toISOString(),
+            timeSeen: current,
+          },
+        ],
+      })
+      expect(toastErrorMock).not.toHaveBeenCalled()
+    })
+
+    it('says nothing moved, keeping the selection, when one became all-day', async () => {
+      moveEventsMock.mockResolvedValueOnce(refused({ ...seen(RUN), allDay: true }))
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup()
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(NOTHING_MOVED))
+      expect(moveEventsMock).toHaveBeenCalledTimes(1)
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['Nothing was moved: an event has been deleted.', [WORK, RUN]],
+      ['This event has been deleted.', [RUN]],
+    ])('says "%s" for a move of what is gone, and resyncs', async (text, events) => {
       moveEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ events })
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(text))
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it('toasts a failed move, keeps the selection and still resyncs', async () => {
+      moveEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
       const user = userEvent.setup()
       const { ctx, onChanged } = setup()
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))

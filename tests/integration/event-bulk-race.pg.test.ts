@@ -146,7 +146,7 @@ describe('a row fixed between the read and the write (#247)', () => {
     const result = await moveEvents({ moves: [moveOf(run), moveOf(read)] })
 
     expect(raced()).toBe(true)
-    expect(result).toEqual(NOT_FOUND)
+    expect(result).toEqual({ error: 'This event is fixed' })
     expect(await stored()).toEqual(untouched('Read', 'Run'))
   })
 
@@ -187,6 +187,75 @@ describe('a row fixed between the read and the write (#247)', () => {
       { title: 'Read', startAt: MOVED, color: null },
       { title: 'Run', startAt: MOVED, color: null },
     ])
+  })
+})
+
+const HOUR_END = new Date(BASE.getTime() + MS_PER_HOUR)
+const LATER_END = new Date(BASE.getTime() + 2 * MS_PER_HOUR)
+const SEEN = { startAt: BASE.toISOString(), endAt: HOUR_END.toISOString(), allDay: false }
+
+const seenMoveOf = (id: string) => ({ ...moveOf(id), timeSeen: SEEN })
+const lengthen = (id: string) => () =>
+  db.update(events).set({ endAt: LATER_END }).where(eq(events.id, id))
+const toAllDay = (id: string) => () =>
+  db.update(events).set({ allDay: true }).where(eq(events.id, id))
+
+async function endOf(id: string): Promise<Date | null> {
+  const [row] = await db.select({ endAt: events.endAt }).from(events).where(eq(events.id, id))
+  return row!.endAt
+}
+
+describe('a move made against a time (timeSeen)', () => {
+  it('moves events whose time still reads so', async () => {
+    const run = await seed('Run')
+    const read = await seed('Read')
+
+    const result = await moveEvents({ moves: [seenMoveOf(run), seenMoveOf(read)] })
+
+    expect(result).toHaveProperty('data')
+    expect(await stored()).toEqual([
+      { title: 'Read', startAt: MOVED, color: null },
+      { title: 'Run', startAt: MOVED, color: null },
+    ])
+  })
+
+  it.each([
+    ['lengthened', lengthen, { ...SEEN, endAt: LATER_END.toISOString() }],
+    ['made all-day', toAllDay, { ...SEEN, allDay: true }],
+  ])('moves none when one is %s after the read', async (_label, change, current) => {
+    const run = await seed('Run')
+    const read = await seed('Read')
+    const raced = justBefore(EVENTS_UPDATE, change(read))
+
+    const result = await moveEvents({ moves: [seenMoveOf(run), seenMoveOf(read)] })
+
+    expect(raced()).toBe(true)
+    expect(result).toMatchObject({ retimed: [{ id: read, current }] })
+    expect(await stored()).toEqual(untouched('Read', 'Run'))
+  })
+
+  it('waits for a change in flight, and keeps what it stored', async () => {
+    const read = await seed('Read')
+    const inFlight = db.batch([
+      lengthen(read)(),
+      db.execute(sql`select pg_sleep(${IN_FLIGHT_SECONDS})`),
+    ])
+    await untilActivity(
+      sql`ltrim(query) like 'select pg_sleep(%'`,
+      'the in-flight change never reached its sleep',
+    )
+
+    const moving = moveEvents({ moves: [seenMoveOf(read)] })
+    await untilActivity(
+      sql`wait_event_type = 'Lock' and ltrim(query) like ${`${EVENTS_UPDATE}%`}`,
+      'the move never waited on the in-flight change',
+    )
+    const result = await moving
+    await inFlight
+
+    expect(result).toHaveProperty('retimed')
+    expect(await stored()).toEqual(untouched('Read'))
+    expect(await endOf(read)).toEqual(LATER_END)
   })
 })
 

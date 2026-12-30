@@ -232,7 +232,7 @@ for (const viewport of VIEWPORTS) {
       const save = sheet.getByRole('button', { name: 'Save', exact: true })
       await save.click()
       const notice = page.locator('[data-sonner-toast]', {
-        hasText: 'This event was deleted elsewhere.',
+        hasText: 'This event has been deleted.',
       })
       await expect(notice).toBeVisible()
       await expectClearOf(notice, save)

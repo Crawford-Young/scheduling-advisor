@@ -1,7 +1,8 @@
 // What an edit form sends of its sharing: the level, the two Shared switches and
 // each detail block's Shared, each only when the person changed it in that form.
 // Pure and client-safe.
-import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { detailsBase } from '@/lib/details-merge'
+import type { DetailBlock, DetailsBase } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 /** The sharing an edit form opened with. */
@@ -57,6 +58,7 @@ export function keptPrivate({
 export interface ChangedDetails {
   readonly details?: DetailBlock[]
   readonly detailsSharedChanged?: string[]
+  readonly detailsBase?: DetailsBase
 }
 
 /**
@@ -74,16 +76,21 @@ export function sharedChanges(
 }
 
 /**
- * The list a form emitted (it does only when the list changed), always with the
- * blocks whose Shared the person changed: a new text sends the whole list, and
- * the flags left alone in it may have been changed elsewhere since.
+ * The list a form emitted (it does only when the list changed), always with
+ * what the person did to it (`detailsBase`, and the blocks whose Shared they
+ * changed): a new text sends the whole list, and what was left alone in it may
+ * have been changed elsewhere since.
  */
 export function changedDetails(
   details: readonly DetailBlock[] | undefined,
   opened: readonly DetailBlock[],
 ): ChangedDetails {
   if (details === undefined) return {}
-  return { details: [...details], detailsSharedChanged: sharedChanges(details, opened) }
+  return {
+    details: [...details],
+    detailsSharedChanged: sharedChanges(details, opened),
+    detailsBase: detailsBase(details, opened),
+  }
 }
 
 /**
