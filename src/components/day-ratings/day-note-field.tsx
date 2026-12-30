@@ -2,9 +2,15 @@
 
 import * as React from 'react'
 import { Button, Label, Textarea, toast } from '@/lib/ui'
-import { MAX_DAY_NOTE_LENGTH, dayNoteSchema, type DayRating } from '@/lib/day-rating'
+import {
+  MAX_DAY_NOTE_LENGTH,
+  NOTE_SAVE_FAILED,
+  dayNoteSchema,
+  type DayRating,
+} from '@/lib/day-rating'
 import { longDayName } from '@/lib/day-rating-views'
 import { setDayRating } from '@/server/actions/day-ratings'
+import { mayBeStored } from '@/lib/may-be-stored'
 import { noticeElse, noticeThen, NOTICED } from '@/lib/action-error-notice'
 
 // The optional private note beside a day's 1-5 rating: the field every surface
@@ -73,8 +79,9 @@ export const NOTE_UNCHANGED = 'Nothing new to save.'
 /** What "Save note" answers when a clear of the day landed: the note went with the rating. */
 export const NOTE_DAY_CLEARED = 'The day’s rating was cleared, so the note was not saved.'
 
-const NOTE_FAILED = 'Failed to save note'
 const NOTE_HINT = 'Only you can see it. Clearing the rating removes the note.'
+/** Beside typed text whose stored note was changed on another page or device. */
+const NOTE_MOVED = 'This note was changed somewhere else. Saving puts yours in its place.'
 const NOTE_ROWS = 3
 /** The characters-left line appears once this few (or fewer) remain. */
 export const NOTE_COUNT_SHOWN_FROM = 100
@@ -228,6 +235,9 @@ interface Latest {
   readonly draft: string
   /** The note the server holds, as far as this field knows. */
   readonly saved: string | null
+  /** Whether the stored note was changed somewhere else under the typed text. */
+  readonly moved: boolean
+  readonly unsureRef: React.RefObject<boolean> | undefined
 }
 
 /** The toast for a save made on going away that did not land. */
@@ -248,7 +258,7 @@ function failureText(error: unknown): string {
   const fields = (error as { fieldErrors?: { note?: readonly unknown[] } } | null | undefined)
     ?.fieldErrors
   const noteError = fields?.note?.[0]
-  return typeof noteError === 'string' ? noteError : NOTE_FAILED
+  return typeof noteError === 'string' ? noteError : NOTE_SAVE_FAILED
 }
 
 /** What a host with its own save reaches through the field's `ref`. */
@@ -284,6 +294,12 @@ export interface DayNoteFieldProps {
   readonly subject: string
   /** The host is writing this day (its rating): "Save note" waits. */
   readonly busy?: boolean
+  /** Nothing says whether a save of the host's landed: nothing is sent, on going away either. */
+  readonly unsure?: boolean
+  /** The same as `unsure`, true from the moment it is known: read once the field has gone. */
+  readonly unsureRef?: React.RefObject<boolean>
+  /** Nothing says whether this field's save landed. */
+  readonly onUnsure?: () => void
   /** Counts the times the host cleared the day's rating, which removes the note. */
   readonly cleared?: number
   /** A "Save note" save started. */
@@ -303,7 +319,10 @@ export function DayNoteField({
   stored = rating,
   note,
   subject,
-  busy = false,
+  busy: hostBusy = false,
+  unsure = false,
+  unsureRef,
+  onUnsure,
   cleared = 0,
   onSaving,
   onSaved,
@@ -315,13 +334,16 @@ export function DayNoteField({
   const noteCountId = React.useId()
   const [saving, setSaving] = React.useState(false)
   // The text in the field. The server's note replaces it only when that note
-  // itself changes (this field's own save, or an edit elsewhere), so a refresh
-  // that brings the same note never wipes what is being typed.
+  // itself changes and the text is still the last one stored: typed text that
+  // is not stored stays, whatever a refresh brings.
   const [draft, setDraft] = React.useState(note ?? '')
   const [seenNote, setSeenNote] = React.useState(note)
   // This field's own saved note, until the server's note moves: its echo must
   // not replace what has been typed since.
   const [ownNote, setOwnNote] = React.useState<SentNote | null>(null)
+  // The stored note was changed somewhere else under text typed here: only a
+  // press may put this text over it, never the save made on going away.
+  const [movedUnder, setMovedUnder] = React.useState(false)
   // The host cleared the day: the note went with its rating's row, and the
   // server's echo of that removal is this field's own. The field empties, except
   // beside a rating picked since (one the server does not hold): there the text
@@ -331,17 +353,29 @@ export function DayNoteField({
   // The own note as this render leaves it: the cleared count and the server's
   // emptied note can arrive together, and the second block judges the first's.
   let own = ownNote
+  let text = draft
   if (cleared !== seenCleared) {
     setSeenCleared(cleared)
-    if (rating === null || rating === stored) setDraft('')
+    if (rating === null || rating === stored) {
+      text = ''
+      setDraft(text)
+    }
     own = { note: null }
     setOwnNote(own)
+    // The note changed somewhere else went with the day.
+    setMovedUnder(false)
   }
+  const busy = hostBusy || unsure
   const waiting = saving || busy
   // Held while a write is in flight; judged when it lands.
   if (!waiting && note !== seenNote) {
+    const held = dayNoteSchema.safeParse(text)
+    const untouched = held.success && held.data === blankAsNull(own !== null ? own.note : seenNote)
     setSeenNote(note)
-    if (own?.note !== note) setDraft(note ?? '')
+    if (own?.note !== note) {
+      if (untouched) setDraft(note ?? '')
+      setMovedUnder(!untouched)
+    }
     own = null
     setOwnNote(null)
   }
@@ -360,11 +394,19 @@ export function DayNoteField({
   // The note the server holds, as far as this field knows, read through the
   // schema's blank rule: a stored note of only zero-width characters is no note.
   const saved = blankAsNull(own !== null ? own.note : note)
-  const latest = React.useRef<Latest>({ date, rating, stored, draft, saved: blankAsNull(note) })
+  const latest = React.useRef<Latest>({
+    date,
+    rating,
+    stored,
+    draft,
+    saved: blankAsNull(note),
+    moved: false,
+    unsureRef,
+  })
   React.useEffect(() => {
     // The host's `stored` moved: it is the newer word on what the server holds.
     if (stored !== latest.current.stored) settled.current = null
-    latest.current = { date, rating, stored, draft, saved }
+    latest.current = { date, rating, stored, draft, saved, moved: movedUnder, unsureRef }
   })
   // Text the schema refuses counts as unsaved: sending it shows the server's reason.
   const typed = dayNoteSchema.safeParse(draft)
@@ -382,10 +424,15 @@ export function DayNoteField({
     return () => {
       const last = held.current
       const parsed = dayNoteSchema.safeParse(last.draft)
-      if (last.rating === null || !parsed.success) return
+      if (last.unsureRef?.current || last.rating === null || !parsed.success) return
       const flight = inFlight.current
       const known = flight !== null && flight.note !== null ? flight.note.note : last.saved
       if (parsed.data === known) return
+      // Text on its way was saved by a press; this newer text follows it.
+      if (last.moved && flight === null) {
+        toast.error(leaveFailedText(last.date))
+        return
+      }
       const leave = (withRating: DayRating | null): void => {
         if (withRating === null) return
         sentCount.current += 1
@@ -415,7 +462,11 @@ export function DayNoteField({
       // them (sent earlier, it would land first and they would take its rating
       // back; sent with a rating they replace, it would put that rating back),
       // and after the note writes already waiting, whose text is older.
-      queueNoteWrite(last.date, (landed) => leave(ratingAfter(landed, lastLanded.current)))
+      // One of them may have ended with no clear answer: then nothing follows it.
+      queueNoteWrite(last.date, (landed) => {
+        if (last.unsureRef?.current) toast.error(leaveFailedText(last.date))
+        else leave(ratingAfter(landed, lastLanded.current))
+      })
     }
   }, [])
   // Whether the field has gone: a "Save note" that fails after that has no
@@ -506,13 +557,20 @@ export function DayNoteField({
     const write = setDayRating(
       expected === undefined ? input : { ...input, expectedRating: expected },
     )
-      .catch(noticeThen(null))
+      .catch((error: unknown) => {
+        if (mayBeStored(error)) onUnsure?.()
+        return noticeThen(null)(error)
+      })
       .then((result: { data: unknown } | { error: unknown } | null) => {
         writing.current = false
         setSaving(false)
-        if (result === null) return NOTE_FAILED
-        if ('error' in result) return failureText(result.error)
+        if (result === null) return NOTE_SAVE_FAILED
+        if ('error' in result) {
+          if (result.error === NOTE_SAVE_FAILED) onUnsure?.()
+          return failureText(result.error)
+        }
         setOwnNote(sent)
+        setMovedUnder(false)
         return null
       })
     void track(current, sent, write)
@@ -547,6 +605,9 @@ export function DayNoteField({
    */
   function flush(rating: DayRating): Promise<string | null> {
     if (!noteWriteMustWait(date)) return sendFlush(rating)
+    // Judged at the press: a rating of this field's still on its way counts as
+    // changed, as the one picked over it may be the one it replaces.
+    const picked = rating !== heldRating() || flying.current !== null
     writing.current = true
     // Its text counts as on its way, so going away meanwhile does not send it twice.
     flying.current = { note: typed.success ? { note: typed.data } : null }
@@ -554,10 +615,16 @@ export function DayNoteField({
       queueNoteWrite(date, (landed) => {
         writing.current = false
         flying.current = null
+        // The write it waited for may be stored or not: nothing follows it.
+        if (unsureRef?.current) return resolve(NOTE_SAVE_FAILED)
         // The rating the server holds now, which this save replaces: a change
         // makes the note writes queued after it wait for it.
-        settled.current = { rating: ratingAfter(landed, settled.current) }
-        void sendFlush(rating).then(resolve)
+        const held = ratingAfter(landed, settled.current)
+        settled.current = { rating: held }
+        // A rating nobody changed here never takes the place of a newer one.
+        const next = picked ? rating : held
+        if (next === null) return resolve(NOTE_DAY_CLEARED)
+        void sendFlush(next).then(resolve)
       })
     })
   }
@@ -595,6 +662,11 @@ export function DayNoteField({
     queueNoteWrite(date, (landed) => {
       writing.current = false
       flying.current = null
+      // The write it waited for may be stored or not: nothing follows it.
+      if (unsureRef?.current) {
+        setSaving(false)
+        return onSaved(NOTE_SAVE_FAILED)
+      }
       const current = ratingAfter(landed, settled.current)
       // What the server holds now, cleared included, until the host's `stored` moves:
       // a later press or the save made on going away sends with it, or not at all.
@@ -612,7 +684,8 @@ export function DayNoteField({
   // the app), and after a clear landed it writes and says nothing. The browser
   // may end the page before a save sent here lands.
   const saveOnHide = React.useEffectEvent((): void => {
-    if (!dirty || !typed.success || noteWriteMustWait(date) || heldRating() === null) return
+    if (!dirty || movedUnder || !typed.success) return
+    if (noteWriteMustWait(date) || heldRating() === null) return
     save()
   })
   React.useEffect(() => {
@@ -647,6 +720,10 @@ export function DayNoteField({
       />
       <p id={noteHintId} className="text-muted-foreground text-sm">
         {NOTE_HINT}
+      </p>
+      {/* Always mounted, so it is a live region before the note moves. */}
+      <p role="status" data-note-moved="" className="text-sm empty:hidden">
+        {movedUnder && dirty ? NOTE_MOVED : null}
       </p>
       {/* Read with the field when it is reached; spoken while typing by the line below. */}
       <p id={noteCountId} data-note-count="" className="text-muted-foreground text-sm empty:hidden">

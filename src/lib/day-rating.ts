@@ -189,3 +189,8 @@ export function parseBirthYearInput(text: string, now: Date): BirthYearInput {
   if (!(year >= min && year <= max)) return { error: `Enter a year from ${min} to ${max}.` }
   return { birthYear: year }
 }
+
+/** The failed writes of a day's rating, its note and a clear: each may be stored. */
+export const RATING_SAVE_FAILED = 'Failed to save rating'
+export const NOTE_SAVE_FAILED = 'Failed to save note'
+export const RATING_CLEAR_FAILED = 'Failed to clear rating'
