@@ -57,6 +57,11 @@ function resolveTurbopackRoot(): string {
 }
 
 const nextConfig: NextConfig = {
+  // `next build` checks the app's own files only: with the tests its type check passed Node's
+  // 4 GB heap limit. `just typecheck` (the CI `static` job) checks every file.
+  typescript: {
+    tsconfigPath: process.env.NODE_ENV === 'production' ? 'tsconfig.build.json' : 'tsconfig.json',
+  },
   // No experimental.viewTransition: Next removed the flag in 16.3, and view
   // transitions work in the App Router without configuration.
   turbopack: {
