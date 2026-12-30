@@ -1029,15 +1029,6 @@ export function EventFormDialog({
     onClose: () => onOpenChange(false),
   })
 
-  // The row changed under the open form (`rebaseKey`): set during render, so no
-  // frame shows the old row. Text that differs by outer spaces alone is the same,
-  // as a save trims it.
-  const [rebasedKey, setRebasedKey] = React.useState(rebaseKey)
-  if (rebaseKey !== rebasedKey) {
-    setRebasedKey(rebaseKey)
-    rebase(initialValues ?? {})
-  }
-
   function rebase(next: Partial<EventFormValues>): void {
     const time = seedTime(next)
     setSeeded(seedTime(baseline))
@@ -1081,6 +1072,17 @@ export function EventFormDialog({
     setDetails((typed) => (sameDetails(typed, next.details ?? []) ? typed : (next.details ?? [])))
     setRemindMinutesBefore(next.remindMinutesBefore ?? null)
   }
+
+  // The row changed under the open form (`rebaseKey`), taken before paint. In
+  // an effect, so these updates are queued after any a field made: one made
+  // during render can be applied ahead of them. Text that differs by outer
+  // spaces alone is the same, as a save trims it.
+  const rebasedKeyRef = React.useRef(rebaseKey)
+  React.useLayoutEffect(() => {
+    if (rebaseKey === rebasedKeyRef.current) return
+    rebasedKeyRef.current = rebaseKey
+    rebase(initialValues ?? {})
+  })
 
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)

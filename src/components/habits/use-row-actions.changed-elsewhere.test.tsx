@@ -231,9 +231,31 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
   })
 
   it.each([
-    ['the text fields', false],
-    ['the end retyped too', true],
-  ])('keeps what is typed while the refused save is in flight: %s', async (_name, retimed) => {
+    ['the start typed as it opened', 'Start', 9],
+    ['the end typed as sent', 'End', 12],
+  ] as const)(
+    'shows the time stored now once a time field was only passed through: %s',
+    async (_name, field, hour) => {
+      let answer: (result: object) => void = () => undefined
+      updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const { user } = await open()
+      await typeHour(user, 'End', 12)
+      await pressSave(user)
+      await typeHour(user, field, hour)
+      await user.tab()
+      await act(async () => answer(elsewhere(time(13, 14))))
+
+      expect(clock('Start time hour').value).toBe('13')
+      expect(clock('End time hour').value).toBe('14')
+    },
+  )
+
+  it.each([
+    ['the text fields', null, '13', '14'],
+    ['the end retyped too', 16, '13', '16'],
+    ['the end put back as it opened', 10, '13', '14'],
+    ['an end that cannot follow the start stored now', 11, '09', '11'],
+  ])('keeps what is typed while the refused save is in flight: %s', async (_n, end, from, to) => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { user } = await open()
@@ -241,15 +263,18 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await pressSave(user)
     await typeText(user, 'Title', 'Typed later')
     await typeText(user, 'Location', 'Room ')
-    if (retimed) await typeHour(user, 'End', 16)
+    if (end !== null) {
+      await typeHour(user, 'End', end)
+      await user.tab()
+    }
     const location = textBox('Location')
     await act(async () => answer(elsewhere(time(13, 14))))
 
     expect(textBox('Title').value).toBe('Typed later')
     expect(textBox('Location')).toBe(location)
     expect(location.value).toBe('Room ')
-    expect(clock('Start time hour').value).toBe('13')
-    expect(clock('End time hour').value).toBe(retimed ? '16' : '14')
+    expect(clock('Start time hour').value).toBe(from)
+    expect(clock('End time hour').value).toBe(to)
   })
 
   it('names the time stored now on a 12-hour clock unless told otherwise', async () => {
