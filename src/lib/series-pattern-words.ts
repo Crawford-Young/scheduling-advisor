@@ -251,7 +251,8 @@ export interface SeriesRowInput extends SeriesPatternInput {
   readonly startMinutes: number
   readonly durationMin: number
   readonly until: Date | null
-  readonly slots?: readonly SeriesSlot[]
+  readonly slots: readonly SeriesSlot[]
+  readonly dayVariants: readonly unknown[]
 }
 
 /**
@@ -260,8 +261,8 @@ export interface SeriesRowInput extends SeriesPatternInput {
  * series, whose row is one line. The times are listed, so they are not counted.
  */
 export function seriesRowWords(series: SeriesRowInput, use24h: boolean): SeriesRowWords | null {
-  const variants = series.dayVariants?.length ?? 0
-  if (variants === 0 && (series.slots ?? []).length === 0) return null
+  const variants = series.dayVariants.length
+  if (variants === 0 && series.slots.length === 0) return null
   const pieces = seriesTimePieces(series, use24h)
   if (variants > 0) pieces.push(variantsNote(variants))
   if (series.until !== null) pieces.push(seriesEndsPiece(series.until))

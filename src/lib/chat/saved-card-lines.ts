@@ -86,8 +86,9 @@ function savedBy(summary: string, open: readonly OpenProposal[]): Saved | undefi
  * words (`Logged …`, `Checked in …`, `Changed the plan of …`). A card sends
  * its `[CONFIRMED]` line only after its save succeeded, so that line is the
  * record. A declined, undecided or out-of-date proposal keeps its words.
- * Display only: the stored rows, and what the model reads, stay as they are,
- * so a typed `[CONFIRMED]` line gains nothing here.
+ * Display only: the stored rows, and what the model reads, stay as they are. A
+ * `[CONFIRMED]` line is taken as written, so one typed by hand also changes
+ * how its chat shows the proposal it names.
  */
 export function savedCardLines(messages: readonly UIMessage[]): ReadonlyMap<string, string> {
   const shown = new Map<string, string[]>()

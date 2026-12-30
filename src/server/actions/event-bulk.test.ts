@@ -119,6 +119,8 @@ beforeEach(() => {
   )
 })
 
+const WRITE_FAILED = "Couldn't save that change. Try again."
+
 describe('module export shape', () => {
   it('every export is a function (use server contract)', async () => {
     const mod = await import('@/server/actions/event-bulk')
@@ -308,10 +310,10 @@ describe('moveEvents', () => {
     expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
   })
 
-  it('reports a write that moved none as Not found when the re-read finds nothing wrong', async () => {
+  it('reports a write that moved none as failed when every row still reads writable', async () => {
     mockSelectWhere.mockResolvedValueOnce([stored(A)]).mockResolvedValueOnce([stored(A)])
     mockMoveEventRows.mockResolvedValueOnce([])
-    expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: 'Not found' })
+    expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: WRITE_FAILED })
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
@@ -346,9 +348,9 @@ describe('deleteEvents', () => {
     expect(mockDeleteWhere).toHaveBeenCalledWith(guardedBy([A, B], true))
   })
 
-  it('reports a guarded delete that removed nothing as Not found, unrevalidated (#247)', async () => {
+  it('reports a guarded delete that removed nothing as failed, unrevalidated (#247)', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
-    expect(await deleteEvents({ ids: [A, B] })).toEqual({ error: 'Not found' })
+    expect(await deleteEvents({ ids: [A, B] })).toEqual({ error: WRITE_FAILED })
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
@@ -362,6 +364,15 @@ describe('a delete or edit whose guard held', () => {
     returning.mockResolvedValueOnce([])
     expect(await call()).toEqual({ error: FIXED_EVENT_ERROR })
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['deleteEvents', () => deleteEvents({ ids: [A] }), mockDeleteReturning],
+    ['editEvents', () => editEvents({ ids: [A], patch: { color: 'blue' } }), mockUpdateReturning],
+  ])('%s says a row gone since the read is Not found', async (_, call, returning) => {
+    mockSelectWhere.mockResolvedValueOnce([stored(A)]).mockResolvedValueOnce([])
+    returning.mockResolvedValueOnce([])
+    expect(await call()).toEqual({ error: 'Not found' })
   })
 })
 
@@ -407,10 +418,10 @@ describe('editEvents', () => {
     expect(mockUpdateWhere).toHaveBeenCalledWith(guardedBy([A], true))
   })
 
-  it('reports a guarded edit that changed nothing as Not found, unrevalidated (#247)', async () => {
+  it('reports a guarded edit that changed nothing as failed, unrevalidated (#247)', async () => {
     mockUpdateReturning.mockResolvedValueOnce([])
     expect(await editEvents({ ids: [A, B], patch: { color: 'blue' } })).toEqual({
-      error: 'Not found',
+      error: WRITE_FAILED,
     })
     expect(revalidatePath).not.toHaveBeenCalled()
   })

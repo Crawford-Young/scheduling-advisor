@@ -387,6 +387,21 @@ describe('SelectionToolbar', () => {
       expect(ctx.clear).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['move', moveEventsMock, 'pick-fri-9'],
+      ['delete', deleteEventsMock, 'Delete'],
+    ])('says an event is fixed when a %s is refused for one', async (_, mock, button) => {
+      mock.mockResolvedValueOnce({ error: 'This event is fixed' })
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ lockedIds: ['b'] })
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event is fixed'),
+      )
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
     it('toasts a failed delete', async () => {
       deleteEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
       const user = userEvent.setup()
