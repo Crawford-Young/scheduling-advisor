@@ -117,30 +117,6 @@ const caretOf = (field: Locator): Promise<unknown> =>
     input.selectionStart,
   ])
 
-/**
- * Opens the one-off, moves its row four hours later elsewhere, then saves a
- * changed End, which is refused once the answer is called.
- */
-async function saveOverMovedRow(
-  page: Page,
-): Promise<{ dialog: Locator; edit: Locator; answer: () => Promise<Reloaded> }> {
-  const title = eventsTableOneOffTitle(1)
-  await page.goto('/events')
-  const edit = page.getByRole('button', { name: `Edit event: ${title}` })
-  await page.waitForLoadState('networkidle')
-  await edit.click()
-  const dialog = page.getByRole('dialog', { name: 'Edit event' })
-  await expect(dialog).toBeVisible()
-  await executeRaw(
-    `update events set start_at = start_at + interval '4 hours', end_at = end_at + interval '4 hours' where user_id = '${user.id}' and title = '${title}'`,
-  )
-  const answer = await holdSave(page)
-  await dialog.getByRole('spinbutton', { name: 'End time minute' }).fill('45')
-  await dialog.getByRole('spinbutton', { name: 'End time minute' }).press('Tab')
-  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
-  return { dialog, edit, answer }
-}
-
 /** Types in title and location, leaving the caret inside the location. */
 async function typeOn(page: Page, dialog: Locator): Promise<Locator> {
   await dialog.getByRole('textbox', { name: 'Title' }).fill(TYPED_LATER)
@@ -238,9 +214,7 @@ for (const viewport of WIDTHS) {
       await expect(page.getByText(/The time is now/)).toBeVisible()
       await reload()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await expect(hour(dialog, 'Start')).toBeFocused()
-      await hour(dialog, 'Start').press('Tab')
-      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(dialog.getByRole('textbox', { name: 'Title' })).toBeFocused()
       await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
@@ -248,7 +222,7 @@ for (const viewport of WIDTHS) {
       await page.waitForLoadState('networkidle')
       await edit.click()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 4))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 6))
     })
 
     test('shows the start stored now in a series field nothing was typed in', async ({ page }) => {
@@ -272,9 +246,7 @@ for (const viewport of WIDTHS) {
       await reload()
 
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await expect(hour(dialog, 'Start')).toBeFocused()
-      await hour(dialog, 'Start').press('Tab')
-      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(dialog.getByRole('textbox', { name: 'Title' })).toBeFocused()
       await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
@@ -284,55 +256,7 @@ for (const viewport of WIDTHS) {
       await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(TYPED_LATER)
     })
 
-    test('types over a selected 24-hour start as over the one stored now', async ({ page }) => {
-      const { dialog, edit, answer } = await saveOverMovedRow(page)
-      const start = hour(dialog, 'Start')
-      const opened = Number(await start.inputValue())
-      await start.focus()
-      await start.selectText()
-      const reload = await answer()
-      await reload()
-      await expect(start).toHaveValue(twoDigits(opened + 4))
-
-      await page.keyboard.type(twoDigits(opened + 6))
-      await expect(start).toHaveValue(twoDigits(opened + 6))
-      await start.press('Tab')
-      await expect(start).toHaveValue(twoDigits(opened + 6))
-      await saveAndReload(page, dialog)
-      await expect(dialog).toBeHidden()
-
-      await page.goto('/events')
-      await page.waitForLoadState('networkidle')
-      await edit.click()
-      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 6))
-    })
-
-    test('types over a selected 12-hour start as over the one stored now', async ({ page }) => {
-      await setUse24h(user.id, false)
-      const { dialog, edit, answer } = await saveOverMovedRow(page)
-      const start = hour(dialog, 'Start')
-      const opened = await start.inputValue()
-      await start.focus()
-      await start.selectText()
-      const reload = await answer()
-      await reload()
-      await expect(start).not.toHaveValue(opened)
-
-      const typed = (await start.inputValue()) === '3' ? '2' : '3'
-      await page.keyboard.type(typed)
-      await expect(start).toHaveValue(typed)
-      await start.press('Tab')
-      await expect(start).toHaveValue(typed)
-      await saveAndReload(page, dialog)
-      await expect(dialog).toBeHidden()
-
-      await page.goto('/events')
-      await page.waitForLoadState('networkidle')
-      await edit.click()
-      await expect(hour(dialog, 'Start')).toHaveValue(typed)
-    })
-
-    test('keeps the stored times under an end typed before the start stored now', async ({
+    test('keeps the typed length after the start stored now, over an end typed before it', async ({
       page,
     }) => {
       const title = eventsTableOneOffTitle(1)
@@ -355,7 +279,7 @@ for (const viewport of WIDTHS) {
       await expect(page.getByText(/The time is now/)).toBeVisible()
       await reload()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 5))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 6))
       await expect(dialog.getByText('Ends the next day')).toHaveCount(0)
     })
   })

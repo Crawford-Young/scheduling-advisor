@@ -12,7 +12,6 @@ import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/serie
 import { variantAt } from '@/lib/series-slots'
 import { EVERY_DAY, weekdayName } from '@/lib/series-pattern-words'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
-import { useTimeSegments } from './time-segments'
 
 // The dialog reads a rule's days here; core reads the same ones for a save.
 export { ruleDaysOf, variantsOnRuleDays } from '@/lib/series-pattern-words'
@@ -149,8 +148,6 @@ export function TimeRow<T extends TimeFields>({
 }: TimeRowProps<T>): React.JSX.Element {
   const id = useId()
   const ownTime = onRemove !== undefined
-  const shownStartMinutes = row.startMinutes ?? baseStartMinutes
-  const { ref: startRef, handlers: startHandlers, typed: startTyped } = useTimeSegments()
   const headingId = `${id}-heading`
   const titleId = `${id}-title`
   const lengthId = `${id}-length`
@@ -205,22 +202,17 @@ export function TimeRow<T extends TimeFields>({
               <div className="flex flex-col gap-1.5">
                 <Label>Start</Label>
                 <div className="flex items-center gap-1">
-                  <div ref={startRef} className="contents" {...startHandlers}>
-                    <TimeInput
-                      label={`${name} start`}
-                      value={minutesToTimeString(shownStartMinutes)}
-                      onChange={(time) => {
-                        // Passing through a field gives a day no start of its own.
-                        const minutes = timeStringToMinutes(time)
-                        if (minutes === shownStartMinutes && !startTyped()) return
-                        onChange(withField(row, 'startMinutes', minutes))
-                      }}
-                      use24h={use24h}
-                      size="md"
-                      disabled={timeDisabled}
-                      aria-describedby={timeDescribedBy}
-                    />
-                  </div>
+                  <TimeInput
+                    label={`${name} start`}
+                    value={minutesToTimeString(row.startMinutes ?? baseStartMinutes)}
+                    onChange={(time) =>
+                      onChange(withField(row, 'startMinutes', timeStringToMinutes(time)))
+                    }
+                    use24h={use24h}
+                    size="md"
+                    disabled={timeDisabled}
+                    aria-describedby={timeDescribedBy}
+                  />
                   {row.startMinutes !== undefined && !ownTime && !timeDisabled && (
                     <Button
                       type="button"

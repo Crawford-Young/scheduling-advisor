@@ -23,16 +23,29 @@ afterAll(() => {
 // A time edit over a time changed elsewhere since the form opened: the parts the
 // person changed are theirs, the rest is as stored now.
 describe('typedTimeOver', () => {
-  const at = (day: number, hour: number): string => new Date(2026, 0, day, hour).toISOString()
+  const at = (day: number, hour: number, minute = 0): string =>
+    new Date(2026, 0, day, hour, minute).toISOString()
   const span = (startAt: string, endAt: string): EventTime => ({ startAt, endAt, allDay: false })
   const opening = span(at(7, 9), at(7, 10))
 
   it.each<[string, TypedTime, EventTime, EventTime]>([
     [
-      'the stored time, over an end typed before the start stored now',
+      'the typed length after the start stored now, over an end typed before it',
       span(at(7, 9), at(7, 11)),
       span(at(7, 13), at(7, 14)),
-      span(at(7, 13), at(7, 14)),
+      span(at(7, 13), at(7, 15)),
+    ],
+    [
+      'the stored length where the typed one would end the next day',
+      span(at(7, 9), at(7, 11)),
+      span(at(7, 22, 30), at(7, 23)),
+      span(at(7, 22, 30), at(7, 23)),
+    ],
+    [
+      'an end in the last minute of the day where neither length ends that day',
+      span(at(7, 22), at(7, 10)),
+      span(at(7, 12), at(7, 15)),
+      span(at(7, 22), at(7, 23, 59)),
     ],
     [
       'the stored length after a start typed past the end stored now',

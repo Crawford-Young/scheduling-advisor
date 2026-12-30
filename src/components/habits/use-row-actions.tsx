@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
@@ -23,11 +23,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields, typedTimeOver, type TypedTime } from '@/components/forms/event-form-submit'
-import {
-  saveOnCurrentTime,
-  timeRefusalOf,
-  type TimeRefusal,
-} from '@/components/forms/save-on-current-time'
+import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
 import { typedOverSeries, type TypedSeries } from './series-draft'
 import { useEventTemplates } from '@/components/events/event-templates-context'
@@ -320,18 +316,14 @@ function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
 }
 
 /**
- * The time a form shows after a refused save: the refusal's, unless the person
- * typed another while it was pending, which then goes over the stored one.
+ * The time a form shows after a refused save: what the person has changed in it
+ * over the time stored now.
  */
 function timeToShow(
-  sent: EventFormValues,
   now: EventFormValues,
   opened: EventActionsRow,
-  { shownTime, refusedTime }: TimeRefusal,
+  refusedTime: EventTime,
 ): TypedTime {
-  if (now.startAt === sent.startAt && now.endAt === sent.endAt && now.allDay === sent.allDay) {
-    return shownTime
-  }
   const typed = editTimeFields(now, opened.fixed, {
     start: opened.startAt,
     end: opened.endAt,
@@ -418,7 +410,7 @@ export function useEventActions({
         setOpened({ ...opened, ...refused.refusedTime })
         // What was typed while the save was pending is kept too.
         const now = formRef.current ?? values
-        const shownTime = timeToShow(values, now, opened, refused)
+        const shownTime = timeToShow(now, opened, refused.refusedTime)
         setDraft({ ...now, wallClockSlot: undefined, ...shownTime })
         router.refresh()
         return

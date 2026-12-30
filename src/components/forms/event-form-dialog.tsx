@@ -23,7 +23,6 @@ import {
   type CalendarEventColor,
 } from '@/lib/ui'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { TimeSegments } from './time-segments'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -228,7 +227,8 @@ export interface EventFormDialogProps {
   /**
    * A new value says `initialValues` and `baselineValues` changed under the open
    * form. It takes each field that now means something else than what it shows,
-   * and leaves the rest, focus and caret included, exactly as they are.
+   * and leaves the rest, focus and caret included, exactly as they are. A focused
+   * hour or minute field is the exception: focus moves from it to the title.
    */
   readonly rebaseKey?: string
   /**
@@ -1031,6 +1031,11 @@ export function EventFormDialog({
   })
 
   function rebase(next: Partial<EventFormValues>): void {
+    // A focused time segment keeps its own text and reports it on blur, so it is
+    // left first: what that report sets is then replaced below.
+    if (document.activeElement?.matches('input[role="spinbutton"]')) {
+      document.getElementById(titleId)!.focus()
+    }
     const time = seedTime(next)
     setSeeded(seedTime(baseline))
     setStoredDetails(baseline?.details ?? [])
@@ -1713,21 +1718,19 @@ export function EventFormDialog({
         ) : (
           // The error hugs the times it explains (6px, the label-to-control step).
           <div className="flex flex-col gap-1.5">
-            <TimeSegments>
-              <TaskTimeFields
-                date={taskDate}
-                onDateChange={setTaskDate}
-                startTime={startTime}
-                onStartTimeChange={handleStartTimeChange}
-                endTime={endTime}
-                onEndTimeChange={handleEndTimeChange}
-                showDate
-                use24h={use24h}
-                aria-invalid={timeError !== null || undefined}
-                aria-describedby={timeDescribedBy}
-                invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
-              />
-            </TimeSegments>
+            <TaskTimeFields
+              date={taskDate}
+              onDateChange={setTaskDate}
+              startTime={startTime}
+              onStartTimeChange={handleStartTimeChange}
+              endTime={endTime}
+              onEndTimeChange={handleEndTimeChange}
+              showDate
+              use24h={use24h}
+              aria-invalid={timeError !== null || undefined}
+              aria-describedby={timeDescribedBy}
+              invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
+            />
             {nextDayHint}
             {timeError !== null && (
               <p id={timeErrorId} className="text-destructive-text text-sm">

@@ -17,6 +17,7 @@ import type { EventTime } from '@/lib/time-changed'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
+const MS_PER_MINUTE = 60_000
 // Length of the default slot, in wall-clock hours.
 const DEFAULT_SLOT_HOURS = 1
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
@@ -247,8 +248,9 @@ export function rebaseTime(
 
 /**
  * `rebaseTime` for what a form shows rather than sends, so it always answers.
- * Where the result would end before it starts, the stored length follows the
- * start.
+ * Where the result would end before it starts, a length follows the start, as in
+ * the series form: the typed one where it ends that day, else the stored one,
+ * cut to that day's last minute.
  */
 export function typedTimeOver(
   values: TypedTime,
@@ -306,9 +308,16 @@ function rebasedTime(values: TypedTime, opening: EventTime, current: EventTime):
     const gap = { startMinutes: startFrom.startMinutes, durationMin: length }
     return { time: slotStands ? { ...time, wallClockSlot: gap } : time, fits: true }
   }
-  // The stored length, so that an update alone never gives the next day.
-  const fitted = new Date(start.getTime() + (stored.end.getTime() - stored.start.getTime()))
-  return { time: { ...time, endAt: fitted.toISOString() }, fits: false }
+  return { time: { ...time, endAt: endWithin(start, typed, stored).toISOString() }, fits: false }
+}
+
+/** An end after `start` on its own day, so that an update alone never gives the next one. */
+function endWithin(start: Date, typed: TimeParts, stored: TimeParts): Date {
+  const lastMinute = localMidnight(start, 1).getTime() - MS_PER_MINUTE
+  const typedLength = typed.end.getTime() - typed.start.getTime()
+  const fits = typedLength > 0 && start.getTime() + typedLength <= lastMinute
+  const length = fits ? typedLength : stored.end.getTime() - stored.start.getTime()
+  return new Date(Math.min(start.getTime() + length, lastMinute))
 }
 
 export interface EventCreateInput {

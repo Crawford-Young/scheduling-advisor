@@ -195,7 +195,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     expect(refreshMock).toHaveBeenCalledTimes(1)
   })
 
-  it('stays open on the time stored now when the edit would end first', async () => {
+  it('stays open with the typed length after the stored start when the edit would end first', async () => {
     const current = time(13, 14)
     updateEventMock.mockResolvedValueOnce(elsewhere(current))
     const { user, rerender } = await open()
@@ -212,18 +212,18 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     expect(refreshMock).toHaveBeenCalledTimes(1)
     rerender(harness(current))
     expect(clock('Start time hour').value).toBe('13')
-    expect(clock('End time hour').value).toBe('14')
+    expect(clock('End time hour').value).toBe('16')
     expect(textBox('Title').value).toBe('Mine')
     // Focus is in the dialog, not back on the button behind it.
     await waitFor(() => expect(screen.getByRole('dialog')).toContainElement(focused()))
 
-    await typeHour(user, 'End', 16)
+    await typeHour(user, 'End', 17)
     await pressSave(user)
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
     expect(sent(1)).toEqual({
       id: 'evt-1',
       title: 'Mine',
-      ...time(13, 16),
+      ...time(13, 17),
       timeSeen: current,
     })
     // Closed at last, it hands focus back to the button that opened it.
@@ -246,15 +246,15 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
       await act(async () => answer(elsewhere(time(13, 14))))
 
       expect(clock('Start time hour').value).toBe('13')
-      expect(clock('End time hour').value).toBe('14')
+      expect(clock('End time hour').value).toBe('16')
     },
   )
 
   it.each([
-    ['the text fields', null, '13', '14'],
+    ['the text fields', null, '13', '16'],
     ['the end retyped too', 16, '13', '16'],
     ['the end put back as it opened', 10, '13', '14'],
-    ['an end that cannot follow the start stored now', 11, '13', '14'],
+    ['an end that cannot follow the start stored now', 11, '13', '15'],
   ])('keeps what is typed while the refused save is in flight: %s', async (_n, end, from, to) => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -291,12 +291,12 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     // An update alone makes no event run into the next day.
     expect(screen.queryByText('Ends the next day')).not.toBeInTheDocument()
     expect(clock('Start time hour').value).toBe('13')
-    expect(clock('End time hour').value).toBe('14')
+    expect(clock('End time hour').value).toBe('15')
     await pressSave(user)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
-  it('keeps the stored length under a start typed past the end stored now', async () => {
+  it('keeps the typed length after a start typed past the end stored now', async () => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { user } = await open()
@@ -306,8 +306,9 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await user.tab()
     await act(async () => answer(elsewhere(time(5, 7, 12))))
 
-    expect(clock('Start time hour').value).toBe('07')
-    expect(clock('End time hour').value).toBe('09')
+    // The hour box keeps the digits as typed while its value stays.
+    expect(Number(clock('Start time hour').value)).toBe(7)
+    expect(clock('End time hour').value).toBe('10')
   })
 
   async function refusedWithFocus(current: EventTime): Promise<User> {
@@ -321,20 +322,18 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     return user
   }
 
-  it('shows the stored time in a focused time field nothing was typed in', async () => {
+  it('leaves a focused time field for the title and shows the stored time', async () => {
     const user = await refusedWithFocus(time(13, 14))
 
-    expect(clock('Start time hour')).toHaveFocus()
-    expect(clock('Start time hour').value).toBe('13')
-    await user.tab()
+    expect(textBox('Title')).toHaveFocus()
     expect(clock('Start time hour').value).toBe('13')
     await pressSave(user)
 
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
-    expect(sent(1)).toEqual({ id: 'evt-1' })
+    expect(sent(1)).toEqual({ id: 'evt-1', ...time(13, 16), timeSeen: time(13, 14) })
   })
 
-  it('keeps digits typed in a time field that has not reported them yet', async () => {
+  it('shows the stored time over digits a time field has not reported yet', async () => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { user } = await open()
@@ -344,10 +343,13 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await user.type(clock('Start time hour'), '08')
     await act(async () => answer(elsewhere(time(13, 14))))
 
-    expect(clock('Start time hour')).toHaveFocus()
-    expect(clock('Start time hour').value).toBe('08')
-    await user.tab()
-    expect(clock('Start time hour').value).toBe('08')
+    expect(textBox('Title')).toHaveFocus()
+    expect(clock('Start time hour').value).toBe('13')
+    expect(clock('End time hour').value).toBe('16')
+    await pressSave(user)
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(sent(1)).toEqual({ id: 'evt-1', ...time(13, 16), timeSeen: time(13, 14) })
   })
 
   it('names the time stored now on a 12-hour clock unless told otherwise', async () => {
@@ -365,7 +367,7 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     )
   })
 
-  it('sends no time after a refusal when the person leaves the one shown', async () => {
+  it('saves the typed length after the stored start on the next try', async () => {
     updateEventMock.mockResolvedValueOnce(elsewhere(time(13, 14)))
     const { user } = await open()
     await typeText(user, 'Title', 'Mine')
@@ -375,7 +377,12 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     await pressSave(user)
 
     await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
-    expect(sent(1)).toEqual({ id: 'evt-1', title: 'Mine' })
+    expect(sent(1)).toEqual({
+      id: 'evt-1',
+      title: 'Mine',
+      ...time(13, 16),
+      timeSeen: time(13, 14),
+    })
   })
 
   it('opens on the row as it is, not on a draft an earlier refusal left', async () => {
@@ -655,9 +662,8 @@ describe('useSeriesActions: a save refused as changed', () => {
       await user.click(clock(field))
       rerender(latest({ ...over, ...moved, startMinutes: 600 }))
 
-      expect(clock(field)).toHaveFocus()
+      expect(textBox('Title')).toHaveFocus()
       expect(clock(field).value).toBe(shown)
-      await user.tab()
       await pressSave(user)
       await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
       expect(sentSeries(1)).toEqual({ id: 'ser-1', title: 'Mine' })
@@ -675,9 +681,8 @@ describe('useSeriesActions: a save refused as changed', () => {
     await user.click(field)
     rerender(latest({ slots: [{ ...slot, startMinutes: 1140 }] }))
 
-    expect(field).toHaveFocus()
+    expect(textBox('Title')).toHaveFocus()
     expect(field.value).toBe('19')
-    await user.tab()
     await pressSave(user)
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
     expect(sentSeries(1)).toEqual({ id: 'ser-1', title: 'Mine' })
