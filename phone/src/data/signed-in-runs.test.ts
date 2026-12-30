@@ -96,6 +96,27 @@ describe.each(TAPS)('a run that is %s', (_what, tap) => {
   })
 })
 
+it('someone else signing in over a sign-in finds no run of it, whatever its screen still does', async () => {
+  for (const [what, tap] of TAPS) {
+    for (const offset of OFFSETS) {
+      const opened = await withTwoRuns()
+      slowDown(opened.phone.store, SLOW_MS)
+      void opened.session().signIn()
+      await pass(offset)
+      void tap(opened.data)
+      await pass(ENOUGH_MS)
+      const { mode, signingIn } = opened.session()
+      expect({ what, offset, mode, signingIn, left: runsOn(opened) }).toEqual({
+        what,
+        offset,
+        mode: 'signed-in',
+        signingIn: false,
+        left: [],
+      })
+    }
+  }
+})
+
 it('a screen of a sign-in that is over leaves the next one its runs, and their list', async () => {
   const opened = await withTwoRuns()
   const { app, session, data } = opened

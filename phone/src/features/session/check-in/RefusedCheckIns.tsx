@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactElement } from 'react'
 import { Overlay } from '@/components/Overlay'
 import { useScreenModalOpen } from '@/components/ScreenModal'
+import { useNotAtOnce } from '@/components/useNotAtOnce'
 import { loadedEvent } from '@/data/check-in-changes'
 import { useData } from '@/data/DataProvider'
 import { eventKey } from '@/data/queries'
@@ -10,7 +11,7 @@ import { useEvent } from '@/data/useEvent'
 import type { RefusedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { useCheckInQueue } from '@/features/check-in-queue/useCheckInQueue'
 import type { EventDetail, PlanItem } from '@/pure/types'
-import { CheckInRefused, useNotAtOnce } from './CheckInRefused'
+import { CheckInRefused } from './CheckInRefused'
 
 interface RefusedProps {
   readonly refusal: RefusedCheckIn

@@ -40,8 +40,28 @@ async function renderDialog(
   )
 }
 
-beforeEach(() => answer.mockClear())
-afterEach(() => act(() => useSession.setState({ signOutQuestion: null })))
+/** Longer than a double tap takes. */
+const LOOKED_MS = 1_000
+const look = () => act(() => jest.advanceTimersByTime(LOOKED_MS))
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  answer.mockClear()
+})
+afterEach(async () => {
+  await act(() => useSession.setState({ signOutQuestion: null }))
+  jest.useRealTimers()
+})
+
+it('deletes nothing under the second half of a tap on the screen below', async () => {
+  await renderDialog('asked', WAITS)
+  const remove = screen.getByRole('button', { name: 'Sign out and delete them' })
+  await userEvent.press(remove)
+  expect(answer).not.toHaveBeenCalled()
+  await look()
+  await userEvent.press(remove)
+  expect(answer).toHaveBeenCalledWith('leave')
+})
 
 it('shows nothing without a question', async () => {
   await renderDialog('asked')
@@ -97,6 +117,7 @@ it.each([
   ['Stay signed in', 'stay'],
 ])('answers "%s"', async (name, given) => {
   await renderDialog('asked', WAITS)
+  await look()
   await userEvent.press(screen.getByRole('button', { name }))
   expect(answer.mock.calls).toEqual([[given]])
 })
@@ -135,6 +156,7 @@ it('says when they could not be deleted, and what signing out then does', async 
     screen.getByText('They could not be deleted. If you sign out anyway, they stay on this phone.'),
   ).toBeOnTheScreen()
   expect(screen.queryByText(/gone for good/)).toBeNull()
+  await look()
   await userEvent.press(screen.getByRole('button', { name: 'Sign out anyway' }))
   expect(answer.mock.calls).toEqual([['leave']])
 })

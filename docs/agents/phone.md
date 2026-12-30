@@ -95,11 +95,11 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   that is the one way answers get into the loaded data: another caller of `flush()` has nothing to do
   about them. `onRound` is only for `retryAt`.
 - What waits is laid over the loaded weeks, habits and event when they are read
-  (`useWaitingCheckIns.ts`), never written into them, so a reload can't lose it. Each answer is
-  written into every loaded week, also those only the calendar showed, and what it touches loaded
-  again, before the queue lets go of the check-in (`check-in-changes.ts`). The done screen follows the queue: waiting, saved, a newer one stays, or,
-  when refused, the event loaded again. The calendar draws no done marks; its Agenda has the
-  habit counts.
+  (`useWaitingCheckIns.ts`), never written into them, so a reload can't lose it. Before the queue lets
+  go of a check-in, its answer is written into every loaded week, also those only the calendar showed,
+  and a new load of what it touches is begun (`check-in-changes.ts`). The done screen follows the
+  queue: waiting, saved, a newer one stays, or, when refused, the event loaded again. The calendar
+  draws no done marks; its Agenda has the habit counts.
 - A refused one comes up over whatever screen is open (`RefusedCheckIns`), one at a time; closing it
   drops it. Today and the event say "Waiting to be sent"; for the open event `SayWaiting`
   says it aloud once, and the headers only show it. Today also says when one is stuck, and that
@@ -113,7 +113,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `RefusedCheckIns` and `SignOutDialog` are an `Overlay` (`src/components/Overlay.tsx`), a View over
   the screens in `(app)/_layout.tsx`, never a native `Modal`: an iPhone that is still closing one
   doesn't show the next. Anything that listens to Android's back asks `isCovered()` first. A refusal
-  ignores OK and back for its first 400 ms. It stays away while a sign-out runs and comes up after it
+  ignores OK and back for its first 400 ms, and the sign-out question its delete button
+  (`useNotAtOnce`). A refusal stays away while a sign-out runs and comes up after it
   if the person stays signed in. A screen's own `Modal` is a `ScreenModal` (`src/components/`): an
   overlay would lie unseen under it, so both wait until it is closed.
 

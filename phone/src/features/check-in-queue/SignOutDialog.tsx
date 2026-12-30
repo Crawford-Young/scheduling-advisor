@@ -5,6 +5,7 @@ import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
 import { Overlay, Title } from '@/components/Overlay'
 import { useScreenModalOpen } from '@/components/ScreenModal'
+import { useNotAtOnce } from '@/components/useNotAtOnce'
 import { useSession } from '@/data/session-store'
 import type { SignOutQuestion } from '@/data/sign-out'
 import type { CheckInQueue } from './check-in-queue'
@@ -43,6 +44,8 @@ interface QuestionProps extends SignOutQuestion {
 function Question({ queue, status, answer }: QuestionProps): ReactElement {
   const insets = useSafeAreaInsets()
   const view = useCheckInQueue(queue)
+  // It can come up under a tap that was meant for the screen below.
+  const leave = useNotAtOnce(() => answer('leave'))
   const trying = status === 'trying'
   const undeleted = status === 'not_deleted'
   // A refused one or an unreadable piece is never sent again.
@@ -84,7 +87,7 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
             size="large"
             look="outline"
             label={undeleted ? 'Sign out anyway' : 'Sign out and delete them'}
-            onPress={() => answer('leave')}
+            onPress={leave}
           />
           <Button
             size="large"
