@@ -28,4 +28,12 @@ describe('settleFields', () => {
       ),
     ).toStrictEqual({ a: 'typed', b: 'stored', c: 'c' })
   })
+  it('takes the stored map when an edit was made and undone while the save ran', () => {
+    interface Days {
+      readonly days: Readonly<Record<string, number>>
+    }
+    expect(settleFields<Days>({ days: {} }, { days: {} }, { days: { tue: 1 } })).toStrictEqual({
+      days: { tue: 1 },
+    })
+  })
 })

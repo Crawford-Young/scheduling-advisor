@@ -23,6 +23,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate } }))
 
 import { DrizzleQueryError } from 'drizzle-orm/errors'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { NeonDbError } from '@neondatabase/serverless'
 import { auth } from '@/auth'
 import { logger } from '@/lib/logger'
@@ -233,6 +234,8 @@ describe('saveProfile', () => {
   it('updates name and bio for the session user', async () => {
     await saveProfile({ name: 'Crawford', bio: 'hello there' })
     expect(mockUpdateSet).toHaveBeenCalledWith({ name: 'Crawford', bio: 'hello there' })
+    const where = new PgDialect().sqlToQuery(mockUpdateWhere.mock.calls[0]?.[0])
+    expect(where).toMatchObject({ sql: '"users"."id" = $1', params: ['u1'] })
   })
 
   // cybond-specs#39: display units for goal measures ride the profile save.
