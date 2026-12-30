@@ -46,7 +46,6 @@ async function renderScreen(over: Partial<HabitsProps> = {}): Promise<HabitsProp
     habits: week([PLANTS, LETTER]),
     stale: null,
     loadedAtMs: Date.parse('2027-01-05T16:52:00.000Z'),
-    retry: jest.fn(),
     refreshing: false,
     refresh: jest.fn(),
     today: '2027-01-05',
@@ -144,7 +143,7 @@ describe('HabitsScreen', () => {
 
     expect(screen.getByText('Your habits did not load.')).toBeOnTheScreen()
     await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
-    expect(props.retry).toHaveBeenCalledTimes(1)
+    expect(props.refresh).toHaveBeenCalledTimes(1)
   })
 
   it('says it is offline when nothing was loaded for that reason', async () => {

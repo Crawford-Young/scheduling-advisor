@@ -33,6 +33,8 @@ module.exports = {
   collectCoverageFrom: [
     '<rootDir>/src/**/*.{ts,tsx}',
     '!**/*.test.{ts,tsx}',
+    // What only the tests use.
+    '!**/testing*.{ts,tsx}',
     // Route files that only re-export a screen.
     '!<rootDir>/src/app/sign-in.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/calendar.tsx',

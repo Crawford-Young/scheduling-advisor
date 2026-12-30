@@ -11,8 +11,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
-- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useWeek`. The
-  Cy tab is still empty.
+- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
+  never from the week. The Cy tab is still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
@@ -21,9 +21,16 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
-  and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`) and
-  `session-store.ts` (signed out or demo). `src/demo/`: made-up data that answers as the API would.
-  `src/storage/`: the key-value store and the week cache.
+  and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`),
+  `useHabits`, `useProfile` and `session-store.ts` (signed out or demo). `src/demo/`: made-up data
+  that answers as the API would. `src/storage/`: the key-value store and the phone's copy
+  (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only
+  `data/keep-loaded.ts` writes to the copy, as each load comes in; `clear()` removes all of it and
+  rejects when something stays behind.
+- **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
+  another screen's state never hides it; a small line says it is old or that the refresh failed.
+  Only the first load, with nothing saved on the phone, shows the loading shape. Every screen that
+  loads holds this with `describeStays` from `src/data/testing-stays.tsx`.
 - `src/config.ts`: the API's address.
 
 ## Commands

@@ -11,9 +11,10 @@ import {
 
 import { localDateOf, todayIn, weekStartOf } from '@/pure/days'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
-import { createWeekCache, type CachedWeek, type CacheMode } from '@/storage/week-cache'
+import { createWeekCache, type CacheMode, type KeptAnswers } from '@/storage/week-cache'
 
 import { readClock, useClock, type Clock } from './clock'
+import { keepLoaded } from './keep-loaded'
 import { createQueryClient, habitsKey, profileKey, weekKey } from './queries'
 import type { CybondSource } from './source'
 
@@ -23,7 +24,7 @@ export interface Data extends Clock {
   /** YYYY-MM-DD in `timeZone`. */
   readonly today: string
   readonly store: KeyValueStore
-  /** The week kept on the phone has been read, so loading may start. */
+  /** What is kept on the phone has been read, so loading may start. */
   readonly ready: boolean
 }
 
@@ -39,29 +40,36 @@ export interface DataProviderProps {
 const DataContext = createContext<Data | null>(null)
 const phoneStore = createAsyncStorageStore()
 
-/** Hands the kept week to the queries, as old as it is. */
-function seed(client: QueryClient, mode: CacheMode, cached: CachedWeek): void {
-  const { week, profile, habits } = cached
+/** Hands what is kept to the queries, as old as it is, unless something newer is there already. */
+function seed(client: QueryClient, mode: CacheMode, { week, profile, habits }: KeptAnswers): void {
   const { nowMs, timeZone } = readClock()
-  const updatedAt = Date.parse(cached.savedAt)
-  const habitsUpdatedAt = Date.parse(cached.habitsSavedAt ?? cached.savedAt)
-  const keptKey = weekKey(mode, weekStartOf(week.to))
-  // Stays for as long as the app runs, also when it is of a week no screen asks for.
-  client.setQueryDefaults(keptKey, { gcTime: Infinity })
-  const seeds: readonly (readonly [readonly string[], unknown, number])[] = [
-    [keptKey, { ...week, askedAtMs: updatedAt, kept: true }, updatedAt],
-    [profileKey(mode), profile, updatedAt],
-    [habitsKey(mode), habits, habitsUpdatedAt],
-  ]
-  for (const [key, data, at] of seeds) {
-    if (data !== null) client.setQueryData(key, data, { updatedAt: at })
+
+  function hold(queryKey: readonly string[], data: object, loadedAtMs: number, zone: string): void {
+    client.setQueryData<object>(queryKey, (held) => (held === undefined ? data : undefined), {
+      updatedAt: loadedAtMs,
+    })
+    const isOfToday =
+      loadedAtMs <= nowMs &&
+      zone === timeZone &&
+      localDateOf(loadedAtMs, timeZone) === todayIn(nowMs, timeZone)
+    // However fresh, it was made for another day or place: show it, and load it again.
+    if (!isOfToday) void client.invalidateQueries({ queryKey })
   }
-  const isOfToday =
-    updatedAt <= nowMs &&
-    week.timeZone === timeZone &&
-    localDateOf(updatedAt, timeZone) === todayIn(nowMs, timeZone)
-  // However fresh, it was made for another day or place: show it, and load it again.
-  if (!isOfToday) void client.invalidateQueries()
+
+  // The week last: writing it takes the place of a copy of the version before, with all it held.
+  if (profile !== null) hold(profileKey(mode), profile.data, profile.loadedAtMs, timeZone)
+  if (habits !== null) {
+    const { data, loadedAtMs } = habits
+    hold(habitsKey(mode), { ...data, kept: true }, loadedAtMs, data.timeZone)
+  }
+  if (week !== null) {
+    const { data, loadedAtMs } = week
+    const askedAtMs = data.askedAtMs ?? loadedAtMs
+    const key = weekKey(mode, weekStartOf(data.to))
+    // Stays for as long as the app runs, also when it is of a week no screen asks for.
+    client.setQueryDefaults(key, { gcTime: Infinity })
+    hold(key, { ...data, askedAtMs, kept: true }, loadedAtMs, data.timeZone)
+  }
 }
 
 /** Where the screens of one mode get their data, and what they loaded. All of it goes with it. */
@@ -91,12 +99,14 @@ export function DataProvider({
   }, [client, mode, made])
 
   useEffect(() => {
-    void createWeekCache(store, mode)
-      .read()
-      .then((cached) => {
-        if (cached !== null) seed(client, mode, cached)
-        setReady(true)
-      })
+    const cache = createWeekCache(store, mode)
+    // First of all, so that what a copy of the version before held gets its own entries too.
+    const stop = keepLoaded(client, cache, mode)
+    void cache.read().then((kept) => {
+      seed(client, mode, kept)
+      setReady(true)
+    })
+    return stop
   }, [client, mode, store])
 
   const data = useMemo<Data>(

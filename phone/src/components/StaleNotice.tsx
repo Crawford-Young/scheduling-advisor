@@ -17,11 +17,16 @@ export interface StaleNoticeProps {
   readonly refresh: () => void
 }
 
-/** "Loaded at 7:40 AM.", with the day when that was not today. */
-function loadedText({ loadedAtMs, today, timeZone, use24h }: StaleNoticeProps): string {
+/** "at 7:40 AM", with the day when that was not today. */
+export function whenLoaded({
+  loadedAtMs,
+  today,
+  timeZone,
+  use24h,
+}: Pick<StaleNoticeProps, 'loadedAtMs' | 'today' | 'timeZone' | 'use24h'>): string {
   const time = formatTime(new Date(loadedAtMs).toISOString(), timeZone, use24h)
   const date = localDateOf(loadedAtMs, timeZone)
-  return date === today ? `Loaded at ${time}.` : `Loaded on ${formatDayTitle(date)} at ${time}.`
+  return date === today ? `at ${time}` : `on ${formatDayTitle(date)} at ${time}`
 }
 
 /** A quiet line about what is shown. */
@@ -37,7 +42,7 @@ export function StaleNotice(props: StaleNoticeProps): ReactElement {
 
   return (
     <>
-      <Notice text={`${WHY[stale]}${loadedText(props)}`} />
+      <Notice text={`${WHY[stale]}Loaded ${whenLoaded(props)}.`} />
       {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
     </>
   )

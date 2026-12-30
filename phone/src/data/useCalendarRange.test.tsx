@@ -127,18 +127,18 @@ async function openAndSettle(dates: readonly string[] = TODAY) {
 const ids = ({ range }: CalendarData): string[] => range.events.map((item) => item.id)
 
 async function keep(minutesAgo: number): Promise<void> {
-  const savedAt = new Date(NOW - minutesAgo * MINUTE)
-  await createWeekCache(store, 'live', () => savedAt).save({
-    week: {
-      timeZone: ZONE,
-      from: '2027-01-02',
-      to: '2027-01-09',
-      events: [event('kept', '2027-01-05')],
-      truncated: false,
-    },
-    profile: PROFILE,
-    habits: HABITS,
-  })
+  const cache = createWeekCache(store, 'live')
+  const loadedAtMs = NOW - minutesAgo * MINUTE
+  const week: Schedule = {
+    timeZone: ZONE,
+    from: '2027-01-02',
+    to: '2027-01-09',
+    events: [event('kept', '2027-01-05')],
+    truncated: false,
+  }
+  await cache.save('week', week, loadedAtMs)
+  await cache.save('profile', PROFILE, loadedAtMs)
+  await cache.save('habits', HABITS, loadedAtMs)
 }
 
 beforeEach(() => {
@@ -347,7 +347,10 @@ describe('a week the calendar loaded', () => {
     await pass(2_000)
 
     expect(loadsOf(WEEK)).toBe(1)
-    expect(today).toMatchObject({ status: 'ready', habitsAreOlder: true, habitsError: 'failed' })
+    expect(today).toMatchObject({
+      status: 'ready',
+      olderHabits: { loadedAtMs: NOW - 10 * MINUTE, failed: true },
+    })
   })
 
   it('is dropped once nobody has looked at it for a while', async () => {

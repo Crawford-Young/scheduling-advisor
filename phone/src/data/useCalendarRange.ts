@@ -7,7 +7,8 @@ import type { Habits, ScheduleEvent } from '@/pure/types'
 import type { CalendarRange } from './calendar-range'
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
-import { habitsQuery, LoadError, profileQuery, weekQuery, type LoadedSchedule } from './queries'
+import { habitsQuery, LoadError, weekQuery, type LoadedSchedule } from './queries'
+import { useProfile } from './useProfile'
 
 const DAYS_PER_WEEK = 7
 const NO_EVENTS: readonly ScheduleEvent[] = []
@@ -47,7 +48,7 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   const { mode, source, timeZone, ready } = useData()
   const client = useQueryClient()
   // Whose events these are, asked for as `useWeek` asks, so each is loaded once.
-  const profile = useQuery({ ...profileQuery(source, mode), enabled: ready })
+  const profile = useProfile()
   const habits = useQuery({ ...habitsQuery(source, mode, timeZone), enabled: ready })
   const [refreshing, setRefreshing] = useState(false)
 
