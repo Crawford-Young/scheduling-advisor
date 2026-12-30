@@ -257,7 +257,9 @@ export function FirstRun({
                   {(name || username || 'U')[0]!.toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <p className="text-muted-foreground text-sm">Photo from your Google account</p>
+              {profile.image !== null && (
+                <p className="text-muted-foreground text-sm">Photo from your Google account</p>
+              )}
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="first-run-username">Username</Label>
@@ -319,7 +321,7 @@ export function FirstRun({
               />
             </div>
             <p className="text-muted-foreground text-sm">
-              Used to plan; change anytime in Settings.
+              Sets the hours your calendar shows; change anytime in Settings.
             </p>
           </>
         )}

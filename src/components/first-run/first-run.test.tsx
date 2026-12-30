@@ -224,6 +224,7 @@ describe('FirstRun step 1: name, username, photo', () => {
 
   it('falls back to the first letter when there is no photo or name', () => {
     renderFirstRun({ profile: { ...PROPS.profile, image: null, name: null, username: null } })
+    expect(screen.queryByText('Photo from your Google account')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Name')).toHaveValue('')
     expect(screen.getByLabelText('Username')).toHaveValue('')
   })
@@ -241,7 +242,9 @@ describe('FirstRun step 2: awake hours', () => {
     await toStep2()
     expect(screen.getByLabelText("I'm usually up")).toHaveValue('07:00')
     expect(screen.getByLabelText('I wind down')).toHaveValue('23:00')
-    expect(screen.getByText('Used to plan; change anytime in Settings.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Sets the hours your calendar shows; change anytime in Settings.'),
+    ).toBeInTheDocument()
   })
 
   it('saves the hours as minutes on Next and moves to step 3', async () => {

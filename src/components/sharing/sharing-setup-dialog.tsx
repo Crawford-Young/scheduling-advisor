@@ -71,8 +71,8 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
           <DialogTitle>Share with friends?</DialogTitle>
           <DialogDescription>
             New events and habits you make start shared with friends, details included. Ones already
-            made stay as they are, later weeks of a habit too, and imported calendars stay private.
-            You can change this any time in Settings.
+            made stay as they are, copies and later weeks of them too, and imported calendars stay
+            private. You can change this any time in Settings.
           </DialogDescription>
         </DialogHeader>
         {/* Always mounted so it is a live region before text arrives. */}
