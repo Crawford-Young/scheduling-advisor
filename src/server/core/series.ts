@@ -1930,6 +1930,7 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
+    wasImported: false,
     // Generation reads each weekday's overrides (cybond-specs#46).
     dayVariants: (data.dayVariants ?? []).map((variant) => withVariantDetails(variant, dropMarks)),
     slots: data.slots ?? [],
