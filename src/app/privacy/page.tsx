@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 29, 2026'
+const EFFECTIVE_DATE = 'December 30, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -364,13 +364,14 @@ export default function PrivacyPage(): React.JSX.Element {
           <p className="mt-3">
             You can delete your account yourself in Settings, under Delete account. It is deleted
             right away, and it cannot be undone. Or email <ContactLink /> from the address you
-            signed in with. Our payment provider keeps its own records of payments you made. If your
-            account received free tokens from a deal, we also keep one small record for each deal: a
-            code made from your sign-in email with a secret key, which deal it was, and the day you
-            deleted your account. It does not contain your email or your name. We use it only to
-            avoid giving the same deal, or a second sign-up deal, to the same email and to count how
-            often a deal was given. We delete it after 12 months, or when the deal ends if that is
-            later.
+            signed in with. Our payment provider keeps its own records of payments you made. Our
+            database provider keeps recovery copies for a limited time, and server logs are kept as
+            described above; both then expire. If your account received free tokens from a deal, we
+            also keep one small record for each deal: a code made from your sign-in email with a
+            secret key, which deal it was, and the day you deleted your account. It does not contain
+            your email or your name. We use it only to avoid giving the same deal, or a second
+            sign-up deal, to the same email and to count how often a deal was given. We delete it
+            after 12 months, or when the deal ends if that is later.
           </p>
           <p className="mt-3">
             You can also disconnect Google Calendar at any time from the app&apos;s settings without

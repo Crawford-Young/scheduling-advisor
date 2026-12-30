@@ -422,9 +422,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 29, 2026', () => {
+  it('is effective December 30, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 29, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 30, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
@@ -450,7 +450,7 @@ describe('PrivacyPage', () => {
     const section = (name: string): string =>
       screen.getByRole('heading', { name }).parentElement!.textContent!.replace(/\s+/g, ' ')
     expect(section('Data deletion')).toContain(
-      'Our payment provider keeps its own records of payments you made. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving the same deal, or a second sign-up deal, to the same email and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
+      'Our payment provider keeps its own records of payments you made. Our database provider keeps recovery copies for a limited time, and server logs are kept as described above; both then expire. If your account received free tokens from a deal, we also keep one small record for each deal: a code made from your sign-in email with a secret key, which deal it was, and the day you deleted your account. It does not contain your email or your name. We use it only to avoid giving the same deal, or a second sign-up deal, to the same email and to count how often a deal was given. We delete it after 12 months, or when the deal ends if that is later.',
     )
     for (const name of ['Your rights (GDPR)', 'Your rights (CCPA)']) {
       expect(section(name)).toContain(
