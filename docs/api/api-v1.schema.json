@@ -245,13 +245,18 @@
     "Profile": {
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Whose data this is: opaque, the same at every sign-in of one person, never another person’s"
+        },
         "name": { "type": ["string", "null"] },
         "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
         "massUnit": { "type": "string", "enum": ["kg", "lb"] },
         "distanceUnit": { "type": "string", "enum": ["km", "mi"] },
         "use24h": { "type": "boolean", "description": "Whether times are shown on a 24-hour clock" }
       },
-      "required": ["name", "timeZone", "massUnit", "distanceUnit", "use24h"]
+      "required": ["id", "name", "timeZone", "massUnit", "distanceUnit", "use24h"]
     },
     "ScheduleQuery": {
       "type": "object",

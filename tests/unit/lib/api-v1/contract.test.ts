@@ -214,6 +214,7 @@ describe('the delete query', () => {
 describe('the answers', () => {
   it('stay open to a new field', () => {
     const profile = {
+      id: 'user-1',
       name: null,
       timeZone: 'UTC',
       massUnit: 'kg',
@@ -221,6 +222,18 @@ describe('the answers', () => {
       use24h: false,
     }
     expect(profileSchema.safeParse({ ...profile, later: 1 }).success).toBe(true)
+  })
+
+  it('always name the person a profile is of', () => {
+    const profile = {
+      name: null,
+      timeZone: 'UTC',
+      massUnit: 'kg',
+      distanceUnit: 'km',
+      use24h: false,
+    }
+    expect(profileSchema.safeParse(profile).success).toBe(false)
+    expect(profileSchema.safeParse({ ...profile, id: '' }).success).toBe(false)
   })
 
   it('hold an event with no time and no plan', () => {

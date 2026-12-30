@@ -80,6 +80,7 @@ const getEvent = (req: Request): Promise<Response> => event.GET(req, { params })
 const getPreview = (req: Request): Promise<Response> => preview.GET(req, { params })
 
 const PROFILE: ApiProfile = {
+  id: 'user-1',
   name: 'Robin',
   timeZone: 'Europe/Paris',
   massUnit: 'kg',

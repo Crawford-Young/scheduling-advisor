@@ -103,6 +103,7 @@ export async function getAppProfileFor(userId: string): Promise<ReadResult<ApiPr
     if (user === undefined) return { error: READ_FAILED }
     return {
       data: {
+        id: userId,
         name: user.name,
         timeZone: resolveViewerTimeZone(user.timezone),
         massUnit: user.massUnit,

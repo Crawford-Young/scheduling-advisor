@@ -119,6 +119,12 @@ const askedZoneSchema = namedZoneSchema
 // ── Profile ───────────────────────────────────────────────────────────────────
 
 export const profileSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .describe(
+      'Whose data this is: opaque, the same at every sign-in of one person, never another person’s',
+    ),
   name: z.string().nullable(),
   timeZone: answeredZoneSchema,
   massUnit: z.enum(['kg', 'lb']),

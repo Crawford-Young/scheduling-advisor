@@ -148,6 +148,22 @@ describe('the reads answer the token’s person and nobody else', () => {
     expect(await other.json()).toMatchObject({ name: 'Other', timeZone: 'Asia/Tokyo' })
   })
 
+  it('profile, with one id for each person at every sign-in', async () => {
+    const idFor = async (token: string): Promise<string> => {
+      const answer = await getProfile(request('/profile', token))
+      return profileSchema.parse(await answer.json()).id
+    }
+    const again = (await tokenFor(OWNER)).token
+    expect(again).not.toBe(myToken)
+    expect(await Promise.all([myToken, again, theirToken].map(idFor))).toEqual([
+      OWNER,
+      OWNER,
+      OTHER,
+    ])
+    const asked = await getProfile(request(`/profile?id=${OTHER}`, myToken))
+    expect(asked.status).toBe(400)
+  })
+
   it('schedule, with my check-in to the millisecond and my title as typed', async () => {
     const answer = await getSchedule(request(`/schedule?from=${DAY}&to=${DAY}`, myToken))
     const schedule = scheduleSchema.strict().parse(await answer.json()) as ApiSchedule
