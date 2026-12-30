@@ -435,17 +435,18 @@ describe('a week the calendar loaded', () => {
     })
   })
 
-  it('is dropped once nobody has looked at it for a while', async () => {
+  it('is still there, however long nobody has looked at it', async () => {
     const { result, rerender } = await openAndSettle()
     await rerender(['2027-03-02'])
     await pass(2_000)
+    const { loadedAtMs } = result.current.range
     await rerender(['2027-05-04'])
     await pass(10 * MINUTE)
     calls.getSchedule.mockReturnValue(new Promise(() => undefined))
 
     await rerender(['2027-03-02'])
 
-    expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+    expect(result.current.range).toMatchObject({ status: 'ready', loadedAtMs })
   })
 })
 

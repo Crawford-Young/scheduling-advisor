@@ -707,12 +707,26 @@ describe('loading and trouble', () => {
       expect(screen.queryAllByRole('button', { name: 'Try again' })).toHaveLength(failed ? 1 : 0)
     })
 
-    it('says nothing of them where none are shown, or when all of it is old', async () => {
+    it('says their time as well when the events are old, but less so', async () => {
+      const loadedAtMs = Date.parse(at('08:00'))
+      const { update } = await show(
+        { view: 'agenda', ...counted(true) },
+        { events, stale: 'offline', loadedAtMs },
+      )
+      expect(screen.getByText(LINE)).toBeOnTheScreen()
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+      await update({ range: makeRange({ events, stale: 'failed', loadedAtMs }) })
+      expect(screen.getByText(LINE)).toBeOnTheScreen()
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('says nothing of them where none are shown, or when all of it is as old', async () => {
       const { update } = await show({ ...counted(true) }, { events })
       expect(screen.queryByText(LINE)).toBeNull()
       await update({ view: 'agenda', range: makeRange({ events: [POTTERY] }) })
       expect(screen.queryByText(LINE)).toBeNull()
-      await update({ view: 'agenda', range: makeRange({ events, stale: 'offline' }) })
+      const loadedAtMs = Date.parse(at('07:40'))
+      await update({ view: 'agenda', range: makeRange({ events, stale: 'offline', loadedAtMs }) })
       expect(screen.queryByText(LINE)).toBeNull()
     })
   })

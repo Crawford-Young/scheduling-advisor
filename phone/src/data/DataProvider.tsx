@@ -56,7 +56,6 @@ function seed(client: QueryClient, mode: CacheMode, { week, profile, habits }: K
     if (!isOfToday) void client.invalidateQueries({ queryKey })
   }
 
-  // The week last: writing it takes the place of a copy of the version before, with all it held.
   if (profile !== null) hold(profileKey(mode), profile.data, profile.loadedAtMs, timeZone)
   if (habits !== null) {
     const { data, loadedAtMs } = habits
@@ -66,8 +65,6 @@ function seed(client: QueryClient, mode: CacheMode, { week, profile, habits }: K
     const { data, loadedAtMs } = week
     const askedAtMs = data.askedAtMs ?? loadedAtMs
     const key = weekKey(mode, weekStartOf(data.to))
-    // Stays for as long as the app runs, also when it is of a week no screen asks for.
-    client.setQueryDefaults(key, { gcTime: Infinity })
     const incomplete = data.incomplete ?? false
     hold(key, { ...data, askedAtMs, incomplete, kept: true }, loadedAtMs, data.timeZone)
   }
@@ -101,7 +98,6 @@ export function DataProvider({
 
   useEffect(() => {
     const cache = createWeekCache(store, mode)
-    // First of all, so that what a copy of the version before held gets its own entries too.
     const stop = keepLoaded(client, cache, mode)
     void cache.read().then((kept) => {
       seed(client, mode, kept)

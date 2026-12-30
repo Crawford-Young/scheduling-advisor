@@ -21,8 +21,6 @@ export function useWeek(): WeekState {
   const week = useQuery<LoadedSchedule>({
     ...weekQuery(client, source, mode, weekStart, timeZone),
     enabled: ready,
-    // A week no screen asks for is still how the app knows that one is kept (`offline-week`).
-    gcTime: Infinity,
   })
   const profile = useProfile()
   const habits = useQuery({ ...habitsQuery(source, mode, timeZone), enabled: ready })

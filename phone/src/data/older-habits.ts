@@ -10,9 +10,19 @@ export function olderHabitsOf(
 ): OlderHabits | null {
   const isOlder = weeks.some((week) => habits.dataUpdatedAt < week.askedAtMs)
   // Loaded ones with newer on their way get no line: it would be gone again at once.
-  if (!isOlder || !(habits.isError || habits.data?.kept === true)) return null
+  if (habits.data === undefined || !isOlder) return null
+  if (!habits.isError && habits.data.kept !== true) return null
   return {
     loadedAtMs: habits.dataUpdatedAt,
     failed: habits.isError && reasonOf(habits.error) === 'failed',
   }
+}
+
+/** Counts as new as the events around them need no line of their own: the events' line is theirs. */
+export function countsOlderThan(
+  eventsLoadedAtMs: number | null,
+  older: OlderHabits | null,
+): OlderHabits | null {
+  if (older === null || eventsLoadedAtMs === null) return null
+  return older.loadedAtMs < eventsLoadedAtMs ? older : null
 }

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { View } from 'react-native'
 import { Button } from '@/components/Button'
 import { LEFT_OUT, Notice, olderCountsText, staleText } from '@/components/StaleNotice'
+import { countsOlderThan } from '@/data/older-habits'
 import type { OlderHabits } from '@/data/week-state'
 import type { CalendarRange } from './types'
 
@@ -26,8 +27,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
   const { range, empty, showsCounts, today, timeZone, use24h } = props
   const { stale, partial, refresh } = range
   const at = { today, timeZone, use24h }
-  // Stale events have a line that already speaks for all of the screen.
-  const olderCounts = stale === null && showsCounts ? props.olderHabits : null
+  const olderCounts = showsCounts ? countsOlderThan(range.loadedAtMs, props.olderHabits) : null
   const mayMiss = range.truncated || range.incomplete
   const lines: string[] = []
   // Shown only with something loaded, so there is a time.
@@ -39,7 +39,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
   if (empty && partial === null && !mayMiss) lines.push('Nothing planned')
   if (lines.length === 0) return null
   const helpsToTry =
-    stale === 'failed' || (stale === null && (range.incomplete || olderCounts?.failed === true))
+    stale === 'failed' || (stale === null && range.incomplete) || olderCounts?.failed === true
 
   return (
     <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">

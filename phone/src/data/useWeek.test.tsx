@@ -515,7 +515,7 @@ describe('the week kept on the phone', () => {
     })
   })
 
-  it('counts habits of a copy with no time of their own as loaded with the week', async () => {
+  it('does not call kept habits older when they were loaded at the same time as the week', async () => {
     await keep(10)
     calls.getSchedule.mockResolvedValue(bad('offline'))
     calls.getHabits.mockResolvedValue(bad('offline'))
@@ -523,6 +523,12 @@ describe('the week kept on the phone', () => {
     expect(ready(result.current)).toMatchObject({
       olderHabits: null,
     })
+  })
+
+  it('has nothing to call older when there are no habits at all', async () => {
+    calls.getHabits.mockResolvedValue(bad('server'))
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({ habits: null, olderHabits: null })
   })
 
   it('keeps the counts when everything is offline, though they came in first', async () => {

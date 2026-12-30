@@ -36,8 +36,11 @@ describe.each([
     settings: { 'cybond.calendar.view': view },
     savedAtMs: Date.parse(at('11:50', SATURDAY)),
     nowMs: Date.parse(at('12:00', SATURDAY)),
-    // Only the agenda says how often a habit was done.
-    showsHabits: isAgenda,
+    // Only the agenda says how often a habit was done. The profile holds only the clock's format.
+    freshWhen: [
+      'only the profile fails',
+      ...(isAgenda ? [] : ['only the habits fail', 'only the habits hang']),
+    ],
     stays: [/Sketching/, /Letters/, ...(isAgenda ? [/1 of 3 this week/] : [])],
   })
 })
