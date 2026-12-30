@@ -1,8 +1,9 @@
 import { contrast } from '@/theme/contrast'
 import { EVENT_COLORS } from '@/theme/event-colors'
 import { colors, rgb } from '@/theme/tokens'
-import { faceLines, ON_EVENT } from './event-look'
+import { faceLines, fillOf, ON_EVENT, textOn } from './event-look'
 import { SIZES } from './sizes'
+import { at, makeEvent } from './testing'
 
 const AA_TEXT = 4.5
 const AA_GRAPHIC = 3
@@ -16,6 +17,43 @@ describe.each(['light', 'dark'] as const)('a block in %s', (scheme) => {
     // The edge of a fixed event, against its own fill.
     expect(contrast(colors[scheme].foreground, fill)).toBeGreaterThanOrEqual(AA_GRAPHIC)
   })
+})
+
+const triplet = (css: string): string => css.match(/\d+/g)!.join(' ')
+const colored = (color: string | null, colorHex: string | null): ReturnType<typeof makeEvent> =>
+  makeEvent('Swim', at('17:00'), at('18:00'), { color, colorHex })
+
+describe.each(['light', 'dark'] as const)('text on a block in %s', (scheme) => {
+  it.each([
+    ['a light calendar colour', colored(null, '#f6bf26')],
+    ['a dark calendar colour', colored(null, '#d50000')],
+    ['a stored name', colored('amber', null)],
+  ])('can be read on %s', (_, event) => {
+    const fill = fillOf(event, scheme)
+
+    expect(contrast(textOn(fill), triplet(fill))).toBeGreaterThanOrEqual(AA_TEXT)
+  })
+
+  it('stays white on every stored name', () => {
+    for (const name of NAMES) {
+      expect(textOn(fillOf(colored(name, null), scheme))).toBe(ON_EVENT)
+    }
+  })
+
+  it('is white on a calendar colour that carries it', () => {
+    expect(textOn(fillOf(colored(null, '#d50000'), scheme))).toBe(ON_EVENT)
+  })
+
+  it('can be read on any fill', () => {
+    for (let level = 0; level <= 255; level += 1) {
+      const fill = `rgb(${level}, ${level}, ${level})`
+      expect(contrast(textOn(fill), triplet(fill))).toBeGreaterThanOrEqual(AA_TEXT)
+    }
+  })
+})
+
+it('is near black on a light calendar colour in the dark theme', () => {
+  expect(textOn(fillOf(colored(null, '#f6bf26'), 'dark'))).not.toBe(ON_EVENT)
 })
 
 it('is written as a colour', () => {

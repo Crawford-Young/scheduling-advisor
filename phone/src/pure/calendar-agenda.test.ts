@@ -28,6 +28,7 @@ function event(
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
     ...over,
   }
 }

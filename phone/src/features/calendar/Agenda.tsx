@@ -34,7 +34,7 @@ interface RowProps {
 }
 
 function Row({ row, onOpenEvent }: RowProps): ReactElement {
-  const { color } = useTheme()
+  const { color, scheme } = useTheme()
   const { fontScale } = useWindowDimensions()
   const { event } = row.part
   const stacked = fontScale > STACK_FROM_SCALE
@@ -62,7 +62,7 @@ function Row({ row, onOpenEvent }: RowProps): ReactElement {
           <View
             testID="event-bar"
             className="w-1 rounded-full"
-            style={{ backgroundColor: fillOf(event) }}
+            style={{ backgroundColor: fillOf(event, scheme) }}
           />
           <View className="flex-1 justify-center">
             <Text className="font-sans-medium text-base leading-[22px] text-foreground">

@@ -1,4 +1,4 @@
-import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
+import { QueryClientProvider, type Query, type QueryClient } from '@tanstack/react-query'
 import {
   createContext,
   useContext,
@@ -44,8 +44,11 @@ function seed(client: QueryClient, mode: CacheMode, cached: CachedWeek): void {
   const { week, profile, habits } = cached
   const { nowMs, timeZone } = readClock()
   const updatedAt = Date.parse(cached.savedAt)
+  const keptKey = weekKey(mode, weekStartOf(week.to))
+  // Stays for as long as the app runs, also when it is of a week no screen asks for.
+  client.setQueryDefaults(keptKey, { gcTime: Infinity })
   const seeds: readonly (readonly [readonly string[], unknown])[] = [
-    [weekKey(mode, weekStartOf(week.to)), week],
+    [keptKey, { ...week, askedAtMs: updatedAt, kept: true }],
     [profileKey(mode), profile],
     [habitsKey(mode), habits],
   ]
@@ -80,7 +83,10 @@ export function DataProvider({
 
   useEffect(() => {
     // Finds nothing on the first run, before anything is loaded.
-    void client.invalidateQueries({ predicate: ({ queryKey }) => queryKey[1] === mode })
+    const ofThisMode = { predicate: ({ queryKey }: Query) => queryKey[1] === mode }
+    // Invalidating alone would leave a first load running. `silent` hands it to the new one.
+    void client.cancelQueries(ofThisMode, { silent: true })
+    void client.invalidateQueries(ofThisMode)
   }, [client, mode, made])
 
   useEffect(() => {

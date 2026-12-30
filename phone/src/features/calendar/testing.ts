@@ -32,6 +32,7 @@ export function makeEvent(
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
     ...over,
   }
 }

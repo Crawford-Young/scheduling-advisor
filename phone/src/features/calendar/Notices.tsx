@@ -5,7 +5,7 @@ import { formatDayTitle, localDateOf } from '@/pure/days'
 import { formatTime } from '@/pure/event-time'
 import type { CalendarRange } from './types'
 
-const WHY = { offline: 'Offline.', failed: 'Could not refresh.' } as const
+const WHY = { offline: 'Offline. ', failed: 'Could not refresh. ', kept: '' } as const
 const MISSING = {
   offline: 'Some days need a connection.',
   failed: 'Some days did not load.',
@@ -43,9 +43,10 @@ export function Notices(props: NoticesProps): ReactElement | null {
   const { stale, loadedAtMs, truncated, refresh } = range
   const lines: string[] = []
   if (stale !== null) {
-    lines.push(loadedAtMs === null ? WHY[stale] : `${WHY[stale]} ${loadedText(loadedAtMs, props)}`)
+    const when = loadedAtMs === null ? '' : loadedText(loadedAtMs, props)
+    lines.push(`${WHY[stale]}${when}`.trim())
   }
-  if (range.partial) lines.push(MISSING[stale ?? 'failed'])
+  if (range.partial) lines.push(MISSING[stale === 'offline' ? 'offline' : 'failed'])
   if (truncated) lines.push('Some events are left out.')
   if (empty) lines.push('Nothing planned')
   if (lines.length === 0) return null

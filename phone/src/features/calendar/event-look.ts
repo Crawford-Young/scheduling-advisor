@@ -1,13 +1,38 @@
 import type { ScheduleEvent } from '@/pure/types'
+import { contrast } from '@/theme/contrast'
 import { eventColor } from '@/theme/event-colors'
+import { colors, rgb, type ColorScheme } from '@/theme/tokens'
 import type { GridSizes } from './sizes'
 
-/** Text on every event colour, in both themes. */
+/** The least text needs against what is behind it, and a graphic. */
+const TEXT_CONTRAST = 4.5
+const GRAPHIC_CONTRAST = 3
+
+/** Text on an event colour, in both themes, where it can be read; on all stored names it can. */
 export const ON_EVENT = '255 255 255'
+/** Text where white can't. Dark enough that one of the two reaches 4.5:1 on any fill. */
+const ON_LIGHT_EVENT = '5 5 5'
 
 /** The colour of an event's block and bar. */
-export function fillOf(event: ScheduleEvent): string {
-  return eventColor(event.color)
+export function fillOf(event: ScheduleEvent, scheme: ColorScheme): string {
+  return eventColor(event, scheme)
+}
+
+/** An `rgb(r, g, b)` colour as the triplet `contrast` takes. */
+function tripletOf(color: string): string {
+  return color.replace(/[^\d,]/g, '').replaceAll(',', ' ')
+}
+
+/** The colour of the text and the pin on a block of this colour, as an RGB triplet. */
+export function textOn(fill: string): string {
+  return contrast(ON_EVENT, tripletOf(fill)) >= TEXT_CONTRAST ? ON_EVENT : ON_LIGHT_EVENT
+}
+
+/** The colour of a fixed event's edge: the foreground where that shows on the block. */
+export function edgeOn(fill: string, scheme: ColorScheme): string {
+  const { foreground } = colors[scheme]
+  const shows = contrast(foreground, tripletOf(fill)) >= GRAPHIC_CONTRAST
+  return rgb(shows ? foreground : textOn(fill))
 }
 
 export interface FaceLines {

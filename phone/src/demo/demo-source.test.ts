@@ -133,6 +133,7 @@ describe('the made-up week', () => {
     })
     expect(events.some((e) => e.endAt === null)).toBe(true)
     expect(events.some((e) => e.color !== null)).toBe(true)
+    expect(events.some((e) => e.colorHex !== null)).toBe(true)
   })
 
   it.each([
@@ -414,7 +415,12 @@ describe('a request the server would not read', () => {
   }
 
   it.each([
+    ['a tap time it cannot read', { ...day('Fine'), checkedInAt: 'yesterday' }],
     ['no results', session([])],
+    [
+      'more results than the limit',
+      session(Array.from({ length: 51 }, (_, i) => ({ ...done, itemId: `item-${i}` }))),
+    ],
     ['an item twice', session([done, done])],
     ['a circuit part twice', session([circuitTwice])],
     ['an empty item note', session([{ ...done, note: '' }])],

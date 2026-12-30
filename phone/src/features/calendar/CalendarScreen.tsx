@@ -158,7 +158,9 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
 
   function body(): ReactElement {
     if (range.status === 'error')
-      return <LoadFailed reason={range.stale ?? 'failed'} retry={range.retry} />
+      return (
+        <LoadFailed reason={range.stale === 'offline' ? 'offline' : 'failed'} retry={range.retry} />
+      )
     return (
       <>
         {ready ? (

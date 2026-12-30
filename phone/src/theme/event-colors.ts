@@ -1,4 +1,12 @@
-import { rgb } from './tokens'
+import type { ScheduleEvent } from '@/pure/types'
+
+import { contrast } from './contrast'
+import { colors, rgb, type ColorScheme } from './tokens'
+
+/** The least a bar or a dot needs against the page. */
+const GRAPHIC_CONTRAST = 3
+const MIX_STEPS = 20
+const HEX_COLOR = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i
 
 /**
  * The colours an event can be stored with, by the names the web app uses. They stand at 3:1 or
@@ -26,7 +34,34 @@ function isKnown(name: string): name is keyof typeof EVENT_COLORS {
   return Object.hasOwn(EVENT_COLORS, name)
 }
 
-/** The colour of a stored name; the default for none and for a name this version doesn't know. */
-export function eventColor(name: string | null): string {
-  return rgb(EVENT_COLORS[name !== null && isKnown(name) ? name : 'default'])
+/** A calendar's own colour, mixed towards the foreground until it stands out from the page. */
+function legible(channels: readonly number[], scheme: ColorScheme): string {
+  const { background, foreground } = colors[scheme]
+  const towards = foreground.split(' ').map(Number)
+  let mixed = channels.join(' ')
+  for (let step = 1; contrast(mixed, background) < GRAPHIC_CONTRAST; step += 1) {
+    const share = step / MIX_STEPS
+    mixed = channels
+      .map((channel, index) => Math.round(channel + (towards[index]! - channel) * share))
+      .join(' ')
+  }
+  return rgb(mixed)
+}
+
+/**
+ * The colour to draw an event in: its calendar's when that is a `#rrggbb` value, else its stored
+ * name, else the default, which also stands for a name this version doesn't know.
+ */
+export function eventColor(
+  { color, colorHex }: Pick<ScheduleEvent, 'color' | 'colorHex'>,
+  scheme: ColorScheme,
+): string {
+  const hex = colorHex === null ? null : HEX_COLOR.exec(colorHex)
+  if (hex !== null) {
+    return legible(
+      hex.slice(1).map((pair) => parseInt(pair, 16)),
+      scheme,
+    )
+  }
+  return rgb(EVENT_COLORS[color !== null && isKnown(color) ? color : 'default'])
 }

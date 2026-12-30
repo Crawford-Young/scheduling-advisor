@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react-native'
+import { act, render, renderHook } from '@testing-library/react-native'
 import type { ReactElement, ReactNode } from 'react'
 
 import { addDays } from '@/pure/days'
@@ -10,6 +10,7 @@ import { DataProvider } from './DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from './source'
 import { useCalendarRange, type CalendarData } from './useCalendarRange'
 import { useWeek } from './useWeek'
+import type { WeekState } from './week-state'
 
 const ZONE = 'UTC'
 /** A Tuesday at noon. */
@@ -43,6 +44,7 @@ function event(id: string, date: string, title = id): ScheduleEvent {
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
   }
 }
 
@@ -266,6 +268,76 @@ describe('a range', () => {
     await pass(2_000)
 
     expect(result.current.range.status).toBe('ready')
+  })
+})
+
+describe('a week the calendar loaded', () => {
+  it('lets Today drop older habit counts when only the habits fail', async () => {
+    await keep(10)
+    calls.getHabits.mockResolvedValue(bad('server'))
+    let today: WeekState = { status: 'loading' }
+    function Calendar(): null {
+      useCalendarRange(TODAY)
+      return null
+    }
+    function Today(): null {
+      today = useWeek()
+      return null
+    }
+    const screen = (withToday: boolean): ReactElement =>
+      wrapper({
+        children: (
+          <>
+            <Calendar />
+            {withToday ? <Today /> : null}
+          </>
+        ),
+      })
+    const { rerender } = await render(screen(false))
+    await pass(2_000)
+
+    await rerender(screen(true))
+    await pass(2_000)
+
+    expect(loadsOf(WEEK)).toBe(1)
+    expect(today).toMatchObject({ status: 'ready', habits: null, habitsError: 'failed' })
+  })
+
+  it('is dropped once nobody has looked at it for a while', async () => {
+    const { result, rerender } = await openAndSettle()
+    await rerender(['2027-03-02'])
+    await pass(2_000)
+    await rerender(['2027-05-04'])
+    await pass(10 * MINUTE)
+    calls.getSchedule.mockReturnValue(new Promise(() => undefined))
+
+    await rerender(['2027-03-02'])
+
+    expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+  })
+})
+
+describe('the week kept on the phone', () => {
+  it('is marked while the first load over it runs', async () => {
+    await keep(10)
+    let answer: () => void = () => undefined
+    const wait = new Promise<void>((resolve) => (answer = resolve))
+    calls.getSchedule.mockImplementation(async (query) => {
+      await wait
+      return answerTo(query)
+    })
+    const { result } = await open()
+    await pass(0)
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: 'kept',
+      loadedAtMs: NOW - 10 * MINUTE,
+    })
+
+    await act(() => answer())
+    await pass(0)
+
+    expect(result.current.range).toMatchObject({ stale: null, loadedAtMs: NOW })
   })
 })
 

@@ -282,7 +282,7 @@ describe('the hour grid', () => {
     const pottery = block(/^Pottery class/)
     expect(pottery).toHaveStyle({ top: 17.5 * DAY_HOUR, height: DAY_HOUR })
     expect(within(pottery).getByTestId('event-face')).toHaveStyle({
-      backgroundColor: eventColor('teal'),
+      backgroundColor: eventColor({ color: 'teal', colorHex: null }, 'light'),
     })
     expect(within(pottery).getByText('5:30 to 6:30 PM')).toBeOnTheScreen()
   })
@@ -294,6 +294,21 @@ describe('the hour grid', () => {
     expect(within(haircut).getByTestId('event-pin')).toBeOnTheScreen()
     expect(within(haircut).getByText('1:30 PM, Mill Lane')).toBeOnTheScreen()
     expect(within(block(/^Pottery/)).queryByTestId('event-edge')).toBeNull()
+  })
+
+  it('writes on a light calendar colour in near black, its pin and edge too', async () => {
+    jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue('dark')
+    const event = { ...HAIRCUT, colorHex: '#f6bf26' }
+    await show({}, { events: [event] })
+
+    const haircut = block(/^Haircut/)
+    expect(within(haircut).getByTestId('event-face')).toHaveStyle({
+      backgroundColor: eventColor(event, 'dark'),
+    })
+    expect(within(haircut).getByText('Haircut')).toHaveStyle({ color: 'rgb(5, 5, 5)' })
+    expect(within(haircut).getByTestId('event-edge')).toHaveStyle({
+      backgroundColor: 'rgb(5, 5, 5)',
+    })
   })
 
   it('shows on the next day what runs past midnight', async () => {
@@ -523,7 +538,7 @@ describe('the agenda', () => {
     const row = button(/^Sketching/)
     expect(row).toHaveStyle({ minHeight: 44 })
     expect(within(row).getByTestId('event-bar')).toHaveStyle({
-      backgroundColor: eventColor('orange'),
+      backgroundColor: eventColor({ color: 'orange', colorHex: null }, 'light'),
     })
     await userEvent.press(row)
     expect(onOpenEvent).toHaveBeenCalledWith(SKETCH)
@@ -617,6 +632,12 @@ describe('loading and trouble', () => {
   it('says it is offline and when the events were loaded', async () => {
     await show({}, { stale: 'offline', loadedAtMs: Date.parse(at('07:40')) })
     expect(screen.getByText('Offline. Loaded at 7:40 AM.')).toBeOnTheScreen()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('says when what is shown was kept from before', async () => {
+    await show({}, { stale: 'kept', loadedAtMs: Date.parse(at('07:40')) })
+    expect(screen.getByText('Loaded at 7:40 AM.')).toBeOnTheScreen()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 

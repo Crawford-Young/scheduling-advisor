@@ -11,13 +11,15 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useWeek`. The
+  Cy tab is still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
 - `src/features/calendar/`: the Calendar tab, read only. `CalendarTab` holds the view (kept on the
   phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
-- Habits and Cy are still empty tabs.
-- `src/app/(app)/`: everything behind the sign-in screen; its layout sends a signed-out phone back.
+- `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
+  layout keeps a signed-out phone out, not this layout.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
   and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`) and
   `session-store.ts` (signed out or demo). `src/demo/`: made-up data that answers as the API would.

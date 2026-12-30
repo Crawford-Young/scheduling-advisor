@@ -84,12 +84,12 @@ describe('the app', () => {
     expect(screen.getByRole('button', { name: /^Morning stretch, / })).toBeOnTheScreen()
   })
 
-  it.each(['Habits', 'Cy'] as const)('opens %s, which is not here yet', async (name) => {
+  it('opens Cy, which is not here yet', async () => {
     await openApp()
 
-    await userEvent.press(screen.getByRole('button', { name: spoken(name) }))
+    await userEvent.press(screen.getByRole('button', { name: spoken('Cy') }))
 
-    expect(screen.getByRole('header', { name })).toBeOnTheScreen()
+    expect(screen.getByRole('header', { name: 'Cy' })).toBeOnTheScreen()
     expect(screen.getByText('Not here yet')).toBeOnTheScreen()
   })
 
@@ -129,6 +129,18 @@ describe('the app', () => {
     const [list] = screen.container.queryAll((node) => node.props.role === 'tablist')
     expect(list?.parent).toHaveStyle({ height, borderTopWidth: 1 })
     expect(screen.getAllByText('Cy').at(-1)).toHaveProp('maxFontSizeMultiplier', 1.4)
+  })
+
+  it('shows the made-up habits on Habits, marked as the demo', async () => {
+    await openApp()
+
+    await userEvent.press(screen.getByRole('button', { name: spoken('Habits') }))
+    await settle()
+
+    expect(screen.getByRole('header', { name: 'Habits' })).toBeOnTheScreen()
+    expect(screen.getByText(/done this week\.$/)).toBeOnTheScreen()
+    expect(screen.getByLabelText(/^Read a chapter: /)).toBeOnTheScreen()
+    expect(screen.queryByText('Not here yet')).toBeNull()
   })
 
   it('shows the app version on Me', async () => {

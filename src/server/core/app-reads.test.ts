@@ -16,10 +16,12 @@ const rows = vi.hoisted(() => ({
   trackedSeries: vi.fn(),
 }))
 const reportMessage = vi.hoisted(() => vi.fn())
+const importedColors = vi.hoisted(() => vi.fn())
 
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage }))
+vi.mock('@/server/google-import/links', () => ({ importedColors }))
 vi.mock('@/server/core/read-rows', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/read-rows')>()),
   ...rows,
@@ -31,6 +33,7 @@ import {
   habitsSchema,
   profileSchema,
   scheduleSchema,
+  type ApiSchedule,
 } from '@/lib/api-v1/contract'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -85,6 +88,7 @@ function event(over: Partial<EventRow> = {}): EventRow {
     tracked: true,
     seriesId: SERIES,
     location: 'Gym',
+    color: 'teal',
     description: 'Bring shoes',
     details: [{ id: 'x1', kind: 'exercise', plan: PLAN, shared: true }],
     ...over,
@@ -105,6 +109,7 @@ beforeEach(() => {
   rows.scheduleRows.mockResolvedValue([])
   rows.checkInRows.mockResolvedValue([])
   rows.trackedSeries.mockResolvedValue([])
+  importedColors.mockResolvedValue({ events: new Map(), series: new Map() })
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -136,7 +141,14 @@ describe('getAppScheduleFor', () => {
   it('answers each event with its local date and check-in, the text as typed', async () => {
     rows.scheduleRows.mockResolvedValue([
       event(),
-      event({ id: BARE, seriesId: null, endAt: null, details: undefined, location: null }),
+      event({
+        id: BARE,
+        seriesId: null,
+        endAt: null,
+        details: undefined,
+        location: null,
+        color: null,
+      }),
     ])
     rows.checkInRows.mockResolvedValue([{ ...checkIn, eventId: EVENT }])
     const result = await getAppScheduleFor(USER, WEEK)
@@ -160,6 +172,8 @@ describe('getAppScheduleFor', () => {
           endAt: '2027-01-05T02:00:00.000Z',
           seriesId: SERIES,
           location: 'Gym',
+          color: 'teal',
+          colorHex: null,
           hasPlan: true,
           checkIn: { kind: 'day', answer: 'did', note: 'ok', checkedInAt: CHECKED.toISOString() },
         },
@@ -169,6 +183,8 @@ describe('getAppScheduleFor', () => {
           endAt: null,
           seriesId: null,
           location: null,
+          color: null,
+          colorHex: null,
           hasPlan: false,
           checkIn: null,
         },
@@ -216,6 +232,8 @@ describe('getAppEventFor', () => {
       data: {
         id: EVENT,
         description: 'Bring shoes',
+        color: 'teal',
+        colorHex: null,
         hasPlan: true,
         plan: PLAN,
         checkIn: { kind: 'day', answer: 'did' },
@@ -239,6 +257,72 @@ describe('getAppEventFor', () => {
     await expect(getAppEventFor(USER, "1' or '1'='1")).resolves.toEqual({ error: NOT_FOUND })
     expect(rows.eventRow).toHaveBeenCalledOnce()
     expect(rows.checkInRow).not.toHaveBeenCalled()
+  })
+})
+
+describe('the calendar colour of an imported event', () => {
+  const ONE_OFF = '44444444-4444-4444-8444-aaaaaaaaaaaa'
+  const SESSION = '55555555-5555-4555-8555-aaaaaaaaaaaa'
+  const OWN = '66666666-6666-4666-8666-aaaaaaaaaaaa'
+  const ALL_DAY = '77777777-7777-4777-8777-aaaaaaaaaaaa'
+  const ORDINARY = '88888888-8888-4888-8888-aaaaaaaaaaaa'
+  const IMPORTED_SERIES = '99999999-9999-4999-8999-aaaaaaaaaaaa'
+  const COLORS = {
+    events: new Map([
+      [ONE_OFF, '#0b8043'],
+      [OWN, '#d50000'],
+      [ALL_DAY, '#8e24aa'],
+    ]),
+    series: new Map([[IMPORTED_SERIES, '#3f51b5']]),
+  }
+  const plain = { color: null, seriesId: null }
+
+  it('is answered for each event as the web calendar draws it, in one read', async () => {
+    importedColors.mockResolvedValue(COLORS)
+    rows.scheduleRows.mockResolvedValue([
+      event({ ...plain, id: ONE_OFF }),
+      event({ color: null, id: SESSION, seriesId: IMPORTED_SERIES }),
+      event({ id: OWN, seriesId: null, color: 'teal' }),
+      event({ ...plain, id: ALL_DAY, allDay: true }),
+      event({ ...plain, id: ORDINARY }),
+    ])
+    const result = await getAppScheduleFor(USER, WEEK)
+    const { events } = (result as { data: ApiSchedule }).data
+    expect(events.map(({ id, color, colorHex }) => [id, color, colorHex])).toEqual([
+      [ONE_OFF, null, '#0b8043'],
+      [SESSION, null, '#3f51b5'],
+      [OWN, 'teal', null],
+      [ALL_DAY, null, '#8e24aa'],
+      [ORDINARY, null, null],
+    ])
+    expect(importedColors).toHaveBeenCalledExactlyOnceWith(USER)
+  })
+
+  it('is answered on one event', async () => {
+    importedColors.mockResolvedValue(COLORS)
+    rows.eventRow.mockResolvedValue(event({ ...plain, id: ONE_OFF }))
+    const result = await getAppEventFor(USER, ONE_OFF)
+    expect(result).toMatchObject({ data: { color: null, colorHex: '#0b8043' } })
+    expect(eventSchema.parse((result as { data: unknown }).data)).toMatchObject({
+      colorHex: '#0b8043',
+    })
+    expect(importedColors).toHaveBeenCalledExactlyOnceWith(USER)
+  })
+
+  it('is not looked up when every event has a colour of its own, or there is none', async () => {
+    rows.scheduleRows.mockResolvedValue([event()])
+    await getAppScheduleFor(USER, WEEK)
+    rows.eventRow.mockResolvedValue(event())
+    await getAppEventFor(USER, EVENT)
+    rows.scheduleRows.mockResolvedValue([])
+    await getAppScheduleFor(USER, WEEK)
+    expect(importedColors).not.toHaveBeenCalled()
+  })
+
+  it('fails the read when it cannot be looked up', async () => {
+    importedColors.mockRejectedValue(new Error('neon down'))
+    rows.scheduleRows.mockResolvedValue([event({ color: null })])
+    await expect(getAppScheduleFor(USER, WEEK)).resolves.toEqual({ error: READ_FAILED })
   })
 })
 

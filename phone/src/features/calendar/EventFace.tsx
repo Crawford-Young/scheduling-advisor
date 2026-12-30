@@ -3,7 +3,8 @@ import { Text, useWindowDimensions, View } from 'react-native'
 import { Pin } from 'lucide-react-native'
 import type { DayPart } from '@/pure/calendar-parts'
 import { fonts, rgb } from '@/theme/tokens'
-import { faceLines, fillOf, ON_EVENT } from './event-look'
+import { useTheme } from '@/theme/useTheme'
+import { edgeOn, faceLines, fillOf, textOn } from './event-look'
 import type { GridSizes } from './sizes'
 
 const PIN_SIZE = 16
@@ -20,11 +21,13 @@ export interface EventFaceProps {
 /** What a block looks like. The control around it says what it is. */
 export function EventFace({ part, sizes, height, sub }: EventFaceProps): ReactElement {
   const { fontScale } = useWindowDimensions()
+  const { scheme } = useTheme()
   const { event, fromBefore, toAfter } = part
   const lines = faceLines(sizes, height, fontScale)
   const isLow = lines.title === 1 && !lines.sub
   const hasPin = event.fixed && sizes.sub !== null
-  const textColor = rgb(ON_EVENT)
+  const fill = fillOf(event, scheme)
+  const textColor = rgb(textOn(fill))
   // Square where the event goes on into the day before or after.
   const topRadius = fromBefore ? 0 : sizes.radius
   const bottomRadius = toAfter ? 0 : sizes.radius
@@ -35,7 +38,7 @@ export function EventFace({ part, sizes, height, sub }: EventFaceProps): ReactEl
       className={`overflow-hidden ${isLow ? 'justify-center' : ''}`}
       style={{
         height,
-        backgroundColor: fillOf(event),
+        backgroundColor: fill,
         borderTopLeftRadius: topRadius,
         borderTopRightRadius: topRadius,
         borderBottomLeftRadius: bottomRadius,
@@ -48,8 +51,8 @@ export function EventFace({ part, sizes, height, sub }: EventFaceProps): ReactEl
       {event.fixed ? (
         <View
           testID="event-edge"
-          className="absolute bottom-0 left-0 top-0 bg-foreground"
-          style={{ width: sizes.edge }}
+          className="absolute bottom-0 left-0 top-0"
+          style={{ width: sizes.edge, backgroundColor: edgeOn(fill, scheme) }}
         />
       ) : null}
       <Text

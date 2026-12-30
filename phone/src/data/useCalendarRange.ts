@@ -2,12 +2,12 @@ import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tans
 import { useEffect, useMemo, useState } from 'react'
 
 import { addDays, weekStartOf } from '@/pure/days'
-import type { Habits, Schedule, ScheduleEvent } from '@/pure/types'
+import type { Habits, ScheduleEvent } from '@/pure/types'
 
 import type { CalendarRange } from './calendar-range'
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
-import { dataOf, habitsKey, LoadError, loadWeek, profileKey, weekKey } from './queries'
+import { habitsQuery, LoadError, profileQuery, weekQuery, type LoadedSchedule } from './queries'
 
 const DAYS_PER_WEEK = 7
 const NO_EVENTS: readonly ScheduleEvent[] = []
@@ -18,7 +18,7 @@ export interface CalendarData {
   readonly use24h: boolean
 }
 
-type Week = UseQueryResult<Schedule>
+type Week = UseQueryResult<LoadedSchedule>
 
 /** Each event once, as the week loaded last has it: two weeks both bring the day between them. */
 function joined(weeks: readonly Week[]): readonly ScheduleEvent[] {
@@ -29,9 +29,12 @@ function joined(weeks: readonly Week[]): readonly ScheduleEvent[] {
   return [...byId.values()]
 }
 
-function reasonOf(weeks: readonly Week[]): 'offline' | 'failed' | null {
+function staleOf(weeks: readonly Week[]): CalendarRange['stale'] {
   const errors = weeks.flatMap((week) => (week.isError ? [week.error] : []))
-  if (errors.length === 0) return null
+  if (errors.length === 0) {
+    // The first load over the phone's copy is still running.
+    return weeks.some((week) => week.data?.kept === true && week.isFetching) ? 'kept' : null
+  }
   const offline = errors.some((error) => error instanceof LoadError && error.kind === 'offline')
   return offline ? 'offline' : 'failed'
 }
@@ -44,28 +47,16 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   const { mode, source, timeZone, ready } = useData()
   const client = useQueryClient()
   // Whose events these are, asked for as `useWeek` asks, so each is loaded once.
-  const profile = useQuery({
-    queryKey: profileKey(mode),
-    queryFn: () => dataOf(source.getProfile()),
-    enabled: ready,
-  })
-  const habits = useQuery({
-    queryKey: habitsKey(mode),
-    queryFn: () => dataOf(source.getHabits({ timeZone })),
-    enabled: ready,
-  })
+  const profile = useQuery({ ...profileQuery(source, mode), enabled: ready })
+  const habits = useQuery({ ...habitsQuery(source, mode, timeZone), enabled: ready })
   const [refreshing, setRefreshing] = useState(false)
 
   const first = weekStartOf(dates[0]!)
   const last = weekStartOf(dates[dates.length - 1]!)
-  const query = (weekStart: string) => ({
-    queryKey: weekKey(mode, weekStart),
-    queryFn: () => loadWeek(source, weekStart, timeZone),
-  })
   // A view shows seven days at most, so it falls in one week or in two.
   const weeks = useQueries({
     queries: (first === last ? [first] : [first, last]).map((weekStart) => ({
-      ...query(weekStart),
+      ...weekQuery(client, source, mode, weekStart, timeZone),
       enabled: ready,
     })),
   })
@@ -88,10 +79,7 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   useEffect(() => {
     if (!isThere) return
     for (const weekStart of [before, after]) {
-      void client.prefetchQuery({
-        queryKey: weekKey(mode, weekStart),
-        queryFn: () => loadWeek(source, weekStart, timeZone),
-      })
+      void client.prefetchQuery(weekQuery(client, source, mode, weekStart, timeZone))
     }
   }, [isThere, before, after, client, mode, source, timeZone])
 
@@ -104,7 +92,7 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
     range: {
       status,
       events,
-      stale: reasonOf(weeks),
+      stale: staleOf(weeks),
       loadedAtMs:
         loaded.length === 0 ? null : Math.min(...loaded.map((week) => week.dataUpdatedAt)),
       truncated: loaded.some((week) => week.data.truncated),

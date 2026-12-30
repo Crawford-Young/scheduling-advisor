@@ -4,7 +4,7 @@ import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
 import { addDays } from '@/pure/days'
-import type { Schedule } from '@/pure/types'
+import type { Habits, Profile, Schedule } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import type { ApiFailure, ApiResult, CybondSource } from './source'
@@ -41,7 +41,7 @@ export async function dataOf<T>(call: Promise<ApiResult<T>>): Promise<T> {
 }
 
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         staleTime: STALE_MS,
@@ -53,6 +53,15 @@ export function createQueryClient(): QueryClient {
       },
     },
   })
+  return client
+}
+
+/** The week as the queries hold it. */
+export interface LoadedSchedule extends Schedule {
+  /** When it was asked for. Habit counts from before this are not of the same load. */
+  readonly askedAtMs: number
+  /** Read from the phone, and not loaded since. */
+  readonly kept?: boolean
 }
 
 export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] => [
@@ -68,11 +77,15 @@ export const eventKey = (mode: CacheMode, eventId: string): readonly string[] =>
 export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
 export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
 
-/** The seven days, and the day before them for what runs past midnight into the first. */
+/**
+ * The seven days, and the day before them for what runs past midnight into the first. When only
+ * that day fails, the one already held in `previous` stays.
+ */
 export async function loadWeek(
   source: CybondSource,
   weekStart: string,
   timeZone: string,
+  previous?: Schedule,
 ): Promise<Schedule> {
   const dayBefore = addDays(weekStart, -1)
   // Two calls, because one answers seven days at most.
@@ -82,11 +95,54 @@ export async function loadWeek(
     ),
     source.getSchedule({ from: dayBefore, to: dayBefore, timeZone }),
   ])
-  if (!before.ok) return week
+  let earlier: Pick<Schedule, 'events' | 'truncated'>
+  if (before.ok) earlier = before.data
+  else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
+    const events = previous.events.filter((event) => event.localDate === dayBefore)
+    earlier = { events, truncated: previous.truncated }
+  } else return week
   return {
     ...week,
     from: dayBefore,
-    events: [...before.data.events, ...week.events],
-    truncated: before.data.truncated || week.truncated,
+    events: [...earlier.events, ...week.events],
+    truncated: earlier.truncated || week.truncated,
   }
+}
+
+export interface Query<T> {
+  readonly queryKey: readonly string[]
+  readonly queryFn: () => Promise<T>
+}
+
+// One definition each, for every hook that reads them: the cache holds whichever answered last.
+
+export function weekQuery(
+  client: QueryClient,
+  source: CybondSource,
+  mode: CacheMode,
+  weekStart: string,
+  timeZone: string,
+): Query<LoadedSchedule> {
+  const queryKey = weekKey(mode, weekStart)
+  return {
+    queryKey,
+    queryFn: async () => {
+      const askedAtMs = Date.now()
+      const previous = client.getQueryData<LoadedSchedule>(queryKey)
+      // Not spread over `previous`: what comes back is loaded, so it is not `kept`.
+      return { ...(await loadWeek(source, weekStart, timeZone, previous)), askedAtMs }
+    },
+  }
+}
+
+export function profileQuery(source: CybondSource, mode: CacheMode): Query<Profile> {
+  return { queryKey: profileKey(mode), queryFn: () => dataOf(source.getProfile()) }
+}
+
+export function habitsQuery(
+  source: CybondSource,
+  mode: CacheMode,
+  timeZone: string,
+): Query<Habits> {
+  return { queryKey: habitsKey(mode), queryFn: () => dataOf(source.getHabits({ timeZone })) }
 }

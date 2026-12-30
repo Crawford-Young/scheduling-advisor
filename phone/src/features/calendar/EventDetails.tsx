@@ -44,6 +44,7 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
   const { event, description, today, timeZone, use24h } = props
   const { onOpenSession, onCheckIn, onClose } = props
   const insets = useSafeAreaInsets()
+  const { scheme } = useTheme()
 
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
@@ -52,7 +53,7 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
       </View>
       <ScrollView className="flex-1" contentContainerClassName="gap-5 px-4 pb-6 pt-1">
         <View className="flex-row gap-3">
-          <View className="w-1 rounded-full" style={{ backgroundColor: fillOf(event) }} />
+          <View className="w-1 rounded-full" style={{ backgroundColor: fillOf(event, scheme) }} />
           <Text
             accessibilityRole="header"
             className="flex-1 font-sans-bold text-2xl tracking-[-0.44px] text-foreground"
