@@ -92,8 +92,10 @@ describe('buildDay: the habit path', () => {
     expect(day([running, strength]).path[0]?.state).toBe('next')
   })
 
-  it('goes by the start when there is no end', () => {
-    const open = event('Walk', at('16:00'), { endAt: null })
+  it('takes an event with no end for as long as its block in the calendar', () => {
+    const begun = event('Walk', at('16:30'), { endAt: null })
+    expect(day([begun, strength]).path.map((s) => s.state)).toEqual(['next', 'later'])
+    const open = event('Walk', at('16:28'), { endAt: null })
     expect(day([open, strength]).path.map((s) => s.state)).toEqual(['missed', 'next'])
   })
 
@@ -414,4 +416,18 @@ describe('datesWithEvents', () => {
       '2027-01-08',
     ])
   })
+})
+
+it('puts an all-day event made in another zone on its own day only', () => {
+  // New York's January 5, stored as 00:00 to 23:59 there.
+  const fair = event('Fair', at('05:00'), {
+    tracked: false,
+    allDay: true,
+    endAt: at('04:59', '2027-01-06'),
+  })
+  const inChicago = (date: string) =>
+    day([fair], { date, timeZone: 'America/Chicago' }).rest.map(({ event: { id } }) => id)
+  expect(inChicago('2027-01-04')).toEqual([])
+  expect(inChicago(TODAY)).toEqual(['Fair'])
+  expect(datesWithEvents([fair], 'America/Chicago')).toEqual(new Set([TODAY]))
 })

@@ -8,6 +8,7 @@ import {
   authorizeUrl,
   ISSUER,
   parseCallback,
+  type Callback,
   REDIRECT_URI,
   REVOKE_LIMIT_MS,
   type OAuthClient,
@@ -41,7 +42,10 @@ export type SignInResult =
   | { readonly kind: 'no_browser' }
 
 export type SignOutResult =
-  /** A hook said no. Nothing changed. */
+  /**
+   * Nothing changed: a hook said no, or this sign-in was over before they had all answered. It
+   * ended by itself then, or a newer one took its place, which stays.
+   */
   | { readonly kind: 'kept' }
   | {
       readonly kind: 'signed_out'
@@ -78,6 +82,12 @@ export interface AuthSession {
   completeFromLink(url: string, needs: SignInNeeds): Promise<SignInResult>
   signOut(needs: SignOutNeeds): Promise<SignOutResult>
   /**
+   * Replaces the job that is waited for right before a sign-in or a sign-out changes the tokens:
+   * it stops whatever still works for the person before. When it fails at a sign-in, nobody is
+   * signed in afterwards. A sign-in that the server ends does not wait for it.
+   */
+  beforeChange(job: () => Promise<void>): void
+  /**
    * For whoever keeps an answer: take a mark before the request, and right before each write ask
    * `isCurrent`. False means that the answer belongs to a session that is over.
    */
@@ -90,6 +100,8 @@ export interface AuthSessionOptions {
   readonly attempts: Attempts
   readonly oauth: Pick<OAuthClient, 'exchangeCode' | 'revoke'>
   readonly openBrowser: OpenBrowser
+  /** Android: any link to the app ends the wait for the browser, also one from another app. */
+  readonly browserTakesAnyLink: boolean
 }
 
 const succeeds = (call: Promise<unknown>): Promise<boolean> =>
@@ -119,17 +131,22 @@ function exchangeFailure({ kind, retryAfterSec }: OAuthFailure): SignInResult {
 
 /** The browser's answer to a sign-in, while it is checked. */
 interface Answer {
-  /** How many sign-ins had been started when it arrived. It belongs to one of those. */
+  /** Which sign-in it answers, counted from the start of the app. 0: one from before. */
   readonly begun: number
   /** Someone signed out, or a newer sign-in finished: nobody may be signed in with it any more. */
   over: boolean
 }
 
 export function createSession(options: AuthSessionOptions): AuthSession {
-  const { tokens, attempts, oauth, openBrowser } = options
+  const { tokens, attempts, oauth, openBrowser, browserTakesAnyLink } = options
+  let leave = (): Promise<void> => Promise.resolve()
   let signingIn: Promise<SignInResult> | null = null
   /** How many sign-ins were started since the app was. */
   let begun = 0
+  /** Which of them each state belongs to. */
+  const numbers = new Map<string, number>()
+  /** Someone signed out: nobody may be signed in any more with this one or those before it. */
+  let droppedUpTo = -1
   /** In the order they arrived. */
   const answers = new Set<Answer>()
 
@@ -152,10 +169,11 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     needs: SignInNeeds,
     foreign: 'ignored' | 'try_again',
   ): Promise<SignInResult> {
-    const answer: Answer = { begun, over: false }
+    const callback = parseCallback(url)
+    const answer: Answer = { begun: numbers.get(callback?.state ?? '') ?? 0, over: false }
     answers.add(answer)
     try {
-      return await check(answer, url, needs, foreign)
+      return await check(answer, callback, needs, foreign)
     } finally {
       answers.delete(answer)
     }
@@ -163,18 +181,19 @@ export function createSession(options: AuthSessionOptions): AuthSession {
 
   async function check(
     answer: Answer,
-    url: string,
+    callback: Callback | null,
     { clearCaches }: SignInNeeds,
     foreign: 'ignored' | 'try_again',
   ): Promise<SignInResult> {
     // A function, because `over` changes while this waits.
     const isOver = (): boolean => answer.over
-    const callback = parseCallback(url)
     const claim = await attempts.claim(callback?.state ?? null)
     if (isOver()) return { kind: 'cancelled' }
     if (claim.kind === 'none') return { kind: 'ignored' }
     if (claim.kind === 'unreadable') return { kind: 'storage' }
     if (claim.kind === 'other_state') return { kind: foreign }
+    // The sign-out could not remove its attempt.
+    if (answer.begun <= droppedUpTo) return { kind: 'ignored' }
     if (claim.kind !== 'claimed' || callback?.iss !== ISSUER) return { kind: 'try_again' }
     if (callback.error === 'access_denied') return { kind: 'refused' }
     if (callback.code === null) return { kind: 'try_again' }
@@ -190,10 +209,27 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     }
     if (!result.ok) return exchangeFailure(result.error)
 
+    let before: SessionMark
+    let left: boolean
+    do {
+      before = tokens.mark()
+      left = await succeeds(leave())
+      if (isOver()) {
+        void oauth.revoke(result.tokens.refreshToken)
+        return { kind: 'cancelled' }
+      }
+      // Again when an older sign-in landed meanwhile: that one has to be left now.
+    } while (!tokens.isCurrent(before))
+
     // Older ones only: a newer one that is still under way replaces this one when it lands.
     for (const older of answers) {
       if (older === answer) break
       older.over = true
+    }
+    if (!left) {
+      void oauth.revoke(result.tokens.refreshToken)
+      await undo()
+      return { kind: 'storage' }
     }
     const replaced = await tokens.adopt(result.tokens)
     void revoke(replaced)
@@ -210,19 +246,24 @@ export function createSession(options: AuthSessionOptions): AuthSession {
 
   async function signIn(needs: SignInNeeds): Promise<SignInResult> {
     let url: string
-    begun += 1
+    const own = (begun += 1)
     try {
-      url = authorizeUrl(await attempts.begin())
+      const attempt = await attempts.begin()
+      numbers.set(attempt.state, own)
+      url = authorizeUrl(attempt)
     } catch {
+      // The one before may still be stored, and a sign-out leaves it to this one to replace it.
+      if (begun === own) await attempts.clear()
       return { kind: 'storage' }
     }
     try {
       const result = await openBrowser(url, REDIRECT_URI)
       // The attempt stays: on Android "closed" can be reported just before the link arrives.
       if (result.type !== 'success' || result.url === undefined) return { kind: 'cancelled' }
-      return await complete(result.url, needs, 'try_again')
+      return await complete(result.url, needs, browserTakesAnyLink ? 'ignored' : 'try_again')
     } catch {
-      await attempts.clear()
+      // A newer sign-in has replaced the attempt.
+      if (begun === own) await attempts.clear()
       return { kind: 'no_browser' }
     }
   }
@@ -251,11 +292,16 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     completeFromLink: (url, needs) => complete(url, needs, 'ignored'),
     mark: () => tokens.mark(),
     isCurrent: (mark) => tokens.isCurrent(mark),
+    beforeChange(job) {
+      leave = job
+    },
     async signOut({ confirm, clearCaches }) {
+      const mark = tokens.mark()
       const begunBefore = begun
-      if (!(await allAgree(confirm))) return { kind: 'kept' }
+      if (!(await allAgree(confirm)) || !tokens.isCurrent(mark)) return { kind: 'kept' }
       // At once, and the attempt with it: nothing that began before the person asked for this may
       // still sign in, and a sign-in that began after it is not touched.
+      droppedUpTo = begunBefore
       for (const answer of answers) {
         if (answer.begun <= begunBefore) answer.over = true
       }
@@ -265,6 +311,8 @@ export function createSession(options: AuthSessionOptions): AuthSession {
         signingIn = null
         dropped = attempts.clear()
       }
+      const left = await succeeds(leave())
+      if (!tokens.isCurrent(mark)) return { kind: 'kept' }
       const ended = await tokens.end()
       // The phone is wiped while the server is told, not after: closing the app during those
       // seconds must not leave the tokens behind.
@@ -274,7 +322,7 @@ export function createSession(options: AuthSessionOptions): AuthSession {
         succeeds(clearCaches()),
         dropped,
       ])
-      return { kind: 'signed_out', revoked, wiped: stored && cleared }
+      return { kind: 'signed_out', revoked, wiped: left && stored && cleared }
     },
   }
 }

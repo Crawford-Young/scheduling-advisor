@@ -4,7 +4,10 @@ import Constants from 'expo-constants'
 import { Button } from '@/components/Button'
 import { NotHereYet } from '@/components/NotHereYet'
 import { useSession } from '@/data/session-store'
+import { useSignedInData } from '@/data/signed-in-context'
 import { useProfile } from '@/data/useProfile'
+import { UNREADABLE_TEXT, waitingText } from '@/features/check-in-queue/left-text'
+import { useCheckInQueue } from '@/features/check-in-queue/useCheckInQueue'
 
 function Demo(): ReactElement {
   const leave = useSession((session) => session.leaveDemo)
@@ -15,6 +18,18 @@ function Demo(): ReactElement {
         This is the demo. Its events are made up, and nothing you do here leaves this phone.
       </Text>
       <Button label="Leave demo" look="outline" onPress={() => void leave()} />
+    </>
+  )
+}
+
+function CheckInsLeft(): ReactElement {
+  const { waitingCount, unreadableCount } = useCheckInQueue(useSignedInData()?.queue ?? null)
+  const look = 'text-center font-sans text-base text-foreground'
+
+  return (
+    <>
+      {waitingCount > 0 ? <Text className={look}>{waitingText(waitingCount)}</Text> : null}
+      {unreadableCount > 0 ? <Text className={look}>{UNREADABLE_TEXT}</Text> : null}
     </>
   )
 }
@@ -34,6 +49,7 @@ function Account(): ReactElement {
       <Text className="py-4 text-center font-sans-semibold text-lg text-foreground">
         {name ?? 'You are signed in.'}
       </Text>
+      <CheckInsLeft />
       <Button
         label={signingOut ? 'Signing out…' : 'Sign out'}
         look="outline"

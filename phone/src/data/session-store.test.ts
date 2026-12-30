@@ -1,4 +1,5 @@
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 import { createSessionStore } from './session-store'
@@ -50,16 +51,30 @@ it('reads a stored mode it does not know as signed out', async () => {
 it('clears the week kept for the demo when leaving, and no other', async () => {
   const store = createMemoryStore()
   const week = { timeZone: 'Etc/UTC', from: '2027-01-02', to: '2027-01-09', truncated: false }
-  const loaded = { week: { ...week, events: [] }, profile: null, habits: null }
-  await createWeekCache(store, 'demo').save(loaded)
-  await createWeekCache(store, 'live').save(loaded)
+  await createWeekCache(store, 'demo').save('week', { ...week, events: [] }, 0)
+  await createWeekCache(store, 'live').save('week', { ...week, events: [] }, 0)
   const session = inBrowser(store)
   await session.getState().startDemo()
 
   await session.getState().leaveDemo()
 
-  expect(await createWeekCache(store, 'demo').read()).toBeNull()
-  expect(await createWeekCache(store, 'live').read()).not.toBeNull()
+  expect((await createWeekCache(store, 'demo').read()).week).toBeNull()
+  expect((await createWeekCache(store, 'live').read()).week).not.toBeNull()
+})
+
+it('removes the runs the demo kept when leaving, and no other', async () => {
+  const store = createMemoryStore()
+  const demo = runKeyOf('demo', 'event-1', '2027-01-05')
+  const live = runKeyOf('live', 'event-1', '2027-01-05')
+  await keepRun(store, demo, 'a run')
+  await keepRun(store, live, 'a run')
+  const session = inBrowser(store)
+  await session.getState().startDemo()
+
+  await session.getState().leaveDemo()
+
+  expect(await store.getItem(demo)).toBeNull()
+  expect(await store.getItem(live)).toBe('a run')
 })
 
 it('does not undo a choice made while it was still reading', async () => {
@@ -76,7 +91,7 @@ it('works for as long as the app runs when the phone cannot store anything', asy
   expect(session.getState().mode).toBe('signed-out')
   await session.getState().startDemo()
   expect(session.getState().mode).toBe('demo')
-  await session.getState().leaveDemo()
+  await expect(session.getState().leaveDemo()).resolves.toBeUndefined()
   expect(session.getState().mode).toBe('signed-out')
 })
 
@@ -109,6 +124,9 @@ describe('on a phone', () => {
     const opened = open(phone)
     await opened.session().restore()
     await opened.session().signIn()
+    // As the app does at once, so the check-ins on the phone are read.
+    opened.app.openData()
+    await nextTick()
     return { phone, ...opened }
   }
 
@@ -356,6 +374,15 @@ describe('on a phone', () => {
     expect(session().signingIn).toBe(false)
   })
 
+  it('is not busy for good when what comes after a sign-in breaks', async () => {
+    const { phone, session, app } = await signedIn()
+    const link = await linkToCome(phone, { session })
+    phone.server.next('offline')
+    jest.spyOn(app.auth.session, 'restore').mockRejectedValueOnce(new Error('made up'))
+    expect(await session().completeFromLink(link)).toBe('offline')
+    expect(session()).toMatchObject({ mode: 'signed-in', signingIn: false })
+  })
+
   it('notices when a failed sign-in ended the one before it', async () => {
     const phone = createFakePhone()
     let clears = 0
@@ -459,6 +486,22 @@ describe('on a phone', () => {
     await session().signIn()
     await session().signOut()
     expect(session()).toMatchObject({ mode: 'signed-in', signingOut: false, notice: null })
+  })
+
+  it('keeps a sign-in that finished before the sign-out was agreed to', async () => {
+    const { phone, session, app } = await signedIn()
+    const signOut = app.auth.session.signOut
+    jest.spyOn(app.auth.session, 'signOut').mockImplementationOnce((needs) => {
+      const signIn = async (): Promise<boolean> => {
+        await session().signIn()
+        return true
+      }
+      return signOut({ ...needs, confirm: [...needs.confirm, signIn] })
+    })
+    await session().signOut()
+    expect(session()).toMatchObject({ mode: 'signed-in', signIns: 2, signingOut: false })
+    expect(await app.openData().source.getProfile()).toMatchObject({ ok: true })
+    expect(phone.server.liveSignIns()).toBe(1)
   })
 
   it('keeps a sign-in that finished while the one before was signed out', async () => {

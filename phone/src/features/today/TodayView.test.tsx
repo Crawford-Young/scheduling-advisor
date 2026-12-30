@@ -136,6 +136,78 @@ describe('the path', () => {
     expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
   })
 
+  it('leaves the counts out when the habits are of an earlier week, and says nothing of them', async () => {
+    const habits = makeHabits({ id: 'strength', weeklyTarget: 3, completedThisWeek: 1 })
+    await show({
+      events: [makeEvent('strength', at('17:30'))],
+      habits: { ...habits, weekStart: '2026-12-27', weekEnd: '2027-01-02' },
+      olderHabits: { loadedAtMs: Date.parse(at('11:50', '2027-01-01')), failed: true },
+    })
+
+    expect(screen.queryByText(/this week/)).toBeNull()
+    expect(screen.queryByText(/^Habit counts/)).toBeNull()
+    expect(screen.queryByText('Try again')).toBeNull()
+  })
+
+  describe('with counts older than the week', () => {
+    const older = {
+      events: [makeEvent('strength', at('17:30'))],
+      habits: makeHabits({ id: 'strength', weeklyTarget: 3, completedThisWeek: 1 }),
+      olderHabits: { loadedAtMs: Date.parse(at('11:50')), failed: false },
+    }
+
+    it('keeps them, and says when they were loaded', async () => {
+      await show(older)
+      expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
+      expect(screen.getByText('Habit counts loaded at 11:50 AM.')).toBeOnTheScreen()
+      expect(screen.queryByText('Try again')).toBeNull()
+    })
+
+    it('says the day when that was not today', async () => {
+      const loadedAtMs = Date.parse(at('11:50', '2027-01-04'))
+      await show({ ...older, olderHabits: { loadedAtMs, failed: false } })
+      expect(
+        screen.getByText('Habit counts loaded on Monday, Jan 4 at 11:50 AM.'),
+      ).toBeOnTheScreen()
+    })
+
+    it('offers to try again after a failure', async () => {
+      const refresh = jest.fn()
+      await show({ ...older, olderHabits: { ...older.olderHabits, failed: true }, refresh })
+      await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
+      expect(refresh).toHaveBeenCalledTimes(1)
+    })
+
+    it('gives older counts their own line under an old week, with one way to try again', async () => {
+      await show({ ...older, olderHabits: { ...older.olderHabits, failed: true }, stale: 'failed' })
+      expect(screen.getByText('Could not refresh. Loaded at 4:50 PM.')).toBeOnTheScreen()
+      expect(screen.getByText('Habit counts loaded at 11:50 AM.')).toBeOnTheScreen()
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('offers to try again for the counts when the week is only offline', async () => {
+      await show({
+        ...older,
+        olderHabits: { ...older.olderHabits, failed: true },
+        stale: 'offline',
+      })
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('leaves it at the one line when the counts are as new as the week', async () => {
+      const loadedAtMs = Date.parse(at('16:50'))
+      await show({ ...older, olderHabits: { loadedAtMs, failed: true }, stale: 'failed' })
+      expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
+      expect(screen.getAllByText(/loaded (at|on) /i)).toHaveLength(1)
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('says nothing of counts that are not on screen', async () => {
+      await show({ ...older, events: [] })
+      expect(screen.queryByText(/^Habit counts/)).toBeNull()
+    })
+  })
+
   it('leaves the bars out for a large target', async () => {
     await show({
       events: [STRENGTH],
@@ -403,6 +475,26 @@ describe('old and missing data', () => {
     expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
   })
 
+  it('says so when the days before the week did not load, and never that nothing is planned', async () => {
+    const refresh = jest.fn()
+    await show({ incomplete: true, refresh })
+
+    expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
+    expect(screen.queryByText(/Nothing planned/)).toBeNull()
+    await userEvent.press(screen.getByRole('button', { name: 'Try again' }))
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['offline', 'kept', 'failed'] as const)(
+    'adds no second way to try again when the week is stale, %s',
+    async (stale) => {
+      await show({ incomplete: true, stale })
+
+      const buttons = screen.queryAllByRole('button', { name: 'Try again' })
+      expect(buttons).toHaveLength(stale === 'failed' ? 1 : 0)
+    },
+  )
+
   it('has no such lines for a fresh, whole week', async () => {
     await show()
 
@@ -461,5 +553,23 @@ it.each(['light', 'dark'] as const)('uses the colours of the %s theme', async (s
   expect(screen.getByTestId('node-strength', { includeHiddenElements: true })).toHaveStyle({
     borderColor: rgb(colors[scheme].accent),
     backgroundColor: rgb(colors[scheme]['accent-subtle']),
+  })
+})
+
+describe('check-ins the server does not have', () => {
+  const step = makeEvent('run', at('12:00'))
+  const lunch = makeEvent('lunch', at('13:00'), { tracked: false })
+  const week = makeWeek({ events: [step, lunch] })
+
+  it('are marked on their events, also for a screen reader', async () => {
+    await render(<TodayView week={week} waiting={new Set(['run', 'lunch'])} />)
+    expect(screen.getAllByText('Waiting to be sent')).toHaveLength(2)
+    expect(screen.getAllByLabelText(/, waiting to be sent$/)).toHaveLength(2)
+  })
+
+  it('have a line when something is wrong with them', async () => {
+    await render(<TodayView week={week} problems={['Some are stuck.']} />)
+    expect(screen.queryByText('Waiting to be sent')).toBeNull()
+    expect(screen.getByText('Some are stuck.')).toBeOnTheScreen()
   })
 })

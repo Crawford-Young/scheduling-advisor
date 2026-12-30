@@ -168,7 +168,8 @@ export function createTokens({ store, oauth, now = Date.now }: TokensOptions): T
   }
 
   async function replaceWith(next: Session | null): Promise<Ended> {
-    await load().catch(() => undefined)
+    // Without a pause once the store was read: who looked at a mark just before can rely on it.
+    if (current === undefined) await load().catch(() => undefined)
     const last = current
     change(next)
     const stored = persist()

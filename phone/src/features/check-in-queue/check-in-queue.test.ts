@@ -2,7 +2,12 @@ import type { SaveCheckInRequest } from '@/api/contract'
 import type { ApiFailure } from '@/data/source'
 import type { CheckIn, ItemResult } from '@/pure/types'
 
-import { createCheckInQueue, type CheckInQueue, type TappedCheckIn } from './check-in-queue'
+import {
+  createCheckInQueue,
+  type CheckInQueue,
+  type FlushResult,
+  type TappedCheckIn,
+} from './check-in-queue'
 import { storedListText, type StoredList } from './stored-list'
 import {
   createClock,
@@ -741,6 +746,82 @@ describe("another person's token", () => {
   })
 })
 
+describe('onAnswer', () => {
+  it('is told of each final answer, and has done its part before the list lets go', async () => {
+    const queue = open()
+    const told: unknown[] = []
+    const gate = createGate()
+    const stop = queue.onAnswer(async ({ eventId, request, held }) => {
+      told.push([eventId, request.kind, held?.outcome])
+      await gate.opened
+    })
+    await queue.enqueue('run', DID)
+    const round = queue.flush()
+    await settled()
+    expect(told).toEqual([['run', 'day', 'saved']])
+    expect(queue.list().waiting).toHaveLength(1)
+    gate.open()
+    await round
+    expect(queue.list().waiting).toEqual([])
+
+    server.fail = () => ({ kind: 'refused', status: 404, code: 'not_found' })
+    await queue.enqueue('swim', DID)
+    await queue.flush()
+    expect(told.at(-1)).toEqual(['swim', 'day', undefined])
+
+    // A refused one stays in the list as long.
+    let isListed: boolean | undefined
+    const stopLooking = queue.onAnswer(async () => {
+      await settled()
+      isListed = queue.list().waiting.length === 1
+    })
+    await queue.enqueue('swim', DID)
+    await queue.flush()
+    stopLooking()
+    expect(isListed).toBe(true)
+    told.pop()
+
+    // None that waits on, and none once it is stopped.
+    server.fail = () => OFFLINE
+    await queue.enqueue('gym', DID)
+    await queue.flush()
+    server.fail = () => undefined
+    stop()
+    await queue.flush({ retryNow: true })
+    expect(told).toHaveLength(2)
+  })
+
+  it('goes on when a listener fails', async () => {
+    const queue = open()
+    queue.onAnswer(() => Promise.reject(new Error('listener')))
+    await queue.enqueue('run', DID)
+    expect((await queue.flush()).sent).toHaveLength(1)
+    expect(queue.list().waiting).toEqual([])
+  })
+})
+
+describe('onRound', () => {
+  it('tells of each round once when it begins, whoever joins it, until it is stopped', async () => {
+    const queue = open()
+    const rounds: Promise<FlushResult>[] = []
+    const stop = queue.onRound((round) => void rounds.push(round))
+    await queue.enqueue('run', DID)
+    expect(rounds).toEqual([])
+
+    const first = queue.flush()
+    const joined = queue.flush({ retryNow: true })
+    expect(rounds).toHaveLength(1)
+    await Promise.all([first, joined])
+    expect((await rounds[0])?.sent).toMatchObject([{ eventId: 'run' }])
+
+    await queue.flush()
+    expect(rounds).toHaveLength(2)
+    stop()
+    await queue.flush()
+    expect(rounds).toHaveLength(2)
+  })
+})
+
 describe('an error thrown in a round', () => {
   it('by a send that throws at once counts as no network, and jams nothing', async () => {
     let broken = true
@@ -768,8 +849,14 @@ describe('an error thrown in a round', () => {
       throw new Error('listener')
     })
     queue.subscribe(changed)
+    const told = jest.fn()
+    queue.onRound(() => {
+      throw new Error('listener')
+    })
+    queue.onRound(told)
     expect(await queue.enqueue('run', DID)).toEqual({ ok: true })
     expect((await queue.flush()).sent).toHaveLength(1)
+    expect(told).toHaveBeenCalledTimes(1)
     expect(changed).toHaveBeenCalledTimes(2)
     expect(queue.list().waiting).toEqual([])
   })
@@ -1273,6 +1360,47 @@ describe('clear', () => {
     gate.open()
     await flushed
     expect(queue.list()).toMatchObject({ waiting: [], refused: [] })
+    expect(disk.entries.size).toBe(0)
+  })
+})
+
+describe('take', () => {
+  const MORNING = '2027-01-05T08:00:00.000Z'
+  const older: StoredList = {
+    waiting: [
+      { eventId: 'run', checkIn: at(DIDNT, MORNING) },
+      { eventId: 'gym', checkIn: at(SESSION, MORNING) },
+    ],
+    refused: [{ eventId: 'swim', checkIn: at(DID, MORNING), code: 'not_found' }],
+    unreadable: ['made up'],
+  }
+
+  it('puts an older list in front, each with its own moment, and the later answer wins', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    await queue.take(older)
+    expect(waitingEvents(queue)).toEqual(['gym', 'run'])
+    expect(queue.list()).toMatchObject({ refused: older.refused, unreadable: older.unreadable })
+    const reopened = open()
+    await reopened.flush()
+    expect(server.calls).toEqual([
+      { eventId: 'gym', checkIn: at(SESSION, MORNING) },
+      { eventId: 'run', checkIn: at(DID, '2027-01-05T18:00:00.000Z') },
+    ])
+  })
+
+  it('rejects when it could not be saved, and takes nothing', async () => {
+    const queue = open()
+    await settled()
+    disk.full = true
+    await expect(queue.take(older)).rejects.toThrow('disk full')
+    expect(queue.list().waiting).toEqual([])
+  })
+
+  it('takes nothing once it is stopped', async () => {
+    const queue = open()
+    await queue.stop()
+    await expect(queue.take(older)).rejects.toThrow('stopped')
     expect(disk.entries.size).toBe(0)
   })
 })

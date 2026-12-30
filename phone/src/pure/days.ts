@@ -124,3 +124,17 @@ export function formatDayTitle(date: string): string {
 export function formatDayLabel(date: string): string {
   return `${weekdayName(date)}, ${monthName(date)} ${utc(date).getUTCDate()}`
 }
+
+/**
+ * The first and last date of an all-day event. It is stored as midnight to 23:59 where it was made,
+ * so its length says how many days it is, and the day that holds most of the first is where it starts.
+ */
+export function allDayDates(
+  startMs: number,
+  endMs: number,
+  timeZone: string,
+): readonly [string, string] {
+  const days = Math.max(1, Math.round((endMs - startMs) / MS_PER_DAY))
+  const first = localDateOf(startMs + MS_PER_DAY / 2, timeZone)
+  return [first, addDays(first, days - 1)]
+}

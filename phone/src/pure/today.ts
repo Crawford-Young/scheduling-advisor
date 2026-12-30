@@ -1,12 +1,12 @@
 // One day of the loaded week, split into the habit path (tracked events that start on it) and
 // the rest, with the texts Today shows and Cy's line, which is built from counts.
 
-import { addDays, localDateOf, todayIn } from './days'
+import { endMsOf } from './calendar-layout'
+import { addDays, allDayDates, localDateOf, todayIn } from './days'
 import { formatStartAndLength, formatTime, formatUntil } from './event-time'
 import type { Habits, ScheduleEvent } from './types'
+import { weekProgress, type WeekProgress } from './week-progress'
 
-/** A habit with a larger weekly target gets the text without bars. */
-const MAX_SEGMENTS = 7
 const ALL_DAY = 'All day'
 const NUMBER_WORDS = [
   'zero',
@@ -26,13 +26,6 @@ const NUMBER_WORDS = [
 
 export type StepState = 'done' | 'next' | 'later' | 'missed' | 'skipped'
 export type StepIcon = 'check' | 'dumbbell' | 'repeat' | 'circle'
-
-export interface WeekProgress {
-  readonly text: string
-  /** How many bars to draw; null for text alone. */
-  readonly segments: number | null
-  readonly filled: number
-}
 
 export interface HabitStep {
   readonly event: ScheduleEvent
@@ -67,6 +60,7 @@ export interface DayInput {
 function span(event: ScheduleEvent, timeZone: string): readonly [string, string] {
   const startMs = Date.parse(event.startAt)
   const endMs = event.endAt === null ? startMs : Date.parse(event.endAt)
+  if (event.allDay) return allDayDates(startMs, endMs, timeZone)
   return [
     localDateOf(startMs, timeZone),
     localDateOf(Math.max(startMs, endMs - 1), timeZone),
@@ -80,7 +74,7 @@ function byTime(a: ScheduleEvent, b: ScheduleEvent): number {
 /** Whether a habit event that starts on the shown day is over. */
 function isPast(event: ScheduleEvent, { date, nowMs, timeZone }: DayInput): boolean {
   if (event.allDay) return date < todayIn(nowMs, timeZone)
-  return Date.parse(event.endAt ?? event.startAt) <= nowMs
+  return endMsOf(event) <= nowMs
 }
 
 /** Today's first unanswered event that isn't over, else its first unanswered one. */
@@ -132,12 +126,7 @@ function progressOf(event: ScheduleEvent, { habits, date }: DayInput): WeekProgr
   if (habits === null || date < habits.weekStart || date > habits.weekEnd) return null
   const habit = habits.habits.find((candidate) => candidate.id === event.seriesId)
   if (habit === undefined || habit.weeklyTarget === null) return null
-  const { weeklyTarget: target, completedThisWeek: count } = habit
-  return {
-    text: `${count} of ${target} this week`,
-    segments: target > MAX_SEGMENTS ? null : target,
-    filled: Math.min(count, target),
-  }
+  return weekProgress(habit.completedThisWeek, habit.weeklyTarget, 'this week')
 }
 
 function restText(event: ScheduleEvent, input: DayInput): string {
