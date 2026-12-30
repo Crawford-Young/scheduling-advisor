@@ -18,6 +18,8 @@ export type CacheMode = 'live' | 'demo'
 export interface KeptWeek extends Schedule {
   /** When the load that brought it began. */
   readonly askedAtMs?: number
+  /** That load did not get the days before the week. */
+  readonly incomplete?: boolean
 }
 
 export interface Kept<T> {
@@ -58,7 +60,10 @@ export function createWeekCache(store: KeyValueStore, mode: CacheMode): WeekCach
   const stored = {
     week: z.object({
       ...head,
-      week: scheduleSchema.extend({ askedAtMs: z.number().optional() }),
+      week: scheduleSchema.extend({
+        askedAtMs: z.number().optional(),
+        incomplete: z.boolean().optional(),
+      }),
       // Only the version before kept these here. Without a time, the habits came with the week.
       profile: profileSchema.nullish(),
       habits: habitsSchema.nullish(),

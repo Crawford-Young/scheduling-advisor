@@ -66,12 +66,16 @@ const bad = (kind: ApiFailure['kind']): { ok: false; error: ApiFailure } => ({
 /** Each week has a Tuesday event, and the Saturday has one that both weeks bring. */
 const ALL = [event('tue', '2027-01-05'), event('sat', '2027-01-09'), event('mon', '2027-01-11')]
 
-const answerTo = ({ from, to }: ScheduleQuery, truncated = false): ApiResult<Schedule> =>
+const answerTo = (
+  { from, to }: ScheduleQuery,
+  truncated = false,
+  events: readonly ScheduleEvent[] = ALL,
+): ApiResult<Schedule> =>
   good({
     timeZone: ZONE,
     from,
     to,
-    events: ALL.filter((item) => item.localDate >= from && item.localDate <= to),
+    events: events.filter((item) => item.localDate >= from && item.localDate <= to),
     truncated,
   })
 
@@ -90,14 +94,32 @@ let store: KeyValueStore
 const makeSource = (): CybondSource => calls
 
 /**
- * How often the seven days from a Sunday were asked for. Each load asks for its week first and the
- * seven days before second, so only every other call is a week of its own.
+ * How often a week was loaded. Its seven days are asked for by its own load, and as the days before
+ * by each load of the week after it.
  */
-const loadsOf = (weekStart: string): number =>
-  calls.getSchedule.mock.calls.filter(
-    ([{ from, to }], index) =>
-      index % 2 === 0 && from === weekStart && to === addDays(weekStart, 6),
+function loadsOf(weekStart: string): number {
+  const asked = calls.getSchedule.mock.calls.filter(
+    ([{ from, to }]) => from === weekStart && to === addDays(weekStart, 6),
   ).length
+  return asked === 0 ? 0 : asked - loadsOf(addDays(weekStart, 7))
+}
+
+/** Loads the first week, then the one after it with `later` as what the server has by then. */
+async function openOneThenBoth(
+  first: readonly ScheduleEvent[],
+  later: typeof first,
+  truncated = false,
+) {
+  calls.getSchedule.mockImplementation(async (query) =>
+    query.from >= NEXT_WEEK ? bad('refused') : answerTo(query, false, first),
+  )
+  const view = await openAndSettle()
+  calls.getSchedule.mockImplementation(async (query) => answerTo(query, truncated, later))
+  await view.rerender(OVER_THE_EDGE)
+  await pass(2_000)
+  expect(loadsOf(WEEK)).toBe(1)
+  return view
+}
 
 async function pass(ms: number): Promise<void> {
   await act(() => jest.advanceTimersByTimeAsync(ms))
@@ -164,7 +186,8 @@ describe('a range', () => {
       loadedAtMs: NOW,
       truncated: false,
       refreshing: false,
-      partial: false,
+      incomplete: false,
+      partial: null,
     })
     expect(ids(result.current)).toEqual(['tue', 'sat'])
     expect(result.current.habits).toEqual(HABITS)
@@ -189,21 +212,59 @@ describe('a range', () => {
 
   it('takes an event that came twice as the later load had it', async () => {
     const moved = event('sat', '2027-01-09', 'Moved')
-    calls.getSchedule.mockImplementation(async (query) => {
-      // The seven days before the second week: the call made second.
-      if (calls.getSchedule.mock.calls.length !== 4) return answerTo(query)
-      await new Promise((resolve) => setTimeout(resolve, 500))
-      return good({
-        timeZone: ZONE,
-        from: query.from,
-        to: query.to,
-        events: [moved],
-        truncated: false,
-      })
-    })
-    const { result } = await openAndSettle(OVER_THE_EDGE)
+    const { result } = await openOneThenBoth(ALL, [moved])
 
     expect(result.current.range.events.filter((item) => item.id === 'sat')).toEqual([moved])
+  })
+
+  describe('with an event that the later load no longer has', () => {
+    /** Two days, over the edge between the weeks. */
+    const trip = { ...event('trip', '2027-01-08'), endAt: '2027-01-10T09:00:00.000Z' }
+    const old = { ...event('old', '2027-01-04'), endAt: '2027-01-05T09:00:00.000Z' }
+
+    it('drops it from the days that load covers, and no other', async () => {
+      const { result } = await openOneThenBoth([...ALL, trip, old], [event('mon', '2027-01-11')])
+
+      expect(ids(result.current)).toEqual(['tue', 'old', 'mon'])
+    })
+
+    it('drops it when the week after, which did not refresh, still carries it', async () => {
+      const { result, rerender } = await openAndSettle(['2027-01-12'])
+      calls.getSchedule.mockImplementation((query) =>
+        query.from >= NEXT_WEEK
+          ? new Promise(() => undefined)
+          : Promise.resolve(answerTo(query, false, [event('tue', '2027-01-05')])),
+      )
+      await pass(2 * MINUTE)
+      await rerender(TODAY)
+      await pass(2_000)
+      await rerender(OVER_THE_EDGE)
+      await pass(2_000)
+
+      expect(ids(result.current)).toEqual(['mon', 'tue'])
+      expect(result.current.range).toMatchObject({ status: 'ready', partial: null })
+    })
+
+    it('keeps it when that load was cut short', async () => {
+      const { result } = await openOneThenBoth([...ALL, trip], [], true)
+
+      expect(ids(result.current)).toEqual(['tue', 'sat', 'trip'])
+    })
+
+    it('keeps it when that load did not get the days before its week', async () => {
+      calls.getSchedule.mockImplementation(async (query) =>
+        query.from >= NEXT_WEEK ? bad('refused') : answerTo(query),
+      )
+      const { result, rerender } = await openAndSettle()
+      calls.getSchedule.mockImplementation(async (query) =>
+        query.from >= NEXT_WEEK ? answerTo(query) : bad('refused'),
+      )
+      await rerender(OVER_THE_EDGE)
+      await pass(2_000)
+
+      expect(ids(result.current)).toEqual(['tue', 'sat', 'mon'])
+      expect(result.current.range).toMatchObject({ incomplete: true, partial: null })
+    })
   })
 
   it('loads the weeks on both sides ahead, once it is there', async () => {
@@ -232,13 +293,34 @@ describe('a range', () => {
     expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
   })
 
-  it('waits for both weeks', async () => {
+  it('shows the loaded week while the second is on its way', async () => {
     calls.getSchedule.mockImplementation((query) =>
-      query.from >= NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
+      query.from === NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
     )
     const { result } = await openAndSettle(OVER_THE_EDGE)
 
-    expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+    expect(result.current.range).toMatchObject({ status: 'ready', stale: null, partial: 'loading' })
+    expect(ids(result.current)).toEqual(['tue', 'sat'])
+  })
+
+  it('shows the loaded week when the first fails, also while that is tried again', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      query.from === WEEK ? bad('refused') : answerTo(query),
+    )
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: 'failed',
+      partial: 'failed',
+    })
+    expect(ids(result.current)).toEqual(['mon'])
+
+    calls.getSchedule.mockReturnValue(new Promise(() => undefined))
+    await act(() => result.current.range.refresh())
+    await pass(2_000)
+
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: 'loading' })
+    expect(ids(result.current)).toEqual(['mon'])
   })
 
   it('says it was loaded when the oldest of its weeks was', async () => {
@@ -251,7 +333,7 @@ describe('a range', () => {
     expect(result.current.range).toMatchObject({ status: 'ready', loadedAtMs: NOW })
   })
 
-  it('loads a week normally when it only failed while loaded ahead', async () => {
+  it('says a week is loading when it only failed while loaded ahead', async () => {
     calls.getSchedule.mockImplementation(async (query) =>
       query.from === NEXT_WEEK ? bad('refused') : answerTo(query),
     )
@@ -263,7 +345,7 @@ describe('a range', () => {
     await rerender(OVER_THE_EDGE)
     await pass(2_000)
 
-    expect(result.current.range).toMatchObject({ status: 'loading', partial: false })
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: 'loading' })
   })
 
   it('keeps the rest up while a week that failed here is tried again', async () => {
@@ -271,7 +353,7 @@ describe('a range', () => {
       query.from === NEXT_WEEK ? bad('refused') : answerTo(query),
     )
     const { result } = await openAndSettle(OVER_THE_EDGE)
-    expect(result.current.range).toMatchObject({ status: 'ready', partial: true })
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: 'failed' })
     calls.getSchedule.mockImplementation((query) =>
       query.from === NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
     )
@@ -279,7 +361,7 @@ describe('a range', () => {
     await act(() => result.current.range.refresh())
     await pass(2_000)
 
-    expect(result.current.range).toMatchObject({ status: 'ready', partial: true })
+    expect(result.current.range).toMatchObject({ status: 'ready', partial: 'loading' })
     expect(ids(result.current)).toEqual(['tue', 'sat'])
   })
 
@@ -404,7 +486,7 @@ describe('without a connection', () => {
       status: 'ready',
       stale: 'offline',
       loadedAtMs: NOW - 10 * MINUTE,
-      partial: false,
+      partial: null,
     })
     expect(ids(result.current)).toEqual(['kept'])
   })
@@ -421,13 +503,35 @@ describe('without a connection', () => {
     expect(result.current.range).toMatchObject({
       status: 'ready',
       stale: 'offline',
-      partial: true,
+      partial: 'failed',
     })
   })
 
-  it('shows nothing of a range that starts before the kept week', async () => {
+  it('shows the kept part of a range that ends in the kept week', async () => {
     const { result } = await openAndSettle(['2027-01-02', '2027-01-03', '2027-01-04'])
 
-    expect(result.current.range).toMatchObject({ status: 'error', stale: 'offline' })
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: 'offline',
+      partial: 'failed',
+    })
+    expect(ids(result.current)).toEqual(['kept'])
+  })
+})
+
+describe('habit counts from before the week on show', () => {
+  it('stay, with their time, when only the habits fail', async () => {
+    await keep(10)
+    calls.getHabits.mockResolvedValue(bad('server'))
+    const { result } = await openAndSettle()
+
+    expect(result.current.habits).toMatchObject(HABITS)
+    expect(result.current.olderHabits).toEqual({ loadedAtMs: NOW - 10 * MINUTE, failed: true })
+  })
+
+  it('are not older when they came with the week', async () => {
+    const { result } = await openAndSettle()
+
+    expect(result.current.olderHabits).toBeNull()
   })
 })

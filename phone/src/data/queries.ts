@@ -3,7 +3,7 @@ import NetInfo from '@react-native-community/netinfo'
 import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
-import { addDays, localDateOf } from '@/pure/days'
+import { addDays, localDateOf, weekStartOf } from '@/pure/days'
 import type { Habits, Schedule, ScheduleEvent } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
@@ -66,6 +66,8 @@ export function createQueryClient(): QueryClient {
 export interface LoadedSchedule extends Schedule {
   /** When its load began, retries and all. Habits from before this are of an earlier load. */
   readonly askedAtMs: number
+  /** The last call for the days before the week failed, so some events may be missing. */
+  readonly incomplete: boolean
   /** Read from the phone, and not loaded since. */
   readonly kept?: boolean
 }
@@ -130,14 +132,14 @@ function reaches(event: ScheduleEvent, dayBefore: string, timeZone: string): boo
 /**
  * The seven days, and what reaches into them from before: what starts on the day before (`from`),
  * and what started earlier and still runs then. When only the call for the earlier days fails,
- * those already held in `previous` stay.
+ * those already held in `previous` stay, and the week is `incomplete`.
  */
 export async function loadWeek(
   source: CybondSource,
   weekStart: string,
   timeZone: string,
   previous?: Schedule,
-): Promise<Schedule> {
+): Promise<Schedule & Pick<LoadedSchedule, 'incomplete'>> {
   const dayBefore = addDays(weekStart, -1)
   // Two calls, because one answers seven days at most.
   // The API picks by start date, so what started over seven days before the week is not found.
@@ -154,13 +156,38 @@ export async function loadWeek(
   } else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
     const events = previous.events.filter((event) => event.localDate < weekStart)
     earlier = { events, truncated: previous.truncated }
-  } else return week
+  } else return { ...week, incomplete: true }
+  // An event moved into the week between the two answers is in both.
+  const inWeek = new Set(week.events.map(({ id }) => id))
   return {
     ...week,
     from: dayBefore,
-    events: [...earlier.events, ...week.events],
+    events: [...earlier.events.filter(({ id }) => !inWeek.has(id)), ...week.events],
     truncated: earlier.truncated || week.truncated,
+    incomplete: !before.ok,
   }
+}
+
+/** Whether a load of this week would have brought the event, if it were still there. */
+export function wouldBring(week: LoadedSchedule, event: ScheduleEvent): boolean {
+  const weekStart = weekStartOf(week.to)
+  const { localDate } = event
+  if (week.truncated || localDate > week.to) return false
+  if (localDate >= weekStart) return true
+  return (
+    !week.incomplete &&
+    localDate >= addDays(weekStart, -DAYS_PER_WEEK) &&
+    reaches(event, addDays(weekStart, -1), week.timeZone)
+  )
+}
+
+interface WeekQuery extends Query<LoadedSchedule> {
+  readonly staleTime: (query: Held) => number
+  readonly refetchInterval: (query: Held) => number | false
+}
+
+interface Held {
+  readonly state: { readonly data: LoadedSchedule | undefined }
 }
 
 export function weekQuery(
@@ -169,7 +196,7 @@ export function weekQuery(
   mode: CacheMode,
   weekStart: string,
   timeZone: string,
-): Query<LoadedSchedule> {
+): WeekQuery {
   const queryKey = weekKey(mode, weekStart)
   return {
     queryKey,
@@ -179,5 +206,8 @@ export function weekQuery(
       // Not spread over `previous`: what comes back is loaded, so it is not `kept`.
       return { ...(await loadWeek(source, weekStart, timeZone, previous)), askedAtMs }
     },
+    // What is there is shown at once, and what is missing from it asked for again.
+    staleTime: ({ state }) => (state.data?.incomplete ? 0 : STALE_MS),
+    refetchInterval: ({ state }) => (state.data?.incomplete ? STALE_MS : false),
   }
 }

@@ -6,7 +6,10 @@ export interface OlderHabits {
   readonly failed: boolean
 }
 
-/** What `useWeek` hands a screen: the current week and the day before it. */
+/**
+ * What `useWeek` hands a screen: the current week, the day before it, and what began earlier and
+ * still runs then.
+ */
 export type WeekState =
   | { readonly status: 'loading' }
   /** There is nothing to show at all. */
@@ -32,6 +35,8 @@ export type WeekState =
       /** Why what is shown may be old; `kept` while the first load over the phone's copy runs. */
       readonly stale: 'offline' | 'failed' | 'kept' | null
       readonly truncated: boolean
+      /** The days before the week did not load, so what began in them may be missing or old. */
+      readonly incomplete: boolean
       /** A pull to refresh is running. */
       readonly refreshing: boolean
       readonly refresh: () => void

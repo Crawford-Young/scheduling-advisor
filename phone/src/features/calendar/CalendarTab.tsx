@@ -53,7 +53,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   // Null follows today, past midnight too.
   const [chosen, setChosen] = useState<string | null>(null)
   const date = chosen ?? today
-  const { range, habits, use24h } = useCalendarRange(datesFor(view, date))
+  const { range, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
   const [opened, setOpened] = useState<ScheduleEvent | null>(null)
   const description = useEventDescription(opened?.id ?? null)
   const demo = useSession((session) => session.mode === 'demo')
@@ -82,6 +82,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         timeZone={timeZone}
         use24h={use24h}
         habits={habits}
+        olderHabits={olderHabits}
         demo={demo}
         onOpenEvent={setOpened}
       />

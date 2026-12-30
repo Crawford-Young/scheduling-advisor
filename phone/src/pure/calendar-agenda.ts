@@ -1,6 +1,6 @@
 // The agenda: a section for each day that has something, with the texts of its rows.
 
-import { MIN_BLOCK_MINUTES } from './calendar-layout'
+import { endMsOf } from './calendar-layout'
 import { addDays, formatDayTitle } from './days'
 import { formatTime, lengthText } from './event-time'
 import { partTime, type DayPart, type DayParts } from './calendar-parts'
@@ -54,6 +54,13 @@ function progressOf({ event, date }: DayPart, input: AgendaInput): string | null
   return day.path[0]?.progress?.text ?? null
 }
 
+/** Whether some row says how often its habit was done this week. */
+export function showsCounts(days: readonly DayParts[], input: AgendaInput): boolean {
+  return days.some(({ allDay, timed }) =>
+    [...allDay, ...timed].some((part) => progressOf(part, input) !== null),
+  )
+}
+
 function rowOf(part: DayPart, input: AgendaInput): AgendaRow {
   const { event, date, fromBefore } = part
   const { timeZone, use24h } = input
@@ -101,8 +108,7 @@ const TOP: AgendaPlace = { section: 0, row: 0 }
 /**
  * Where the list opens. A picked `date` other than today opens at the top, which is that date.
  * Today opens at its first timed event that is not over, else at the next day. The all-day ones
- * stand first and are never over, so they don't count. An event without an end runs as long as
- * its block is drawn.
+ * stand first and are never over, so they don't count.
  */
 export function agendaOpening(
   sections: readonly AgendaSection[],
@@ -113,13 +119,9 @@ export function agendaOpening(
   if (date !== today) return TOP
   const section = sections.findIndex((candidate) => candidate.date === today)
   if (section === -1) return TOP
-  const row = sections[section]!.data.findIndex(({ part: { event } }) => {
-    const endMs =
-      event.endAt === null
-        ? Date.parse(event.startAt) + MIN_BLOCK_MINUTES * MS_PER_MINUTE
-        : Date.parse(event.endAt)
-    return !event.allDay && endMs >= nowMs
-  })
+  const row = sections[section]!.data.findIndex(
+    ({ part: { event } }) => !event.allDay && endMsOf(event) >= nowMs,
+  )
   if (row !== -1) return { section, row }
   return section + 1 < sections.length ? { section: section + 1, row: 0 } : TOP
 }

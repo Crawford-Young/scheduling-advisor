@@ -7,25 +7,32 @@ import type { Habits, ScheduleEvent } from '@/pure/types'
 import type { CalendarRange } from './calendar-range'
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
-import { habitsQuery, LoadError, weekQuery, type LoadedSchedule } from './queries'
+import { olderHabitsOf } from './older-habits'
+import { habitsQuery, reasonOf, weekQuery, wouldBring, type LoadedSchedule } from './queries'
 import { useProfile } from './useProfile'
+import type { OlderHabits } from './week-state'
 
 const DAYS_PER_WEEK = 7
-const NO_EVENTS: readonly ScheduleEvent[] = []
 
 export interface CalendarData {
   readonly range: CalendarRange
   readonly habits: Habits | null
+  readonly olderHabits: OlderHabits | null
   readonly use24h: boolean
 }
 
 type Week = UseQueryResult<LoadedSchedule>
 
-/** Each event once, as the week loaded last has it: two weeks both bring the day between them. */
+/**
+ * Each event once, as the week loaded last has it: two weeks both bring what runs over the edge
+ * between them. What that load should have brought and did not is no longer there.
+ */
 function joined(weeks: readonly Week[]): readonly ScheduleEvent[] {
   const byId = new Map<string, ScheduleEvent>()
-  for (const week of [...weeks].sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt)) {
-    for (const event of week.data?.events ?? []) byId.set(event.id, event)
+  for (const { data } of [...weeks].sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt)) {
+    if (data === undefined) continue
+    for (const event of byId.values()) if (wouldBring(data, event)) byId.delete(event.id)
+    for (const event of data.events) byId.set(event.id, event)
   }
   return [...byId.values()]
 }
@@ -36,12 +43,11 @@ function staleOf(weeks: readonly Week[]): CalendarRange['stale'] {
     // The first load over the phone's copy is still running.
     return weeks.some((week) => week.data?.kept === true && week.isFetching) ? 'kept' : null
   }
-  const offline = errors.some((error) => error instanceof LoadError && error.kind === 'offline')
-  return offline ? 'offline' : 'failed'
+  return errors.some((error) => reasonOf(error) === 'offline') ? 'offline' : 'failed'
 }
 
 /**
- * The events of any dates, in order, from the weeks they fall in. The weeks are those Today reads,
+ * The events of any dates, from the weeks they fall in. The weeks are those Today reads,
  * and the ones on both sides are loaded ahead.
  */
 export function useCalendarRange(dates: readonly string[]): CalendarData {
@@ -63,20 +69,19 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   })
 
   const [start, end] = weeks as [Week, Week | undefined]
-  // A second week that failed while on show doesn't hold the rest back when it is tried again.
-  // One that only failed while loaded ahead is loading, like any other.
-  const settled =
-    end === undefined || end.data !== undefined || end.isError || end.isFetchedAfterMount
-  const status = start.data !== undefined && settled ? 'ready' : start.isError ? 'error' : 'loading'
+  const loaded = weeks.flatMap(({ data }) => (data === undefined ? [] : [data]))
+  const missing = weeks.filter((week) => week.data === undefined)
+  const isThere = loaded.length > 0
+  const partial = missing.some((week) => week.isError) ? 'failed' : 'loading'
+  const failed = missing.every((week) => week.isError)
 
   const events = useMemo(
-    () => (status === 'ready' ? joined(end === undefined ? [start] : [start, end]) : NO_EVENTS),
+    () => joined(end === undefined ? [start] : [start, end]),
     // The results are new objects on every render; what they hold is not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [status, start.data, start.dataUpdatedAt, end?.data, end?.dataUpdatedAt],
+    [start.data, start.dataUpdatedAt, end?.data, end?.dataUpdatedAt],
   )
 
-  const isThere = status === 'ready'
   const before = addDays(first, -DAYS_PER_WEEK)
   const after = addDays(last, DAYS_PER_WEEK)
   useEffect(() => {
@@ -86,20 +91,21 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
     }
   }, [isThere, before, after, client, mode, source, timeZone])
 
-  const loaded = weeks.filter((week) => week.data !== undefined)
   const loadAll = async (): Promise<void> => {
     await Promise.all([...weeks.map((week) => week.refetch()), profile.refetch(), habits.refetch()])
   }
 
   return {
     range: {
-      status,
+      status: isThere ? 'ready' : failed ? 'error' : 'loading',
       events,
       stale: staleOf(weeks),
-      loadedAtMs:
-        loaded.length === 0 ? null : Math.min(...loaded.map((week) => week.dataUpdatedAt)),
-      truncated: loaded.some((week) => week.data.truncated),
-      partial: isThere && loaded.length < weeks.length,
+      loadedAtMs: isThere
+        ? Math.min(...weeks.flatMap((week) => (week.data ? [week.dataUpdatedAt] : [])))
+        : null,
+      truncated: loaded.some((week) => week.truncated),
+      incomplete: loaded.some((week) => week.incomplete),
+      partial: isThere && missing.length > 0 ? partial : null,
       retry: () => void loadAll(),
       refreshing,
       refresh: () => {
@@ -108,6 +114,7 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
       },
     },
     habits: habits.data ?? null,
+    olderHabits: olderHabitsOf(habits, loaded),
     use24h: profile.data?.use24h ?? phoneUses24h(),
   }
 }

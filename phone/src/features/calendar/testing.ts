@@ -60,6 +60,8 @@ export function makeRange(over: Partial<CalendarRange> = {}): CalendarRange {
     stale: null,
     loadedAtMs: Date.parse(at('16:50')),
     truncated: false,
+    incomplete: false,
+    partial: null,
     retry: jest.fn(),
     refreshing: false,
     refresh: jest.fn(),
@@ -80,6 +82,7 @@ export function makeProps(over: Partial<CalendarProps> = {}): CalendarProps {
     timeZone: 'UTC',
     use24h: false,
     habits: null,
+    olderHabits: null,
     onOpenEvent: jest.fn(),
     ...over,
   }

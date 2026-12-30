@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactElement } from 'react
 import { AccessibilityInfo, RefreshControl, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { datesFor, rangeLabel, stepDate, type CalendarViewName } from '@/pure/calendar'
+import { showsCounts } from '@/pure/calendar-agenda'
 import { partsByDay } from '@/pure/calendar-parts'
 import { weekDates } from '@/pure/days'
 import type { ScheduleEvent } from '@/pure/types'
@@ -25,7 +26,7 @@ const AGENDA_SKELETON_INSET = 16
 /** The person's calendar, read only: Day, 3 days, Week and Agenda. */
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
-  const { habits, demo = false, onOpenEvent } = props
+  const { habits, olderHabits, demo = false, onOpenEvent } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
@@ -164,7 +165,17 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
     return (
       <>
         {ready ? (
-          <Notices range={range} empty={empty} today={today} timeZone={timeZone} use24h={use24h} />
+          <Notices
+            range={range}
+            empty={empty}
+            olderHabits={olderHabits}
+            showsCounts={
+              view === 'agenda' && showsCounts(days, { today, timeZone, use24h, habits })
+            }
+            today={today}
+            timeZone={timeZone}
+            use24h={use24h}
+          />
         ) : null}
         {view === 'agenda' ? agenda() : grid(view)}
       </>

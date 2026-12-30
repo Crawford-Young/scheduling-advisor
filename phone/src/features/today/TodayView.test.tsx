@@ -458,6 +458,26 @@ describe('old and missing data', () => {
     expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
   })
 
+  it('says so when the days before the week did not load, and never that nothing is planned', async () => {
+    const refresh = jest.fn()
+    await show({ incomplete: true, refresh })
+
+    expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
+    expect(screen.queryByText(/Nothing planned/)).toBeNull()
+    await userEvent.press(screen.getByRole('button', { name: 'Try again' }))
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['offline', 'kept', 'failed'] as const)(
+    'adds no second way to try again when the week is stale, %s',
+    async (stale) => {
+      await show({ incomplete: true, stale })
+
+      const buttons = screen.queryAllByRole('button', { name: 'Try again' })
+      expect(buttons).toHaveLength(stale === 'failed' ? 1 : 0)
+    },
+  )
+
   it('has no such lines for a fresh, whole week', async () => {
     await show()
 

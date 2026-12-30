@@ -5,11 +5,12 @@ import { weekStartOf } from '@/pure/days'
 
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
+import { olderHabitsOf } from './older-habits'
 import { habitsQuery, reasonOf, weekQuery, type LoadedSchedule } from './queries'
 import { useProfile } from './useProfile'
 import type { WeekState } from './week-state'
 
-/** The current week and the day before it. */
+/** The current week, the day before it, and what began earlier and still runs then. */
 export function useWeek(): WeekState {
   const { mode, source, nowMs, timeZone, today, ready } = useData()
   const [refreshing, setRefreshing] = useState(false)
@@ -28,8 +29,6 @@ export function useWeek(): WeekState {
 
   const loadedAtMs = week.dataUpdatedAt
   const loadedWeek = week.data
-  // From before the shown week was asked for, so of an earlier load.
-  const isOlder = habits.dataUpdatedAt < (loadedWeek?.askedAtMs ?? 0)
 
   const loadAll = async (): Promise<void> => {
     await Promise.all([week.refetch(), profile.refetch(), habits.refetch()])
@@ -53,14 +52,7 @@ export function useWeek(): WeekState {
     status: 'ready',
     events: loadedWeek.events,
     habits: habits.data ?? null,
-    // Loaded ones with newer on their way get no line: it would be gone again at once.
-    olderHabits:
-      isOlder && (habits.isError || habits.data?.kept === true)
-        ? {
-            loadedAtMs: habits.dataUpdatedAt,
-            failed: habits.isError && reasonOf(habits.error) === 'failed',
-          }
-        : null,
+    olderHabits: olderHabitsOf(habits, [loadedWeek]),
     today,
     nowMs,
     timeZone,
@@ -68,6 +60,7 @@ export function useWeek(): WeekState {
     loadedAtMs,
     stale: week.isError ? reason : isKept ? 'kept' : null,
     truncated: loadedWeek.truncated,
+    incomplete: loadedWeek.incomplete,
     refreshing,
     refresh: () => {
       setRefreshing(true)

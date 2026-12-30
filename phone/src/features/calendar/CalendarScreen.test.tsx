@@ -644,10 +644,12 @@ describe('loading and trouble', () => {
   })
 
   it.each([
-    ['offline', 'Some days need a connection.'],
-    ['failed', 'Some days did not load.'],
-  ] as const)('says when some days are missing, %s', async (stale, line) => {
-    await show({}, { stale, partial: true })
+    ['offline', 'failed', 'Some days need a connection.'],
+    ['failed', 'failed', 'Some days did not load.'],
+    [null, 'loading', 'Some days are loading.'],
+    ['offline', 'loading', 'Some days are loading.'],
+  ] as const)('says when some days are missing, %s, %s', async (stale, partial, line) => {
+    await show({}, { stale, partial })
     expect(screen.getByText(line)).toBeOnTheScreen()
   })
 
@@ -663,14 +665,9 @@ describe('loading and trouble', () => {
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
-  it('names the day of an older load, and does without a time it has not', async () => {
-    const { update } = await show(
-      {},
-      { stale: 'offline', loadedAtMs: Date.parse(at('07:40', '2027-01-04')) },
-    )
+  it('names the day of an older load', async () => {
+    await show({}, { stale: 'offline', loadedAtMs: Date.parse(at('07:40', '2027-01-04')) })
     expect(screen.getByText('Offline. Loaded on Monday, Jan 4 at 7:40 AM.')).toBeOnTheScreen()
-    await update({ range: makeRange({ stale: 'offline', loadedAtMs: null }) })
-    expect(screen.getByText('Offline.')).toBeOnTheScreen()
   })
 
   it('says when a refresh failed, with a way to try again', async () => {
@@ -683,6 +680,41 @@ describe('loading and trouble', () => {
   it('says when events are left out', async () => {
     await show({ view: 'agenda' }, { truncated: true })
     expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
+  })
+
+  it('says so when the days before the week did not load, and never that nothing is planned', async () => {
+    const { range } = await show({}, { events: [], incomplete: true })
+    expect(screen.getByText('Some events are left out.')).toBeOnTheScreen()
+    expect(screen.queryByText('Nothing planned')).toBeNull()
+    await userEvent.press(button('Try again'))
+    expect(range.refresh).toHaveBeenCalledTimes(1)
+  })
+
+  describe('with habit counts from before', () => {
+    const LINE = 'Habit counts loaded at 7:40 AM.'
+    const counted = (failed: boolean): Partial<CalendarProps> => ({
+      habits: HABITS,
+      olderHabits: { loadedAtMs: Date.parse(at('07:40')), failed },
+    })
+    const events = [
+      makeEvent('Sketching', at('17:30'), null, { tracked: true, seriesId: 'sketching' }),
+    ]
+
+    it.each([true, false])('says their time in the agenda, failed: %s', async (failed) => {
+      await show({ view: 'agenda', ...counted(failed) }, { events })
+      expect(screen.getByText(/1 of 3 this week/)).toBeOnTheScreen()
+      expect(screen.getByText(LINE)).toBeOnTheScreen()
+      expect(screen.queryAllByRole('button', { name: 'Try again' })).toHaveLength(failed ? 1 : 0)
+    })
+
+    it('says nothing of them where none are shown, or when all of it is old', async () => {
+      const { update } = await show({ ...counted(true) }, { events })
+      expect(screen.queryByText(LINE)).toBeNull()
+      await update({ view: 'agenda', range: makeRange({ events: [POTTERY] }) })
+      expect(screen.queryByText(LINE)).toBeNull()
+      await update({ view: 'agenda', range: makeRange({ events, stale: 'offline' }) })
+      expect(screen.queryByText(LINE)).toBeNull()
+    })
   })
 
   it.each([
@@ -732,7 +764,7 @@ describe('what is drawn stays small', () => {
   })
 
   it('does not say nothing is planned while some days are missing', async () => {
-    await show({}, { events: [], partial: true })
+    await show({}, { events: [], partial: 'failed' })
     expect(screen.getByText('Some days did not load.')).toBeOnTheScreen()
     expect(screen.queryByText('Nothing planned')).toBeNull()
   })

@@ -68,6 +68,7 @@ export function makeWeek(over: Partial<ReadyWeek> = {}): ReadyWeek {
     loadedAtMs: Date.parse(at('16:50')),
     stale: null,
     truncated: false,
+    incomplete: false,
     refreshing: false,
     refresh: jest.fn(),
     ...over,

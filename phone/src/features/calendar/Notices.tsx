@@ -1,11 +1,10 @@
 import type { ReactElement } from 'react'
-import { Text, View } from 'react-native'
+import { View } from 'react-native'
 import { Button } from '@/components/Button'
-import { formatDayTitle, localDateOf } from '@/pure/days'
-import { formatTime } from '@/pure/event-time'
+import { LEFT_OUT, Notice, olderCountsText, staleText } from '@/components/StaleNotice'
+import type { OlderHabits } from '@/data/week-state'
 import type { CalendarRange } from './types'
 
-const WHY = { offline: 'Offline. ', failed: 'Could not refresh. ', kept: '' } as const
 const MISSING = {
   offline: 'Some days need a connection.',
   failed: 'Some days did not load.',
@@ -14,42 +13,33 @@ const MISSING = {
 export interface NoticesProps {
   readonly range: CalendarRange
   readonly empty: boolean
+  readonly olderHabits: OlderHabits | null
+  /** Some habit on screen says how often it was done this week. */
+  readonly showsCounts: boolean
   readonly today: string
   readonly timeZone: string
   readonly use24h: boolean
 }
 
-/** "Loaded at 7:40 AM.", with the day when that was not today. */
-function loadedText(loadedAtMs: number, { today, timeZone, use24h }: NoticesProps): string {
-  const time = formatTime(new Date(loadedAtMs).toISOString(), timeZone, use24h)
-  const date = localDateOf(loadedAtMs, timeZone)
-  return date === today ? `Loaded at ${time}.` : `Loaded on ${formatDayTitle(date)} at ${time}.`
-}
-
-function Notice({ text }: { readonly text: string }): ReactElement {
-  return (
-    <Text
-      accessibilityLiveRegion="polite"
-      className="font-sans text-[13px] leading-[18px] text-muted-foreground"
-    >
-      {text}
-    </Text>
-  )
-}
-
 /** Why what is shown may be old or not all of it, and that there is nothing. */
 export function Notices(props: NoticesProps): ReactElement | null {
-  const { range, empty } = props
-  const { stale, loadedAtMs, truncated, refresh } = range
+  const { range, empty, showsCounts, today, timeZone, use24h } = props
+  const { stale, partial, refresh } = range
+  const at = { today, timeZone, use24h }
+  // Stale events have a line that already speaks for all of the screen.
+  const olderCounts = stale === null && showsCounts ? props.olderHabits : null
+  const mayMiss = range.truncated || range.incomplete
   const lines: string[] = []
-  if (stale !== null) {
-    const when = loadedAtMs === null ? '' : loadedText(loadedAtMs, props)
-    lines.push(`${WHY[stale]}${when}`.trim())
-  }
-  if (range.partial) lines.push(MISSING[stale === 'offline' ? 'offline' : 'failed'])
-  if (truncated) lines.push('Some events are left out.')
-  if (empty && !range.partial) lines.push('Nothing planned')
+  // Shown only with something loaded, so there is a time.
+  if (stale !== null) lines.push(staleText({ ...at, stale, loadedAtMs: range.loadedAtMs! }))
+  if (olderCounts !== null) lines.push(olderCountsText({ ...at, ...olderCounts }))
+  if (partial === 'loading') lines.push('Some days are loading.')
+  if (partial === 'failed') lines.push(MISSING[stale === 'offline' ? 'offline' : 'failed'])
+  if (mayMiss) lines.push(LEFT_OUT)
+  if (empty && partial === null && !mayMiss) lines.push('Nothing planned')
   if (lines.length === 0) return null
+  const helpsToTry =
+    stale === 'failed' || (stale === null && (range.incomplete || olderCounts?.failed === true))
 
   return (
     <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
@@ -58,7 +48,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
           <Notice key={line} text={line} />
         ))}
       </View>
-      {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
+      {helpsToTry ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
     </View>
   )
 }

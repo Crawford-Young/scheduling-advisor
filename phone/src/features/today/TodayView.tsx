@@ -93,8 +93,10 @@ function LoadFailed({ week: { reason, retry }, demo }: LoadFailedProps): ReactEl
   )
 }
 
-function lineOf({ path, rest, line }: Day, isToday: boolean): string {
+/** Null when nothing is there, but that may only be because it did not load. */
+function lineOf({ path, rest, line }: Day, isToday: boolean, mayMiss: boolean): string | null {
   if (path.length > 0 || rest.length > 0) return line
+  if (mayMiss) return null
   return isToday ? 'Nothing planned today.' : 'Nothing planned on this day.'
 }
 
@@ -109,6 +111,7 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
   const [choice, setChoice] = useState({ madeOn: today, date: today })
   const date = choice.madeOn === today ? choice.date : today
   const day = buildDay({ events, habits, date, nowMs, timeZone, use24h })
+  const line = lineOf(day, date === today, week.truncated || week.incomplete)
 
   return (
     <ScrollView
@@ -132,7 +135,7 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
         onSelect={(chosen) => setChoice({ madeOn: today, date: chosen })}
       />
       <Notices week={week} showsCounts={day.path.some(({ progress }) => progress !== null)} />
-      <CyLine line={lineOf(day, date === today)} />
+      {line === null ? null : <CyLine line={line} />}
       {day.path.length > 0 ? <HabitPath steps={day.path} /> : null}
       {day.rest.length > 0 ? <RestOfDay rows={day.rest} /> : null}
     </ScrollView>

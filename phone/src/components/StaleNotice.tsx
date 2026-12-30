@@ -17,17 +17,27 @@ export interface StaleNoticeProps {
   readonly refresh: () => void
 }
 
+type LoadTime = Pick<StaleNoticeProps, 'loadedAtMs' | 'today' | 'timeZone' | 'use24h'>
+
 /** "at 7:40 AM", with the day when that was not today. */
-export function whenLoaded({
-  loadedAtMs,
-  today,
-  timeZone,
-  use24h,
-}: Pick<StaleNoticeProps, 'loadedAtMs' | 'today' | 'timeZone' | 'use24h'>): string {
+function whenLoaded({ loadedAtMs, today, timeZone, use24h }: LoadTime): string {
   const time = formatTime(new Date(loadedAtMs).toISOString(), timeZone, use24h)
   const date = localDateOf(loadedAtMs, timeZone)
   return date === today ? `at ${time}` : `on ${formatDayTitle(date)} at ${time}`
 }
+
+/** "Offline. Loaded at 7:40 AM.": why what is shown may be old. */
+export function staleText(props: Omit<StaleNoticeProps, 'refresh'>): string {
+  return `${WHY[props.stale]}Loaded ${whenLoaded(props)}.`
+}
+
+/** For habit counts that are older than the events around them. */
+export function olderCountsText(props: LoadTime): string {
+  return `Habit counts loaded ${whenLoaded(props)}.`
+}
+
+/** Some events may be missing. */
+export const LEFT_OUT = 'Some events are left out.'
 
 /** A quiet line about what is shown. */
 export function Notice({ text }: { readonly text: string }): ReactElement {
@@ -42,7 +52,7 @@ export function StaleNotice(props: StaleNoticeProps): ReactElement {
 
   return (
     <>
-      <Notice text={`${WHY[stale]}Loaded ${whenLoaded(props)}.`} />
+      <Notice text={staleText(props)} />
       {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
     </>
   )

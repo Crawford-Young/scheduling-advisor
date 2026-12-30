@@ -3,9 +3,19 @@
 // multiplies by its height of an hour.
 
 import { MINUTES_PER_DAY, type DayPart } from './calendar-parts'
+import type { ScheduleEvent } from './types'
 
 /** The least a block is drawn with: a line of text. */
 export const MIN_BLOCK_MINUTES = 24
+
+const MS_PER_MINUTE = 60_000
+
+/** When a timed event is over. One without an end runs for as long as its block is drawn. */
+export function endMsOf({ startAt, endAt }: Pick<ScheduleEvent, 'startAt' | 'endAt'>): number {
+  return endAt === null
+    ? Date.parse(startAt) + MIN_BLOCK_MINUTES * MS_PER_MINUTE
+    : Date.parse(endAt)
+}
 
 export interface LayoutSizes {
   /** The least a block is drawn with. */

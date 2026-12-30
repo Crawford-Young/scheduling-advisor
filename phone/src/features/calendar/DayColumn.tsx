@@ -96,14 +96,17 @@ export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactEl
         <View
           testID="calendar-now"
           aria-hidden
-          className="absolute left-0 right-0 bg-accent-text"
+          className="absolute left-0 right-0"
           style={{
             pointerEvents: 'none',
             top: (nowMinute / MINUTES_PER_HOUR) * sizes.hour - NOW_LINE / 2,
             height: NOW_LINE,
           }}
         >
-          <View className="absolute -left-[5px] -top-1 h-2.5 w-2.5 rounded-full bg-accent-text" />
+          {/* An edge in the page's colour: an event under it can have the line's own. */}
+          <View className="absolute -bottom-px -top-px left-0 right-0 bg-background" />
+          <View className="absolute -left-1.5 -top-[5px] h-3 w-3 rounded-full border border-background bg-accent-text" />
+          <View className="flex-1 bg-accent-text" />
         </View>
       )}
     </View>

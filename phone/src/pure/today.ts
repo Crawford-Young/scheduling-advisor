@@ -1,6 +1,7 @@
 // One day of the loaded week, split into the habit path (tracked events that start on it) and
 // the rest, with the texts Today shows and Cy's line, which is built from counts.
 
+import { endMsOf } from './calendar-layout'
 import { addDays, localDateOf, todayIn } from './days'
 import { formatStartAndLength, formatTime, formatUntil } from './event-time'
 import type { Habits, ScheduleEvent } from './types'
@@ -72,7 +73,7 @@ function byTime(a: ScheduleEvent, b: ScheduleEvent): number {
 /** Whether a habit event that starts on the shown day is over. */
 function isPast(event: ScheduleEvent, { date, nowMs, timeZone }: DayInput): boolean {
   if (event.allDay) return date < todayIn(nowMs, timeZone)
-  return Date.parse(event.endAt ?? event.startAt) <= nowMs
+  return endMsOf(event) <= nowMs
 }
 
 /** Today's first unanswered event that isn't over, else its first unanswered one. */

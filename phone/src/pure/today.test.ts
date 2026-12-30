@@ -92,8 +92,10 @@ describe('buildDay: the habit path', () => {
     expect(day([running, strength]).path[0]?.state).toBe('next')
   })
 
-  it('goes by the start when there is no end', () => {
-    const open = event('Walk', at('16:00'), { endAt: null })
+  it('takes an event with no end for as long as its block in the calendar', () => {
+    const begun = event('Walk', at('16:30'), { endAt: null })
+    expect(day([begun, strength]).path.map((s) => s.state)).toEqual(['next', 'later'])
+    const open = event('Walk', at('16:28'), { endAt: null })
     expect(day([open, strength]).path.map((s) => s.state)).toEqual(['missed', 'next'])
   })
 

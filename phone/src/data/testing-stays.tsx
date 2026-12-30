@@ -115,6 +115,10 @@ export interface StaysOptions {
   /** When that was loaded: at least a minute before `nowMs`. */
   readonly savedAtMs: number
   readonly nowMs: number
+  /** Other things the phone holds, such as the view chosen last, by their key. */
+  readonly settings?: Readonly<Record<string, string>>
+  /** Set to false for a screen that shows nothing of the habits. */
+  readonly showsHabits?: boolean
   /** What must be there at every step, each as text or as a label. */
   readonly stays: readonly (string | RegExp)[]
 }
@@ -147,6 +151,8 @@ function wrongNow(stays: StaysOptions['stays']): readonly string[] {
 /** Registers one test for each way loading can go wrong. */
 export function describeStays(options: StaysOptions): void {
   const { name, screen: element, saved, savedAtMs, nowMs, stays } = options
+  const { settings = {}, showsHabits = true } = options
+  const troubles = TROUBLES.filter(({ onlyHabits }) => showsHabits || onlyHabits !== true)
 
   describe(`${name} keeps what is loaded`, () => {
     beforeEach(() => {
@@ -160,7 +166,7 @@ export function describeStays(options: StaysOptions): void {
       jest.useRealTimers()
     })
 
-    it.each(TROUBLES)('when $name', async (trouble) => {
+    it.each(troubles)('when $name', async (trouble) => {
       const { answer, onlyHabits = false, offersToTryAgain, endsItsCalls } = trouble
       const ask = jest.fn(answer)
       const source: CybondSource = {
@@ -172,6 +178,7 @@ export function describeStays(options: StaysOptions): void {
         ...(onlyHabits ? answersWith(saved) : {}),
       }
       const store = createMemoryStore()
+      for (const [key, value] of Object.entries(settings)) await store.setItem(key, value)
       const cache = createWeekCache(store, 'live')
       for (const part of ['week', 'profile', 'habits'] as const) {
         if (saved[part] !== undefined) await cache.save(part, saved[part], savedAtMs)

@@ -182,6 +182,7 @@ describe('a first load', () => {
       loadedAtMs: NOW,
       stale: null,
       truncated: false,
+      incomplete: false,
       refreshing: false,
       refresh: expect.any(Function) as () => void,
     })
@@ -192,8 +193,62 @@ describe('a first load', () => {
       isDayBefore(query) ? bad('refused') : good(schedule(query, [LUNCH])),
     )
     const { result } = await openAndSettle()
-    expect(ready(result.current)).toMatchObject({ events: [LUNCH], stale: null })
+    expect(ready(result.current)).toMatchObject({ events: [LUNCH], stale: null, incomplete: true })
   })
+
+  it('asks again by itself after the earlier call failed, until it works', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('server') : good(schedule(query, [LUNCH])),
+    )
+    const { result } = await openAndSettle()
+    await pass(MINUTE)
+    expect(weekLoads()).toBe(2)
+    expect(ready(result.current).incomplete).toBe(true)
+
+    calls.getSchedule.mockImplementation(async (query) =>
+      good(schedule(query, isDayBefore(query) ? [LATE] : [LUNCH])),
+    )
+    await pass(MINUTE)
+
+    expect(ready(result.current)).toMatchObject({ events: [LATE, LUNCH], incomplete: false })
+    await pass(5 * MINUTE)
+    expect(weekLoads()).toBe(3)
+  })
+
+  it('still knows of the earlier call that failed after an offline start', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('server') : good(schedule(query, [])),
+    )
+    const { unmount } = await openAndSettle()
+    await unmount()
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    const { result } = await openAndSettle()
+
+    expect(ready(result.current)).toMatchObject({ stale: 'offline', incomplete: true })
+  })
+
+  it.each(['fresh', 'held'])(
+    'lists an event once that a %s earlier answer has too',
+    async (how) => {
+      // Moved from the day before into the week.
+      const moved = { ...LUNCH, id: LATE.id }
+      if (how === 'held') {
+        const { unmount } = await openAndSettle()
+        await unmount()
+      }
+      calls.getSchedule.mockImplementation(async (query) => {
+        if (!isDayBefore(query)) return good(schedule(query, [moved]))
+        return how === 'held' ? bad('refused') : good(schedule(query, [LATE]))
+      })
+      const { result } = await openAndSettle()
+      if (how === 'held') {
+        await act(() => ready(result.current).refresh())
+        await pass(0)
+      }
+
+      expect(ready(result.current).events).toEqual([moved])
+    },
+  )
 
   it('keeps the earlier day before when only that call fails later', async () => {
     const { result } = await openAndSettle()
@@ -202,7 +257,7 @@ describe('a first load', () => {
     )
     await act(() => ready(result.current).refresh())
     await pass(0)
-    expect(ready(result.current).events).toEqual([LATE, LUNCH])
+    expect(ready(result.current)).toMatchObject({ events: [LATE, LUNCH], incomplete: true })
     expect((await createWeekCache(store, 'live').read()).week?.data).toMatchObject({
       from: '2027-01-02',
       events: [LATE, LUNCH],
@@ -599,6 +654,7 @@ describe('the week kept on the phone', () => {
       week: {
         data: {
           ...schedule({ from: '2027-01-02', to: '2027-01-09' }, [LATE, LUNCH]),
+          incomplete: false,
           askedAtMs: NOW,
         },
         loadedAtMs: NOW,

@@ -68,7 +68,8 @@ function seed(client: QueryClient, mode: CacheMode, { week, profile, habits }: K
     const key = weekKey(mode, weekStartOf(data.to))
     // Stays for as long as the app runs, also when it is of a week no screen asks for.
     client.setQueryDefaults(key, { gcTime: Infinity })
-    hold(key, { ...data, askedAtMs, kept: true }, loadedAtMs, data.timeZone)
+    const incomplete = data.incomplete ?? false
+    hold(key, { ...data, askedAtMs, incomplete, kept: true }, loadedAtMs, data.timeZone)
   }
 }
 
