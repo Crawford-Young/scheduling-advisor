@@ -5,13 +5,13 @@ import { datesFor, rangeLabel, stepDate, type CalendarViewName } from '@/pure/ca
 import { showsCounts } from '@/pure/calendar-agenda'
 import { partsByDay } from '@/pure/calendar-parts'
 import { weekDates } from '@/pure/days'
+import type { Slot } from '@/pure/event-times'
 import type { ScheduleEvent } from '@/pure/types'
 import { useTheme } from '@/theme/useTheme'
 import { Agenda } from './Agenda'
 import { AllDayRow } from './AllDayRow'
 import { CalendarHeader } from './CalendarHeader'
 import { DayHeader } from './DayHeader'
-import { MonthPicker } from './MonthPicker'
 import { Notices } from './Notices'
 import { gutterOf, SIZES } from './sizes'
 import { Loading, LoadFailed } from './states'
@@ -23,14 +23,13 @@ import { ViewSwitch } from './ViewSwitch'
 const NO_EVENTS: readonly ScheduleEvent[] = []
 const AGENDA_SKELETON_INSET = 16
 
-/** The person's calendar, read only: Day, 3 days, Week and Agenda. */
+/** The person's calendar: Day, 3 days, Week and Agenda. */
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
-  const { habits, olderHabits, demo = false, onOpenEvent } = props
+  const { habits, olderHabits, demo = false, proposed, onAdd, onPickDate } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
-  const [picking, setPicking] = useState(false)
   // Kept here, so that a change of view or of date finds the same hour again.
   const placeRef = useRef<number | null>(null)
   const [openings, setOpenings] = useState(0)
@@ -56,7 +55,13 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
     (direction: 1 | -1) => goTo(stepDate(view, date, direction), view),
     [goTo, view, date],
   )
-  const swipeHandlers = useSwipe(step)
+  const { handlers: swipeHandlers, press } = useSwipe(step)
+  const { onOpenEvent: openEvent, onAddAt: addAt } = props
+  const onOpenEvent = useCallback(
+    (event: ScheduleEvent) => press(() => openEvent(event)),
+    [press, openEvent],
+  )
+  const onAddAt = useCallback((slot: Slot) => press(() => addAt(slot)), [press, addAt])
 
   function goToToday(): void {
     placeRef.current = null
@@ -125,6 +130,8 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
             openings={openings}
             refreshControl={refreshControl}
             onOpenEvent={onOpenEvent}
+            onAddAt={onAddAt}
+            proposed={proposed}
           />
           {ready ? null : <Loading gutter={gutter} />}
         </View>
@@ -188,9 +195,10 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         view={view}
         date={date}
         today={today}
-        onPickDate={() => setPicking(true)}
+        onPickDate={onPickDate}
         onStep={step}
         onToday={goToToday}
+        onAdd={onAdd}
         demo={demo}
       />
       <ViewSwitch view={view} onViewChange={onViewChange} />
@@ -198,17 +206,6 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         {view === 'agenda' ? <View className="h-2.5" /> : dayHeader(view)}
         {body()}
       </View>
-      {picking ? (
-        <MonthPicker
-          date={date}
-          today={today}
-          onPick={(chosen) => {
-            setPicking(false)
-            goTo(chosen, view)
-          }}
-          onClose={() => setPicking(false)}
-        />
-      ) : null}
     </View>
   )
 }

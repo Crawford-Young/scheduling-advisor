@@ -1,12 +1,30 @@
 /** Where the app's data comes from: the API, or the made-up week of the demo. */
-import type { ErrorCode, SaveCheckInRequest, SaveCheckInResponse } from '@/api/contract'
-import type { EventDetail, Habits, Profile, Schedule } from '@/pure/types'
+import type {
+  CreateEventResponse,
+  DeleteEventResponse,
+  EditEventResponse,
+  ErrorCode,
+  SaveCheckInRequest,
+  SaveCheckInResponse,
+} from '@/api/contract'
+import type {
+  CreateEventRequest,
+  DeleteEventQuery,
+  EditEventRequest,
+  EventDetail,
+  Habits,
+  Profile,
+  Schedule,
+  SeriesDeletePreview,
+} from '@/pure/types'
 
 export interface ApiFailure {
   readonly kind: 'offline' | 'unauthorized' | 'rate_limited' | 'server' | 'refused' | 'unreadable'
   readonly status?: number
   readonly code?: ErrorCode
   readonly retryAfterSec?: number
+  /** With `event_changed` and `already_exists`: the event as stored now. */
+  readonly event?: EventDetail
 }
 
 export type ApiResult<T> =
@@ -30,6 +48,10 @@ export interface CybondSource {
   getEvent(eventId: string): Promise<ApiResult<EventDetail>>
   getHabits(query?: HabitsQuery): Promise<ApiResult<Habits>>
   saveCheckIn(eventId: string, checkIn: SaveCheckInRequest): Promise<ApiResult<SaveCheckInResponse>>
+  createEvent(request: CreateEventRequest): Promise<ApiResult<CreateEventResponse>>
+  editEvent(eventId: string, request: EditEventRequest): Promise<ApiResult<EditEventResponse>>
+  deleteEvent(eventId: string, query: DeleteEventQuery): Promise<ApiResult<DeleteEventResponse>>
+  getSeriesDeletePreview(eventId: string): Promise<ApiResult<SeriesDeletePreview>>
 }
 
 const CLOSED = { ok: false, error: { kind: 'unauthorized' } } as const
@@ -51,5 +73,9 @@ export function createLiveSource(client: CybondSource, isOpen: () => boolean): C
     getEvent: (eventId) => whileOpen(() => client.getEvent(eventId)),
     getHabits: (query) => whileOpen(() => client.getHabits(query)),
     saveCheckIn: (eventId, checkIn) => whileOpen(() => client.saveCheckIn(eventId, checkIn)),
+    createEvent: (created) => whileOpen(() => client.createEvent(created)),
+    editEvent: (eventId, edit) => whileOpen(() => client.editEvent(eventId, edit)),
+    deleteEvent: (eventId, query) => whileOpen(() => client.deleteEvent(eventId, query)),
+    getSeriesDeletePreview: (eventId) => whileOpen(() => client.getSeriesDeletePreview(eventId)),
   }
 }

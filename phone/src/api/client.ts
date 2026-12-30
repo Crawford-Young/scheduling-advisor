@@ -7,12 +7,16 @@ import type { z } from 'zod'
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
 
 import {
+  createEventResponseSchema,
+  deleteEventResponseSchema,
+  editEventResponseSchema,
   errorSchema,
   eventDetailSchema,
   habitsSchema,
   profileSchema,
   saveCheckInResponseSchema,
   scheduleSchema,
+  seriesDeletePreviewSchema,
 } from './contract'
 import { sendInTime, type Answer, type FetchInit, type FetchLike } from './transport'
 
@@ -59,12 +63,15 @@ function failureOf({ status, retryAfterSec, body }: Answer): ApiFailure {
           : status >= CLIENT_ERRORS
             ? 'refused'
             : 'unreadable'
-  const code = errorSchema.safeParse(body).data?.error.code
+  const said = errorSchema.safeParse(body).data
+  const code = said?.error.code
+  const event = said?.event
   return {
     kind,
     status,
     ...(code !== undefined && { code }),
     ...(retryAfterSec !== undefined && { retryAfterSec }),
+    ...(event !== undefined && { event }),
   }
 }
 
@@ -143,6 +150,26 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           body: JSON.stringify(checkIn),
         }),
         saveCheckInResponseSchema,
+      ),
+    createEvent: (created) =>
+      request(
+        () => ({ method: 'POST', path: '/events', body: JSON.stringify(created) }),
+        createEventResponseSchema,
+      ),
+    editEvent: (eventId, edit) =>
+      request(
+        () => ({ method: 'PATCH', path: eventPath(eventId), body: JSON.stringify(edit) }),
+        editEventResponseSchema,
+      ),
+    deleteEvent: (eventId, query) =>
+      request(
+        () => ({ method: 'DELETE', path: withQuery(eventPath(eventId), query) }),
+        deleteEventResponseSchema,
+      ),
+    getSeriesDeletePreview: (eventId) =>
+      request(
+        () => ({ method: 'GET', path: `${eventPath(eventId)}/series-delete-preview` }),
+        seriesDeletePreviewSchema,
       ),
   }
 }

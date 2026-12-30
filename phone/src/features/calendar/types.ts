@@ -1,10 +1,16 @@
 import type { CalendarRange } from '@/data/calendar-range'
 import type { OlderHabits } from '@/data/week-state'
 import type { CalendarViewName } from '@/pure/calendar'
+import type { EventTime, Slot } from '@/pure/event-times'
 import type { Habits, ScheduleEvent } from '@/pure/types'
 
 export type { CalendarRange } from '@/data/calendar-range'
 export type { CalendarViewName } from '@/pure/calendar'
+
+/** An event that is being made, as its form has it. */
+export interface Proposed extends EventTime {
+  readonly title: string
+}
 
 export interface CalendarProps {
   readonly view: CalendarViewName
@@ -23,6 +29,12 @@ export interface CalendarProps {
   /** The events are made up, which the header says. */
   readonly demo?: boolean
   readonly onOpenEvent: (event: ScheduleEvent) => void
+  readonly onAdd: () => void
+  /** The month in the header was pressed. */
+  readonly onPickDate: () => void
+  /** A tap on an empty place of the grid. */
+  readonly onAddAt: (slot: Slot) => void
+  readonly proposed: Proposed | null
 }
 
 export interface EventDetailsProps {
@@ -33,5 +45,10 @@ export interface EventDetailsProps {
   readonly timeZone: string
   readonly use24h: boolean
   readonly onOpenSession: (event: ScheduleEvent) => void
+  /** Left out while the event is loading. */
+  readonly onEdit?: (() => void) | undefined
+  readonly onDelete?: (() => void) | undefined
+  /** Why it can't be edited now. */
+  readonly trouble?: string | null
   readonly onClose: () => void
 }

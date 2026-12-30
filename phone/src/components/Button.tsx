@@ -18,6 +18,12 @@ const LOOKS = {
     text: 'font-sans-medium text-foreground',
     icon: 'foreground',
   },
+  /** For what can't be taken back. */
+  danger: {
+    box: 'border border-destructive-text',
+    text: 'font-sans-semibold text-destructive-text',
+    icon: 'destructive-text',
+  },
 } as const
 
 const SIZES = {

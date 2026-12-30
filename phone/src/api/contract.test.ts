@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 
-import type { EventDetail, Habits, Profile, Schedule } from '@/pure/types'
+import type { EventDetail, Habits, Profile, Schedule, SeriesDeletePreview } from '@/pure/types'
 
 import {
   createEventResponseSchema,
@@ -17,7 +17,6 @@ import {
   type DeleteEventResponse,
   type EditEventResponse,
   type SaveCheckInResponse,
-  type SeriesDeletePreview,
 } from './contract'
 import schema from './schema.json'
 import { schemaErrors } from './testing'
@@ -159,6 +158,8 @@ const EVENT = {
   location: null,
   hasPlan: false,
   checkIn: null,
+  color: null,
+  colorHex: null,
   startAt: '2027-01-04T15:30:00.000Z',
   description: null,
   plan: null,
@@ -211,4 +212,27 @@ it('refuses an answer that lacks a required field', () => {
   const { title, ...untitled } = EVENT
   expect(title).toBeDefined()
   expect(eventDetailSchema.safeParse(untitled).success).toBe(false)
+})
+
+it('reads a profile that comes without an id, as an older server answers', () => {
+  const profile = {
+    name: null,
+    timeZone: 'America/Chicago',
+    massUnit: 'kg',
+    distanceUnit: 'km',
+    use24h: false,
+  }
+  expect(profileSchema.parse(profile)).toEqual(profile)
+})
+
+describe('the event on an error', () => {
+  const error = { code: 'event_changed', message: 'for logs' }
+
+  it('comes with the code', () => {
+    expect(errorSchema.parse({ error, event: EVENT })).toEqual({ error, event: EVENT })
+  })
+
+  it('never costs the code when it can not be read', () => {
+    expect(errorSchema.parse({ error, event: { id: 1 } }).error).toEqual(error)
+  })
 })

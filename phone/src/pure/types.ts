@@ -272,3 +272,60 @@ export interface Profile {
   readonly distanceUnit: 'km' | 'mi'
   readonly use24h: boolean
 }
+
+/** The time of an event as the person saw it before a change. */
+export interface TimeSeen {
+  readonly startAt: string | null
+  readonly endAt: string | null
+  readonly allDay: boolean
+}
+
+/** What a change of an event sends: only the fields that change. */
+export interface EventChanges {
+  readonly title?: string
+  readonly startAt?: string
+  readonly endAt?: string
+  readonly allDay?: boolean
+  readonly location?: string | null
+  readonly description?: string | null
+  /** By name; null is the default colour. */
+  readonly color?: string | null
+  readonly fixed?: boolean
+}
+
+export interface CreateEventRequest extends EventChanges {
+  /** Made by the app, once per new event: the same one on every retry. */
+  readonly id: string
+  readonly title: string
+  readonly startAt: string
+  readonly endAt: string
+}
+
+/** `event`: this event alone. `series`: "All in series", with the series the person was shown. */
+export type WriteScope =
+  { readonly scope: 'event' } | { readonly scope: 'series'; readonly seriesSeen: string }
+
+/** `timeSeen` is the time before the change, and stays the same on every retry. */
+export type EditEventRequest = WriteScope &
+  EventChanges & {
+    readonly timeSeen: TimeSeen
+    /** True once the person said yes to changing a fixed event. */
+    readonly allowFixed?: boolean
+  }
+
+export type DeleteEventQuery = WriteScope & {
+  /** `true` once the person said yes to deleting a fixed event, or a fixed series. */
+  readonly allowFixed?: 'true' | 'false'
+}
+
+/** What "All in series" would leave when the series of an event is deleted. */
+export interface SeriesDeletePreview {
+  readonly seriesId: string
+  readonly title: string
+  /** The whole series is fixed: its upcoming sessions go too, once confirmed. */
+  readonly fixed: boolean
+  /** Upcoming sessions that stay as one-off events: fixed on their own, or checked in. */
+  readonly keptSessions: number
+  /** Events the person added to the series, which stay as one-off events. */
+  readonly keptAddedEvents: number
+}

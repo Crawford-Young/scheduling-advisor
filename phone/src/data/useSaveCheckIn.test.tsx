@@ -230,6 +230,22 @@ describe('a saved check-in', () => {
   })
 })
 
+it('keeps the line about a failed refresh on a week that a check-in patches', async () => {
+  const seen = await open()
+  jest
+    .spyOn(source, 'getSchedule')
+    .mockResolvedValue({ ok: false, error: { kind: 'server', status: 500 } })
+  await act(() => readyWeek(seen.current).refresh())
+  await act(() => jest.advanceTimersByTimeAsync(5_000))
+  expect(readyWeek(seen.current).stale).toBe('failed')
+  jest.spyOn(source, 'getSchedule').mockReturnValue(NEVER)
+
+  await save(seen)
+
+  expect(inWeek(seen.current)?.status).toBe('completed')
+  expect(readyWeek(seen.current).stale).toBe('failed')
+})
+
 describe('a check-in that was not saved', () => {
   const failWith = (error: ApiFailure): void => {
     jest.spyOn(source, 'saveCheckIn').mockResolvedValue({ ok: false, error })

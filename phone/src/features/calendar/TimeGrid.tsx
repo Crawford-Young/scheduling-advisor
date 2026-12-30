@@ -10,9 +10,12 @@ import {
 import { hourLabel } from '@/pure/calendar'
 import { MINUTES_PER_HOUR, openingMinute, type DayParts } from '@/pure/calendar-parts'
 import { zonedTime } from '@/pure/days'
+import { slotOf, type Slot } from '@/pure/event-times'
 import type { ScheduleEvent } from '@/pure/types'
 import { DayColumn } from './DayColumn'
+import { ProposedLayer } from './ProposedLayer'
 import { MAX_STRIP_SCALE, type GridSizes } from './sizes'
+import type { Proposed } from './types'
 
 const HOURS = Array.from({ length: 25 }, (_, hour) => hour)
 const LAST_HOUR = 24
@@ -20,6 +23,8 @@ const LAST_HOUR = 24
 const EDGE_ROOM = 14
 const HOUR_LINE = 16
 const SCROLL_EVENT_MS = 16
+/** What stays in sight above an event that is being made: the sheet covers the rest. */
+const PROPOSED_LEAD_MINUTES = 30
 
 export interface TimeGridProps {
   readonly days: readonly DayParts[]
@@ -37,6 +42,10 @@ export interface TimeGridProps {
   readonly openings: number
   readonly refreshControl: ReactElement<RefreshControlProps>
   readonly onOpenEvent: (event: ScheduleEvent) => void
+  /** A tap where no event is. */
+  readonly onAddAt: (slot: Slot) => void
+  /** Drawn, and scrolled to, while its form is open. */
+  readonly proposed: Proposed | null
 }
 
 interface HoursProps {
@@ -85,7 +94,8 @@ function Hours({ sizes, gutter, use24h }: HoursProps): ReactElement {
 /** The hours of one or more days. A new view mounts a new one, at the same place. */
 export function TimeGrid(props: TimeGridProps): ReactElement {
   const { days, ready, sizes, gutter, today, nowMs, timeZone, use24h, openings } = props
-  const { placeRef, refreshControl, onOpenEvent } = props
+  const { placeRef, refreshControl, onOpenEvent, onAddAt, proposed } = props
+  const { height: windowHeight } = useWindowDimensions()
   const scrollRef = useRef<ScrollViewInstance>(null)
   const now = zonedTime(nowMs, timeZone)
   const hasToday = days.some((day) => day.date === today)
@@ -102,11 +112,21 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
     takePlace()
   })
 
+  const reveal = useEffectEvent((startAt: string) => {
+    placeRef.current = Math.max(0, slotOf(startAt, timeZone).minute - PROPOSED_LEAD_MINUTES)
+    takePlace()
+  })
+
   // Now is known at once; where another day opens depends on its events.
   const canOpen = ready || hasToday
   useEffect(() => {
     if (canOpen) open()
   }, [canOpen, openings])
+
+  const proposedAt = proposed === null || proposed.allDay ? null : proposed.startAt
+  useEffect(() => {
+    if (proposedAt !== null) reveal(proposedAt)
+  }, [proposedAt])
 
   return (
     <ScrollView
@@ -114,6 +134,8 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
       testID="calendar-grid"
       className="flex-1"
       refreshControl={refreshControl}
+      // So that the last hours can come above the sheet, too.
+      contentContainerStyle={proposedAt === null ? undefined : { paddingBottom: windowHeight }}
       // The first one comes when the phone has laid the grid out, and only then can it scroll.
       onContentSizeChange={takePlace}
       scrollEventThrottle={SCROLL_EVENT_MS}
@@ -135,15 +157,26 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
               style={{ paddingRight: index === days.length - 1 ? sizes.endGap : 0 }}
             >
               <DayColumn
+                day={day.date}
                 parts={day.timed}
                 sizes={sizes}
                 nowMinute={day.date === today ? now.hour * MINUTES_PER_HOUR + now.minute : null}
                 timeZone={timeZone}
                 use24h={use24h}
                 onOpenEvent={onOpenEvent}
+                onAddAt={onAddAt}
               />
             </View>
           ))}
+          {proposed === null ? null : (
+            <ProposedLayer
+              proposed={proposed}
+              days={days}
+              sizes={sizes}
+              timeZone={timeZone}
+              use24h={use24h}
+            />
+          )}
         </View>
       </View>
     </ScrollView>

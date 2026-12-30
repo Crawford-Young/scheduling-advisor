@@ -230,6 +230,10 @@ export function describeStays(options: StaysOptions): void {
         getHabits: () => (loads(), good.getHabits()),
         getEvent: ask,
         saveCheckIn: ask,
+        createEvent: ask,
+        editEvent: ask,
+        deleteEvent: ask,
+        getSeriesDeletePreview: ask,
       }
       const failing: CybondSource = {
         getSchedule: ask,
@@ -237,6 +241,10 @@ export function describeStays(options: StaysOptions): void {
         getHabits: ask,
         getEvent: ask,
         saveCheckIn: ask,
+        createEvent: ask,
+        editEvent: ask,
+        deleteEvent: ask,
+        getSeriesDeletePreview: ask,
       }
       const source: CybondSource =
         only === undefined ? failing : { ...loading, [CALL_OF[only]]: ask }

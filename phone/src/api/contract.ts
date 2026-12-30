@@ -303,11 +303,3 @@ export interface EditEventResponse {
 export interface DeleteEventResponse {
   readonly outcome: 'deleted'
 }
-
-export interface SeriesDeletePreview {
-  readonly seriesId: string
-  readonly title: string
-  readonly fixed: boolean
-  readonly keptSessions: number
-  readonly keptAddedEvents: number
-}

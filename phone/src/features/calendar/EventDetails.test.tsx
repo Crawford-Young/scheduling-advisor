@@ -1,4 +1,4 @@
-import { render, screen, userEvent } from '@testing-library/react-native'
+import { fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { EventDetails } from './EventDetails'
 import { at, makeEvent, TODAY } from './testing'
 import type { EventDetailsProps } from './types'
@@ -52,6 +52,15 @@ it.each([undefined, null, ''])('leaves out what it does not know (%s)', async (d
   expect(screen.getAllByRole('button')).toHaveLength(1)
 })
 
+it('has no bar at the bottom with nothing to put in it, as while it loads', async () => {
+  await show()
+  expect(screen.queryByTestId('event-actions')).toBeNull()
+  await screen.unmount()
+
+  await show({ onDelete: jest.fn() })
+  expect(screen.getByTestId('event-actions')).toBeOnTheScreen()
+})
+
 it('opens the session of an event with a plan', async () => {
   const event = { ...POTTERY, hasPlan: true, tracked: true }
   const { onOpenSession } = await show({ event })
@@ -96,5 +105,11 @@ it('closes, with a target that is large enough', async () => {
   expect(close).toHaveStyle({ width: 44, height: 44 })
   await userEvent.press(close)
 
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+it('closes by the escape of a screen reader', async () => {
+  const { onClose } = await show()
+  await fireEvent(screen.getByTestId('event-details'), 'accessibilityEscape')
   expect(onClose).toHaveBeenCalledTimes(1)
 })
