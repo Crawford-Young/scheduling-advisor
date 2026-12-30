@@ -131,9 +131,43 @@ describe('countOpenedSessionsFor', () => {
     })
 
     it('asks of one part alone when one alone is opened', async () => {
+      await countOpenedSessionsFor(USER, { seriesId: SERIES, visibility: 'public' })
+
+      expect(countedWhere()).toMatch(/ and "events"\."visibility" = \?\)$/)
+    })
+
+    it('asks of a share the rows whose own level shows it, and all where none does', async () => {
+      await countOpenedSessionsFor(USER, { seriesId: SERIES, locationVisible: true })
+
+      expect(countedWhere()).toMatch(
+        / and "events"\."location_visible" = \?\) and "events"\."visibility" in \(\?, \?\)\)$/,
+      )
+
+      proxy.calls = []
+      proxy.series = seriesAnswer({ visibility: 'busy' })
       await countOpenedSessionsFor(USER, { seriesId: SERIES, locationVisible: true })
 
       expect(countedWhere()).toMatch(/ and "events"\."location_visible" = \?\)$/)
+    })
+
+    it.each([
+      ['a movable', false],
+      ['a fixed', true],
+    ])('asks of the rows a rule change makes again too, of %s series', async (_name, fixed) => {
+      proxy.series = seriesAnswer({ fixed })
+
+      await countOpenedSessionsFor(USER, {
+        seriesId: SERIES,
+        locationVisible: true,
+        sharedBlockIds: ['n1'],
+        changesRule: true,
+      })
+
+      const [carried, again, ...rest] = countedWhere().split(' or (("events"."series_id" = ')
+      expect(rest).toEqual([])
+      expect(carried).toContain('"events"."fixed" = ?')
+      expect(again!.includes('"events"."fixed" = ?')).toBe(!fixed)
+      expect(again).toContain('not linked and not exists')
     })
 
     it('counts none, and reads no session, when the series already shares that', async () => {
@@ -182,6 +216,12 @@ describe('countOpenedSessionsFor', () => {
       // shared there: a row that has it unshared keeps it so, but for the event.
       const has = 'not "events"."details" @> ?::jsonb'
       expect(where).toContain(`${has} or (${has} and ("events"."id" = ? or ${has}))`)
+    })
+
+    it('asks of the row’s own level when the event’s is not written', async () => {
+      await countOpenedSessionsFor(USER, { ...FROM, locationVisible: true })
+
+      expect(countedWhere()).toContain(`("events"."visibility") in ('public', 'friends')`)
     })
 
     it('asks of one part alone when one alone is opened', async () => {

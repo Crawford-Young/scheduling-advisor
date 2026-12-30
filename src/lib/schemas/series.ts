@@ -392,8 +392,9 @@ export const keptFixedOccurrencesSchema = z.strictObject({
 })
 
 /**
- * What the count of sessions a save would open is asked with: the parts the
- * save shares more (`openedParts`), and for "All in series" the event it is
+ * What the count of sessions a save would open is asked with: the level it
+ * writes, the shares it switches on (`openedParts`), whether it changes the
+ * rule and so makes sessions again, and for "All in series" the event it is
  * asked from.
  */
 export const countOpenedSessionsSchema = z.strictObject({
@@ -403,4 +404,5 @@ export const countOpenedSessionsSchema = z.strictObject({
   locationVisible: z.literal(true).optional(),
   descriptionVisible: z.literal(true).optional(),
   sharedBlockIds: sharedChangedSchema.optional(),
+  changesRule: z.literal(true).optional(),
 })

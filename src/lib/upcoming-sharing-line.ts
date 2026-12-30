@@ -1,7 +1,7 @@
 import { detailBlockNames } from '@/lib/detail-blocks-draft'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
-import type { OpenedParts } from '@/lib/sharing-strictness'
+import { showsDetails, type OpenedParts } from '@/lib/sharing-strictness'
 
 // What a series change that shares more asks about the upcoming sessions, in
 // the series form and in "This event / All in series". Pure and client-safe.
@@ -43,12 +43,11 @@ export function upcomingSharingQuestion({
 }: UpcomingSharingAsk): string {
   const sessions = sessionsIn(count)
   const parts = `the ${AND.format(names)}`
-  const showsDetails = level === 'public' || level === 'friends'
-  if (level === 'private' || (!opensLevel && !showsDetails)) {
+  if (level === 'private' || (!opensLevel && !showsDetails(level))) {
     return `Also turn on Shared for ${parts} of ${sessions}?`
   }
   if (!opensLevel) return `Also show ${parts} of ${sessions} ${AUDIENCE[level]}?`
-  const beside = showsDetails ? `with ${parts}` : `with Shared on for ${parts}`
+  const beside = showsDetails(level) ? `with ${parts}` : `with Shared on for ${parts}`
   return `Also show ${sessions} ${AUDIENCE[level]}${names.length > 0 ? `, ${beside}` : ''}?`
 }
 

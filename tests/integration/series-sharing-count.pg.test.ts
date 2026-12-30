@@ -2,29 +2,31 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 // How many upcoming sessions a series save would open, asked before it
 // (`countOpenedSessionsFor`), against a real Postgres: always the ones the same
-// save with "Share them too" then opens. Only `next/cache` and `server-only`
+// save with "Share them too" then opens, and at a level that shows details only
+// the ones another person then sees more of. Only `next/cache` and `server-only`
 // are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eq } from 'drizzle-orm'
+import { and, eq, ne } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { openedParts, type Sharing } from '@/lib/sharing-strictness'
+import { isStricter, openedParts, showsDetails, type Sharing } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { countOpenedSessionsFor } from '@/server/core/series-opened-count'
 import {
+  dayOf,
   FRIENDS,
+  NEW_START_MINUTES,
   note,
   OWNER,
   resetOwner,
   seedSeries,
   sessionOn,
   sessionsOf,
-  shares,
   weekdayOf,
 } from './series-sharing-fixture'
 
@@ -32,6 +34,8 @@ const STRANGER = '5a000000-0000-4000-8000-0000000011ff'
 const EDITED = 3
 const CHECKED_IN = 5
 const LINKED = 7
+/** Fewer than the generated weeks hold: enough to tell a count from a stray row. */
+const MOST_OF_THEM = 30
 
 type Change = Partial<Omit<Sharing, 'details'>> & { readonly details?: DetailBlock[] }
 
@@ -69,16 +73,54 @@ async function seedMixed(series: Partial<Sharing>): Promise<string> {
   })
 }
 
-/** What every session shares, by its id. */
-async function sharesById(seriesId: string): Promise<ReadonlyMap<string, string>> {
-  return new Map((await sessionsOf(seriesId)).map((row) => [row.id, shares(row)]))
+/** `seedMixed`, the day the linked session was moved from left empty, as the import leaves it. */
+async function seedForRule(series: Partial<Sharing>): Promise<string> {
+  const seriesId = await seedMixed(series)
+  const { id } = await sessionOn(seriesId, LINKED - 1)
+  await db.delete(events).where(eq(events.id, id))
+  return seriesId
 }
 
-async function changedBy(seriesId: string, save: () => Promise<unknown>): Promise<number> {
-  const before = await sharesById(seriesId)
-  expect(await save()).toHaveProperty('data')
-  const after = await sharesById(seriesId)
-  return [...before].filter(([id, was]) => after.get(id) !== was).length
+/** Every session of the series fixed, and the series with them. */
+async function fixAll(seriesId: string): Promise<void> {
+  await db.update(eventSeries).set({ fixed: true }).where(eq(eventSeries.id, seriesId))
+  await db.update(events).set({ fixed: true }).where(eq(events.seriesId, seriesId))
+}
+
+const sharedIds = ({ details }: Sharing): readonly string[] =>
+  details.filter(({ shared }) => shared).map(({ id }) => id)
+
+/** Whether `now` shares any part more than `was`, a block `was` did not have too. */
+function sharesMore(was: Sharing, now: Sharing): boolean {
+  return (
+    isStricter(was.visibility, now.visibility) ||
+    (now.locationVisible && !was.locationVisible) ||
+    (now.descriptionVisible && !was.descriptionVisible) ||
+    sharedIds(now).some((id) => !sharedIds(was).includes(id))
+  )
+}
+
+/**
+ * How many upcoming sessions share more after `save`, one made again found by its day.
+ * Under a series that shows details then, only those that show them too.
+ */
+async function openedBy(seriesId: string, save: () => Promise<unknown>): Promise<number> {
+  const started = Date.now()
+  const before = (await sessionsOf(seriesId)).filter(({ startAt }) => startAt!.getTime() > started)
+  expect(await save()).toEqual({ data: expect.anything() })
+  const after = await sessionsOf(seriesId)
+  const stood = new Set(before.map(({ id }) => id))
+  const kept = new Map(after.map((row) => [row.id, row]))
+  const made = new Map(
+    after.filter(({ id }) => !stood.has(id)).map((row) => [dayOf(row.startAt!), row]),
+  )
+  const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seriesId))
+  const shownThere = showsDetails(series!.visibility)
+  return before.filter((row) => {
+    const now = kept.get(row.id) ?? made.get(dayOf(row.startAt!))
+    if (now === undefined || !sharesMore(row, now)) return false
+    return !shownThere || showsDetails(now.visibility)
+  }).length
 }
 
 beforeAll(resetOwner)
@@ -97,7 +139,7 @@ describe.each([
 
       const save = (): Promise<unknown> =>
         updateSeriesFor(OWNER, { id: seriesId, ...change, upcomingSharing: 'share' })
-      expect(counted).toEqual({ data: { count: await changedBy(seriesId, save) } })
+      expect(counted).toEqual({ data: { count: await openedBy(seriesId, save) } })
     })
 
     it('counts what "All in series" then opens', async () => {
@@ -108,7 +150,51 @@ describe.each([
 
       const input = { eventId, fields: change, allowFixed: true, upcomingSharing: 'share' }
       const save = (): Promise<unknown> => updateSeriesOccurrencesFor(OWNER, input)
-      expect(counted).toEqual({ data: { count: await changedBy(seriesId, save) } })
+      expect(counted).toEqual({ data: { count: await openedBy(seriesId, save) } })
+    })
+
+    it('counts what the series form then opens with a new time', async () => {
+      const seriesId = await seedForRule(over)
+
+      const counted = await countOpenedSessionsFor(OWNER, {
+        seriesId,
+        ...asked,
+        changesRule: true,
+      })
+
+      const input = { ...change, startMinutes: NEW_START_MINUTES, upcomingSharing: 'share' }
+      const save = (): Promise<unknown> => updateSeriesFor(OWNER, { id: seriesId, ...input })
+      expect(counted).toEqual({ data: { count: await openedBy(seriesId, save) } })
+    })
+
+    it('counts what the series form then opens of a fixed series freed with a new time', async () => {
+      const seriesId = await seedForRule(over)
+      await fixAll(seriesId)
+
+      const counted = await countOpenedSessionsFor(OWNER, {
+        seriesId,
+        ...asked,
+        changesRule: true,
+      })
+
+      const input = { ...change, startMinutes: NEW_START_MINUTES, upcomingSharing: 'share' }
+      const save = (): Promise<unknown> =>
+        updateSeriesFor(OWNER, { id: seriesId, fixed: false, ...input })
+      const opened = await openedBy(seriesId, save)
+      expect(opened).toBeGreaterThan(MOST_OF_THEM)
+      expect(counted).toEqual({ data: { count: opened } })
+    })
+
+    it('counts none of a fixed series freed with its rule as it was', async () => {
+      const seriesId = await seedForRule(over)
+      await fixAll(seriesId)
+
+      const counted = await countOpenedSessionsFor(OWNER, { seriesId, ...asked })
+
+      const input = { ...change, fixed: false, upcomingSharing: 'share' }
+      const save = (): Promise<unknown> => updateSeriesFor(OWNER, { id: seriesId, ...input })
+      expect(await openedBy(seriesId, save)).toBe(0)
+      expect(counted).toEqual({ data: { count: 0 } })
     })
   })
 })
@@ -139,9 +225,45 @@ describe('countOpenedSessionsFor', () => {
         details: [note('n1', true)],
         upcomingSharing: 'share',
       })
-    const changed = await changedBy(seriesId, save)
+    const changed = await openedBy(seriesId, save)
     expect(changed).toBeGreaterThan(0)
     expect(answer).toEqual({ data: { count: changed } })
+  })
+
+  it('counts no session whose own level hides what the save switches on', async () => {
+    const closed = { ...CLOSED, visibility: 'friends' as const }
+    const seriesId = await seedSeries({ series: closed })
+    const { id: eventId } = await sessionOn(seriesId, EDITED)
+    await db
+      .update(events)
+      .set({ visibility: 'private' })
+      .where(and(eq(events.seriesId, seriesId), ne(events.id, eventId)))
+    const change = { locationVisible: true, descriptionVisible: true } as const
+
+    for (const from of [{}, { eventId }]) {
+      expect(await countOpenedSessionsFor(OWNER, { seriesId, ...from, ...change })).toEqual({
+        data: { count: 1 },
+      })
+    }
+    const save = (): Promise<unknown> =>
+      updateSeriesFor(OWNER, { id: seriesId, ...change, upcomingSharing: 'share' })
+    expect(await openedBy(seriesId, save)).toBe(1)
+  })
+
+  it('reads the level the save writes, a stricter one too', async () => {
+    const seriesId = await seedSeries({
+      series: { ...CLOSED, visibility: 'public' },
+      byHand: { [EDITED]: { visibility: 'private' } },
+    })
+    const change = { visibility: 'friends', locationVisible: true } as const
+
+    const counted = await countOpenedSessionsFor(OWNER, { seriesId, ...change })
+
+    const save = (): Promise<unknown> =>
+      updateSeriesFor(OWNER, { id: seriesId, ...change, upcomingSharing: 'share' })
+    const opened = await openedBy(seriesId, save)
+    expect(opened).toBeGreaterThan(MOST_OF_THEM)
+    expect(counted).toEqual({ data: { count: opened } })
   })
 
   it('counts none where the save opens nothing', async () => {

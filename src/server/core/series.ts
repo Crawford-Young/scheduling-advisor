@@ -104,7 +104,9 @@ import {
 import {
   isStricter,
   keepHandCuts,
+  LOOSEST_FIRST,
   sharingCut,
+  showsDetails,
   type SharedParts,
   type Sharing,
   type SharingCut,
@@ -384,49 +386,104 @@ function rowsWithBlock(
   }))
 }
 
+/** The rows that have a share off which an opening switches on. */
+interface UnsharedRows {
+  readonly blocks: ReturnType<typeof rowsWithBlock>
+  /** Each such share, its own rows. */
+  readonly all: readonly SQL[]
+}
+
+/** The rows `from` finds unshared part by part, a block where `lacks` is true of its id. */
+function unsharedRows(
+  { locationOff, descriptionOff, blocks }: SeriesOpening['from'],
+  clock: ZoneClock,
+  lacks: (id: string) => SQL,
+): UnsharedRows {
+  const ofBlocks = rowsWithBlock(blocks, (weekday) => onWeekday(clock, weekday), lacks)
+  return {
+    blocks: ofBlocks,
+    all: [
+      ...(locationOff ? [eq(events.locationVisible, false)] : []),
+      ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
+      ...ofBlocks.map(({ rows }) => rows),
+    ],
+  }
+}
+
 /** What an opening asks of a row: where it sat before, part by part, and whether it opens. */
 interface OpeningRows {
   readonly atOldLevel: SQL | null
-  readonly stillUnshared: ReturnType<typeof rowsWithBlock>
+  readonly unshared: UnsharedRows
   readonly rows: SQL
 }
+
+/** Not a private row a Google link names: an opening leaves those whole. */
+const openable = (): SQL => allOf(or(sql`${events.visibility} <> 'private'`, notLinked()))
 
 /**
  * The rows of `upcoming` an opening reaches, as `openingCarry` opens them and
  * `countOpenedSessionsFor` (src/server/core/series-opened-count.ts) counts them.
  */
 function openingRows(upcoming: SQL, from: SeriesOpening['from'], clock: ZoneClock): OpeningRows {
-  const { visibility, locationOff, descriptionOff, blocks } = from
-  const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  const stillUnshared = rowsWithBlock(
-    blocks,
-    (weekday) => onWeekday(clock, weekday),
-    (id) => blockUnshared(events.details, id),
+  const atOldLevel = from.visibility === null ? null : eq(events.visibility, from.visibility)
+  const unshared = unsharedRows(from, clock, (id) => blockUnshared(events.details, id))
+  const toOpen = or(...(atOldLevel === null ? [] : [atOldLevel]), ...unshared.all)
+  const rows = allOf(upcoming, eq(events.fixed, false), openable(), toOpen)
+  return { atOldLevel, unshared, rows }
+}
+
+/** The rows a rule change may touch: never a linked one, and a fixed one with a fixed series alone. */
+const unlockedIn = (series: Pick<SeriesRow, 'fixed'>): readonly SQL[] =>
+  series.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
+
+const levelIn = (levels: readonly Visibility[]): SQL => inArray(events.visibility, [...levels])
+
+/**
+ * The rows a rule change makes again and opens on the way: from any level
+ * between the series' own and the new one, and with the series' list of blocks,
+ * so a row that has no such block takes it shared.
+ */
+function openedAgain(
+  read: SeriesRow,
+  after: SharingSource,
+  from: SeriesOpening['from'],
+  clock: ZoneClock,
+): OpeningRows {
+  const between = LOOSEST_FIRST.filter(
+    (level) => !isStricter(level, read.visibility) && isStricter(level, after.visibility),
   )
-  const toOpen = or(
-    ...(atOldLevel === null ? [] : [atOldLevel]),
-    ...(locationOff ? [eq(events.locationVisible, false)] : []),
-    ...(descriptionOff ? [eq(events.descriptionVisible, false)] : []),
-    ...stillUnshared.map(({ rows }) => rows),
-  )
-  const rows = allOf(
-    upcoming,
-    eq(events.fixed, false),
-    or(sql`${events.visibility} <> 'private'`, notLinked()),
-    toOpen,
-  )
-  return { atOldLevel, stillUnshared, rows }
+  const atOldLevel = from.visibility === null ? null : levelIn(between)
+  const unshared = unsharedRows(from, clock, (id) => not(blockShared(events.details, id)))
+  const toOpen = or(...(atOldLevel === null ? [] : [atOldLevel]), ...unshared.all)
+  return { atOldLevel, unshared, rows: allOf(...unlockedIn(read), noCheckIn(), toOpen) }
 }
 
 /**
  * The upcoming rows of the series `read` that a save giving it `after`'s
- * sharing opens, or null when it opens nothing.
+ * sharing opens, or null when it opens nothing; with `changesRule`, the ones
+ * its rule change makes again count too, a fixed series' own among them. Under
+ * a series that shows details, a share switched on opens the rows whose own
+ * level shows them. Under one that shows none it is the switch that is asked
+ * about, so every row it is off on counts.
  */
-export function openedUpcomingRows(read: SeriesRow, after: SharingSource, now: Date): SQL | null {
+export function openedUpcomingRows(
+  read: SeriesRow,
+  after: SharingSource,
+  now: Date,
+  changesRule: boolean,
+): SQL | null {
   const opening = seriesOpening(read, after, read.slots)
   if (opening === null) return null
   const upcoming = futurePendingOccurrences(read.id, read.userId, now)
-  return openingRows(upcoming, opening.from, zoneClock(read.timeZone ?? DEFAULT_TIME_ZONE)).rows
+  const clock = zoneClock(read.timeZone ?? DEFAULT_TIME_ZONE)
+  const shows = levelIn(LOOSEST_FIRST.filter(showsDetails))
+  const seen = ({ atOldLevel, unshared, rows }: OpeningRows): SQL =>
+    !showsDetails(after.visibility) || unshared.all.length === 0
+      ? rows
+      : allOf(rows, or(...(atOldLevel === null ? [] : [atOldLevel]), shows))
+  const carried = seen(openingRows(upcoming, opening.from, clock))
+  if (!changesRule) return carried
+  return allOf(or(carried, allOf(upcoming, seen(openedAgain(read, after, opening.from, clock)))))
 }
 
 /** The rows a series' new sharing is carried to. */
@@ -459,7 +516,7 @@ async function openingCarry(
   now: Date,
 ): Promise<readonly BatchItem<'pg'>[]> {
   const { locationOff, descriptionOff, blocks } = from
-  const { atOldLevel, stillUnshared, rows } = openingRows(upcoming, from, clock)
+  const { atOldLevel, unshared, rows } = openingRows(upcoming, from, clock)
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -470,7 +527,7 @@ async function openingCarry(
       ? {}
       : {
           // No two of `blocks` name one time of a weekday, so at most one branch is a row's.
-          details: stillUnshared.reduce(
+          details: unshared.blocks.reduce(
             (rest, { blockIds, rows }) =>
               sql`case when ${rows} then ${withBlocksShared(events.details, isOneOf(blockIds))} else ${rest} end`,
             sql`${events.details}`,
@@ -2403,7 +2460,7 @@ async function editRule(
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
-    const unlocked = current.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
+    const unlocked = unlockedIn(current)
     const unkept = [...unlocked, noCheckIn()]
     const removable = allOf(upcoming, ...unkept, ...spared)
     const later = allOf(

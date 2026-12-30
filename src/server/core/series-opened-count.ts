@@ -2,8 +2,8 @@ import { and, count, eq, gt, not, or, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { SHARING_FIELDS } from '@/lib/series-merge'
-import type { OpenedParts } from '@/lib/sharing-strictness'
+import type { SHARING_FIELDS } from '@/lib/series-merge'
+import { showsDetails, type OpenedParts } from '@/lib/sharing-strictness'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { countOpenedSessionsSchema } from '@/lib/schemas/series'
 import { openedUpcomingRows, type SeriesRow } from '@/server/core/series'
@@ -27,7 +27,12 @@ export type OpenedCountResult = OpenedCounted | Refused
 const NONE: OpenedCounted = { data: { count: 0 } }
 
 /** The rows the series form's save opens. */
-function openedByForm(series: SeriesRow, opened: OpenedParts, now: Date): SQL | null {
+function openedByForm(
+  series: SeriesRow,
+  opened: OpenedParts,
+  changesRule: boolean,
+  now: Date,
+): SQL | null {
   const ids = opened.sharedBlockIds ?? []
   const after = {
     ...series,
@@ -38,7 +43,7 @@ function openedByForm(series: SeriesRow, opened: OpenedParts, now: Date): SQL | 
       ids.includes(block.id) ? { ...block, shared: true } : block,
     ),
   }
-  return openedUpcomingRows(series, after, now)
+  return openedUpcomingRows(series, after, now, changesRule)
 }
 
 /** The row's list has a block with these fields. */
@@ -48,7 +53,9 @@ function holdsBlock(block: Partial<DetailBlock>): SQL {
 
 /**
  * The rows "All in series", asked from `eventId`, opens: those the write
- * (`sharingFill`) would leave sharing more than they do.
+ * (`sharingFill`) would leave sharing more than they do. Under a series that
+ * shows details, a share switched on counts on the rows whose own level then
+ * shows them (`openedUpcomingRows`).
  */
 function openedFromEvent(
   series: SeriesRow,
@@ -71,12 +78,18 @@ function openedFromEvent(
     // the series shares, a row other than the edited one keeps its own off.
     return wasUnshared.has(id) ? not(shared) : and(not(shared), or(edited, not(holdsBlock({ id }))))
   })
-  const opens = or(
-    ...SHARING_FIELDS.filter((field) => parts[field] !== undefined).map(
-      (field) => sql`(${held[field]}) is distinct from (${taken[field]})`,
-    ),
+  const loosened = (field: (typeof SHARING_FIELDS)[number]): SQL[] =>
+    parts[field] === undefined ? [] : [sql`(${held[field]}) is distinct from (${taken[field]})`]
+  const switchedOn = or(
+    ...loosened('locationVisible'),
+    ...loosened('descriptionVisible'),
     ...blocks,
   )
+  const own = parts.visibility === undefined ? sql`${events.visibility}` : taken.visibility
+  const shown = showsDetails(parts.visibility ?? series.visibility)
+    ? [sql`(${own}) in ('public', 'friends')`]
+    : []
+  const opens = or(...loosened('visibility'), switchedOn && and(switchedOn, ...shown))
   return (
     opens &&
     and(
@@ -112,7 +125,7 @@ export async function countOpenedSessionsFor(
   const parsed = countOpenedSessionsSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { seriesId, eventId, ...opened } = parsed.data
+  const { seriesId, eventId, changesRule = false, ...opened } = parsed.data
   const [series] = await db
     .select()
     .from(eventSeries)
@@ -123,7 +136,7 @@ export async function countOpenedSessionsFor(
   const now = new Date()
   const rows =
     eventId === undefined
-      ? openedByForm(series, opened, now)
+      ? openedByForm(series, opened, changesRule, now)
       : openedFromEvent(series, eventId, opened, now)
   if (!rows) return NONE
   const [row] = await db.select({ count: count() }).from(events).where(rows)

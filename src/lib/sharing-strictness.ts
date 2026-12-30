@@ -7,6 +7,11 @@ import type { Visibility } from '@/lib/schemas/visibility'
 /** Loosest first: a level's place is its strictness. */
 export const LOOSEST_FIRST: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 
+/** Whether an event at `level` shows another person any of its details. */
+export function showsDetails(level: Visibility): boolean {
+  return level === 'public' || level === 'friends'
+}
+
 /** What a series or an event shares, its blocks by id without their content. */
 export interface SharedParts {
   readonly visibility: Visibility
