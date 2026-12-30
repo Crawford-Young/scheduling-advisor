@@ -264,6 +264,25 @@ describe('cross-user: the token is the only identity', () => {
   })
 })
 
+describe('a token of the site blocking extension (#841)', () => {
+  it('asks the store only for tokens of /api/mcp', async () => {
+    await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(store.findAccessToken).toHaveBeenCalledWith(hashSecret(TOKEN), MCP_RESOURCE)
+  })
+
+  it.each([[['blocker:read']], [['cybond.read', 'blocker:read']]])(
+    'is no bearer here, whatever its row says: %j',
+    async (scopes) => {
+      store.findAccessToken.mockResolvedValue({ ...RECORD, scopes })
+      const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+      expect(response.status).toBe(HTTP_UNAUTHORIZED)
+      expect(createMcpServer).not.toHaveBeenCalled()
+      expect(getHabitsFor).not.toHaveBeenCalled()
+      expect(store.touchGrant).not.toHaveBeenCalled()
+    },
+  )
+})
+
 describe('forged actor', () => {
   it('builds the server (which runs checkedActor) only from the verified token row', async () => {
     await handleMcp(

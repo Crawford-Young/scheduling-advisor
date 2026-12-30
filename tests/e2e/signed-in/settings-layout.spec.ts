@@ -33,7 +33,10 @@ const EPSILON_PX = 1
 // 2.65 screens (2.55 without it), +~60px for one row with a description line. Headroom of about 4%.
 // Delete account joined last, measured in CI 2026-12-24 at 375x812: 2.86 screens, for its
 // heading and one row with a description line and a 44px button. Headroom of about 4%.
-const MAX_SCREENS = 2.97
+// Site blocking joined before Connected apps (#841), measured locally 2026-12-29 at 375x812:
+// 3.11 screens (2.86 at the last CI measure), for its heading, two-line description and one
+// 44px row with the empty line and Add site. Headroom of about 4%.
+const MAX_SCREENS = 3.24
 
 test.use({ viewport: PHONE_VIEWPORT })
 

@@ -28,6 +28,7 @@ vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/lib/logger', () => ({ logger: log }))
 
 import type { CodeRecord, RefreshRecord } from './store'
+import { BLOCKER_SCOPE } from './config'
 import { ACCESS_TOKEN_PREFIX, REFRESH_TOKEN_PREFIX, hashSecret } from './crypto'
 import {
   exchangeCode,
@@ -35,6 +36,7 @@ import {
   refreshTokens,
   revokeToken,
   verifyAccessToken,
+  verifyClientToken,
 } from './tokens'
 
 const USER = '0d000000-0000-4000-8000-00000000000d'
@@ -338,5 +340,32 @@ describe('verifyAccessToken', () => {
     expect(await verifyAccessToken(`${REFRESH_TOKEN_PREFIX}abc`, RESOURCE)).toBeNull()
     expect(await verifyAccessToken('an-authjs-session-token', RESOURCE)).toBeNull()
     expect(store.findAccessToken).not.toHaveBeenCalled()
+  })
+})
+
+describe('verifyClientToken', () => {
+  const ACCESS = { clientId: 'app-1', resource: RESOURCE, scope: BLOCKER_SCOPE } as const
+  const RECORD = { userId: USER, clientId: 'app-1', scopes: [BLOCKER_SCOPE] }
+  const TOKEN = `${ACCESS_TOKEN_PREFIX}abc`
+
+  it('answers a token of the client with its one scope, for the resource', async () => {
+    store.findAccessToken.mockResolvedValueOnce(RECORD)
+    expect(await verifyClientToken(TOKEN, ACCESS)).toBe(RECORD)
+    expect(store.findAccessToken).toHaveBeenCalledWith(hashSecret(TOKEN), RESOURCE)
+  })
+
+  it.each([
+    ['another client', { clientId: 'app-2' }],
+    ['no scope', { scopes: [] }],
+    ['another scope', { scopes: ['cybond.read'] }],
+    ['its scope and another', { scopes: [BLOCKER_SCOPE, 'cybond.read'] }],
+  ])('refuses a token with %s', async (_name, changes) => {
+    store.findAccessToken.mockResolvedValueOnce({ ...RECORD, ...changes })
+    expect(await verifyClientToken(TOKEN, ACCESS)).toBeNull()
+  })
+
+  it('refuses a token no live grant holds', async () => {
+    store.findAccessToken.mockResolvedValueOnce(null)
+    expect(await verifyClientToken(TOKEN, ACCESS)).toBeNull()
   })
 })

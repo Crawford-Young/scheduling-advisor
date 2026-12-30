@@ -68,6 +68,8 @@ const PUBLIC_PATHS = [
   '/api/oauth/revoke',
   '/api/oauth/register',
   '/api/mcp',
+  // The extension's read (#841): a bearer client, answered by the route itself.
+  '/api/site-blocking',
   // Vercel Cron (#405): the cron runner has no session; each route checks the
   // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
@@ -110,6 +112,8 @@ const PROTECTED_PATHS = [
   // endpoints are let through, never the rest of the oauth/ subtree (#347).
   '/api/mcp/extra',
   '/api/mcpx',
+  '/api/site-blocking/extra',
+  '/api/site-blockingx',
   '/api/oauth',
   '/api/oauth/',
   '/api/oauthx/token',

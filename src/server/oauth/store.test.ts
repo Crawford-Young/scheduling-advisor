@@ -34,6 +34,7 @@ import {
   findRefreshToken,
   insertCode,
   insertDcrClient,
+  keepFirstPartyClient,
   redeemCode,
   revokeCodeFamily,
   revokeConnection,
@@ -634,5 +635,24 @@ describe('the Connected apps read', () => {
 
   it('answers an empty list when nothing is connected', async () => {
     expect(await listConnections(USER)).toEqual([])
+  })
+})
+
+describe('keepFirstPartyClient (#841)', () => {
+  it('keeps the built-in client’s row in one statement, made as new each time', async () => {
+    client.rows.push([])
+    await keepFirstPartyClient({
+      id: 'first-party',
+      kind: 'dcr',
+      clientName: 'Own',
+      redirectUris: ['https://own.example.test/cb'],
+      clientUri: null,
+      metadataExpiresAt: null,
+    })
+    const { text, params } = only()
+    expect(text).toMatch(
+      /^insert into oauth_clients \(id, kind, client_name, redirect_uris\) values \(\$1, 'dcr', \$2, \$3::jsonb\) on conflict \(id\) do update set client_name = excluded.client_name, redirect_uris = excluded.redirect_uris, created_at = now\(\)$/,
+    )
+    expect(params).toEqual(['first-party', 'Own', '["https://own.example.test/cb"]'])
   })
 })

@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { handleAuthorize, MAX_STATE_LENGTH, type AuthorizeDeps } from './authorize'
 import { CONSENT_COOKIE, consentKey, openConsent } from './consent-cookie'
+import { BLOCKER_RESOURCE } from './config'
+import { EXTENSION_CLIENT, EXTENSION_CLIENT_ID, EXTENSION_REDIRECT_URI } from './extension-client'
 import type { OAuthClient } from './store'
 
 // GET /oauth/authorize (cybond-specs#37, design note §2.3, §10, §11). The order
@@ -360,5 +362,71 @@ describe('signed in', () => {
     )
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(locationOf(response).searchParams.get('error')).toBe('invalid_request')
+  })
+})
+
+describe('the browser extension (#841)', () => {
+  const BLOCKER_VALID: Record<string, string> = {
+    ...VALID,
+    client_id: EXTENSION_CLIENT_ID,
+    redirect_uri: EXTENSION_REDIRECT_URI,
+    scope: 'blocker:read',
+    resource: BLOCKER_RESOURCE,
+  }
+  const ticketOf = (response: Response) => {
+    const value = /=([^;]+);/.exec(response.headers.get('set-cookie')!)?.[1]
+    return openConsent(value, KEY, NOW)
+  }
+
+  beforeEach(() => {
+    resolveClient.mockResolvedValue(EXTENSION_CLIENT)
+  })
+
+  it.each([
+    ['named', BLOCKER_RESOURCE],
+    ['left out', undefined],
+  ])('asks consent for blocker:read alone, on its own resource (%s)', async (_name, resource) => {
+    const response = await handleAuthorize(authorizeUrl({ ...BLOCKER_VALID, resource }), deps)
+    expect(response.headers.get('location')).toBe('/oauth/consent')
+    expect(ticketOf(response)).toMatchObject({
+      clientId: EXTENSION_CLIENT_ID,
+      redirectUri: EXTENSION_REDIRECT_URI,
+      scopes: ['blocker:read'],
+      resource: BLOCKER_RESOURCE,
+    })
+  })
+
+  it.each([
+    ['no scope', { scope: undefined }, 'invalid_scope'],
+    ['a calendar scope', { scope: 'cybond.read' }, 'invalid_scope'],
+    ['both kinds', { scope: 'blocker:read cybond.read' }, 'invalid_scope'],
+    ['the calendar resource', { resource: RESOURCE }, 'invalid_target'],
+    ['no PKCE', { code_challenge: undefined }, 'invalid_request'],
+    ['plain PKCE', { code_challenge_method: 'plain' }, 'invalid_request'],
+  ])('refuses the extension %s', async (_name, change, error) => {
+    const response = await handleAuthorize(authorizeUrl({ ...BLOCKER_VALID, ...change }), deps)
+    expect(locationOf(response).searchParams.get('error')).toBe(error)
+    expect(response.headers.has('set-cookie')).toBe(false)
+  })
+
+  it.each([
+    ['blocker:read', { scope: 'blocker:read' }, 'invalid_scope'],
+    ['both kinds', { scope: 'cybond.read blocker:read' }, 'invalid_scope'],
+    ['the site blocking resource', { resource: BLOCKER_RESOURCE }, 'invalid_target'],
+  ])('refuses any other client %s', async (_name, change, error) => {
+    resolveClient.mockResolvedValue(CLIENT)
+    const response = await handleAuthorize(withParams(change), deps)
+    expect(locationOf(response).searchParams.get('error')).toBe(error)
+    expect(response.headers.has('set-cookie')).toBe(false)
+  })
+
+  it('never sends another client to the extension, even with the redirect on its row', async () => {
+    resolveClient.mockResolvedValue({ ...CLIENT, redirectUris: [EXTENSION_REDIRECT_URI] })
+    const response = await handleAuthorize(
+      withParams({ redirect_uri: EXTENSION_REDIRECT_URI }),
+      deps,
+    )
+    expect(response.status).toBe(400)
+    expect(response.headers.has('location')).toBe(false)
   })
 })

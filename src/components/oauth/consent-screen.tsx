@@ -7,7 +7,7 @@ import { NOTICED, noticeStaleBuild } from '@/lib/action-error-notice'
 import { Checkbox, Label } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
-import type { McpScope } from '@/server/mcp/actor'
+import type { OAuthScope } from '@/server/oauth/config'
 import { scopeCopyOf } from './scope-copy'
 
 // The consent screen (cybond-specs#37, design note §5). Every value arrives
@@ -17,15 +17,17 @@ import { scopeCopyOf } from './scope-copy'
 
 export interface ConsentScreenProps {
   readonly clientName: string
+  /** Cybond's own extension, decided by the server from the client id. */
+  readonly firstParty: boolean
   readonly redirectHost: string
   readonly runsLocally: boolean
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly planActive: boolean
   readonly nonce: string
 }
 
-/** Ticked, disabled and always granted (Q3). */
-const LOCKED_SCOPE: McpScope = 'cybond.read'
+/** Ticked, disabled and always granted (Q3); the extension's one scope too (#841). */
+const LOCKED_SCOPES: ReadonlySet<OAuthScope> = new Set(['cybond.read', 'blocker:read'])
 
 type Decision = 'allow' | 'deny'
 
@@ -41,6 +43,7 @@ function noticeStaleOrThrow(error: unknown): typeof NOTICED {
 
 export function ConsentScreen({
   clientName,
+  firstParty,
   redirectHost,
   runsLocally,
   scopes,
@@ -48,13 +51,13 @@ export function ConsentScreen({
   nonce,
 }: ConsentScreenProps): React.JSX.Element {
   const baseId = useId()
-  const [ticked, setTicked] = useState<ReadonlySet<McpScope>>(() => new Set(scopes))
+  const [ticked, setTicked] = useState<ReadonlySet<OAuthScope>>(() => new Set(scopes))
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
   const [leaving, setLeaving] = useState(false)
   const offered = scopeCopyOf(scopes)
 
-  function toggle(scope: McpScope, on: boolean): void {
+  function toggle(scope: OAuthScope, on: boolean): void {
     setTicked((current) => {
       const next = new Set(current)
       if (on) next.add(scope)
@@ -91,14 +94,23 @@ export function ConsentScreen({
         >
           Connect {clientName} to Cybond?
         </h1>
-        <p className="text-foreground text-sm leading-relaxed">
-          {clientName} will be able to use your Cybond account while you&apos;re signed in to it
-          there. It sends you back to <strong className="font-semibold">{redirectHost}</strong>.
-        </p>
-        <p className="text-foreground border-border rounded-md border p-3 text-sm leading-relaxed">
-          Cybond hasn&apos;t checked who made this app. Only continue if you started this from an
-          app you trust.
-        </p>
+        {firstParty ? (
+          <p className="text-foreground text-sm leading-relaxed">
+            {clientName} is a browser extension made by Cybond. It blocks the sites on your list
+            except during the events you choose.
+          </p>
+        ) : (
+          <>
+            <p className="text-foreground text-sm leading-relaxed">
+              {clientName} will be able to use your Cybond account while you&apos;re signed in to it
+              there. It sends you back to <strong className="font-semibold">{redirectHost}</strong>.
+            </p>
+            <p className="text-foreground border-border rounded-md border p-3 text-sm leading-relaxed">
+              Cybond hasn&apos;t checked who made this app. Only continue if you started this from
+              an app you trust.
+            </p>
+          </>
+        )}
         {runsLocally && (
           <p className="text-muted-foreground text-sm">This app runs on your own computer.</p>
         )}
@@ -117,8 +129,8 @@ export function ConsentScreen({
                   id={id}
                   aria-describedby={`${id}-detail`}
                   className="mt-0.5"
-                  checked={scope === LOCKED_SCOPE || ticked.has(scope)}
-                  disabled={scope === LOCKED_SCOPE || busy}
+                  checked={LOCKED_SCOPES.has(scope) || ticked.has(scope)}
+                  disabled={LOCKED_SCOPES.has(scope) || busy}
                   onCheckedChange={(next) => toggle(scope, next === true)}
                 />
                 <div className="flex flex-col gap-1">
@@ -147,9 +159,10 @@ export function ConsentScreen({
 
       <div className="flex flex-col gap-2 text-sm">
         <p className="text-foreground">
-          <strong className="font-semibold">It will never:</strong> see your friends or their
-          events, see your email or payment details, use your Cy tokens, or change your sharing
-          settings.
+          <strong className="font-semibold">It will never:</strong>{' '}
+          {firstParty
+            ? 'see any other event, change your calendar, or tell Cybond which sites you visit.'
+            : 'see your friends or their events, see your email or payment details, use your Cy tokens, or change your sharing settings.'}
         </p>
         <p className="text-muted-foreground">
           You can disconnect it any time in Settings → Connected apps.
