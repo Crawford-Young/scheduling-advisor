@@ -12,16 +12,19 @@ import {
   snapped,
   timedAt,
   type Slot,
+  type StoredTime,
 } from './event-times'
 import type { EventDraft } from './event-draft'
 import { weekdayShort, yearOf } from './calendar'
-import { addDays, formatDayTitle, localDateOf } from './days'
+import { addDays, allDayDates, formatDayTitle, localDateOf } from './days'
 import { daysBetween } from './zone'
 
 const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
 const MINUTE_STEP = 5
 const DAYS_PER_WEEK = 7
+/** 9:00 AM, for an event that never had a time of day. */
+const MORNING = 540
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180, 240]
 const MINUTES = Array.from({ length: MINUTES_PER_HOUR / MINUTE_STEP }, (_, i) => i * MINUTE_STEP)
 
@@ -39,6 +42,23 @@ export const minuteLabel = (minute: number): string => String(minute).padStart(2
 /** The quarter of an hour that a minute of the day is in. */
 export function quarterAt(minute: number): number {
   return snapped(Math.floor(minute / SNAP_MINUTES) * SNAP_MINUTES)
+}
+
+export interface Slots {
+  readonly start: Slot | null
+  readonly end: Slot | null
+}
+
+/** Where an event starts and ends; an all-day one on the days it was made for, in any zone. */
+export function slotsOf({ startAt, endAt, allDay }: StoredTime, timeZone: string): Slots {
+  if (allDay && startAt !== null && endAt !== null) {
+    const [first, last] = allDayDates(Date.parse(startAt), Date.parse(endAt), timeZone)
+    return { start: { day: first, minute: 0 }, end: { day: last, minute: MINUTES_PER_DAY - 1 } }
+  }
+  return {
+    start: startAt === null ? null : slotOf(startAt, timeZone),
+    end: endAt === null ? null : slotOf(endAt, timeZone),
+  }
 }
 
 export function lengthOfDraft({ startAt, endAt }: EventDraft, timeZone: string): number {
@@ -60,11 +80,10 @@ export function startedAt(draft: EventDraft, slot: Slot, timeZone: string): Even
  * time after its start: 12:30 AM is of the next day, and 11:00 PM not any more.
  */
 export function endedAt(draft: EventDraft, slot: Slot, timeZone: string): EventDraft {
-  const { startAt, endAt, allDay } = draft
-  if (startAt === null) return draft
-  const start = slotOf(startAt, timeZone)
-  if (allDay) return { ...draft, ...allDayOn(start.day, slot.day, timeZone) }
-  const isSameDay = slot.day === (endAt === null ? start.day : slotOf(endAt, timeZone).day)
+  const { start, end } = slotsOf(draft, timeZone)
+  if (start === null) return draft
+  if (draft.allDay) return { ...draft, ...allDayOn(start.day, slot.day, timeZone) }
+  const isSameDay = slot.day === (end ?? start).day
   if (isSameDay && lengthOfDraft(draft, timeZone) < MINUTES_PER_DAY) {
     const day = slot.minute > start.minute ? start.day : addDays(start.day, 1)
     return { ...draft, endAt: instantOf({ day, minute: slot.minute }, timeZone) }
@@ -79,13 +98,36 @@ export function withAllDay(
   timeZone: string,
   minute: number,
 ): EventDraft {
-  const { startAt, endAt } = draft
-  if (startAt === null) return draft
-  const { day } = slotOf(startAt, timeZone)
+  const { endAt } = draft
+  const { start } = slotsOf(draft, timeZone)
+  if (start === null) return draft
+  const { day } = start
   if (!allDay) return { ...draft, ...timedAt({ day, minute }, timeZone) }
   // An end at midnight is of the day before.
   const last = endAt === null ? day : localDateOf(Date.parse(endAt) - 1, timeZone)
   return { ...draft, ...allDayOn(day, last < day ? day : last, timeZone) }
+}
+
+/** Lasts that long; its start stays, to the instant. */
+export function lasting(draft: EventDraft, minutes: number, timeZone: string): EventDraft {
+  if (draft.startAt === null) return draft
+  const { day, minute } = slotOf(draft.startAt, timeZone)
+  return { ...draft, endAt: instantOf({ day, minute: minute + minutes }, timeZone) }
+}
+
+/** An all-day event with the time of day it had `before`, on the day it starts on by now. */
+export function timedAgain(
+  draft: EventDraft,
+  before: StoredTime | null,
+  timeZone: string,
+): EventDraft {
+  const { start } = slotsOf(draft, timeZone)
+  const was = before === null ? null : slotsOf(before, timeZone).start
+  if (start === null || was === null) return withAllDay(draft, false, timeZone, MORNING)
+  const timed = { ...draft, ...before, allDay: false }
+  return start.day === was.day
+    ? timed
+    : startedAt(timed, { day: start.day, minute: was.minute }, timeZone)
 }
 
 export interface Clock {
@@ -95,20 +137,16 @@ export interface Clock {
 }
 
 /** "Tue" while that can only be one day, then "Tue, Jan 12". */
-function shortDay(date: string, today: string): string {
+export function dayText(date: string, today: string): string {
   const ahead = daysBetween(today, date)
   if (ahead >= 0 && ahead < DAYS_PER_WEEK) return weekdayShort(date)
   const day = `${weekdayShort(date)}, ${formatDayTitle(date).split(', ')[1]}`
   return yearOf(date) === yearOf(today) ? day : `${day}, ${yearOf(date)}`
 }
 
-/** "Tue, 6:30 PM"; the day alone when it has no time. */
-export function dayTimeText(
-  instant: string | null,
-  { today, timeZone, use24h }: Clock,
-  allDay = false,
-): string {
+/** "Tue, 6:30 PM". */
+export function dayTimeText(instant: string | null, { today, timeZone, use24h }: Clock): string {
   if (instant === null) return 'Not set'
-  const day = shortDay(slotOf(instant, timeZone).day, today)
-  return allDay ? day : `${day}, ${formatTime(instant, timeZone, use24h)}`
+  const day = dayText(slotOf(instant, timeZone).day, today)
+  return `${day}, ${formatTime(instant, timeZone, use24h)}`
 }

@@ -7,13 +7,17 @@ import {
   type EventDraft,
 } from './event-draft'
 import {
+  dayText,
   dayTimeText,
   endedAt,
+  lasting,
   lengthsWith,
   minuteLabel,
   minutesWith,
   quarterAt,
+  slotsOf,
   startedAt,
+  timedAgain,
   withAllDay,
 } from './event-form'
 
@@ -125,6 +129,85 @@ describe('withAllDay', () => {
   })
 })
 
+describe('an all-day event that was made in another zone', () => {
+  /** January 5 and 6 in New York, looked at in Berlin. */
+  const trip = {
+    ...LATE,
+    startAt: instant('2027-01-05T00:00-05:00'),
+    endAt: instant('2027-01-06T23:59-05:00'),
+    allDay: true,
+  }
+
+  it('is on the days it was made for', () => {
+    expect(slotsOf(trip, ZONE)).toEqual({
+      start: { day: DAY, minute: 0 },
+      end: { day: NEXT, minute: 1439 },
+    })
+  })
+
+  it('that ends at midnight is not on the day after', () => {
+    const one = { ...trip, startAt: instant('2027-01-05T00:00+01:00') }
+    const until = { ...one, endAt: instant('2027-01-06T00:00+01:00') }
+    expect(slotsOf(until, ZONE).end?.day).toBe(DAY)
+  })
+
+  it('keeps its first day when it ends on another one or gets a time', () => {
+    expect(endedAt(trip, { day: DAY, minute: 0 }, ZONE).startAt).toBe(
+      instant('2027-01-05T00:00+01:00'),
+    )
+    const west = 'America/Los_Angeles'
+    expect(withAllDay(trip, false, west, 600).startAt).toBe(instant('2027-01-05T10:00-08:00'))
+  })
+})
+
+it('has no slots without a time', () => {
+  expect(slotsOf({ startAt: null, endAt: null, allDay: true }, ZONE)).toEqual({
+    start: null,
+    end: null,
+  })
+  expect(slotsOf({ ...LATE, endAt: null }, ZONE)).toEqual({
+    start: { day: DAY, minute: 22 * 60 + 30 },
+    end: null,
+  })
+})
+
+describe('lasting', () => {
+  it('ends that much later, past midnight too, and leaves the start alone', () => {
+    const long = lasting(LATE, 120, ZONE)
+    expect(long.startAt).toBe(LATE.startAt)
+    expect(long.endAt).toBe(instant('2027-01-06T00:30+01:00'))
+  })
+
+  it('has nothing to end without a start', () => {
+    const none = { ...LATE, startAt: null, endAt: null }
+    expect(lasting(none, 120, ZONE)).toBe(none)
+  })
+})
+
+describe('timedAgain', () => {
+  const long = lasting(LATE, 120, ZONE)
+  const day = withAllDay(long, true, ZONE, 0)
+
+  it('has the time it had before, to the instant', () => {
+    expect(timeOf(timedAgain(day, long, ZONE))).toEqual(timeOf(long))
+    const open = { ...LATE, endAt: null }
+    expect(timeOf(timedAgain(withAllDay(open, true, ZONE, 0), open, ZONE))).toEqual(timeOf(open))
+  })
+
+  it('has that time on the day chosen since then', () => {
+    const later = startedAt(day, { day: '2027-01-10', minute: 0 }, ZONE)
+    expect(timeOf(timedAgain(later, long, ZONE))).toEqual({
+      startAt: instant('2027-01-10T22:30+01:00'),
+      endAt: instant('2027-01-11T00:30+01:00'),
+      allDay: false,
+    })
+  })
+
+  it('starts in the morning when it never had a time', () => {
+    expect(timedAgain(day, null, ZONE).startAt).toBe(instant('2027-01-05T09:00+01:00'))
+  })
+})
+
 describe('a draft whose event was changed elsewhere (rebased)', () => {
   const OLD: EditedEvent = {
     title: 'Pottery',
@@ -186,10 +269,10 @@ describe('the words', () => {
     expect(dayTimeText(startAt, { today: DAY, timeZone: ZONE, use24h: false })).toBe(text)
   })
 
-  it('leaves out the time of an all-day event, and has words for none', () => {
+  it('names a day alone, and has words for no time', () => {
     const clock = { today: DAY, timeZone: ZONE, use24h: true }
     expect(dayTimeText(LATE.startAt, clock)).toBe('Tue, 22:30')
-    expect(dayTimeText(LATE.startAt, clock, true)).toBe('Tue')
+    expect(dayText(DAY, DAY)).toBe('Tue')
     expect(dayTimeText(null, clock)).toBe('Not set')
   })
 
