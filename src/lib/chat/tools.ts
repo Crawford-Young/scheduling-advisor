@@ -230,16 +230,19 @@ function slimProposalForModel(output: unknown): JSONValue {
   return { ...(Object.fromEntries(kept) as Record<string, JSONValue>), blockCount }
 }
 
+/** Keys of a `proposeAction` card that only its confirm needs. */
+const CONFIRM_ONLY_KEYS: ReadonlySet<string> = new Set(['version', 'sharingAsked'])
+
 /**
  * What the model reads of a `proposeAction` card (cybond-specs#52): the ref it
- * named in place of the event's id, and no version. The card keeps both, for
- * its confirm. An error passes through.
+ * named in place of the event's id, and neither the version nor the sharing
+ * mark. The card keeps all of them, for its confirm. An error passes through.
  */
 function cardForModel(output: unknown, ref: string): JSONValue {
   if (typeof output !== 'object' || output === null || !('version' in output)) {
     return output as JSONValue
   }
-  const kept = Object.entries(output).filter(([key]) => key !== 'version')
+  const kept = Object.entries(output).filter(([key]) => !CONFIRM_ONLY_KEYS.has(key))
   return { ...(Object.fromEntries(kept) as Record<string, JSONValue>), entityId: ref }
 }
 
@@ -459,11 +462,10 @@ export function buildChatTools(
       // sees a ref (cybond-specs#52).
       execute: async ({ entityId, operation, expectedTitle, expectedStart, changes }) => {
         const addDetails = changes?.addDetails
+        const sharedDefault = await sharedDefaultFor(userId, addDetails !== undefined)
         // An invalid addition fails before any read of the event.
         const cleaned =
-          addDetails === undefined
-            ? undefined
-            : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
+          addDetails === undefined ? undefined : cleanModelDetails(addDetails, sharedDefault)
         if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
         const expected = { expectedTitle, expectedStart }
         // On a Retry, the event may be named as it was before a change that is saved.
@@ -499,10 +501,14 @@ export function buildChatTools(
         if (left.details === undefined) return { ...card, ...view, changes: left.changes, version }
         const details = appendDetails(target.details, left.details)
         if (isToolError(details)) return details
+        // With the setting off, a shared block is one the person asked to share:
+        // Confirm keeps it. Without the mark it follows the setting stored then.
+        const sharingAsked = !sharedDefault && left.details.some(({ shared }) => shared)
         return {
           ...card,
           ...view,
           changes: { ...left.changes, addDetails: left.details },
+          ...(sharingAsked && { sharingAsked: true }),
           version,
         }
       },

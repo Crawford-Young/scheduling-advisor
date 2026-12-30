@@ -12,10 +12,10 @@ import type { ConfirmChatActionResult } from '@/server/chat-action-writes'
 
 // cybond-specs#52 and #50: how a versioned action card's change is made, one
 // card at a time or as "Confirm all", and how each answer becomes the card's
-// outcome. Only the target, the operation, the version and the changes go
-// back; the server rechecks each one (owner, fixed, unchanged since) and
-// trusts nothing else. A card shows its own line for an answer, never a
-// server string.
+// outcome. Only the target, the operation, the version, the changes and the
+// card's sharing mark go back; the server rechecks the event (owner, fixed,
+// unchanged since) and trusts nothing else. A card shows its own line for an
+// answer, never a server string.
 
 /** The fields of a versioned `proposeAction` output the card sends back. */
 export interface ProposedAction {
@@ -23,6 +23,7 @@ export interface ProposedAction {
   readonly operation: unknown
   readonly version: string
   readonly changes?: unknown
+  readonly sharingAsked?: unknown
 }
 
 /** A versioned `proposeAction` output as its card shows it. */
@@ -30,12 +31,13 @@ export interface ProposedActionCard extends ProposedAction, ActionCardFields {
   readonly entityType: 'habit' | 'goal' | 'event'
 }
 
-function sent({ entityId, operation, version, changes }: ProposedAction): object {
+function sent({ entityId, operation, version, changes, sharingAsked }: ProposedAction): object {
   return {
     entityId,
     operation,
     version,
     ...(operation === 'update' && changes !== undefined && { changes }),
+    ...(operation === 'update' && sharingAsked !== undefined && { sharingAsked }),
   }
 }
 

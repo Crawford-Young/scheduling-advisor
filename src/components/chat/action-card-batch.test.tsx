@@ -130,6 +130,18 @@ describe('ActionCardBatch: when "Confirm all" shows', () => {
 })
 
 describe('ActionCardBatch: Confirm all', () => {
+  it("sends an update's sharing mark back, and none for a delete", async () => {
+    confirmAllMock.mockResolvedValue({ results: [{ done: true }, { done: true }] })
+    renderCards([
+      { ...deleteCard(1), sharingAsked: true },
+      { ...MOVE, sharingAsked: true },
+    ])
+    await userEvent.click(confirmAllButton())
+    const items = confirmAllMock.mock.calls[0]?.[0]
+    expect(items).not.toHaveProperty([0, 'sharingAsked'])
+    expect(items).toHaveProperty([1, 'sharingAsked'], true)
+  })
+
   it('makes every change in one call, sending only target, operation, version and changes', async () => {
     confirmAllMock.mockResolvedValue({ results: [{ done: true }, { done: true }] })
     const { append, onItemConfirmed } = renderCards([deleteCard(1), MOVE])

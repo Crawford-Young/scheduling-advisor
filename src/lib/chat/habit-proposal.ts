@@ -76,6 +76,11 @@ export interface HabitProposal {
   /** Absent: it keeps going. */
   readonly weeks?: number
   readonly weeklyTarget: number
+  /**
+   * There only when the setting shares no blocks and one was flagged shared, so
+   * that flag was asked for. Without it Confirm follows the setting it finds.
+   */
+  readonly sharingAsked?: true
   /** In the order their first days come. */
   readonly sessions: readonly HabitProposalSession[]
 }
@@ -264,12 +269,14 @@ function assemble(input: HabitProposalInput, sharedDefault: boolean): HabitPropo
       ...(blocks !== undefined && { details: blocks }),
     }
   })
+  const sharesBlock = built.some((session) => session.details?.some(({ shared }) => shared))
   return {
     title,
     ...(description !== undefined && { description }),
     date,
     ...(weeks !== undefined && { weeks }),
     weeklyTarget,
+    ...(!sharedDefault && sharesBlock && { sharingAsked: true }),
     sessions: built.sort((a, b) => a.date.localeCompare(b.date)),
   }
 }
@@ -324,6 +331,7 @@ const habitProposalSchema = z.strictObject({
   date: dateSchema,
   weeks: z.number().int().min(MIN_HABIT_WEEKS).max(MAX_HABIT_WEEKS).optional(),
   weeklyTarget: weeklyTargetSchema,
+  sharingAsked: z.literal(true).optional(),
   sessions: z
     .array(habitSessionSchema)
     .min(1)

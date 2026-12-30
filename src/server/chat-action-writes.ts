@@ -19,6 +19,7 @@ import {
   deleteChatEvent,
   updateChatEvent,
 } from '@/server/chat-event-writes'
+import { blocksWithSettingNow } from '@/server/details-setting'
 
 // The write behind Confirm on Cy's action card (cybond-specs#52,
 // docs/agents/chat.md). A PLAIN module, never 'use server' and never
@@ -78,6 +79,9 @@ const confirmInputSchema = z.discriminatedUnion('operation', [
     ...proposalFields,
     operation: z.literal('update'),
     changes: confirmedChangesSchema,
+    // There when the card's shared blocks were asked for: they are added as sent.
+    // Without it they follow the account's setting as it is stored now.
+    sharingAsked: z.literal(true).optional(),
   }),
   z.strictObject({ ...proposalFields, operation: z.literal('delete') }),
 ])
@@ -279,7 +283,9 @@ async function confirmCounted(
   const { addDetails, ...fields } = proposal.changes
   const update = { id: proposal.entityId, ...fields }
   if (addDetails === undefined) return written(await updateChatEvent(userId, update, 'counted'))
-  const details = appendDetails(target.details, addDetails)
+  // Only the added blocks: the event's own stay as they are stored.
+  const added = proposal.sharingAsked ? addDetails : await blocksWithSettingNow(userId, addDetails)
+  const details = appendDetails(target.details, added)
   if (!Array.isArray(details)) return refused('failed')
   return written(await updateChatEvent(userId, { ...update, details }, 'counted'))
 }

@@ -113,6 +113,22 @@ describe('buildHabitProposal: assembly', () => {
     expect(flags).toEqual([sharedDefault, sharedDefault, sharedDefault, sharedDefault])
   })
 
+  it('says the sharing was asked for when a block is flagged against the setting', () => {
+    const flagged = { ...STRENGTH, details: [{ ...NOTE, shared: true }] }
+    expect(proposalOf(flagged, false).sharingAsked).toBe(true)
+    expect(parseHabitProposal(proposalOf(flagged, false))).toHaveProperty('sharingAsked', true)
+  })
+
+  it.each([
+    ['the setting shares every block', { shared: true }, true],
+    ['the setting shares and no block is flagged', {}, true],
+    ['no block is flagged', {}, false],
+    ['a block is flagged as not shared', { shared: false }, false],
+  ])('leaves `sharingAsked` out when %s', (_when, flag, sharedDefault) => {
+    const proposal = proposalOf({ ...STRENGTH, details: [{ ...NOTE, ...flag }] }, sharedDefault)
+    expect(proposal).not.toHaveProperty('sharingAsked')
+  })
+
   it('leaves `details` out of a session with no blocks', () => {
     const proposal = proposalOf({
       title: 'Evening reading',
