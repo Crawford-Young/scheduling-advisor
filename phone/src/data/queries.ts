@@ -1,10 +1,15 @@
 /** What the app asks the source for, and when it asks again. */
 import NetInfo from '@react-native-community/netinfo'
-import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query'
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  type FetchQueryOptions,
+} from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
 import { addDays, localDateOf, weekStartOf } from '@/pure/days'
-import type { Habits, Schedule, ScheduleEvent } from '@/pure/types'
+import type { EventDetail, Habits, Schedule, ScheduleEvent } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import type { ApiFailure, ApiResult, CybondSource } from './source'
@@ -12,6 +17,7 @@ import type { ApiFailure, ApiResult, CybondSource } from './source'
 const STALE_MS = 60_000
 const DAYS_PER_WEEK = 7
 const LAST_DAY_OF_WEEK = 6
+const NOT_FOUND = 404
 /** Failures that may be gone a second later. */
 const PASSING: readonly ApiFailure['kind'][] = ['offline', 'server']
 
@@ -28,10 +34,13 @@ onlineManager.setEventListener((setOnline) =>
 /** A source's failure, thrown because a query knows no other way to fail. */
 export class LoadError extends Error {
   readonly kind: ApiFailure['kind']
+  /** There is no such thing any more, or there never was. */
+  readonly isGone: boolean
 
   constructor(failure: ApiFailure) {
     super(`Could not load: ${failure.kind}`)
     this.kind = failure.kind
+    this.isGone = failure.status === NOT_FOUND
   }
 }
 
@@ -90,13 +99,33 @@ export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] =
   mode,
   weekStart,
 ]
+export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
+export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
 export const eventKey = (mode: CacheMode, eventId: string): readonly string[] => [
   'event',
   mode,
   eventId,
 ]
-export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
-export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
+
+/** One event with its plan. When it is gone, the week that may still list it is loaded again. */
+export function eventQuery(
+  { mode, source }: { readonly mode: CacheMode; readonly source: CybondSource },
+  eventId: string,
+): FetchQueryOptions<EventDetail> {
+  return {
+    queryKey: eventKey(mode, eventId),
+    queryFn: async ({ client }) => {
+      try {
+        return await dataOf(source.getEvent(eventId))
+      } catch (error) {
+        if (error instanceof LoadError && error.isGone) {
+          void client.invalidateQueries({ queryKey: ['week', mode] })
+        }
+        throw error
+      }
+    },
+  }
+}
 
 export interface Query<T> {
   readonly queryKey: readonly string[]

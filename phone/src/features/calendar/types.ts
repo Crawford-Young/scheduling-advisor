@@ -33,6 +33,5 @@ export interface EventDetailsProps {
   readonly timeZone: string
   readonly use24h: boolean
   readonly onOpenSession: (event: ScheduleEvent) => void
-  readonly onCheckIn: (event: ScheduleEvent) => void
   readonly onClose: () => void
 }

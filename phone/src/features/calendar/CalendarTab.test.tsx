@@ -300,6 +300,19 @@ describe('an event', () => {
     asked.mockRestore()
   })
 
+  it('closes when the server says it is gone, before the week is due again', async () => {
+    const asked = jest.spyOn(source, 'getEvent')
+    asked.mockResolvedValue({ ok: false, error: { kind: 'refused', status: 404 } })
+    await open()
+    events = [READ]
+
+    await press(/^Swim/)
+
+    expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Swim/ })).toBeNull()
+    asked.mockRestore()
+  })
+
   it('stays open, as last known, when the days on show move to another week', async () => {
     await open()
     await press(/^Swim/)

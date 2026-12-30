@@ -9,10 +9,12 @@ import {
   type ReactNode,
 } from 'react'
 
+import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
 import { localDateOf, todayIn, weekStartOf } from '@/pure/days'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { createWeekCache, type CacheMode, type KeptAnswers } from '@/storage/week-cache'
 
+import { createCheckInSync, type CheckInSync } from './check-in-sync'
 import { readClock, useClock, type Clock } from './clock'
 import { keepLoaded } from './keep-loaded'
 import { createQueryClient, habitsKey, profileKey, weekKey } from './queries'
@@ -26,6 +28,8 @@ export interface Data extends Clock {
   readonly store: KeyValueStore
   /** What is kept on the phone has been read, so loading may start. */
   readonly ready: boolean
+  /** The way to the queue of check-ins. Null in the demo, which has none. */
+  readonly checkIns: CheckInSync | null
 }
 
 export interface DataProviderProps {
@@ -34,6 +38,8 @@ export interface DataProviderProps {
   /** Called again when the day or the zone changes. */
   readonly makeSource: (options: { readonly timeZone: string }) => CybondSource
   readonly store?: KeyValueStore
+  /** The sign-in's own, for the provider's whole life. */
+  readonly queue?: CheckInQueue
   readonly children: ReactNode
 }
 
@@ -75,12 +81,14 @@ export function DataProvider({
   mode,
   makeSource,
   store = phoneStore,
+  queue,
   children,
 }: DataProviderProps): ReactElement {
   const { nowMs, timeZone } = useClock()
   const today = todayIn(nowMs, timeZone)
   const [client] = useState(createQueryClient)
   const [ready, setReady] = useState(false)
+  const [checkIns] = useState(() => (queue === undefined ? null : createCheckInSync(queue, client)))
 
   const [made, setMade] = useState(() => ({ source: makeSource({ timeZone }), today, timeZone }))
   if (made.today !== today || made.timeZone !== timeZone) {
@@ -106,9 +114,11 @@ export function DataProvider({
     return stop
   }, [client, mode, store])
 
+  useEffect(() => checkIns?.start(), [checkIns])
+
   const data = useMemo<Data>(
-    () => ({ mode, source, nowMs, timeZone, today, store, ready }),
-    [mode, source, nowMs, timeZone, today, store, ready],
+    () => ({ mode, source, nowMs, timeZone, today, store, ready, checkIns }),
+    [mode, source, nowMs, timeZone, today, store, ready, checkIns],
   )
 
   return (

@@ -40,7 +40,9 @@ interface CheckInDraftError {
 export type BuildCheckInResult = CheckInBuilt | CheckInDraftError
 
 const WHOLE_NUMBER = /^\d+$/
-const DECIMAL_NUMBER = /^\d+(\.\d+)?$/
+/** Also with the point first or last: ".5" and "5.". */
+const DECIMAL_NUMBER = /^(\d+\.?\d*|\.\d+)$/
+const TENTHS = 10
 const OUT_OF_RANGE_ERROR = 'Some numbers are too large to save.'
 // The server refuses a check-in with no results, in these words.
 const NOTHING_ERROR = 'Nothing to check in'
@@ -108,7 +110,8 @@ function plannedValues(dose: Dose): number[] {
     case 'hold':
       return Array<number>(count).fill(dose.holdSec)
     case 'duration':
-      return [dose.minutes]
+      // Can be a long fraction, which nobody would type: one decimal at most.
+      return [Math.round(dose.minutes * TENTHS) / TENTHS]
     case 'intervals':
     case 'circuit':
       return [dose.rounds]

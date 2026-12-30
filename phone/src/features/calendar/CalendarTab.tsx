@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
-import { Modal, View } from 'react-native'
-import { router } from 'expo-router'
+import { View } from 'react-native'
 
+import { ScreenModal } from '@/components/ScreenModal'
 import { useData } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import { useCalendarRange } from '@/data/useCalendarRange'
-import { useEventDescription } from '@/data/useEventDescription'
+import { useEvent } from '@/data/useEvent'
 import { useOpenedEvent } from '@/data/useOpenedEvent'
+import { openSession } from '@/features/session/way-in'
 import { datesFor, isViewName, type CalendarViewName } from '@/pure/calendar'
 import type { ScheduleEvent } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
 
 import { CalendarScreen } from './CalendarScreen'
 import { EventDetails } from './EventDetails'
+import type { EventDetailsProps } from './types'
 
 const VIEW_KEY = 'cybond.calendar.view'
 
@@ -44,6 +46,19 @@ function useKeptView(store: KeyValueStore): KeptView {
   return { view, keep }
 }
 
+/** The words kept with the event come later: the list of events leaves them out. */
+function Opened(props: Omit<EventDetailsProps, 'description'>): ReactElement {
+  const state = useEvent(props.event.id)
+  const description = state.status === 'ready' ? state.event.description : null
+
+  return (
+    // No animation, so there is none to reduce.
+    <ScreenModal animationType="none" onRequestClose={props.onClose}>
+      <EventDetails {...props} description={description} />
+    </ScreenModal>
+  )
+}
+
 interface ShownProps {
   readonly view: CalendarViewName
   readonly onViewChange: (view: CalendarViewName) => void
@@ -56,7 +71,6 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const date = chosen ?? today
   const { range, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
   const { event: opened, open, close } = useOpenedEvent()
-  const description = useEventDescription(opened?.id ?? null)
   const demo = useSession((session) => session.mode === 'demo')
 
   // Stable, because a new callback in the middle of a swipe drops the swipe.
@@ -67,7 +81,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const toSession = useCallback(
     (event: ScheduleEvent): void => {
       close()
-      router.navigate({ pathname: '/session/[eventId]', params: { eventId: event.id } })
+      openSession(event)
     },
     [close],
   )
@@ -90,19 +104,14 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         onOpenEvent={open}
       />
       {opened === null ? null : (
-        // No animation, so there is none to reduce.
-        <Modal animationType="none" onRequestClose={close}>
-          <EventDetails
-            event={opened}
-            description={description}
-            today={today}
-            timeZone={timeZone}
-            use24h={use24h}
-            onOpenSession={toSession}
-            onCheckIn={toSession}
-            onClose={close}
-          />
-        </Modal>
+        <Opened
+          event={opened}
+          today={today}
+          timeZone={timeZone}
+          use24h={use24h}
+          onOpenSession={toSession}
+          onClose={close}
+        />
       )}
     </>
   )

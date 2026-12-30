@@ -1,7 +1,8 @@
 import { useState, type ReactElement } from 'react'
-import { Modal, Pressable, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react-native'
+import { ScreenModal } from '@/components/ScreenModal'
 import { addMonths, monthLabel, monthWeeks } from '@/pure/calendar'
 import { formatDayLabel, weekDates, weekdayLetter } from '@/pure/days'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
@@ -64,7 +65,7 @@ export function MonthPicker({ date, today, onPick, onClose }: MonthPickerProps):
 
   return (
     // No animation, so there is none to reduce.
-    <Modal
+    <ScreenModal
       testID="month-picker"
       transparent
       statusBarTranslucent
@@ -130,6 +131,6 @@ export function MonthPicker({ date, today, onPick, onClose }: MonthPickerProps):
           </View>
         ))}
       </View>
-    </Modal>
+    </ScreenModal>
   )
 }

@@ -16,7 +16,6 @@ async function show(over: Partial<EventDetailsProps> = {}): Promise<EventDetails
     timeZone: 'UTC',
     use24h: false,
     onOpenSession: jest.fn(),
-    onCheckIn: jest.fn(),
     onClose: jest.fn(),
     ...over,
   }
@@ -55,22 +54,21 @@ it.each([undefined, null, ''])('leaves out what it does not know (%s)', async (d
 
 it('opens the session of an event with a plan', async () => {
   const event = { ...POTTERY, hasPlan: true, tracked: true }
-  const { onOpenSession, onCheckIn } = await show({ event })
+  const { onOpenSession } = await show({ event })
 
   await userEvent.press(screen.getByRole('button', { name: 'Open session' }))
 
   expect(onOpenSession).toHaveBeenCalledWith(event)
-  expect(onCheckIn).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: 'Check in' })).toBeNull()
 })
 
 it('checks in on a habit without a plan', async () => {
   const event = { ...POTTERY, tracked: true }
-  const { onCheckIn } = await show({ event })
+  const { onOpenSession } = await show({ event })
 
   await userEvent.press(screen.getByRole('button', { name: 'Check in' }))
 
-  expect(onCheckIn).toHaveBeenCalledWith(event)
+  expect(onOpenSession).toHaveBeenCalledWith(event)
 })
 
 it('closes, with a target that is large enough', async () => {

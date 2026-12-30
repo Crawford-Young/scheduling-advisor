@@ -555,3 +555,21 @@ it.each(['light', 'dark'] as const)('uses the colours of the %s theme', async (s
     backgroundColor: rgb(colors[scheme]['accent-subtle']),
   })
 })
+
+describe('check-ins the server does not have', () => {
+  const step = makeEvent('run', at('12:00'))
+  const lunch = makeEvent('lunch', at('13:00'), { tracked: false })
+  const week = makeWeek({ events: [step, lunch] })
+
+  it('are marked on their events, also for a screen reader', async () => {
+    await render(<TodayView week={week} waiting={new Set(['run', 'lunch'])} />)
+    expect(screen.getAllByText('Waiting to be sent')).toHaveLength(2)
+    expect(screen.getAllByLabelText(/, waiting to be sent$/)).toHaveLength(2)
+  })
+
+  it('have a line when something is wrong with them', async () => {
+    await render(<TodayView week={week} problems={['Some are stuck.']} />)
+    expect(screen.queryByText('Waiting to be sent')).toBeNull()
+    expect(screen.getByText('Some are stuck.')).toBeOnTheScreen()
+  })
+})

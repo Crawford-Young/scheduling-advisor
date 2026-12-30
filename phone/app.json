@@ -30,7 +30,8 @@
           "backgroundColor": "#ffffff",
           "dark": { "image": "./assets/adaptive-icon.png", "backgroundColor": "#09090b" }
         }
-      ]
+      ],
+      ["expo-secure-store", { "faceIDPermission": false }]
     ],
     "experiments": { "typedRoutes": true }
   }

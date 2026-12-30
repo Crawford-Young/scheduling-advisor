@@ -5,6 +5,7 @@ import { restLabel, type RestRow } from '@/pure/today'
 import { eventColor } from '@/theme/event-colors'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
+import { WaitingMark } from './WaitingMark'
 
 const TIME_WIDTH = 70
 const PIN_SIZE = 16
@@ -16,9 +17,10 @@ const NO_BREAK_SPACE = '\u00a0'
 
 interface RowProps {
   readonly row: RestRow
+  readonly waits: boolean
 }
 
-function Row({ row }: RowProps): ReactElement {
+function Row({ row, waits }: RowProps): ReactElement {
   const { color, scheme } = useTheme()
   const { fontScale } = useWindowDimensions()
   const stacked = fontScale > MAX_COLUMN_SCALE
@@ -48,7 +50,7 @@ function Row({ row }: RowProps): ReactElement {
   return (
     <View
       accessible
-      accessibilityLabel={restLabel(row)}
+      accessibilityLabel={waits ? `${restLabel(row)}, waiting to be sent` : restLabel(row)}
       className="flex-row items-center gap-3 px-4 py-1"
       style={{ minHeight: MIN_TOUCH_TARGET }}
     >
@@ -61,6 +63,7 @@ function Row({ row }: RowProps): ReactElement {
         {time}
         {stacked ? null : bar}
         {title}
+        {waits ? <WaitingMark /> : null}
       </View>
       {event.fixed ? <Pin size={PIN_SIZE} color={color('muted-foreground')} /> : null}
     </View>
@@ -69,10 +72,11 @@ function Row({ row }: RowProps): ReactElement {
 
 export interface RestOfDayProps {
   readonly rows: readonly RestRow[]
+  readonly waiting?: ReadonlySet<string>
 }
 
 /** The day's events that are not habits. */
-export function RestOfDay({ rows }: RestOfDayProps): ReactElement {
+export function RestOfDay({ rows, waiting }: RestOfDayProps): ReactElement {
   return (
     <View className="pt-3.5">
       <Text
@@ -82,7 +86,7 @@ export function RestOfDay({ rows }: RestOfDayProps): ReactElement {
         Rest of the day
       </Text>
       {rows.map((row) => (
-        <Row key={row.event.id} row={row} />
+        <Row key={row.event.id} row={row} waits={waiting?.has(row.event.id) ?? false} />
       ))}
     </View>
   )

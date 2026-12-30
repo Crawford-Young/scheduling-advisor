@@ -3,6 +3,7 @@ import { ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AlignLeft, Clock, MapPin, Move, Pin, X, type LucideIcon } from 'lucide-react-native'
 import { Button } from '@/components/Button'
+import { hasSession, sessionLabel } from '@/features/session/way-in'
 import { whenLines } from '@/pure/calendar-parts'
 import { useTheme } from '@/theme/useTheme'
 import { fillOf } from './event-look'
@@ -42,7 +43,7 @@ function Line({ text }: { readonly text: string }): ReactElement {
 /** An event, read only, with the way to its session or its check-in. */
 export function EventDetails(props: EventDetailsProps): ReactElement {
   const { event, description, today, timeZone, use24h } = props
-  const { onOpenSession, onCheckIn, onClose } = props
+  const { onOpenSession, onClose } = props
   const insets = useSafeAreaInsets()
   const { scheme } = useTheme()
 
@@ -80,16 +81,12 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
           </Fact>
         ) : null}
       </ScrollView>
-      {event.hasPlan || event.tracked ? (
+      {hasSession(event) ? (
         <View
           className="border-t border-border px-4 pt-3"
           style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
         >
-          {event.hasPlan ? (
-            <Button label="Open session" onPress={() => onOpenSession(event)} />
-          ) : (
-            <Button label="Check in" onPress={() => onCheckIn(event)} />
-          )}
+          <Button label={sessionLabel(event)} onPress={() => onOpenSession(event)} />
         </View>
       ) : null}
     </View>

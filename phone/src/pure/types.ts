@@ -264,6 +264,8 @@ export interface Habits {
 }
 
 export interface Profile {
+  /** Tells accounts apart, nothing else. The API doesn't send it yet. */
+  readonly id?: string | undefined
   readonly name: string | null
   readonly timeZone: string
   readonly massUnit: 'kg' | 'lb'

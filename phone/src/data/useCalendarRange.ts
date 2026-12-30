@@ -10,6 +10,7 @@ import { useData } from './DataProvider'
 import { olderHabitsOf } from './older-habits'
 import { habitsQuery, reasonOf, weekQuery, wouldBring, type LoadedSchedule } from './queries'
 import { useProfile } from './useProfile'
+import { useCountedHabits, useLaidEvents } from './useWaitingCheckIns'
 import type { OlderHabits } from './week-state'
 
 const DAYS_PER_WEEK = 7
@@ -68,7 +69,7 @@ function staleOf(weeks: readonly Week[]): CalendarRange['stale'] {
  * and the ones on both sides are loaded ahead.
  */
 export function useCalendarRange(dates: readonly string[]): CalendarData {
-  const { mode, source, timeZone, ready } = useData()
+  const { mode, source, timeZone, ready, checkIns } = useData()
   const client = useQueryClient()
   // Whose events these are, asked for as `useWeek` asks, so each is loaded once.
   const profile = useProfile()
@@ -92,12 +93,15 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   const partial = missing.some((week) => week.isError) ? 'failed' : 'loading'
   const failed = missing.every((week) => week.isError)
 
-  const events = useMemo(
+  const loadedEvents = useMemo(
     () => joined(end === undefined ? [start] : [start, end]),
     // The results are new objects on every render; what they hold is not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [start.data, start.dataUpdatedAt, end?.data, end?.dataUpdatedAt],
   )
+
+  const events = useLaidEvents(loadedEvents)
+  const countedHabits = useCountedHabits(habits.data)
 
   const before = addDays(first, -DAYS_PER_WEEK)
   const after = addDays(last, DAYS_PER_WEEK)
@@ -128,10 +132,11 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
       refreshing,
       refresh: () => {
         setRefreshing(true)
+        checkIns?.flush()
         void loadAll().finally(() => setRefreshing(false))
       },
     },
-    habits: habits.data ?? null,
+    habits: countedHabits ?? null,
     olderHabits: olderHabitsOf(habits, loaded),
     use24h: profile.data?.use24h ?? phoneUses24h(),
   }

@@ -171,12 +171,19 @@ describe('the app', () => {
     expect(SplashScreen.hideAsync).toHaveBeenCalled()
   })
   it('keeps the splash screen up until it knows whether anyone is signed in', async () => {
-    jest.mocked(AsyncStorage.getItem).mockReturnValueOnce(new Promise(() => undefined))
+    let answer!: (kept: string | null) => void
+    const kept = new Promise<string | null>((resolve) => (answer = resolve))
+    jest.mocked(AsyncStorage.getItem).mockReturnValueOnce(kept)
 
     await openApp()
 
     expect(screen.queryByRole('button')).toBeNull()
     expect(SplashScreen.hideAsync).not.toHaveBeenCalled()
+
+    answer(null)
+    await settle()
+    expect(screen.getByRole('button', { name: 'Try the demo' })).toBeOnTheScreen()
+    expect(SplashScreen.hideAsync).toHaveBeenCalled()
   })
 })
 
@@ -221,6 +228,7 @@ describe('a session', () => {
     await openApp()
     await userEvent.press(screen.getByRole('button', { name: spoken('Calendar') }))
     await testRouter.push('/session/e1')
+    await settle()
     expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
 
     await userEvent.press(screen.getByRole('button', { name: 'Go back' }))
