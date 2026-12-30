@@ -267,6 +267,17 @@ describe('creating an event', () => {
     })
   })
 
+  it('stores the first year a request may hold, and nothing in one before it', async () => {
+    const first = asked(hourAt('1900-01-01T00:00:00.000Z'))
+    const answer = createEventResponseSchema.parse(await (await post(first)).json())
+    expect(answer.event).toMatchObject(first)
+    const before = await everything()
+    for (const startAt of ['0050-01-04T15:00:00.000Z', '1899-12-31T22:00:00.000Z']) {
+      await refused(await post(asked(hourAt(startAt))), 400, 'invalid_request')
+    }
+    expect(await everything()).toEqual(before)
+  })
+
   it("refuses the id of another person's event without telling that there is one", async () => {
     const theirs = await seedEvent({ userId: OTHER, title: 'Private matter', location: 'Hidden' })
     const before = await everything()
@@ -567,6 +578,36 @@ describe('changing all in series', () => {
     const confirmed = await patch(second, { ...secondMove, allowFixed: true })
     expect(await edited(second, confirmed)).toBe('saved')
     expect(await startsOf([first])).toEqual([LATER.startAt])
+  })
+
+  it('stops at another fixed session when `fixed: false` is what this event already is', async () => {
+    const { id, first, second } = await seedSeries()
+    await db.update(events).set({ fixed: true }).where(eq(events.id, second))
+    const before = await everything()
+    const move = inSeries(id, { ...MOVE, fixed: false })
+    await refused(await patch(first, move), 409, 'series_has_fixed')
+    expect(await everything()).toEqual(before)
+
+    const rename = inSeries(id, { ...EDIT, fixed: false })
+    expect(await edited(first, await patch(first, rename))).toBe('saved')
+    expect(await rowOf(second)).toMatchObject({ title: EDIT.title, fixed: true })
+  })
+
+  it('stops at the fixed sessions of a fixed series, moved from one that is not', async () => {
+    const { id, first } = await seedSeries({ fixed: true })
+    await db.update(events).set({ fixed: false }).where(eq(events.id, first))
+    const before = await everything()
+    const move = inSeries(id, { ...MOVE, fixed: false })
+    await refused(await patch(first, move), 409, 'series_has_fixed')
+    expect(await everything()).toEqual(before)
+  })
+
+  it('unfixes and moves a fixed series from a fixed session, once confirmed', async () => {
+    const { id, first, second } = await seedSeries({ fixed: true })
+    const move = inSeries(id, { ...MOVE, fixed: false, allowFixed: true })
+    expect(await edited(first, await patch(first, move))).toBe('saved')
+    expect(await rowOf(second)).toMatchObject({ fixed: false })
+    expect(await startsOf([first, second])).toEqual([LATER.startAt, '2031-03-31T08:00:00.000Z'])
   })
 
   it.each([

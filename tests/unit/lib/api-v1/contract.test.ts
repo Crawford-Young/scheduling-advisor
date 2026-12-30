@@ -85,6 +85,7 @@ describe('the check-in request', () => {
     ['a moment without milliseconds', { ...DAY, checkedInAt: '2027-01-04T15:30:00Z' }],
     ['a moment with an offset', { ...DAY, checkedInAt: '2027-01-04T15:30:00.000+01:00' }],
     ['a year no column can hold', { ...DAY, checkedInAt: '0000-01-04T15:30:00.000Z' }],
+    ['a moment before the first year', { ...DAY, checkedInAt: '1899-12-31T23:59:59.999Z' }],
     ['an unknown answer', { ...DAY, answer: 'maybe' }],
     ['a user id', { ...DAY, userId: 'someone' }],
     ['a note past the cap', { ...DAY, note: 'x'.repeat(501) }],
@@ -144,6 +145,8 @@ describe('the create request', () => {
     ['an end at the start', { endAt: NEW_EVENT.startAt }],
     ['a start with an offset', { startAt: '2027-01-04T09:00:00.000-06:00' }],
     ['a year no column can hold', { startAt: '0000-01-04T15:00:00.000Z' }],
+    ['a start in the year 50', { startAt: '0050-01-04T15:00:00.000Z' }],
+    ['a start before the first year', { startAt: '1899-12-31T23:59:59.999Z' }],
     ['a colour of its own', { color: '#ff0000' }],
     ['the name of the default colour', { color: 'default' }],
     ['a user id', { userId: 'someone' }],
@@ -170,6 +173,7 @@ describe('the edit request', () => {
     ['a move', MOVED],
     ['a time for an event without one', { ...MOVED, timeSeen: UNTIMED }],
     ['a rename of an event without a time', { title: 'Read', timeSeen: UNTIMED }],
+    ['a start at the first year', { startAt: '1900-01-01T00:00:00.000Z' }],
   ])('takes %s', (_, change) => {
     expect(ask(change)).toBe(true)
   })
@@ -188,6 +192,15 @@ describe('the edit request', () => {
     ['a start alone for an event without a time', { startAt: SEEN.startAt, timeSeen: UNTIMED }],
     ['a blank title', { title: ' ' }],
     ['a plan', { title: 'Read', details: [] }],
+    ['a start before the first year', { startAt: '1899-12-31T23:59:59.999Z' }],
+    [
+      'times before the first year',
+      { startAt: '0050-01-04T15:00:00.000Z', endAt: '0050-01-04T16:00:00.000Z' },
+    ],
+    [
+      'a time seen before the first year',
+      { title: 'Read', timeSeen: { ...SEEN, startAt: '1899-12-31T23:59:59.999Z' } },
+    ],
   ])('refuses %s', (_, change) => {
     expect(ask(change)).toBe(false)
   })
@@ -236,14 +249,19 @@ describe('the answers', () => {
     expect(profileSchema.safeParse({ ...profile, id: '' }).success).toBe(false)
   })
 
-  it('hold an event with no time and no plan', () => {
+  it.each([
+    ['no time', { startAt: null, endAt: null }],
+    [
+      'a time before the first year of a request',
+      { startAt: '0050-01-04T15:00:00.000Z', endAt: '0050-01-04T16:00:00.000Z' },
+    ],
+  ])('hold an event with %s, and no plan', (_, time) => {
     expect(
       eventSchema.safeParse({
         id: '3f1d2c4b-5a69-4788-9c0d-1e2f3a4b5c6d',
         title: 'Read a chapter',
         description: null,
-        startAt: null,
-        endAt: null,
+        ...time,
         allDay: false,
         status: 'pending',
         fixed: false,

@@ -94,7 +94,7 @@ A tap that would write is refused with 409 `no_start_time` on an event with no s
 
 ## Calendar writes
 
-Create, edit and delete one event, or a whole series from now on (cybond-specs#69). `src/server/core/app-calendar-writes.ts` calls the core function the web app's action calls, so the rules of fixed events, sharing, finished goals, plans and reminders are the web app's; every answer with an event comes from `getAppEventFor`, so it is the event a read answers. An id in the path that is not the caller's answers `not_found` on all of them.
+Create, edit and delete one event, or a whole series from now on (cybond-specs#69). `src/server/core/app-calendar-writes.ts` calls the core function the web app's action calls, so the rules of sharing, finished goals, plans and reminders are the web app's, and those of fixed events are too but for `allowFixed` (below); every answer with an event comes from `getAppEventFor`, so it is the event a read answers. An id in the path that is not the caller's answers `not_found` on all of them.
 
 | Write               | Scope `event`    | Scope `series`                    |
 | ------------------- | ---------------- | --------------------------------- |
@@ -104,26 +104,26 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 
 - **What can be sent:** `title`, `startAt`, `endAt`, `allDay`, `location`, `description`, `color` (a name of the web picker, or null; never `colorHex`, which is only answered) and `fixed`. Only what is sent changes. Sharing, reminders, the plan and the zone are not accepted: a new event takes the sharing the person set for new events, and a series edit reads the wall clock in the zone its series stores. A new time across a clock change therefore keeps the wall-clock time of every session.
 - **Two scopes.** `event` is "This event", `series` is "All in series": the event and its upcoming sessions. "Every <Weekday>" is not offered, and any other scope is a 400.
-- **What the person saw goes with the write.** A `PATCH` carries `timeSeen`, the time before the change; scope `series` also names the series shown, `seriesSeen`, on a `PATCH` and a `DELETE`. Another time or series stored by now answers `event_changed` with the event as it is now, and nothing is written. The time is held in the write's own WHERE too, so of two moves at once one is saved and the other gets that answer.
+- **What the person saw goes with the write.** A `PATCH` carries `timeSeen`, the time before the change; scope `series` also names the series shown, `seriesSeen`, on a `PATCH` and a `DELETE`. Another time or series stored by now answers `event_changed` with the event as it is now, and nothing is written. With scope `event` the time is held in the write's own WHERE too, so of two moves at once one is saved and the other gets that answer. With scope `series` the event's time is compared when it is read, here and again in `updateSeriesOccurrencesFor`, and not held after that (Known limits).
 - **A repeat is a success.** An edit that finds everything as it asks answers `unchanged` and writes nothing, whatever `timeSeen` says. A create sent again answers the event it made. A delete sent again answers `not_found`, or `not_in_series` for a series delete whose event stayed as a one-off: the app takes both as done.
 - **The id of a new event is made by the app.** The caller's own event under that id with other content answers `already_exists` with that event, and nothing is overwritten. An id that cannot be used for any other reason answers `not_saved`, which carries no event and gives no reason: make a new id and send again.
-- **Fixed events ask first.** A fixed event refuses every change and its delete with `event_fixed`, as a fixed series refuses its delete, until the request says `allowFixed` (`true`, sent once the person confirmed). Changing `fixed` alone on one event needs no yes. The yes is about this event: another upcoming session that is fixed still refuses a move of the series, with `series_has_fixed`. `confirmedFixed` (`WriteOptions`) puts the rule in the write's own WHERE.
+- **Fixed events ask first.** A fixed event refuses every change and its delete with `event_fixed`, as a fixed series refuses its delete, until the request says `allowFixed` (`true`, sent once the person confirmed). Changing `fixed` alone on one event needs no yes. A yes with scope `event` moves the event and leaves it fixed; the web app asks for Fixed to be turned off in the same save instead. The yes is about this event: another upcoming session that is fixed still refuses a move of the series, with `series_has_fixed`. `fixed: false` moves and unfixes them all only when sent from a session that is fixed; from one that is not, it refuses the same way. `confirmedFixed` (`WriteOptions`) puts the rule in the write's own WHERE.
 - **Before "All in series" is deleted**, ask `series-delete-preview`: `keptSessions` stay because they are fixed on their own or checked in, `keptAddedEvents` because the person added them, and `fixed` says the series itself is. They are the web question's counts. An edit has no such question here: it never carries a plan, so no session loses its own.
 - **`DELETE` has no body.** Its scope, `seriesSeen` and `allowFixed` are in the query, as some clients and proxies drop the body of a `DELETE`. None of them is a secret.
 
-| Code (all 409)           | When                                                         | Carries `event` |
-| ------------------------ | ------------------------------------------------------------ | --------------- |
-| `already_exists`         | the caller's own event has this id and other content         | yes             |
-| `not_saved`              | the event cannot be saved under this id                      | no              |
-| `event_changed`          | another time, or another series, than the one seen           | yes             |
-| `event_fixed`            | fixed, and no `allowFixed`                                   | no              |
-| `not_in_series`          | scope `series` on an event in none                           | no              |
-| `no_start_time`          | scope `series` on an event with no start                     | no              |
-| `series_has_fixed`       | another upcoming session is fixed                            | no              |
-| `series_merged`          | the series was merged into another                           | no              |
-| `series_repeats_by_date` | another day for a series that repeats by date                | no              |
-| `series_days_differ`     | another day for a series whose days have their own times     | no              |
-| `series_past_midnight`   | the shift would take another day of the series past midnight | no              |
+| Code (all 409)           | When                                                          | Carries `event` |
+| ------------------------ | ------------------------------------------------------------- | --------------- |
+| `already_exists`         | the caller's own event has this id and other content          | yes             |
+| `not_saved`              | the event cannot be saved under this id                       | no              |
+| `event_changed`          | another time, or another series, than the one seen            | yes             |
+| `event_fixed`            | fixed, and no `allowFixed`                                    | no              |
+| `not_in_series`          | scope `series` on an event in none                            | no              |
+| `no_start_time`          | scope `series` on an event with no start                      | no              |
+| `series_has_fixed`       | a move, and another upcoming session, or the series, is fixed | no              |
+| `series_merged`          | the series was merged into another                            | no              |
+| `series_repeats_by_date` | another day for a series that repeats by date                 | no              |
+| `series_days_differ`     | another day for a series whose days have their own times      | no              |
+| `series_past_midnight`   | the shift would take another day of the series past midnight  | no              |
 
 `REFUSAL_OF` maps each by the core's own constant, never by its text; an answer it does not know is a 500.
 
@@ -139,9 +139,10 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 - **A create sent again after a delete makes the event again.** No trace of a deleted id is kept. The app drops a queued create once it has any final answer.
 - **A create sent again after the event was edited** answers `already_exists`, with the event as edited: the app takes it as stored.
 - **Moved and moved back is not a change.** `timeSeen` compares times, so an event moved away and back meanwhile takes the edit.
-- **A repeat of "All in series" is not always known as one.** For an event moved by itself before, an `allDay` sent alone and an event seen without a time, the rule cannot tell, and the repeat answers `event_changed` with the event as saved.
-- **A series write reads the other sessions before it writes,** as the web app's does: one fixed or moved by itself between the two is not seen.
+- **A repeat of "All in series" is not always known as one.** For an event moved by itself before, an `allDay` sent alone, an event seen without a time and a move made from a session standing in the spring clock gap (its series' wall-clock time does not exist that day), the rule cannot tell, and the repeat answers `event_changed` with the event as saved.
+- **A series write reads its sessions before it writes,** as the web app's does: one fixed or moved by itself between the two is not seen, the edited event included.
 - **A `DELETE` does not say which time was seen,** as the web app's does not: an event moved meanwhile is deleted at its new time.
+- **A request's instants start in 1900** (`MIN_REQUEST_YEAR`), `timeSeen` and `checkedInAt` included; an earlier one is a 400. Reads have no such floor, so an event stored before then is shown and can be deleted here, and is edited in the web app.
 - **`allDay` is taken as sent.** The API has no zone to check the two instants of an all-day event against.
 
 ## Tests

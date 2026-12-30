@@ -54,10 +54,11 @@ import {
 // caller's `userId`, which the route read from the verified token row.
 //
 // Every write goes through the core function the web app's action calls, so the
-// rules of fixed events, sharing, plans and reminders are the web app's. What
-// is added here is what a phone needs: a repeat of a write that took effect is
-// a success that writes nothing, a time changed elsewhere answers the event as
-// it is now, and each refusal has a code of its own.
+// rules of sharing, plans and reminders are the web app's, and those of fixed
+// events but for `allowFixed`. What is added here is what a phone needs: a
+// repeat of a write that took effect is a success that writes nothing, a time
+// changed elsewhere answers the event as it is now, and each refusal has a code
+// of its own.
 
 interface Refused {
   readonly refusal: ApiErrorCode
@@ -286,7 +287,11 @@ function ruleHasTime(event: StoredEvent, series: StoredSeries, seen: EventTime):
   return !resized || Math.round(length / SECONDS_PER_MINUTE) === rule.durationMin
 }
 
-/** Whether what was asked is how things already are, with nothing left to write. */
+/**
+ * Whether what was asked is how things already are, with nothing left to write.
+ * Fields that equal both this event and the series row count as unchanged, so
+ * sessions that differ on them stay as they are.
+ */
 function alreadyAsAsked(
   event: StoredEvent,
   series: StoredSeries | null,
@@ -383,7 +388,17 @@ async function editOnce(
   const confirmed = asked.allowFixed === true || (series === null && sendsOnlyFixed(asked))
   if (event.fixed && !confirmed) return { refusal: 'event_fixed' }
 
-  const written = await writeEdit(userId, eventId, asked, {
+  // Taking the lock off a whole series is asked from a session that has it. One
+  // without it only says how it is, which is no yes to moving the fixed ones.
+  const { fixed: lock, ...withoutLock } = asked
+  const moves = changesTime(target, asked.timeSeen)
+  if (series?.fixed === true && !event.fixed && lock === false && moves) {
+    return { refusal: 'series_has_fixed' }
+  }
+  // The core takes any `fixed: false` as that yes, so an unchanged one is not sent.
+  const lockUnchanged = series !== null && lock === event.fixed && lock === series.fixed
+
+  const written = await writeEdit(userId, eventId, lockUnchanged ? withoutLock : asked, {
     target,
     confirmed,
     fixed: event.fixed,

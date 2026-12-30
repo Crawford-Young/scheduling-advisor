@@ -373,6 +373,30 @@ describe('editAppEventFor, all in series', () => {
     expect(stubs.updateSeriesOccurrencesFor.mock.lastCall?.[1]).toHaveProperty('allowFixed', true)
   })
 
+  it('leaves out a `fixed` that the event and its series already have', async () => {
+    expect(await editAll({ title: 'Write', fixed: false })).toEqual(SAVED)
+    expect(stubs.updateSeriesOccurrencesFor.mock.lastCall?.[1]).toHaveProperty('fields', {
+      title: 'Write',
+    })
+    expect(await editAll({ ...LATER, fixed: true })).toEqual(SAVED)
+    expect(stubs.updateSeriesOccurrencesFor.mock.lastCall?.[1]).toHaveProperty('fields', {
+      fixed: true,
+    })
+  })
+
+  it('takes `fixed: false` as a yes to moving a fixed series from a fixed session only', async () => {
+    stubs.rows = [session({}, { fixed: true })]
+    expect(await editAll({ ...LATER, fixed: false })).toEqual({ refusal: 'series_has_fixed' })
+    expect(stubs.updateSeriesOccurrencesFor).not.toHaveBeenCalled()
+    expect(await editAll({ fixed: false })).toEqual(SAVED)
+
+    stubs.rows = [session({ fixed: true }, { fixed: true })]
+    expect(await editAll({ ...LATER, fixed: false, allowFixed: true })).toEqual(SAVED)
+    expect(stubs.updateSeriesOccurrencesFor.mock.lastCall?.[1]).toHaveProperty('fields', {
+      fixed: false,
+    })
+  })
+
   it('refuses an event of no series, and names one in another series', async () => {
     stubs.rows = [oneOff()]
     expect(await editAll({ title: 'Write' })).toEqual({ refusal: 'not_in_series' })

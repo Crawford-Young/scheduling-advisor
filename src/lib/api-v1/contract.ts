@@ -15,7 +15,6 @@ import { daysBefore } from '@/lib/day-rating'
 import { STORED_EVENT_COLORS } from '@/lib/event-colors'
 import { changesTime, instantMs } from '@/lib/event-time-change'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
-import { hasStorableYear, STORABLE_YEAR_MESSAGE } from '@/lib/schemas/instant'
 import type { EventTime } from '@/lib/time-changed'
 import { localDateSchema, namedZoneSchema } from '@/lib/schemas/local-date'
 import {
@@ -41,6 +40,19 @@ export const MAX_MINUTES_AHEAD = 5
 
 /** An instant carries milliseconds, as `Date.toISOString()` writes it. */
 const INSTANT_PRECISION = 3
+
+/**
+ * The first year, in UTC, an instant of a request may be in. A year below 100
+ * is not read back from the database as itself, and no calendar entry needs one
+ * this early. Answers have no such floor: a read returns any stored event.
+ */
+export const MIN_REQUEST_YEAR = 1900
+const YEAR_DIGITS = 4
+const REQUEST_YEAR_RULE = `The year must be ${MIN_REQUEST_YEAR} or later`
+
+function hasRequestYear(instant: string): boolean {
+  return Number(instant.slice(0, YEAR_DIGITS)) >= MIN_REQUEST_YEAR
+}
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -187,9 +199,9 @@ function holdsStorableText(value: unknown): boolean {
 
 const checkedInAtSchema = z.iso
   .datetime({ precision: INSTANT_PRECISION, abort: true })
-  .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
+  .refine(hasRequestYear, REQUEST_YEAR_RULE)
   .describe(
-    `The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to ${MAX_MINUTES_AHEAD} minutes ahead of the server counts as now; one further ahead is refused with \`clock_ahead\`, and nothing is written.`,
+    `The moment the person tapped, a UTC instant with milliseconds, in the year ${MIN_REQUEST_YEAR} or later. Send the same one on every retry. One up to ${MAX_MINUTES_AHEAD} minutes ahead of the server counts as now; one further ahead is refused with \`clock_ahead\`, and nothing is written.`,
   )
 
 export const saveDayCheckInRequestSchema = z.strictObject({
@@ -320,8 +332,10 @@ export type ApiError = z.infer<typeof apiErrorSchema>
 
 const askedInstantSchema = z.iso
   .datetime({ precision: INSTANT_PRECISION, abort: true })
-  .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
-  .describe('A UTC instant with milliseconds: 2027-01-04T15:30:00.000Z')
+  .refine(hasRequestYear, REQUEST_YEAR_RULE)
+  .describe(
+    `A UTC instant with milliseconds, in the year ${MIN_REQUEST_YEAR} or later: 2027-01-04T15:30:00.000Z`,
+  )
 
 /** A text field of the form: trimmed, and null when nothing is left. */
 const optionalText = (maxLength: number) =>
