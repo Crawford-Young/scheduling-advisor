@@ -80,11 +80,12 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
   Today asks, in `EarlierCheckIns`.
 - Screens get both from `useSignedInData()` (null in the demo), never from `openData()`.
-- A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits, a
-  session check-in was refused, or something can't be read, it asks: try again, sign out and delete
-  them, or stay signed in. A refused yes or no is dropped without a question. The question is
-  `signOutQuestion` in `useSession`, and `SignOutDialog` draws it over every screen. It closes by
-  itself when everything got sent (the sign-out goes on) or when that sign-in is over (no sign-out).
+- A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits,
+  a session check-in was refused, or something can't be read, it asks: try again (only when
+  something can still be sent), sign out and delete them, or stay signed in. A refused yes or no is
+  dropped without a question. The question is `signOutQuestion` in `useSession`, and `SignOutDialog`
+  draws it over every screen. It closes by itself when everything got sent (the sign-out goes on) or
+  when that sign-in is over (no sign-out).
 - Nothing else calls `flush()` yet.
 
 ## Commands

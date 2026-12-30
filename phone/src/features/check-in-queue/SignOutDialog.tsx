@@ -43,6 +43,8 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
   const view = useCheckInQueue(queue)
   const trying = status === 'trying'
   const undeleted = status === 'not_deleted'
+  // A refused one or an unreadable piece is never sent again.
+  const canSend = view.waitingCount > 0 || !view.loaded
 
   return (
     <ScrollView
@@ -69,12 +71,14 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
           <Announced text={HOW_IT_WENT[status]} className="font-sans text-base text-foreground" />
         )}
         <View className="gap-2.5 pt-2">
-          <Button
-            size="large"
-            label={trying ? 'Sending…' : 'Try again'}
-            busy={trying}
-            onPress={() => answer('again')}
-          />
+          {canSend ? (
+            <Button
+              size="large"
+              label={trying ? 'Sending…' : 'Try again'}
+              busy={trying}
+              onPress={() => answer('again')}
+            />
+          ) : null}
           <Button
             size="large"
             look="outline"
