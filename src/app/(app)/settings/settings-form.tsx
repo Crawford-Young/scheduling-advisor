@@ -146,11 +146,10 @@ export function SettingsForm({
     wasDirty.current = dirty
   }, [dirty])
 
-  // A text field's own scroll follows its caret, which can leave the field under the save bar.
-  function keepInView({ target, currentTarget }: React.FocusEvent<HTMLElement>): void {
-    if (target !== currentTarget && target.matches(':focus-visible')) {
-      target.scrollIntoView({ block: 'nearest' })
-    }
+  // Tab's own scroll follows a text field's caret, which can leave the field under the save bar.
+  // Not on every focus: a scroll under a mouse press would spoil selecting text by dragging.
+  function keepInView({ key, target }: React.KeyboardEvent<HTMLElement>): void {
+    if (key === 'Tab') (target as HTMLElement).scrollIntoView({ block: 'nearest' })
   }
 
   function edit(next: Partial<SettingsDraft>): void {
@@ -284,7 +283,7 @@ export function SettingsForm({
       aria-label="Settings"
       data-settings-form
       className="outline-none"
-      onFocus={keepInView}
+      onKeyUp={keepInView}
     >
       {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
       <StaggerReveal className="space-y-6 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mb-[calc(var(--sticky-action-bar-height,0px)+--spacing(2))]">
