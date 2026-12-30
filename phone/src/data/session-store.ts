@@ -3,6 +3,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type { SignInResult, SignOutResult } from '@/auth/session'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
+import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 import { getSignedIn, type SignedIn } from './signed-in'
@@ -80,6 +81,7 @@ export function createSessionStore(
     async function forgetDemo(): Promise<void> {
       await quietly(store.removeItem(KEY))
       await quietly(createWeekCache(store, 'demo').clear())
+      await clearRuns(store, 'demo')
     }
 
     async function follow(result: SignInResult, { auth }: SignedIn): Promise<void> {

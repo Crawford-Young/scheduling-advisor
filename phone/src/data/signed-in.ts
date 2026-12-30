@@ -5,6 +5,7 @@
 import { Platform } from 'react-native'
 
 import { createApiClient } from '@/api/client'
+import { phoneFetch } from '@/api/phone-fetch'
 import type { FetchLike } from '@/api/transport'
 import { getPhoneAuth, type PhoneAuth } from '@/auth/phone-auth'
 import { createQueue } from '@/auth/queue'
@@ -12,6 +13,7 @@ import { API_BASE_URL } from '@/config'
 import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
 import type { SessionMark } from '@/auth/tokens'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
+import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 import { createCheckInsOnPhone, type EarlierCheckIns } from './check-ins-on-phone'
@@ -30,7 +32,7 @@ export interface SignedIn {
   readonly auth: PhoneAuth
   /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
-  /** Removes the kept week, after any save that had begun. Rejects when it stays behind. */
+  /** Removes the kept week and the sessions begun, after any save that had begun. Rejects when it stays behind. */
   readonly clearData: () => Promise<void>
 }
 
@@ -103,7 +105,11 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
       }
       return open.data
     },
-    clearData: () => inTurn(() => createWeekCache(store, 'live').clear()),
+    clearData: () =>
+      inTurn(async () => {
+        await clearRuns(store, 'live')
+        await createWeekCache(store, 'live').clear()
+      }),
   }
 }
 
@@ -115,6 +121,6 @@ export function getSignedIn(): SignedIn | null {
   return (signedIn ??= createSignedIn({
     auth: getPhoneAuth(),
     store: createAsyncStorageStore(),
-    fetch: (url, init) => fetch(url, init),
+    fetch: phoneFetch,
   }))
 }

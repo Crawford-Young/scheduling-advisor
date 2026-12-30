@@ -123,6 +123,14 @@ describe('initialItemDraft — from the plan', () => {
     expect(initialItemDraft(CIRCUIT, undefined).values).toEqual(['3'])
   })
 
+  it('gives planned minutes at most one decimal', () => {
+    const minutesOf = (minutes: number): readonly string[] =>
+      initialItemDraft({ ...DURATION, dose: { kind: 'duration', minutes } }, undefined).values
+    expect(minutesOf(1 / 3)).toEqual(['0.3'])
+    expect(minutesOf(2.25)).toEqual(['2.3'])
+    expect(minutesOf(5)).toEqual(['5'])
+  })
+
   it('leaves the weight empty when the plan names none', () => {
     expect(initialItemDraft(SETS_PER_SIDE, undefined).weight).toBe('')
   })
@@ -390,14 +398,25 @@ describe('buildCheckInResults', () => {
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '8'] })])).toEqual(error)
   })
 
-  it('accepts whole minutes and decimal minutes, but not a stray dot', () => {
+  it('accepts whole minutes and decimal minutes, also with the point first or last, but not a dot alone', () => {
     expect(buildCheckInResults([DURATION], [draft({ values: ['2'] })])).toEqual({
       results: [{ itemId: 'walk', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
     })
-    expect(buildCheckInResults([DURATION], [draft({ values: ['2.'] })])).toEqual({
-      error: 'Enter a number of 0 or more in each field for Walk.',
-      itemId: 'walk',
-    })
+    for (const [typed, minutes] of [
+      ['2.5', 2.5],
+      ['.5', 0.5],
+      ['5.', 5],
+    ] as const) {
+      expect(buildCheckInResults([DURATION], [draft({ values: [typed] })])).toMatchObject({
+        results: [{ actual: { minutes } }],
+      })
+    }
+    for (const typed of ['.', '1.2.3', '-1']) {
+      expect(buildCheckInResults([DURATION], [draft({ values: [typed] })])).toEqual({
+        error: 'Enter a number of 0 or more in each field for Walk.',
+        itemId: 'walk',
+      })
+    }
   })
 
   it('rejects numbers beyond what a check-in can hold', () => {

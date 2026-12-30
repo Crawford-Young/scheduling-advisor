@@ -3,6 +3,7 @@ import * as Crypto from 'expo-crypto'
 import * as WebBrowser from 'expo-web-browser'
 import { Platform } from 'react-native'
 
+import { phoneFetch } from '@/api/phone-fetch'
 import { createAsyncStorageStore } from '@/storage/key-value'
 
 import { ATTEMPT_KEY, createAttempts } from './attempts'
@@ -25,7 +26,7 @@ function create(): PhoneAuth {
     plain: createAsyncStorageStore(),
     keys: [TOKENS_KEY, ATTEMPT_KEY],
   })
-  const oauth = createOAuthClient({ fetch: (url, init) => fetch(url, init) })
+  const oauth = createOAuthClient({ fetch: phoneFetch })
   const tokens = createTokens({ store: createTokenStore(items), oauth })
   const attempts = createAttempts({
     items,

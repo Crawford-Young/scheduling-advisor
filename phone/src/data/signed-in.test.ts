@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { fetch } from 'expo/fetch'
 import { Platform } from 'react-native'
 
 import { getPhoneAuth } from '@/auth/phone-auth'
@@ -11,6 +12,7 @@ import { createWeekCache, type LoadedWeek } from '@/storage/week-cache'
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
 import { createFakePhone, PROFILE, type FakePhone } from './testing'
 
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }))
 jest.mock('@/auth/phone-auth', () => ({ getPhoneAuth: jest.fn() }))
 
 const WEEK: LoadedWeek = {
@@ -324,9 +326,7 @@ describe('on this device', () => {
   })
 
   it('is one for the whole app, with the network and storage of the phone', async () => {
-    const request = jest
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(() => Promise.reject(new TypeError('Network request failed')))
+    jest.mocked(fetch).mockRejectedValue(new TypeError('Network request failed'))
     jest.spyOn(auth.tokens, 'getAccessToken').mockResolvedValue('made-up')
     await AsyncStorage.setItem('cybond.week.live', 'old')
 
@@ -336,6 +336,6 @@ describe('on this device', () => {
     await app.clearData()
     expect(await AsyncStorage.getAllKeys()).toEqual([])
     await app.openData().source.getProfile()
-    expect(request).toHaveBeenCalledWith(`${API_BASE_URL}/profile`, expect.anything())
+    expect(fetch).toHaveBeenCalledWith(`${API_BASE_URL}/profile`, expect.anything())
   })
 })

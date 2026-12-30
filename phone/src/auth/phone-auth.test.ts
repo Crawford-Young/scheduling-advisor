@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
+import { fetch } from 'expo/fetch'
 import type * as ReactNative from 'react-native'
 
 import { ISSUER, REDIRECT_URI } from './oauth'
@@ -9,6 +10,7 @@ import { createFakeTokenServer } from './testing'
 
 const mockItems = new Map<string, string>()
 
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }))
 jest.mock('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   getItemAsync: jest.fn(async (key: string) => mockItems.get(key) ?? null),
@@ -47,9 +49,9 @@ it.each([
 
 it('is one for the whole app, wired to the phone', async () => {
   const server = createFakeTokenServer()
-  const request = jest.spyOn(globalThis, 'fetch').mockImplementation(
+  jest.mocked(fetch).mockImplementation(
     // The fake answers the part of a response that the app reads.
-    server.fetch as unknown as typeof globalThis.fetch,
+    server.fetch as unknown as typeof fetch,
   )
   jest.mocked(WebBrowser.openAuthSessionAsync).mockImplementation(async (url) => {
     const { searchParams } = new URL(url)
@@ -76,5 +78,4 @@ it('is one for the whole app, wired to the phone', async () => {
   expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith('cybond.tokens', expect.any(String), {
     keychainAccessible: 1,
   })
-  request.mockRestore()
 })

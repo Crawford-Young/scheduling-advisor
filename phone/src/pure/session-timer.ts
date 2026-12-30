@@ -297,6 +297,15 @@ export function resumeTimer(clock: TimerClock, nowMs: number): TimerClock {
   return { ...clock, pausedAtMs: null, pausedTotalMs }
 }
 
+/**
+ * The timer for a clock that was set back since `lastMs`, when it was read last: it goes on from
+ * where it was then. Unchanged while time only goes forward.
+ */
+export function carryOver(clock: TimerClock, lastMs: number, nowMs: number): TimerClock {
+  if (clock.pausedAtMs !== null || nowMs >= lastMs) return clock
+  return { ...clock, startedAtMs: clock.startedAtMs + nowMs - lastMs }
+}
+
 /** Jumps to the start of the next segment; from the last one, finishes. */
 export function skipSegment(
   clock: TimerClock,
