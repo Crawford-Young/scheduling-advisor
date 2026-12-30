@@ -282,6 +282,29 @@ describe('changing all in a series', () => {
   })
 })
 
+describe('a series moved into the hour the clocks show twice', () => {
+  it('keeps the length of the session there', async () => {
+    source = createDemoSource({
+      now: () => new Date('2027-11-02T18:00:00.000Z'),
+      timeZone: 'America/Chicago',
+    })
+    const week = async (): Promise<readonly ScheduleEvent[]> => {
+      const answer = data(await source.getSchedule({ from: '2027-11-03', to: '2027-11-09' }))
+      return answer.events.filter(({ title }) => title === STRETCH)
+    }
+    const first = await full((await week())[0]!.id)
+    // 1:50 AM, twenty minutes long, as every session of it.
+    const moved = { startAt: '2027-11-03T06:50:00.000Z', endAt: '2027-11-03T07:10:00.000Z' }
+    data(await edit(first, moved, 'series'))
+
+    const twice = (await week()).find(({ localDate }) => localDate === '2027-11-07')!
+    expect(twice).toMatchObject({
+      startAt: '2027-11-07T06:50:00.000Z',
+      endAt: '2027-11-07T07:10:00.000Z',
+    })
+  })
+})
+
 describe('deleting', () => {
   it('takes one event away for good', async () => {
     const run = await find('Grocery run', '2027-01-05')

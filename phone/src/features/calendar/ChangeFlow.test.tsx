@@ -7,7 +7,14 @@ import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
 import { createDemoSource } from '@/demo/demo-source'
 import type { EventChanges, EventDetail, ScheduleEvent, SeriesDeletePreview } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
-import { ChangeSheet, isOnShow, presentTimeText, useChangeQuestions } from './ChangeFlow'
+import {
+  ChangeQuestion,
+  ChangeSheet,
+  isOnShow,
+  presentTimeText,
+  useChangeQuestions,
+  type ChangeQuestions,
+} from './ChangeFlow'
 import { SheetHost } from './Sheet'
 import { at, makeEvent } from './testing'
 
@@ -307,6 +314,82 @@ describe('a delete', () => {
     expect(screen.queryByRole('button', { name: 'Delete all in series' })).toBeNull()
     expect(remove).not.toHaveBeenCalled()
   })
+})
+
+it('of a series that was not answered is looked up again by Try again', async () => {
+  const preview = jest.spyOn(source, 'getSeriesDeletePreview')
+  preview.mockResolvedValueOnce(fails({ kind: 'offline' }))
+  await show(IN_SERIES, null)
+  await press('All in series')
+  expect(screen.getByText(/There is no connection/)).toBeOnTheScreen()
+
+  await press('Try again')
+
+  expect(preview).toHaveBeenCalledTimes(2)
+  expect(button('Delete all in series')).toBeOnTheScreen()
+})
+
+/** The questions alone, to call what no button on show calls. */
+async function questionsOnly(): Promise<{ readonly current: ChangeQuestions }> {
+  const wrapper = ({ children }: { readonly children: ReactNode }): ReactElement => (
+    <DataProvider mode="demo" makeSource={() => source} store={createMemoryStore()}>
+      {children}
+    </DataProvider>
+  )
+  const { result } = await renderHook(() => useChangeQuestions({ onSaved, onDeleted }), {
+    wrapper,
+  })
+  await pass()
+  return result
+}
+
+it('takes no answer to a question that is not asked', async () => {
+  const questions = await questionsOnly()
+  await act(() => {
+    questions.current.chooseScope('series')
+    questions.current.confirm()
+    questions.current.retry()
+  })
+  expect(questions.current.stage).toBeNull()
+
+  await act(() => questions.current.ask(IN_SERIES, TITLED))
+  await act(() => questions.current.confirm())
+
+  expect(questions.current.stage).toEqual({ name: 'scope' })
+  expect(edit).not.toHaveBeenCalled()
+})
+
+it('keeps what is on its way, also when asked to drop it', async () => {
+  edit.mockReturnValue(new Promise(() => undefined))
+  const questions = await questionsOnly()
+  await act(() => questions.current.ask(SINGLE, TITLED))
+  await act(() => {
+    questions.current.dismiss()
+    questions.current.chooseScope('series')
+  })
+
+  expect(questions.current.stage).toEqual({ name: 'sending', asked: false })
+  expect(edit).toHaveBeenCalledTimes(1)
+})
+
+/** A question in a form: nothing around it says what Cancel does. */
+function InAForm(): ReactElement {
+  const questions = useChangeQuestions({ onSaved })
+  const start = useEffectEvent(() => questions.ask(FIXED, TITLED))
+  useEffect(() => start(), [])
+  return <ChangeQuestion questions={questions} timeZone="UTC" use24h={false} />
+}
+
+it('in a form only drops the question on Cancel', async () => {
+  await render(
+    <DataProvider mode="demo" makeSource={() => source} store={createMemoryStore()}>
+      <InAForm />
+    </DataProvider>,
+  )
+  await press('Cancel')
+
+  expect(screen.queryByRole('button')).toBeNull()
+  expect(edit).not.toHaveBeenCalled()
 })
 
 it('is left by Cancel and by a tap beside it, with nothing sent', async () => {

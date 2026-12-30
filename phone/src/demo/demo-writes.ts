@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { CybondSource } from '@/data/source'
 import { MAX_DESCRIPTION, MAX_LOCATION, MAX_TITLE } from '@/pure/event-draft'
 import { formatTime } from '@/pure/event-time'
-import { instantOf, lengthOf, slotOf, type EventTime, type StoredTime } from '@/pure/event-times'
+import { lengthOf, slotOf, timedAt, type EventTime, type StoredTime } from '@/pure/event-times'
 import type { EventDetail } from '@/pure/types'
 import { daysBetween } from '@/pure/zone'
 
@@ -117,14 +117,10 @@ export function createDemoWrites({ events, series, now, zone }: DemoState): Writ
     const wanted = length(after)
     const isLonger = wanted !== length(before)
     return (event) => {
-      const start = slotOf(event.startAt, zone)
-      const minute = start.minute + shift
-      const end = { day: start.day, minute: minute + (isLonger ? wanted : length(event)) }
-      return {
-        startAt: instantOf({ day: start.day, minute }, zone),
-        endAt: instantOf(end, zone),
-        allDay: after.allDay,
-      }
+      const { day, minute } = slotOf(event.startAt, zone)
+      const slot = { day, minute: minute + shift }
+      const moved = timedAt(slot, zone, isLonger ? wanted : length(event))
+      return { ...moved, allDay: after.allDay }
     }
   }
 

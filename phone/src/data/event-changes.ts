@@ -6,7 +6,7 @@ import type { EventDetail, ScheduleEvent, WriteScope } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import { loadedEvent } from './check-in-changes'
-import { eventKey, LoadError, wouldBring, type LoadedSchedule } from './queries'
+import { eventKey, LoadError, patchLoaded, wouldBring, type LoadedSchedule } from './queries'
 import type { ApiFailure } from './source'
 
 /** A series is in every week, in the habits, and in the plans of its sessions. */
@@ -78,22 +78,13 @@ function touchedBy(client: QueryClient, mode: CacheMode, written: Written): Read
 
 function apply(client: QueryClient, mode: CacheMode, { eventId, now }: Written): void {
   if (now === null) return
-  for (const { queryKey, state } of client.getQueryCache().findAll({ queryKey: ['week', mode] })) {
-    const week = state.data as LoadedSchedule | undefined
+  for (const query of client.getQueryCache().findAll({ queryKey: ['week', mode] })) {
+    const week = query.state.data as LoadedSchedule | undefined
     if (week === undefined) continue
     const isListed = week.events.some(({ id }) => id === eventId)
     if (!isListed && (now === 'gone' || listedIn(week, now) === null)) continue
     const changed = now === 'gone' ? withoutEvent(week, eventId) : withEvent(week, now)
-    // Keeps the time of the load: this is not a newer one.
-    client.setQueryData(queryKey, changed, { updatedAt: state.dataUpdatedAt })
-    // Nor was it loaded now, so a failed refresh still says so.
-    const { error, errorUpdatedAt, status } = state
-    if (error !== null) {
-      client
-        .getQueryCache()
-        .find({ queryKey, exact: true })
-        ?.setState({ error, errorUpdatedAt, status })
-    }
+    patchLoaded(client, query, changed)
   }
   const queryKey = eventKey(mode, eventId)
   if (now !== 'gone') client.setQueryData(queryKey, now)
