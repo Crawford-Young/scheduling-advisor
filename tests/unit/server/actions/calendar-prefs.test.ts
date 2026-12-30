@@ -30,7 +30,7 @@ vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
 import {
   upsertCalendarPrefs,
-  setCalendarWindow,
+  saveCalendarPrefs,
   setRemindersEnabled,
   setSharingDefaults,
 } from '@/server/actions/calendar-prefs'
@@ -81,18 +81,18 @@ describe('upsertCalendarPrefs', () => {
   })
 })
 
-describe('setCalendarWindow', () => {
+describe('saveCalendarPrefs', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('returns error when unauthenticated', async () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    const result = await setCalendarWindow({ workingHoursStart: 7, workingHoursEnd: 23 })
+    const result = await saveCalendarPrefs({ workingHoursStart: 7, workingHoursEnd: 23 })
     expect(result).toMatchObject({ error: 'Unauthorized' })
   })
 
   it('inserts wake/sleep window with valid input', async () => {
-    const result = await setCalendarWindow({ workingHoursStart: 7, workingHoursEnd: 23 })
+    const result = await saveCalendarPrefs({ workingHoursStart: 7, workingHoursEnd: 23 })
     expect(result).toMatchObject({ data: expect.anything() })
     expect(mockInsert).toHaveBeenCalledWith(expect.anything())
     expect(mockValuesInsert).toHaveBeenCalledWith(
@@ -101,13 +101,13 @@ describe('setCalendarWindow', () => {
   })
 
   it('returns error when end is not after start', async () => {
-    const result = await setCalendarWindow({ workingHoursStart: 23, workingHoursEnd: 7 })
+    const result = await saveCalendarPrefs({ workingHoursStart: 23, workingHoursEnd: 7 })
     expect(result).toHaveProperty('error')
   })
 
   it('persists dayOverrides, use24h and ttlDays when provided', async () => {
     const dayOverrides = { '0': { wake: 360, sleep: 1320 } }
-    const result = await setCalendarWindow({
+    const result = await saveCalendarPrefs({
       workingHoursStart: 420,
       workingHoursEnd: 1380,
       dayOverrides,
@@ -140,7 +140,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('persists an explicit null ttlDays (TTL disabled)', async () => {
-    await setCalendarWindow({ workingHoursStart: 420, workingHoursEnd: 1380, ttlDays: null })
+    await saveCalendarPrefs({ workingHoursStart: 420, workingHoursEnd: 1380, ttlDays: null })
 
     const valuesArg = mockValuesInsert.mock.calls[0]![0] as Record<string, unknown>
     expect('ttlDays' in valuesArg).toBe(true)
@@ -152,7 +152,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('does not include dayOverrides, use24h, ttlDays or defaultVisibility when omitted (back-compat)', async () => {
-    await setCalendarWindow({ workingHoursStart: 420, workingHoursEnd: 1380 })
+    await saveCalendarPrefs({ workingHoursStart: 420, workingHoursEnd: 1380 })
 
     const valuesArg = mockValuesInsert.mock.calls[0]![0] as Record<string, unknown>
     expect('dayOverrides' in valuesArg).toBe(false)
@@ -168,7 +168,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('persists defaultVisibility on the insert arm when provided', async () => {
-    await setCalendarWindow({
+    await saveCalendarPrefs({
       workingHoursStart: 420,
       workingHoursEnd: 1380,
       defaultVisibility: 'busy',
@@ -180,7 +180,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('persists defaultVisibility on the update arm when provided', async () => {
-    await setCalendarWindow({
+    await saveCalendarPrefs({
       workingHoursStart: 420,
       workingHoursEnd: 1380,
       defaultVisibility: 'busy',
@@ -194,7 +194,7 @@ describe('setCalendarWindow', () => {
   })
 
   it.each([true, false])('persists shareDetailsByDefault=%s on both arms', async (value) => {
-    await setCalendarWindow({
+    await saveCalendarPrefs({
       workingHoursStart: 420,
       workingHoursEnd: 1380,
       shareDetailsByDefault: value,
@@ -211,7 +211,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('omits shareDetailsByDefault when not provided (no silent reset to false)', async () => {
-    await setCalendarWindow({ workingHoursStart: 420, workingHoursEnd: 1380 })
+    await saveCalendarPrefs({ workingHoursStart: 420, workingHoursEnd: 1380 })
 
     const valuesArg = mockValuesInsert.mock.calls[0]![0] as Record<string, unknown>
     const setArg = mockOnConflictDoUpdate.mock.calls[0]![0].set as Record<string, unknown>
@@ -220,7 +220,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('returns error when shareDetailsByDefault is not a boolean', async () => {
-    const result = await setCalendarWindow({
+    const result = await saveCalendarPrefs({
       workingHoursStart: 420,
       workingHoursEnd: 1380,
       shareDetailsByDefault: 'yes',
@@ -229,7 +229,7 @@ describe('setCalendarWindow', () => {
   })
 
   it('returns error when defaultVisibility is invalid', async () => {
-    const result = await setCalendarWindow({
+    const result = await saveCalendarPrefs({
       workingHoursStart: 7,
       workingHoursEnd: 23,
       defaultVisibility: 'secret',
@@ -238,12 +238,56 @@ describe('setCalendarWindow', () => {
   })
 
   it('returns error when dayOverrides has sleep before wake', async () => {
-    const result = await setCalendarWindow({
+    const result = await saveCalendarPrefs({
       workingHoursStart: 7,
       workingHoursEnd: 23,
       dayOverrides: { '1': { wake: 22, sleep: 6 } },
     })
     expect(result).toHaveProperty('error')
+  })
+})
+
+describe('saveCalendarPrefs with some of the fields', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([
+    [{ use24h: true }],
+    [{ ttlDays: null }],
+    [{ ttlDays: 7 }],
+    [{ dayOverrides: {} }],
+    [{ defaultVisibility: 'private' }],
+    [{ shareDetailsByDefault: false }],
+  ])('writes only %j to an existing row, and default hours to a new one', async (fields) => {
+    expect(await saveCalendarPrefs(fields)).toHaveProperty('data')
+    expect(mockValuesInsert.mock.calls[0]![0]).toStrictEqual({
+      userId: 'user-123',
+      workingHoursStart: DEFAULT_WAKE_MINUTES,
+      workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+      ...fields,
+    })
+    expect(mockOnConflictDoUpdate.mock.calls[0]![0].set).toStrictEqual({
+      ...fields,
+      updatedAt: expect.any(Date),
+    })
+  })
+
+  it('answers with the stored row', async () => {
+    mockReturningUpsert.mockResolvedValueOnce([{ id: 'cp-9', use24h: true, ttlDays: 7 }])
+    expect(await saveCalendarPrefs({ use24h: true })).toEqual({
+      data: { id: 'cp-9', use24h: true, ttlDays: 7 },
+    })
+  })
+
+  it.each([
+    [{}],
+    [{ use24h: undefined }],
+    [{ workingHoursStart: 420 }],
+    [{ workingHoursEnd: 1380 }],
+    [{ use24h: true, userId: 'someone-else' }],
+    [null],
+  ])('refuses %j and writes nothing', async (input) => {
+    expect(await saveCalendarPrefs(input)).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 })
 

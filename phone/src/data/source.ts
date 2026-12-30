@@ -1,0 +1,38 @@
+/** Where the app's data comes from: the API, or the made-up week of the demo. */
+import type { ErrorCode, SaveCheckInRequest, SaveCheckInResponse } from '@/api/contract'
+import type { EventDetail, Habits, Profile, Schedule } from '@/pure/types'
+
+export interface ApiFailure {
+  readonly kind: 'offline' | 'unauthorized' | 'rate_limited' | 'server' | 'refused' | 'unreadable'
+  readonly status?: number
+  readonly code?: ErrorCode
+  readonly retryAfterSec?: number
+}
+
+export type ApiResult<T> =
+  { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: ApiFailure }
+
+export interface ScheduleQuery {
+  /** YYYY-MM-DD; at most 7 days with `to`, both included. */
+  readonly from: string
+  readonly to: string
+  readonly timeZone?: string
+}
+
+export interface HabitsQuery {
+  readonly timeZone?: string
+}
+
+/** No call throws: each resolves to its data or to why there is none. */
+export interface CybondSource {
+  getProfile(): Promise<ApiResult<Profile>>
+  getSchedule(query: ScheduleQuery): Promise<ApiResult<Schedule>>
+  getEvent(eventId: string): Promise<ApiResult<EventDetail>>
+  getHabits(query?: HabitsQuery): Promise<ApiResult<Habits>>
+  saveCheckIn(eventId: string, checkIn: SaveCheckInRequest): Promise<ApiResult<SaveCheckInResponse>>
+}
+
+/** The API client already answers the five calls. */
+export function createLiveSource(client: CybondSource): CybondSource {
+  return client
+}
