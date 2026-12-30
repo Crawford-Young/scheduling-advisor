@@ -13,6 +13,7 @@ import {
   clearDayRatingSchema,
   dayRatingDateError,
   readDayNoteSchema,
+  RATING_CLEAR_FAILED,
 } from '@/lib/day-rating'
 import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -102,7 +103,7 @@ export async function clearDayRating(input: unknown): Promise<ClearDayRatingResu
       .where(and(eq(dayRatings.userId, caller.userId), eq(dayRatings.date, date)))
   } catch (error) {
     logger.error({ error }, 'clearDayRating failed')
-    return { error: 'Failed to clear rating' }
+    return { error: RATING_CLEAR_FAILED }
   }
   revalidateRatingViews()
   return { data: { date } }

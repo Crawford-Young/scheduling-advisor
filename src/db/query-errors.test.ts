@@ -8,7 +8,7 @@ import { drizzle, type NeonHttpSession } from 'drizzle-orm/neon-http'
 import { pgTable, text, uuid } from 'drizzle-orm/pg-core'
 import * as appSchema from '@/db/schema'
 import { isUniqueViolation, sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
-import { replaceGoal } from '@/server/goal-writes'
+import { writeGoalEdit } from '@/server/goal-writes'
 import {
   DatabaseDriverError,
   DatabaseQueryError,
@@ -332,27 +332,30 @@ describe('redactQueryErrors keeps what the app reads off a failed statement', ()
     expectNothingOf(error, SENTINEL)
   })
 
-  it('lets replaceGoal still tell its archived-goal guard from any other failure', async () => {
+  it('lets writeGoalEdit still tell its archived-goal guard from any other failure', async () => {
     const db = drizzle(neon('postgresql://app:pw@db.example.invalid/app'), { schema: appSchema })
     const plan = {
       userId: 'user-1',
       goalId: '00000000-0000-4000-8000-000000000001',
-      title: SENTINEL,
+      goal: { title: SENTINEL },
       measures: [],
-      targets: [],
+      edited: [],
+      added: [],
+      removed: [],
+      asRead: '2026-01-01 00:00:00+00',
       now: new Date('2026-01-01T00:00:00Z'),
     }
     answerWith(() => ({
       message: 'invalid input syntax for type integer: "goal_not_editable"',
       code: '22P02',
     }))
-    await expect(replaceGoal(db, plan)).resolves.toBe(false)
+    await expect(writeGoalEdit(db, plan)).resolves.toBe(false)
 
     answerWith(() => ({
       message: `invalid input syntax for type integer: "${SENTINEL}"`,
       code: '22P02',
     }))
-    const error = await failure(() => replaceGoal(db, plan))
+    const error = await failure(() => writeGoalEdit(db, plan))
     expectNothingOf(error, SENTINEL)
   })
 })
@@ -363,17 +366,20 @@ describe('redactQueryErrors keeps what the SQL text itself writes', () => {
     const plan = (title: string) => ({
       userId: 'user-1',
       goalId: '00000000-0000-4000-8000-000000000001',
-      title,
+      goal: { title },
       measures: [],
-      targets: [],
+      edited: [],
+      added: [],
+      removed: [],
+      asRead: '2026-01-01 00:00:00+00',
       now: new Date('2026-01-01T00:00:00Z'),
     })
     answerWith(() => ({
       message: 'invalid input syntax for type integer: "goal_not_editable"',
       code: '22P02',
     }))
-    await expect(replaceGoal(db, plan('goal'))).resolves.toBe(false)
-    await expect(replaceGoal(db, plan('not_editable'))).resolves.toBe(false)
+    await expect(writeGoalEdit(db, plan('goal'))).resolves.toBe(false)
+    await expect(writeGoalEdit(db, plan('not_editable'))).resolves.toBe(false)
   })
 
   it('withholds a bound value that writes quoted literals of the SQL text around its own text', async () => {

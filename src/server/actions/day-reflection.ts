@@ -4,9 +4,9 @@ import { db } from '@/db'
 import { conversations } from '@/db/schema'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
-import { NO_TOKENS_ERROR, dailyCheckInTitle, saveDayCheckInSchema } from '@/lib/day-check-in'
+import { NO_TOKENS_ERROR, dailyCheckInTitle, saveDayCheckInChangesSchema } from '@/lib/day-check-in'
 import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
-import { saveDayCheckInFor, type SaveDayCheckInResult } from '@/server/core/check-ins'
+import { saveDayCheckInChangesFor, type SaveDayCheckInResult } from '@/server/core/check-ins'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { sessionUserId } from '@/server/session-user'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -33,18 +33,19 @@ interface Refused {
 type StartReflectionChatResult = ChatStarted | Refused
 
 /**
- * Saves the caller's day check-in. A thin wrapper (cybond-specs#37): identity
+ * Saves what the caller changed in their day check-in: an entry's unnamed
+ * answer or note is kept as stored. A thin wrapper (cybond-specs#37): identity
  * from auth() through sessionUserId (which also runs the limiter, failing
  * open: saving your own day costs no AI), then the shared core.
  */
-export async function saveDayCheckIn(input: unknown): Promise<SaveDayCheckInResult> {
+export async function saveDayCheckInChanges(input: unknown): Promise<SaveDayCheckInResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   // The check-ins' times before this save: their goal values follow only a moved session.
-  const parsed = saveDayCheckInSchema.safeParse(input)
+  const parsed = saveDayCheckInChangesSchema.safeParse(input)
   const eventIds = parsed.success ? parsed.data.entries.map((entry) => entry.eventId) : []
   const before = await readCheckInTimes(userId, eventIds)
-  const result = await saveDayCheckInFor(userId, input)
+  const result = await saveDayCheckInChangesFor(userId, input)
   // After any outcome: a failed save may have written some rows' new starts
   // first. The re-stamp moves only check-ins whose time changed.
   await restampCheckInEntries(userId, before)

@@ -881,9 +881,11 @@ export function CalendarClient({
     })
   }
 
-  // Immediate token bump, no refresh round-trip — delete cancel, edit-dialog
-  // cancel and a dropped recurrence edit, where the props already hold server
-  // truth and only the library's own optimistic change needs reverting.
+  // Immediate token bump, no refresh round-trip — delete cancel, the library's
+  // undo of a delete, edit-dialog cancel and a dropped recurrence edit, where only
+  // the library's own optimistic change needs reverting. The props are the last
+  // rows read: while a save is still on its way they are older, and its own
+  // refresh brings the grid up to date.
   function resyncNow(): void {
     bumpResyncToken()
   }
@@ -929,8 +931,7 @@ export function CalendarClient({
   }
 
   // What the edit dialog opens with. Sharing the row does not hold (a chip still
-  // saving has no row here yet) is the account's defaults, as the server used on
-  // create.
+  // saving has no row here yet) is this page's copy of the account's defaults.
   function openingSeed(persisted: AppCalendarEvent | undefined): EditSeed {
     return {
       fixed: persisted?.fixed ?? false,
@@ -1507,19 +1508,17 @@ export function CalendarClient({
   // several via ONE createEvents call, a single payload via createEvent. No
   // activity picker is wired, so every row is plain: a one-off is untracked,
   // and the day series is tracked, as every new series is by default (#798).
-  // Each carries the account default visibility like the "New event" dialog's
-  // seeded Visibility select, or a Duplicate's source sharing (private with
-  // both switches off for a source not in `events`) and the source's id: the
-  // server caps the copy at the source's current sharing. resyncToken:
+  // The short form shows no sharing, so a create names none and the server
+  // applies the stored account default. A Duplicate sends its source's sharing (private with both switches
+  // off for a source not in `events`) and the source's id: the server caps the
+  // copy at the source's current sharing. resyncToken:
   // refreshAndResync() once per batch, so the library's N optimistic chips
   // re-seed from the fresh rows (the series' generated occurrences, or the
   // one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
     const rule = deriveDaySeries(payloads)
     const sharing =
-      duplicate === null
-        ? { visibility: defaultVisibility }
-        : { ...duplicate.sharing, duplicateOf: duplicate.sourceId }
+      duplicate === null ? {} : { ...duplicate.sharing, duplicateOf: duplicate.sourceId }
     setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
@@ -1782,6 +1781,9 @@ export function CalendarClient({
             onEventMove={handleTimeChange}
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
+            // Ctrl/Cmd+Z after a delete draws the event again from the library's
+            // own history, stored or not: the stored rows win.
+            onEventRestore={resyncNow}
             onEventEdit={handleEventEdit}
             onEventClick={handleAllDayClick}
             onEventDuplicate={handleEventDuplicate}

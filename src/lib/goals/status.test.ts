@@ -2121,7 +2121,7 @@ describe('example D: marathon milestone (above week sum, reach entry max, checkp
   })
 })
 
-// A target added in an edit is stamped with the day it was added (`updateGoal`),
+// A target added in an edit is stamped with the day it was added (`saveGoalChanges`),
 // so it is judged from then, not from the day the goal itself started.
 describe('a target added to an older goal counts from its own start', () => {
   const OLD_GOAL = { startedOn: '2026-06-01', targetDate: null } as const

@@ -10,7 +10,12 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
-import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import {
+  writeGoalEdit,
+  writeNewGoal,
+  type GoalEditPlan,
+  type GoalWritePlan,
+} from '@/server/goal-writes'
 import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import { titlePrefix } from './title-prefix'
@@ -1616,12 +1621,21 @@ export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }
   await writeNewGoal(db, plan)
 }
 
+/** A goal's `updated_at` to the microsecond, as an edit reads it; any time when there is none. */
+export async function goalAsRead(goalId: string): Promise<string> {
+  const [row] = await db
+    .select({ asRead: sql<string>`${schema.goals.updatedAt}::text` })
+    .from(schema.goals)
+    .where(eq(schema.goals.id, goalId))
+  return row?.asRead ?? 'epoch'
+}
+
 /**
- * Runs the app's own goal-edit batch (`replaceGoal`) against this database;
- * false when the goal was not there to edit and nothing was written.
+ * Runs the app's own goal-edit batch (`writeGoalEdit`) against this database, on
+ * the goal as it is now; false when it was not there to edit and nothing was written.
  */
-export async function replaceGoalBatch(plan: GoalWritePlan): Promise<boolean> {
-  return replaceGoal(db, plan)
+export async function goalEditBatch(plan: Omit<GoalEditPlan, 'asRead'>): Promise<boolean> {
+  return writeGoalEdit(db, { ...plan, asRead: await goalAsRead(plan.goalId) })
 }
 
 /** Archives a goal, or restores it, as `archiveGoal` stores it. */

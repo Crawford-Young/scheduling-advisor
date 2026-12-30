@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // `setGoalDoneEvent`'s write against a real Postgres (#279; docs/agents/goals.md,
 // "done event"): the action reads the goal as the caller's active milestone,
 // then its UPDATE matches only a goal still active AND still a milestone. The
-// race is the app's own edit to ongoing (`replaceGoal`, which clears the done
+// race is the app's own edit to ongoing (`writeGoalEdit`, which clears the done
 // event), committed just before the UPDATE is sent: the write must not put a
 // done event back on an ongoing goal. Only the session (auth()), the limiter,
 // `server-only` and `next/cache` are mocked.
@@ -19,8 +19,8 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, goals, users } from '@/db/schema'
 import { setGoalDoneEvent } from '@/server/actions/goals'
-import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
-import { resetDatabase } from '../e2e/support/database'
+import { writeGoalEdit, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import { goalAsRead, resetDatabase } from '../e2e/support/database'
 import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '7b000000-0000-4000-8000-00000000007b'
@@ -30,7 +30,7 @@ const ISO_DATE_LENGTH = 10
 const STARTED_DAYS_AGO = 14
 const RACE_IN_DAYS = 90
 const KM = 42
-/** The action's write; `replaceGoal`'s own UPDATE is a CTE, so it begins with `with`. */
+/** The action's write; `writeGoalEdit`'s own UPDATE is a CTE, so it begins with `with`. */
 const GOALS_UPDATE = 'update "goals"'
 const NOT_FOUND = { error: 'Goal not found' }
 
@@ -101,15 +101,18 @@ describe('setGoalDoneEvent on Postgres', () => {
   })
 
   it('leaves a goal made ongoing after the read without a done event (#279)', async () => {
-    const { goalId, measureId, eventId } = await seed()
+    const { goalId, eventId } = await seed()
+    const asRead = await goalAsRead(goalId)
     const raced = justBefore(GOALS_UPDATE, () =>
-      replaceGoal(db, {
+      writeGoalEdit(db, {
         userId: OWNER,
         goalId,
-        title: 'Marathon',
-        kind: 'ongoing',
+        asRead,
+        goal: { kind: 'ongoing' },
         measures: [],
-        targets: [target(measureId)],
+        edited: [],
+        added: [],
+        removed: [],
         now: new Date(),
       }),
     )
