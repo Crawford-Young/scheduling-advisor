@@ -104,7 +104,9 @@ interface LoadedProps extends Marked {
 
 function Loaded({ week, demo }: LoadedProps): ReactElement {
   const { color } = useTheme()
-  const { events, habits, today, nowMs, timeZone, use24h, refreshing, refresh } = week
+  const { events, today, nowMs, timeZone, use24h, refreshing, refresh } = week
+  // Counts of an earlier load are left out; `buildDay` leaves out those of an earlier week.
+  const habits = week.habitsAreOlder ? null : week.habits
   // A choice counts on the day it was made: at midnight the screen moves on to the new today.
   const [choice, setChoice] = useState({ madeOn: today, date: today })
   const date = choice.madeOn === today ? choice.date : today

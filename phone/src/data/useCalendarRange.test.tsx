@@ -272,7 +272,7 @@ describe('a range', () => {
 })
 
 describe('a week the calendar loaded', () => {
-  it('lets Today drop older habit counts when only the habits fail', async () => {
+  it('tells Today the habit counts are older when only the habits fail', async () => {
     await keep(10)
     calls.getHabits.mockResolvedValue(bad('server'))
     let today: WeekState = { status: 'loading' }
@@ -300,7 +300,7 @@ describe('a week the calendar loaded', () => {
     await pass(2_000)
 
     expect(loadsOf(WEEK)).toBe(1)
-    expect(today).toMatchObject({ status: 'ready', habits: null, habitsError: 'failed' })
+    expect(today).toMatchObject({ status: 'ready', habitsAreOlder: true, habitsError: 'failed' })
   })
 
   it('is dropped once nobody has looked at it for a while', async () => {

@@ -1,4 +1,4 @@
-import { buildHabits, loadedText, type HabitsInput } from './habits'
+import { buildHabits, type HabitsInput } from './habits'
 import type { Habit, Habits } from './types'
 
 const ZONE = 'UTC'
@@ -19,7 +19,8 @@ function habit(over: Partial<Habit> = {}): Habit {
 
 function input(habits: Habit[], over: Partial<HabitsInput> = {}): HabitsInput {
   const week: Habits = { timeZone: ZONE, weekStart: '2027-01-03', weekEnd: '2027-01-09', habits }
-  return { habits: week, today: TODAY, timeZone: ZONE, use24h: false, ...over }
+  const nowMs = Date.parse('2027-01-05T16:00:00.000Z')
+  return { habits: week, today: TODAY, nowMs, timeZone: ZONE, use24h: false, ...over }
 }
 
 const rowOf = (over: Partial<Habit>, rest: Partial<HabitsInput> = {}) =>
@@ -109,7 +110,9 @@ describe('what is next', () => {
     expect(rowOf({ nextStartAt: '2027-01-12T18:00:00.000Z' }).nextText).toBe(
       'Next: Tuesday, Jan 12 at 6:00 PM',
     )
-    expect(rowOf({ nextStartAt: '2027-01-04T18:00:00.000Z' }).nextText).toBe(
+    // A clock behind the list's, so that a day before today is still ahead.
+    const nowMs = Date.parse('2027-01-04T12:00:00.000Z')
+    expect(rowOf({ nextStartAt: '2027-01-04T18:00:00.000Z' }, { nowMs }).nextText).toBe(
       'Next: Monday, Jan 4 at 6:00 PM',
     )
   })
@@ -131,14 +134,17 @@ describe('the sentence read aloud', () => {
   })
 })
 
-describe('when it was loaded', () => {
-  const at = Date.parse('2027-01-05T16:52:00.000Z')
+describe('a next time that has passed', () => {
+  const nextStartAt = '2027-01-05T15:00:00.000Z'
 
-  it('is the time alone on the same day', () => {
-    expect(loadedText(at, TODAY, ZONE, false)).toBe('4:52 PM')
+  it('is left out of the row and of its sentence', () => {
+    const row = rowOf({ nextStartAt })
+    expect(row.nextText).toBeNull()
+    expect(row.label).toBe('Water the plants: 2 of 5 this week.')
   })
 
-  it('names the day when it was another', () => {
-    expect(loadedText(at, '2027-01-06', ZONE, true)).toBe('16:52 on Tuesday, Jan 5')
+  it('stays while it is now or ahead', () => {
+    const row = rowOf({ nextStartAt }, { nowMs: Date.parse(nextStartAt) })
+    expect(row.nextText).toBe('Next: today at 3:00 PM')
   })
 })

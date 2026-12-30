@@ -181,6 +181,7 @@ describe('a first load', () => {
       habits: HABITS,
       habitsError: null,
       habitsLoadedAtMs: NOW,
+      habitsAreOlder: false,
       today: '2027-01-05',
       nowMs: NOW,
       timeZone: ZONE,
@@ -340,42 +341,85 @@ describe('the week kept on the phone', () => {
     expect(ready(result.current).stale).toBeNull()
   })
 
-  const keptHabits = async (): Promise<Habits | null | undefined> =>
-    (await createWeekCache(store, 'live').read())?.habits
+  const keptCopy = async () => createWeekCache(store, 'live').read()
+  const at = (ms: number): string => new Date(ms).toISOString()
 
-  it('never passes old habit counts off as fresh when only the habits fail', async () => {
+  it('keeps good habits, marked older, when only the habits fail', async () => {
     await keep(10)
     calls.getHabits.mockResolvedValue(bad('server'))
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
-      habits: null,
+      habits: HABITS,
       habitsError: 'failed',
+      habitsLoadedAtMs: NOW - 10 * MINUTE,
+      habitsAreOlder: true,
       stale: null,
     })
-    expect(await keptHabits()).toBeNull()
+    expect(await keptCopy()).toMatchObject({
+      habits: HABITS,
+      savedAt: at(NOW),
+      habitsSavedAt: at(NOW - 10 * MINUTE),
+    })
   })
 
-  it('does not keep old counts under the new time while the new ones are on the way', async () => {
+  it('keeps old habits under their own time while the new ones are on the way', async () => {
     await keep(10)
     calls.getHabits.mockReturnValue(new Promise(() => undefined))
-    await openAndSettle()
-    expect(await keptHabits()).toBeNull()
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({ habits: HABITS, habitsAreOlder: false })
+    expect(await keptCopy()).toMatchObject({
+      habits: HABITS,
+      habitsSavedAt: at(NOW - 10 * MINUTE),
+    })
   })
 
-  it('drops the counts when a later load of the week has none, offline after it too', async () => {
-    const { result } = await openAndSettle()
-    await pass(1_000)
+  it('still has the habits, with their time, after a later offline start', async () => {
+    const first = await openAndSettle()
+    await pass(MINUTE)
     calls.getHabits.mockResolvedValue(bad('offline'))
-    await act(() => ready(result.current).refresh())
+    await act(() => ready(first.result.current).refresh())
     await pass(2_000)
-    expect(ready(result.current).habits).toBeNull()
-    expect(await keptHabits()).toBeNull()
+    expect(ready(first.result.current)).toMatchObject({ habits: HABITS, habitsAreOlder: true })
 
     calls.getSchedule.mockResolvedValue(bad('offline'))
-    await act(() => ready(result.current).refresh())
+    await pass(2 * MINUTE)
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({
+      habits: HABITS,
+      habitsError: 'offline',
+      habitsLoadedAtMs: NOW,
+      habitsAreOlder: true,
+      stale: 'offline',
+    })
+  })
+
+  it('marks older habits of the copy while the first load over it runs', async () => {
+    const first = await openAndSettle()
+    await pass(MINUTE)
+    calls.getHabits.mockResolvedValue(bad('offline'))
+    await act(() => ready(first.result.current).refresh())
     await pass(2_000)
-    expect(ready(result.current)).toMatchObject({ habits: null, stale: 'offline' })
-    expect(await keptHabits()).toBeNull()
+
+    calls.getSchedule.mockReturnValue(new Promise(() => undefined))
+    calls.getHabits.mockReturnValue(new Promise(() => undefined))
+    await pass(2 * MINUTE)
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({
+      habits: HABITS,
+      habitsAreOlder: true,
+      stale: 'kept',
+    })
+  })
+
+  it('counts habits of a copy with no time of their own as loaded with the week', async () => {
+    await keep(10)
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    calls.getHabits.mockResolvedValue(bad('offline'))
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({
+      habitsLoadedAtMs: NOW - 10 * MINUTE,
+      habitsAreOlder: false,
+    })
   })
 
   it('keeps the counts when everything is offline, though they came in first', async () => {
@@ -390,15 +434,36 @@ describe('the week kept on the phone', () => {
     await act(() => ready(result.current).refresh())
     await pass(2_000)
     expect(ready(result.current)).toMatchObject({ habits: HABITS, stale: 'offline' })
-    expect(await keptHabits()).toEqual(HABITS)
+    expect((await keptCopy())?.habits).toEqual(HABITS)
   })
 
-  it.each(['loaded', 'kept'])('never shows counts of an earlier week that were %s', async (how) => {
-    const old: Habits = { ...HABITS, weekStart: '2026-12-27', weekEnd: '2027-01-02' }
-    if (how === 'kept') await keep(0.5, { habits: old })
-    else calls.getHabits.mockResolvedValue(good(old))
+  const OLD: Habits = { ...HABITS, weekStart: '2026-12-27', weekEnd: '2027-01-02' }
+
+  it.each(['loaded', 'kept'])('hands on habits of an earlier week that were %s', async (how) => {
+    if (how === 'kept') await keep(0.5, { habits: OLD })
+    else calls.getHabits.mockResolvedValue(good(OLD))
     const { result } = await openAndSettle()
-    expect(ready(result.current).habits).toBeNull()
+    expect(ready(result.current).habits).toEqual(OLD)
+  })
+
+  it('hands on the kept habits when the week is not there', async () => {
+    await keep(10, {
+      week: schedule({ from: '2026-12-26', to: '2027-01-02' }, [LATE]),
+      habits: OLD,
+    })
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    calls.getHabits.mockResolvedValue(bad('offline'))
+    const { result } = await openAndSettle()
+    expect(result.current).toMatchObject({
+      status: 'error',
+      reason: 'offline-week',
+      keptHabits: {
+        habits: OLD,
+        habitsError: 'offline',
+        habitsLoadedAtMs: NOW - 10 * MINUTE,
+        use24h: true,
+      },
+    })
   })
 
   it('is enough for the first minute', async () => {

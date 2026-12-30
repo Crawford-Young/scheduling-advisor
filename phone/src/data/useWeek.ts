@@ -33,12 +33,15 @@ export function useWeek(): WeekState {
   const loadedAtMs = week.dataUpdatedAt
   const loadedWeek = week.data
   const loadedProfile = profile.data ?? null
-  // Counts from before the shown week was asked for are of an earlier load.
+  const loadedHabits = habits.data ?? null
+  const habitsError = habits.isError ? reasonOf(habits.error) : null
+  const use24h = loadedProfile?.use24h ?? phoneUses24h()
+  // From before the shown week was asked for, so of an earlier load.
   const isOlder = habits.dataUpdatedAt < (loadedWeek?.askedAtMs ?? 0)
-  const isOfThisWeek = habits.data !== undefined && habits.data.weekStart >= weekStart
-  const loadedHabits = isOfThisWeek && !(isOlder && habits.isError) ? habits.data : null
-  // Kept under the week's time, so older counts on their way to being replaced are left out.
-  const keptHabits = isOlder && habits.isFetching ? null : loadedHabits
+  // Habits of the same load can come in before the week does: they are as old as it is.
+  const habitsSavedAtMs = isOlder
+    ? habits.dataUpdatedAt
+    : Math.max(habits.dataUpdatedAt, loadedAtMs)
 
   useEffect(() => {
     if (loadedWeek === undefined) return
@@ -46,9 +49,10 @@ export function useWeek(): WeekState {
     void createWeekCache(store, mode, () => new Date(loadedAtMs)).save({
       week: schedule,
       profile: loadedProfile,
-      habits: keptHabits,
+      habits: loadedHabits,
+      habitsSavedAt: loadedHabits === null ? undefined : new Date(habitsSavedAtMs).toISOString(),
     })
-  }, [store, mode, loadedAtMs, loadedWeek, loadedProfile, keptHabits])
+  }, [store, mode, loadedAtMs, loadedWeek, loadedProfile, loadedHabits, habitsSavedAtMs])
 
   const loadAll = async (): Promise<void> => {
     await Promise.all([week.refetch(), profile.refetch(), habits.refetch()])
@@ -64,6 +68,15 @@ export function useWeek(): WeekState {
       status: 'error',
       reason: reason === 'offline' && hasOtherWeek ? 'offline-week' : reason,
       retry: () => void loadAll(),
+      keptHabits:
+        loadedHabits === null
+          ? undefined
+          : {
+              habits: loadedHabits,
+              habitsError,
+              habitsLoadedAtMs: habits.dataUpdatedAt,
+              use24h,
+            },
     }
   }
   const isKept = loadedWeek.kept === true && week.isFetching
@@ -72,12 +85,13 @@ export function useWeek(): WeekState {
     status: 'ready',
     events: loadedWeek.events,
     habits: loadedHabits,
-    habitsError: habits.isError ? reasonOf(habits.error) : null,
+    habitsError,
     habitsLoadedAtMs: habits.dataUpdatedAt,
+    habitsAreOlder: isOlder && (habits.isError || loadedWeek.kept === true),
     today,
     nowMs,
     timeZone,
-    use24h: loadedProfile?.use24h ?? phoneUses24h(),
+    use24h,
     loadedAtMs,
     stale: week.isError ? reason : isKept ? 'kept' : null,
     truncated: loadedWeek.truncated,

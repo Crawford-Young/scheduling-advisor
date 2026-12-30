@@ -140,6 +140,7 @@ describe('the app', () => {
     expect(screen.getByRole('header', { name: 'Habits' })).toBeOnTheScreen()
     expect(screen.getByText(/done this week\.$/)).toBeOnTheScreen()
     expect(screen.getByLabelText(/^Read a chapter: /)).toBeOnTheScreen()
+    expect(screen.getByText('Demo')).toBeOnTheScreen()
     expect(screen.queryByText('Not here yet')).toBeNull()
   })
 

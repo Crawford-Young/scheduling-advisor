@@ -17,6 +17,8 @@ export interface LoadedWeek {
   readonly profile: Profile | null
   /** Null when they did not load. */
   readonly habits: Habits | null
+  /** When the habits were loaded, a UTC instant; without one, they were loaded with the week. */
+  readonly habitsSavedAt?: string
 }
 
 export interface CachedWeek extends LoadedWeek {
@@ -46,6 +48,7 @@ export function createWeekCache(
     week: scheduleSchema,
     profile: profileSchema.nullable(),
     habits: habitsSchema.nullable(),
+    habitsSavedAt: z.iso.datetime().optional(),
   })
 
   return {
@@ -55,14 +58,14 @@ export function createWeekCache(
         if (text === null) return null
         const read = stored.safeParse(JSON.parse(text))
         if (!read.success) return null
-        const { savedAt, week, profile, habits } = read.data
-        return { savedAt, week, profile, habits }
+        const { version: _version, mode: _mode, ...cached } = read.data
+        return cached
       } catch {
         return null
       }
     },
-    async save({ week, profile, habits }) {
-      const value = { version: VERSION, mode, savedAt: now().toISOString(), week, profile, habits }
+    async save(loaded) {
+      const value = { version: VERSION, mode, savedAt: now().toISOString(), ...loaded }
       try {
         await store.setItem(key, JSON.stringify(value))
       } catch {

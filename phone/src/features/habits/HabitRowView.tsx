@@ -42,7 +42,9 @@ export function HabitRowView({ row }: { readonly row: HabitRow }): ReactElement 
           {segments === null ? null : <Bars segments={segments} filled={filled} />}
           <Text className="shrink font-sans text-sm text-muted-foreground">{text}</Text>
         </View>
-        <Text className="font-sans text-sm text-muted-foreground">{row.nextText}</Text>
+        {row.nextText === null ? null : (
+          <Text className="font-sans text-sm text-muted-foreground">{row.nextText}</Text>
+        )}
       </View>
     </View>
   )
