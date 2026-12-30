@@ -62,6 +62,8 @@ export default defineConfig([
     'out/**',
     'build/**',
     'extension/dist/**',
+    // Its own project, with its own lint (docs/agents/phone.md).
+    'phone/**',
     'coverage/**',
     'playwright-report/**',
     'test-results/**',
