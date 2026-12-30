@@ -72,6 +72,8 @@ async function holdSave(page: Page): Promise<() => Promise<void>> {
 const hour = (dialog: Locator, name: 'Start' | 'End'): Locator =>
   dialog.getByRole('spinbutton', { name: `${name} time hour` })
 
+const twoDigits = (value: number): string => String(value % 24).padStart(2, '0')
+
 const caretOf = (field: Locator): Promise<unknown> =>
   field.evaluate((input: HTMLInputElement) => [
     input === document.activeElement,
@@ -150,6 +152,71 @@ for (const viewport of WIDTHS) {
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await expect(dialog).toBeHidden()
       await expect(page.getByText(TYPED_LATER).first()).toBeVisible()
+    })
+
+    test('shows the start stored now in a one-off field nothing was typed in', async ({ page }) => {
+      const title = eventsTableOneOffTitle(1)
+      await page.goto('/events')
+      const edit = page.getByRole('button', { name: `Edit event: ${title}` })
+      await page.waitForLoadState('networkidle')
+      await edit.click()
+      const dialog = page.getByRole('dialog', { name: 'Edit event' })
+      const opened = Number(await hour(dialog, 'Start').inputValue())
+      await executeRaw(
+        `update events set start_at = start_at + interval '4 hours', end_at = end_at + interval '4 hours' where user_id = '${user.id}' and title = '${title}'`,
+      )
+      const answer = await holdSave(page)
+      await hour(dialog, 'End').fill(twoDigits(opened + 2))
+      await hour(dialog, 'End').press('Tab')
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await hour(dialog, 'Start').click()
+      await answer()
+
+      await expect(page.getByText(/The time is now/)).toBeVisible()
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(hour(dialog, 'Start')).toBeFocused()
+      await hour(dialog, 'Start').press('Tab')
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(dialog).toBeHidden()
+
+      await page.goto('/events')
+      await page.waitForLoadState('networkidle')
+      await edit.click()
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 4))
+    })
+
+    test('shows the start stored now in a series field nothing was typed in', async ({ page }) => {
+      const url = `/events?edit=${user.seriesIds.standup}`
+      await page.goto(url)
+      const dialog = page.getByRole('dialog', { name: 'Edit series' })
+      await expect(dialog).toBeVisible()
+      await page.waitForLoadState('networkidle')
+      // The End typed here is kept as a length, over the start stored now.
+      const opened = Number(await hour(dialog, 'Start').inputValue())
+      await executeRaw(
+        `update event_series set start_minutes = start_minutes + 240, updated_at = now() where id = '${user.seriesIds.standup}'`,
+      )
+      const answer = await holdSave(page)
+      await dialog.getByRole('textbox', { name: 'Title' }).fill(TYPED_LATER)
+      await hour(dialog, 'End').fill(twoDigits(opened + 2))
+      await hour(dialog, 'End').press('Tab')
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await hour(dialog, 'Start').click()
+      await answer()
+
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(hour(dialog, 'Start')).toBeFocused()
+      await hour(dialog, 'Start').press('Tab')
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(dialog).toBeHidden()
+
+      await page.goto(url)
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 6))
+      await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(TYPED_LATER)
     })
   })
 }
