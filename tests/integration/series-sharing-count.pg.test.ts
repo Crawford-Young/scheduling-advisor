@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // How many upcoming sessions a series save would open, asked before it
 // (`countOpenedSessionsFor`), against a real Postgres: always the ones the same
@@ -23,6 +23,7 @@ import {
   NEW_START_MINUTES,
   note,
   OWNER,
+  pinToNoon,
   resetOwner,
   seedSeries,
   sessionOn,
@@ -123,7 +124,13 @@ async function openedBy(seriesId: string, save: () => Promise<unknown>): Promise
   }).length
 }
 
-beforeAll(resetOwner)
+beforeAll(async () => {
+  pinToNoon()
+  await resetOwner()
+})
+afterAll(() => {
+  vi.useRealTimers()
+})
 
 describe.each([
   ['busy', {}],

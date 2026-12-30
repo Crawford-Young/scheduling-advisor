@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // A rule edit that opens the series and leaves its upcoming sessions as they are
 // (`upcomingSharing`, src/server/core/series-keep.ts), against a real Postgres
@@ -22,6 +22,7 @@ import {
   NEW_START_MINUTES,
   note,
   OWNER,
+  pinToNoon,
   resetOwner,
   seedSeries,
   sessionOn,
@@ -82,7 +83,13 @@ const upcomingDays = async (seriesId: string): Promise<number[]> =>
 const seedClosed = (hand: object = BY_HAND, more: object = {}): Promise<string> =>
   seedSeries({ series: SERIES, byHand: { [HAND]: hand }, ...more })
 
-beforeAll(resetOwner)
+beforeAll(async () => {
+  pinToNoon()
+  await resetOwner()
+})
+afterAll(() => {
+  vi.useRealTimers()
+})
 
 describe('a rule edit that opens the series and keeps its sessions as they are', () => {
   it.each([
