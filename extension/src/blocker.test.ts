@@ -575,6 +575,17 @@ describe('signed in', () => {
       expect(chrome.openedTabs.map(({ tabId }) => tabId)).toEqual([8])
     })
 
+    it('is not asked again after another tab was', async () => {
+      const kept = { id: 7, url: URL_SHOWN }
+      chrome.shownTabs = [kept]
+      await blocker.check()
+      chrome.shownTabs = [kept, { id: 8, url: `https://${SITE}/` }]
+      await blocker.check()
+      expect(chrome.openedTabs.splice(0).map(({ tabId }) => tabId)).toEqual([7, 8])
+      await blocker.check()
+      expect(chrome.openedTabs).toEqual([])
+    })
+
     it('is asked again once its address has changed, on the site or back from another', async () => {
       await goTo(URL_SHOWN)
       expect(moves()).toBe(1)

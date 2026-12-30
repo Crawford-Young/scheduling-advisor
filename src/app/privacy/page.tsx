@@ -278,9 +278,10 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               <strong className="text-foreground">What it stores on your device.</strong> The
               extension keeps your sign-in to Cybond, your blocked sites, the last event times and
-              titles it read, when it last checked and any pause you started, so it can keep working
-              between requests. They stay in the browser you installed it in, and are sent nowhere
-              except the sign-in, which goes to Cybond with each request.
+              titles it read, when it last checked, any pause you started and, at most until you
+              close the browser, which tabs it has asked to move, so it can keep working between
+              requests. They stay in the browser you installed it in, and are sent nowhere except
+              the sign-in, which goes to Cybond with each request.
             </li>
             <li>
               <strong className="text-foreground">What it never does.</strong> The sites you open
