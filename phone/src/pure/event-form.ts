@@ -2,12 +2,12 @@
 
 import { formatTime } from './event-time'
 import {
+  allDayFrom,
   allDayOn,
   DEFAULT_LENGTH_MINUTES,
   endAfter,
   instantOf,
   lengthOf,
-  movedBy,
   SNAP_MINUTES,
   slotOf,
   snapped,
@@ -75,7 +75,7 @@ export function startedAt(draft: EventDraft, slot: Slot, timeZone: string): Even
     return { ...draft, startAt, endAt: startAt }
   }
   const time = draft.allDay
-    ? movedBy(draft, slot, timeZone)
+    ? allDayFrom(draft, slot.day, timeZone)
     : timedAt(slot, timeZone, lengthOfDraft(draft, timeZone))
   return { ...draft, ...time }
 }

@@ -6,10 +6,10 @@ import { daysBetween, instantAt } from './zone'
 
 /** How long a new event is until the person says otherwise. */
 export const DEFAULT_LENGTH_MINUTES = 45
-/** A drag lands on these. */
+/** An event made in the calendar starts on these. */
 export const SNAP_MINUTES = 15
 const MINUTES_PER_HOUR = 60
-export const MINUTES_PER_DAY = 1440
+const MINUTES_PER_DAY = 1440
 const LAST_MINUTE = MINUTES_PER_DAY - 1
 const MINUTE_MS = 60_000
 
@@ -101,24 +101,12 @@ export function lengthOf(startAt: string, endAt: string, timeZone: string): numb
   return isReal ? Math.max(1, Math.round(realMs / MINUTE_MS)) : onTheWall
 }
 
-/**
- * The event dropped on a slot: a new start on a quarter hour, and the length it had. Dropped where
- * it is, it stays as it is, also on the second pass of a repeated hour.
- */
-export function movedBy(time: StoredTime, to: Slot, timeZone: string): EventTime {
-  const { startAt, endAt, allDay } = time
-  if (allDay) {
-    if (startAt === null || endAt === null) return allDayOn(to.day, to.day, timeZone)
-    const [first, last] = allDayDates(Date.parse(startAt), Date.parse(endAt), timeZone)
-    if (to.day === first) return { startAt, endAt, allDay }
-    return allDayOn(to.day, addDays(to.day, daysBetween(first, last)), timeZone)
-  }
-  const slot = { day: to.day, minute: snapped(to.minute) }
-  if (startAt === null || endAt === null) return timedAt(slot, timeZone)
-  const own = slotOf(startAt, timeZone)
-  const isOwn = own.day === to.day && (own.minute === to.minute || own.minute === slot.minute)
-  if (isOwn) return { startAt, endAt, allDay }
-  return timedAt(slot, timeZone, lengthOf(startAt, endAt, timeZone))
+/** An all-day event with another first day, on as many days. One that had no days has that one. */
+export function allDayFrom({ startAt, endAt }: StoredTime, day: string, zone: string): EventTime {
+  if (startAt === null || endAt === null) return allDayOn(day, day, zone)
+  const [first, last] = allDayDates(Date.parse(startAt), Date.parse(endAt), zone)
+  if (day === first) return { startAt, endAt, allDay: true }
+  return allDayOn(day, addDays(day, daysBetween(first, last)), zone)
 }
 
 /** The next quarter of an hour from now, for an event made with a button. */

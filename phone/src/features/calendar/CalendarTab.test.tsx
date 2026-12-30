@@ -1,4 +1,3 @@
-import 'react-native-gesture-handler/jestSetup'
 import { focusManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
@@ -14,7 +13,7 @@ import { CalendarTab } from './CalendarTab'
 import { at, makeEvent } from './testing'
 import type { CalendarProps } from './types'
 
-jest.mock('expo-router', () => ({ router: { navigate: jest.fn() }, useIsFocused: () => true }))
+jest.mock('expo-router', () => ({ router: { navigate: jest.fn() } }))
 /** Every `onDateChange` the screen was drawn with. */
 const mockDateChanges = new Set<unknown>()
 jest.mock('./CalendarScreen', () => {

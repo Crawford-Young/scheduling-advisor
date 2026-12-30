@@ -12,7 +12,7 @@ import {
   type DraftProblem,
   type EditedEvent,
 } from './event-draft'
-import { allDayOn, movedBy } from './event-times'
+import { allDayOn, timedAt } from './event-times'
 
 const CHICAGO = 'America/Chicago'
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -114,8 +114,8 @@ describe('changesOf', () => {
     expect(changesOf(event, { ...draft, endAt })).toEqual({ endAt })
   })
 
-  it('has both ends of a drag', () => {
-    const moved = movedBy(event, { day: '2027-01-06', minute: 660 }, CHICAGO)
+  it('has both ends of an event that starts at another time', () => {
+    const moved = timedAt({ day: '2027-01-06', minute: 660 }, CHICAGO)
     expect(changesOf(event, { ...draft, ...moved })).toEqual({
       startAt: '2027-01-06T17:00:00.000Z',
       endAt: '2027-01-06T17:45:00.000Z',

@@ -3,7 +3,6 @@ import type { OlderHabits } from '@/data/week-state'
 import type { CalendarViewName } from '@/pure/calendar'
 import type { EventTime, Slot } from '@/pure/event-times'
 import type { Habits, ScheduleEvent } from '@/pure/types'
-import type { Moving } from './useMove'
 
 export type { CalendarRange } from '@/data/calendar-range'
 export type { CalendarViewName } from '@/pure/calendar'
@@ -13,7 +12,7 @@ export interface Proposed extends EventTime {
   readonly title: string
 }
 
-export interface CalendarProps extends Pick<Moving, 'onDrop' | 'isLocked' | 'sign' | 'unsure'> {
+export interface CalendarProps {
   readonly view: CalendarViewName
   readonly onViewChange: (view: CalendarViewName) => void
   /** YYYY-MM-DD. */

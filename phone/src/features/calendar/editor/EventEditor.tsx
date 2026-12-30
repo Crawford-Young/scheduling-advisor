@@ -6,7 +6,7 @@ import { useEvent } from '@/data/useEvent'
 import { todayIn } from '@/pure/days'
 import type { EventTime } from '@/pure/event-times'
 import type { EventDetail } from '@/pure/types'
-import { ChangeQuestion, Question, type EventClock } from '../ChangeFlow'
+import { ChangeQuestion, isOnShow, Question, type EventClock } from '../ChangeFlow'
 import { Sheet } from '../Sheet'
 import { EventForm } from './EventForm'
 import { QuickSheet } from './QuickSheet'
@@ -57,8 +57,7 @@ export function EventEditor(props: EventEditorProps): ReactElement {
   })
   useEffect(() => propose(), [title, startAt, endAt, allDay])
 
-  const isAsking =
-    questions.stage !== null && (questions.stage.name !== 'sending' || questions.stage.asked)
+  const isAsking = isOnShow(questions.stage)
   if (!isBack && (isAsking || panel !== null)) setIsBack(true)
 
   /** One step: from a question or a panel to the form, and from there out. */

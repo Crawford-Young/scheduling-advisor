@@ -1,4 +1,3 @@
-import 'react-native-gesture-handler/jestSetup'
 import { act, screen, userEvent, within } from '@testing-library/react-native'
 import { focusManager, onlineManager } from '@tanstack/react-query'
 import { router } from 'expo-router'
@@ -30,10 +29,7 @@ jest.mock('@/data/session-store', () => ({
   useSession: (read: (session: Session) => unknown = (session) => session) => mockSession(read),
 }))
 // The router's test library puts an empty module in its place. Nothing moves here.
-Object.assign(jest.requireMock<object>('react-native-reanimated'), {
-  useReducedMotion: () => true,
-  isSharedValue: () => false,
-})
+Object.assign(jest.requireMock<object>('react-native-reanimated'), { useReducedMotion: () => true })
 
 interface Saved {
   readonly kind: 'day'

@@ -87,10 +87,6 @@ export function makeProps(over: Partial<CalendarProps> = {}): CalendarProps {
     onAdd: jest.fn(),
     onPickDate: jest.fn(),
     onAddAt: jest.fn(),
-    onDrop: jest.fn(),
-    isLocked: false,
-    sign: null,
-    unsure: null,
     proposed: null,
     ...over,
   }

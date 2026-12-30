@@ -16,7 +16,7 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
   differ).
-- `src/features/calendar/`: the Calendar tab, where events are made, changed, dragged and deleted. `CalendarTab` holds the view (kept on the
+- `src/features/calendar/`: the Calendar tab, where events are made, changed and deleted. `CalendarTab` holds the view (kept on the
   phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
@@ -169,13 +169,9 @@ pre-commit tasks; `just phone` checks them.
 ## Changing events
 
 - `data/event-writes.ts` (`useEventWrites`) sends a create, an edit, a delete and the preview of a series delete. They need a connection and nothing is queued. `data/event-changes.ts` puts the answer into every loaded week before the caller hears of it. The demo does the same in memory.
-- `pure/event-draft.ts` holds what a form or a move would save, and makes the request with only what changed and the time the person saw. `pure/event-times.ts` and `pure/zone*` do the clock work in the profile's zone.
-- `features/calendar/ChangeFlow.tsx` asks before a change: this event or all in the series, a fixed event, each delete. `useChangeQuestions` holds the questions and "Try again", which sends the very same request. `ChangeQuestion` draws them inside a form, `ChangeSheet` those of a move or a delete.
+- `pure/event-draft.ts` holds what a form would save, and makes the request with only what changed and the time the person saw. `pure/event-times.ts` and `pure/zone*` do the clock work in the profile's zone.
+- `features/calendar/ChangeFlow.tsx` asks before a change: this event or all in the series, a fixed event, each delete. `useChangeQuestions` holds the questions and "Try again", which sends the very same request. `ChangeQuestion` draws them inside a form, `ChangeSheet` those of a delete, which has no form.
 - `features/calendar/editor/EventEditor.tsx` is the quick sheet and the full form over one `useEventForm`. A new event has one id per form, so sending the same form twice makes one event. When the event was changed elsewhere, the newer one goes under what the person typed (`rebased`): a field the person didn't touch is never sent. `onPropose` tells the grid where to draw an event that isn't saved.
-- One `SheetHost` for the whole calendar, in `CalendarTab`, and its content switches: the month picker, the form, a delete, the details, then what is asked or told of a move. An iPhone that is still closing a modal doesn't show the next, so nothing in it makes a modal of its own, and what comes within 250 ms of its closing waits.
-- `useEventDrag` lifts an event after a hold. **One event moves at a time: `useMove` holds that one move, or none.** Until it is over, no event can be picked up, edited or deleted (`isLocked`, and `trouble` says so in the details). Everything else works. `placed` shows the event where it was dropped, in every view, for as long as it may still be saved there.
-- When no answer comes to a move, `useMove` loads the event again from the server, never from the cache (`loadAgain`), and `pure/move.ts` judges by its times: saved, not saved, or changed elsewhere. If that load fails too, a line over the calendar says that it isn't known yet, with "Check again". It is also checked when the connection comes back, when the app comes to the front and when newer events were loaded.
-- "Try again" after a move that was not saved asks everything anew, of the event as it was just loaded. A form and a delete still send the same request again.
-- `storage/kept-move.ts` keeps a move on the phone from before the request goes out until it is known to be saved or the person closed what was said of it. The next start checks it the same way. Signing out removes it. The demo keeps none, because it starts afresh.
-- What is told of a move waits until the Calendar tab is in front and nothing else is open there.
+- One `SheetHost` for the whole calendar, in `CalendarTab`, and its content switches: the month picker, the form, a delete, the details. An iPhone that is still closing a modal doesn't show the next, so nothing in it makes a modal of its own, and what comes within 250 ms of its closing waits.
+- An event's time is changed in its form. A tap on an event opens it.
 - A tap on an empty place of the grid is a `Pressable` behind the events, hidden from screen readers: they have the "Add event" button. `useSwipe` drops the press a browser sends at the end of a mouse swipe.

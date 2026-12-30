@@ -1,4 +1,3 @@
-import 'react-native-gesture-handler/jestSetup'
 import { createRef, useState, type ReactElement } from 'react'
 import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
@@ -191,16 +190,21 @@ describe('a swipe', () => {
     return takes
   }
 
-  it('that starts on an event does not open it with the click that ends it', async () => {
+  it('neither opens an event nor adds one with the click that ends it', async () => {
     jest.useFakeTimers()
     try {
-      const { onAddAt } = await show()
+      const { onAddAt, onOpenEvent } = await show()
+      const event = button(/^Pottery/)
       const empty = screen.getByTestId('empty 2027-01-05', { includeHiddenElements: true })
       await swipe(-120, 0)
+      await fireEvent.press(event)
       await fireEvent.press(empty)
+      expect(onOpenEvent).not.toHaveBeenCalled()
       expect(onAddAt).not.toHaveBeenCalled()
       await act(() => jest.advanceTimersByTimeAsync(1))
+      await fireEvent.press(event)
       await fireEvent.press(empty)
+      expect(onOpenEvent).toHaveBeenCalledTimes(1)
       expect(onAddAt).toHaveBeenCalledTimes(1)
     } finally {
       jest.useRealTimers()

@@ -60,13 +60,6 @@ export interface EventWrites {
     query: DeleteEventQuery,
   ) => Promise<Deleted | ChangedElsewhere | Refused | Unknown>
   readonly previewSeriesDelete: (eventId: string) => Promise<PreviewLoaded | Refused | Unknown>
-  /**
-   * After a change that nobody answered: the event as the server holds it now, which the screens
-   * show from then on. Null when nobody answers this either.
-   */
-  readonly loadAgain: (
-    event: Pick<EventDetail, 'id' | 'seriesId'>,
-  ) => Promise<EventDetail | 'gone' | null>
 }
 
 /** The id of a new event: one for each form, kept for all its tries but after `not_saved`. */
@@ -163,15 +156,6 @@ export function useEventWrites(): EventWrites {
           await show({ eventId, scope: 'event', now: code === 'not_found' ? 'gone' : null })
         }
         return failed(answer.error)
-      },
-
-      async loadAgain({ id: eventId, seriesId }) {
-        // Not through the queries: a load that began before the change could answer for it.
-        const answer = await source.getEvent(eventId)
-        if (!answer.ok && answer.error.code !== 'not_found') return null
-        const now = answer.ok ? answer.data : 'gone'
-        await show({ eventId, scope: seriesId === null ? 'event' : 'series', now })
-        return now
       },
     }
   }, [client, mode, source])

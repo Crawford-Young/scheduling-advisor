@@ -62,7 +62,7 @@ interface AskedProps {
   readonly changes: EventChanges | null
 }
 
-/** Asks at once, as a drop does. */
+/** Asks at once, so that each test starts at the question. */
 function Asked({ event, changes }: AskedProps): ReactElement | null {
   const questions = useChangeQuestions({ onSaved, onDeleted })
   const start = useEffectEvent(() => questions.ask(event, changes))

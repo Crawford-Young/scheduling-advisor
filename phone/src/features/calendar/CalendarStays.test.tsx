@@ -1,10 +1,9 @@
-import 'react-native-gesture-handler/jestSetup'
 import { describeStays, PROFILE } from '@/data/testing-stays'
 
 import { CalendarTab } from './CalendarTab'
 import { at, HABITS, makeEvent } from './testing'
 
-jest.mock('expo-router', () => ({ router: { navigate: jest.fn() }, useIsFocused: () => true }))
+jest.mock('expo-router', () => ({ router: { navigate: jest.fn() } }))
 
 /** The last day of its week, so 3 days and Agenda also show days of a week that never loaded. */
 const SATURDAY = '2027-01-09'
