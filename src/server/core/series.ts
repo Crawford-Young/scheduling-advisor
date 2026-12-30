@@ -364,8 +364,12 @@ function blockUnshared(details: Column, id: string): SQL {
   return sql`(${details} @> ${JSON.stringify([{ id }])}::jsonb and not ${blockShared(details, id)})`
 }
 
-/** Each of `blocks` with the rows of its weekdays and slots, read on `clock`, where `holds` is true of one of its ids. */
-function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id: string) => SQL) {
+/** Each of `blocks` with the rows of its slots that `ofDay` gives for one of its weekdays, where `holds` is true of one of its ids. */
+function rowsWithBlock(
+  blocks: readonly BlockCut[],
+  ofDay: (weekday: number) => SQL | undefined,
+  holds: (id: string) => SQL,
+) {
   return blocks.map(({ blockIds, weekdays, slots }) => ({
     blockIds,
     rows: allOf(
@@ -375,9 +379,7 @@ function rowsWithBlock(blocks: readonly BlockCut[], clock: ZoneClock, holds: (id
         : 'in' in slots
           ? [inArray(events.seriesSlot, [...slots.in])]
           : [notInArray(events.seriesSlot, [...slots.notIn])]),
-      ...(weekdays.length === WEEKDAYS.length
-        ? []
-        : [or(...weekdays.map((weekday) => onWeekday(clock, weekday)))]),
+      ...(weekdays.length === WEEKDAYS.length ? [] : [or(...weekdays.map(ofDay))]),
     ),
   }))
 }
@@ -413,7 +415,11 @@ async function openingCarry(
 ): Promise<readonly BatchItem<'pg'>[]> {
   const { visibility, locationOff, descriptionOff, blocks } = from
   const atOldLevel = visibility === null ? null : eq(events.visibility, visibility)
-  const stillUnshared = rowsWithBlock(blocks, clock, (id) => blockUnshared(events.details, id))
+  const stillUnshared = rowsWithBlock(
+    blocks,
+    (weekday) => onWeekday(clock, weekday),
+    (id) => blockUnshared(events.details, id),
+  )
   const set: CarriedValues = {
     ...(atOldLevel === null
       ? {}
@@ -458,7 +464,8 @@ async function openingCarry(
  * One UPDATE of `sharingCarries`, on the user's `rows`. It writes the sharing
  * columns alone, and only the rows still looser than `cut`, so a stricter row
  * keeps its level and its stamp. A block is matched by id, on the weekdays and
- * times its share was switched off, read on `clock`.
+ * times its share was switched off, read on `clock`: on the rows standing on
+ * such a weekday, and on those moved from one by hand.
  */
 function sharingCarry(
   userId: string,
@@ -478,7 +485,11 @@ function sharingCarry(
               .map((level) => eq(events.visibility, level)),
           ),
         )
-  const stillShared = rowsWithBlock(blocks, clock, (id) => blockShared(events.details, id))
+  const stillShared = rowsWithBlock(
+    blocks,
+    (weekday) => or(onWeekday(clock, weekday), cameFrom(clock, weekday)),
+    (id) => blockShared(events.details, id),
+  )
   const set: CarriedValues = {
     ...(looser === null
       ? {}
@@ -490,12 +501,12 @@ function sharingCarry(
     ...(blocks.length === 0
       ? {}
       : {
-          // No two of `blocks` name one time of a weekday, so at most one branch is a row's.
-          details: stillShared.reduce(
-            (rest, { blockIds, rows }) =>
-              sql`case when ${rows} then ${withBlocksUnshared(events.details, isOneOf(blockIds))} else ${rest} end`,
-            sql`${events.details}`,
-          ),
+          // A moved row can be one of two weekdays' (the one it stands on, and the one
+          // it was moved from), so each block is asked of every one of `blocks`.
+          details: sql`case when ${or(...stillShared.map(({ rows }) => rows))} then ${withBlocksUnshared(
+            events.details,
+            allOf(or(...stillShared.map(({ blockIds, rows }) => allOf(rows, isOneOf(blockIds))))),
+          )} else ${events.details} end`,
         }),
     updatedAt: now,
   }
@@ -509,6 +520,11 @@ function sharingCarry(
     .update(events)
     .set(set)
     .where(allOf(rows, eq(events.userId, userId), stillLooser))
+}
+
+/** A cut of `blocks` and nothing else. */
+function blocksAlone(blocks: readonly BlockCut[]): Omit<SeriesCut, 'mergedBlocks'> {
+  return { visibility: null, locationOff: false, descriptionOff: false, blocks }
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
@@ -2644,6 +2660,13 @@ async function editRule(
           now,
         )
       : []
+    const cutBlocks = fills.cut?.blocks ?? []
+    // The opening goes by the weekday a row stands on. One moved there from a
+    // weekday whose block goes off in this save has it off.
+    const offAgain =
+      fills.opening && fills.opening.from.blocks.length > 0 && cutBlocks.length > 0
+        ? [sharingCarry(userId, blocksAlone(cutBlocks), clock, now, eq(events.seriesId, seriesId))]
+        : []
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -2683,6 +2706,7 @@ async function editRule(
         : []),
       // Before the `fixed` carry, so a row counts as fixed as it stood.
       ...opened,
+      ...offAgain,
       // After the opening, which leaves the choices it wrote out of this one.
       ...(settled.length > 0 ? [storeReadDates(userId, settled)] : []),
       // After the sharing carries, so they never widen what this writes, and

@@ -14,7 +14,7 @@ import { checkIns, events, eventSeries, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
-import { updateSeriesDayFor } from '@/server/core/series-edit'
+import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 import { justBefore, restoreFetch } from './support/race'
@@ -39,7 +39,10 @@ const NEXT_FRI = '2027-03-12'
 const NEXT_SAT = '2027-03-13'
 const LATER_MON = '2027-03-15'
 const LATER_TUE = '2027-03-16'
+const LATER_THU = '2027-03-18'
 const LATER_FRI = '2027-03-19'
+const LAST_FRI = '2027-03-26'
+const NEVER = new Date(0)
 
 type Row = typeof events.$inferSelect
 
@@ -55,11 +58,11 @@ function span(day: string, time: string, minutes = 30): { startAt: string; endAt
   }
 }
 
-function plan(holdSec: number): DetailBlock[] {
+function plan(holdSec: number, shared = false): DetailBlock[] {
   const dose = { kind: 'hold', holds: 3, holdSec } as const
   const items = [{ id: 'plank', name: 'Plank', dose, cues: ['Brace'] }]
   const routes = [{ id: 'main', name: 'Main', items }]
-  return [{ id: 'ex', kind: 'exercise', shared: false, plan: { routes } }]
+  return [{ id: 'ex', kind: 'exercise', shared, plan: { routes } }]
 }
 
 async function rows(): Promise<Row[]> {
@@ -407,6 +410,324 @@ describe('a session moved off a Friday', () => {
       const moved = (await rows()).filter((row) => row.id === id)
       expect(moved).toHaveLength(back ? 0 : 1)
       expect(await on(NEXT_FRI)).toEqual(back ? ['19:00 30 Swim'] : [])
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
+/** What a session shows, in one line. */
+function levelOf(row: Row): string {
+  const flags = [row.locationVisible, row.descriptionVisible, row.details.some((one) => one.shared)]
+  return [row.visibility, ...flags.map((on) => (on ? 'on' : 'off'))].join(' ')
+}
+
+/** The upcoming sessions, each as the day it stands on and what it shows. */
+async function levels(): Promise<Record<string, string[]>> {
+  const found: Record<string, string[]> = {}
+  for (const row of await rows()) (found[dayOf(row.startAt)] ??= []).push(levelOf(row))
+  return found
+}
+
+describe('the level set on a session', () => {
+  const LOOSER = {
+    visibility: 'public',
+    locationVisible: true,
+    descriptionVisible: true,
+    details: plan(30, true),
+    detailsSharedChanged: ['ex'],
+  }
+  const STRICTER = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+  }
+
+  it.each([
+    ['looser', LOOSER],
+    ['stricter', STRICTER],
+  ])(
+    'is kept on another weekday when it is %s than the series',
+    async (_name, own) => {
+      await seed({ locationVisible: false, descriptionVisible: false })
+      await edit(TUE, own)
+      await edit(NEXT_WED, span(NEXT_WED, '19:30'))
+      await edit(NEXT_THU, { ...own, ...span(NEXT_FRI, '10:00') })
+      await edit(LATER_FRI, { ...own, ...span('2027-03-20', '10:00') })
+      const before = await besides()
+      const moved = (await rows()).filter((row) => dayOf(row.movedFromAt ?? NEVER) === NEXT_THU)
+      expect(moved).toHaveLength(1)
+      expect(await saveFriday()).toHaveProperty('data')
+      expect(await besides()).toEqual(before)
+      expect((await rows()).filter(({ id }) => id === moved[0]!.id)).toEqual(moved)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'does not pass to a session the save makes, unless it is the stricter one',
+    async () => {
+      await seed({ locationVisible: false, descriptionVisible: false })
+      // Friday's own, Thursday's moved there, and one that left with no record of where from.
+      await edit(NEXT_FRI, LOOSER)
+      await edit(LATER_FRI, STRICTER)
+      await edit(LATER_THU, { ...LOOSER, ...span(LATER_FRI, '10:00') })
+      const { id } = await edit(LAST_FRI, { ...LOOSER, ...span('2027-03-27', '10:00') })
+      await db.update(events).set({ movedFromAt: null }).where(eq(events.id, id))
+      expect(await saveFriday()).toHaveProperty('data')
+      const after = await levels()
+      const series = 'friends off off off'
+      expect(after[NEXT_FRI]).toEqual([series])
+      expect(after[LATER_FRI]).toEqual(['public on on on', 'private off off off'])
+      expect(after[LAST_FRI]).toEqual([series])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'does not pass to the session made again on the day the edited one left',
+    async () => {
+      await seed({ locationVisible: false, descriptionVisible: false })
+      const { id } = await edit(NEXT_THU, { ...LOOSER, ...span(NEXT_FRI, '10:00') })
+      const fields = span(NEXT_FRI, '11:00')
+      expect(await updateSeriesDayFor(OWNER, { eventId: id, ...fields })).toHaveProperty('data')
+      expect((await levels())[NEXT_THU]).toEqual(['friends off off off'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'is not sent with "Every Friday"',
+    async () => {
+      await seed()
+      const before = await rows()
+      expect(await saveFriday({ ...span(FRI, '19:00'), visibility: 'busy' })).toHaveProperty(
+        'error',
+      )
+      expect(await rows()).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
+describe('a stricter series level reaches every upcoming session', () => {
+  const PRIVATE = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+  const STRICT = {
+    visibility: 'busy',
+    locationVisible: false,
+    descriptionVisible: false,
+    details: plan(30),
+  }
+  const FRIDAY_LATER = { weekday: FRIDAY, startMinutes: EVENING + 60 }
+
+  async function occurrences(): Promise<object> {
+    const { id } = await sessionOn(MON)
+    const fields = { ...STRICT, detailsSharedChanged: ['ex'] }
+    return updateSeriesOccurrencesFor(OWNER, { eventId: id, fields })
+  }
+
+  async function seriesForm(id: string): Promise<object> {
+    return updateSeriesFor(OWNER, { id, ...STRICT })
+  }
+
+  /** A series that shows everything to friends, and sessions given a level of their own. */
+  async function start(): Promise<string> {
+    const shown = { locationVisible: true, descriptionVisible: true, details: plan(30, true) }
+    const id = await seed(shown)
+    const own = { visibility: 'public' }
+    await edit(TUE, own)
+    await edit(NEXT_WED, { ...own, ...span(NEXT_WED, '19:30') })
+    await edit(NEXT_THU, { ...own, ...span(NEXT_FRI, '10:00') })
+    await edit(LATER_FRI, { ...own, ...span('2027-03-20', '10:00') })
+    await edit(LAST_FRI, own)
+    await edit(LATER_TUE, { ...own, fixed: true })
+    await checkIn(await edit(LATER_MON, own))
+    await edit(LATER_THU, PRIVATE)
+    return id
+  }
+
+  async function expectStrict(): Promise<void> {
+    const { [LATER_THU]: stricter, ...rest } = await levels()
+    expect(stricter).toEqual(['private off off off'])
+    expect(Object.keys(rest).length).toBeGreaterThan(WEEKDAYS.length)
+    expect([...new Set(Object.values(rest).flat())]).toEqual(['busy off off off'])
+  }
+
+  it.each([
+    ['"All in series"', occurrences],
+    ['the series form', seriesForm],
+  ])(
+    'when %s saves it before "Every Friday"',
+    async (_name, tighten) => {
+      const id = await start()
+      expect(await tighten(id)).toHaveProperty('data')
+      await expectStrict()
+      expect(await saveFriday()).toHaveProperty('data')
+      await expectStrict()
+      await generateEvents(OWNER)
+      await expectStrict()
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['"All in series"', occurrences],
+    ['the series form', seriesForm],
+  ])(
+    'when %s saves it after "Every Friday"',
+    async (_name, tighten) => {
+      const id = await start()
+      expect(await saveFriday()).toHaveProperty('data')
+      expect(await tighten(id)).toHaveProperty('data')
+      await expectStrict()
+      await generateEvents(OWNER)
+      await expectStrict()
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'when the series form saves it together with a new time for Friday',
+    async () => {
+      const id = await start()
+      const fields = { ...STRICT, dayVariants: [FRIDAY_LATER] }
+      expect(await updateSeriesFor(OWNER, { id, ...fields })).toHaveProperty('data')
+      await expectStrict()
+      expect(await on(LAST_FRI)).toEqual(['19:00 30 Swim'])
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
+describe('a block switched off for a weekday', () => {
+  const LATER = { startMinutes: EVENING + 60 }
+
+  /** Two blocks, each on or off. */
+  function blocks(main: boolean, extra: boolean): DetailBlock[] {
+    return [...plan(30, main), { id: 'extra', kind: 'note', shared: extra, text: 'Bring fins' }]
+  }
+
+  /** The ids of the blocks a session has on. */
+  async function onIn({ id }: Row): Promise<string[]> {
+    const row = (await rows()).find((one) => one.id === id)!
+    return row.details.filter(({ shared }) => shared).map((one) => one.id)
+  }
+
+  async function save(id: string, dayVariants: readonly object[]): Promise<void> {
+    expect(await updateSeriesFor(OWNER, { id, dayVariants })).toHaveProperty('data')
+  }
+
+  it.each([
+    ['a new time', LATER],
+    ['no new time', {}],
+  ])(
+    'reaches its sessions wherever they were moved, saved with %s',
+    async (_name, time) => {
+      const id = await seed({ details: blocks(true, true) })
+      const moved = await edit(NEXT_FRI, span(NEXT_SAT, '10:00'))
+      const onMonday = await edit(LATER_FRI, span(LATER_MON, '10:00'))
+      const locked = await edit(LAST_FRI, { ...span('2027-03-27', '10:00'), fixed: true })
+      const arrived = await edit(NEXT_THU, span(NEXT_FRI, '10:00'))
+      await save(id, [{ weekday: FRIDAY, ...time, details: blocks(false, true) }])
+      for (const row of [moved, onMonday, locked, arrived, await sessionOn(FRI)]) {
+        expect(await onIn(row)).toEqual(['extra'])
+      }
+      for (const day of [THU, MON, TUE]) {
+        expect(await onIn(await sessionOn(day))).toEqual(['ex', 'extra'])
+      }
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['a new time', LATER],
+    ['no new time', {}],
+  ])(
+    'leaves one switched on for a session of another weekday, saved with %s',
+    async (_name, time) => {
+      const id = await seed({ details: blocks(false, false) })
+      await save(id, [{ weekday: FRIDAY, details: blocks(true, false) }])
+      const own = { details: blocks(true, false), detailsSharedChanged: ['ex'] }
+      const tuesday = await edit(TUE, own)
+      const wednesday = await edit(NEXT_WED, { ...own, ...span(NEXT_SAT, '10:00') })
+      const friday = await edit(NEXT_FRI, span(NEXT_SAT, '12:00'))
+      await save(id, [{ weekday: FRIDAY, ...time, details: blocks(false, false) }])
+      expect(await onIn(tuesday)).toEqual(['ex'])
+      expect(await onIn(wednesday)).toEqual(['ex'])
+      expect(await onIn(friday)).toEqual([])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['a new time', LATER],
+    ['no new time', {}],
+  ])(
+    'goes off beside one switched off for the day the session stands on, saved with %s',
+    async (_name, time) => {
+      const id = await seed({ details: blocks(true, true) })
+      const other = await edit(LATER_MON, { ...span(LATER_FRI, '10:00'), fixed: true })
+      const moved = await edit(NEXT_FRI, { ...span(LATER_MON, '10:00'), fixed: true })
+      await save(id, [
+        { weekday: 1, details: blocks(true, false) },
+        { weekday: FRIDAY, ...time, details: blocks(false, true) },
+      ])
+      expect(await onIn(moved)).toEqual([])
+      expect(await onIn(other)).toEqual([])
+      expect(await onIn(await sessionOn(MON))).toEqual(['ex'])
+      expect(await onIn(await sessionOn(FRI))).toEqual(['extra'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['a new time', LATER],
+    ['no new time', {}],
+  ])(
+    'stays off when the same save switches it on for the day the session stands on, with %s',
+    async (_name, time) => {
+      const id = await seed({ details: blocks(true, true) })
+      await save(id, [{ weekday: 1, details: blocks(false, true) }])
+      const moved = await edit(NEXT_FRI, span(LATER_MON, '10:00'))
+      await checkIn(moved)
+      expect(await onIn(moved)).toEqual(['ex', 'extra'])
+      await save(id, [
+        { weekday: 1, details: blocks(true, true) },
+        { weekday: FRIDAY, ...time, details: blocks(false, true) },
+      ])
+      expect(await onIn(moved)).toEqual(['extra'])
+      expect(await onIn(await sessionOn(MON))).toEqual(['ex', 'extra'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'reaches the moved sessions of its own time of the day alone',
+    async () => {
+      const id = await seed({
+        details: blocks(true, true),
+        slots: [{ slot: 1, startMinutes: 480, durationMin: 30 }],
+      })
+      const evening = await edit(NEXT_FRI, span(NEXT_SAT, '10:00'))
+      const morning = await edit(NEXT_FRI, span(NEXT_SAT, '12:00'), 1)
+      await save(id, [
+        { weekday: FRIDAY, slot: 1, startMinutes: 500, details: blocks(false, true) },
+      ])
+      expect(await onIn(morning)).toEqual(['extra'])
+      expect(await onIn(evening)).toEqual(['ex', 'extra'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'switched on instead, reaches the sessions standing on the weekday alone',
+    async () => {
+      const id = await seed({ details: blocks(false, true) })
+      const moved = await edit(NEXT_FRI, span(NEXT_SAT, '10:00'))
+      const arrived = await edit(NEXT_THU, span(NEXT_FRI, '10:00'))
+      await save(id, [{ weekday: FRIDAY, details: blocks(true, true) }])
+      expect(await onIn(moved)).toEqual(['extra'])
+      expect(await onIn(arrived)).toEqual(['ex', 'extra'])
+      expect(await onIn(await sessionOn(FRI))).toEqual(['ex', 'extra'])
     },
     DB_TIMEOUT_MS,
   )
