@@ -317,6 +317,24 @@ describe('createSeries', () => {
     mockSelectLimit.mockResolvedValue([])
   })
 
+  it('shares no more than the source of a duplicate, here one that is unknown', async () => {
+    await createSeries({
+      ...VALID_WEEKLY_CREATE,
+      visibility: 'public',
+      locationVisible: true,
+      duplicateOf: 'no-id',
+    })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Standup',
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+      }),
+    )
+  })
+
   it('returns Unauthorized when no session', async () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)

@@ -1,11 +1,19 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { useFriendRequestAction } from './use-friend-action'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
+
+const catchUpMock = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/use-refresh-when-reachable', () => ({
+  useRefreshWhenReachable: (refresh: () => void) => () => {
+    catchUpMock()
+    refresh()
+  },
+}))
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -49,5 +57,17 @@ describe('useFriendRequestAction', () => {
     await waitFor(() => expect(result.current.isPending).toBe(false))
     expect(result.current.hasError).toBe(false)
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('says an unanswered action could not be confirmed, then catches the page up', async () => {
+    catchUpMock.mockReset()
+    toastErrorMock.mockReset()
+    const { result } = renderHook(() => useFriendRequestAction())
+    act(() => result.current.run(() => Promise.reject(new TypeError('Failed to fetch'))))
+    await waitFor(() => expect(catchUpMock).toHaveBeenCalledOnce())
+    expect(toastErrorMock).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything())
+    await waitFor(() => expect(result.current.isPending).toBe(false))
+    expect(result.current.hasError).toBe(false)
+    expect(refreshMock).toHaveBeenCalled()
   })
 })

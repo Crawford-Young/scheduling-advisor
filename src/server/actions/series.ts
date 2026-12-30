@@ -9,6 +9,7 @@ import {
   type KeptFixedCountResult,
   type SeriesResult,
 } from '@/server/core/series'
+import { cappedCopy } from '@/server/duplicate-sharing'
 import { sessionUserId } from '@/server/session-user'
 
 // Thin wrappers (cybond-specs#37): identity comes only from auth() (through
@@ -16,10 +17,11 @@ import { sessionUserId } from '@/server/session-user'
 // src/server/core/series.ts does the validation and the write. Every export is
 // a client-callable POST endpoint and takes no userId.
 
+/** A Duplicate saved with Repeat on names its source, as a one-off copy does. */
 export async function createSeries(input: unknown): Promise<SeriesResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
-  return createSeriesFor(userId, input)
+  return createSeriesFor(userId, await cappedCopy(userId, input))
 }
 
 /** A Shift drag across days (cybond-specs#26) as ONE weekly series. */

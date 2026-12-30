@@ -1,13 +1,19 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { ALREADY_SAVED } from '@/lib/already-saved'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
+import { EARLIER_TRY_REFUSED, NOT_SENT_AGAIN } from '@/components/forms/create-once'
 import { NewSeriesButton } from './new-series-button'
+
+/** What a notice of more than one short line is shown with. */
+const LONG = { duration: 15_000, className: 'whitespace-pre-line' }
 
 const refreshMock = vi.fn()
 const createEventMock = vi.fn()
+const updateEventMock = vi.fn()
 const createSeriesMock = vi.fn()
 const toastErrorMock = vi.fn()
 
@@ -17,6 +23,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
+  updateEvent: (input: unknown) => updateEventMock(input),
 }))
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
@@ -25,7 +32,9 @@ vi.mock('@/lib/ui', () => ({
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
-  toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+  toast: {
+    error: (...args: unknown[]) => toastErrorMock(...args),
+  },
 }))
 
 interface MockValues {
@@ -234,6 +243,112 @@ describe('NewSeriesButton', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     },
   )
+
+  describe('when a save gets no answer', () => {
+    beforeEach(() => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+      return () => vi.unstubAllGlobals()
+    })
+
+    const ids = (mock: typeof createSeriesMock): readonly unknown[] =>
+      mock.mock.calls.map(([sent]) => (sent as { readonly id: unknown }).id)
+
+    it('stays open, sends the same series again and says an earlier try may be saved', async () => {
+      createSeriesMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockResolvedValueOnce({ error: 'refused' })
+      const user = userEvent.setup()
+      render(<NewSeriesButton />)
+      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      await user.click(screen.getByRole('button', { name: 'save-series' }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything()),
+      )
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+
+      await user.click(screen.getByRole('button', { name: 'save-series' }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenLastCalledWith(EARLIER_TRY_REFUSED, LONG),
+      )
+      const [first, second] = ids(createSeriesMock)
+      expect(first).toEqual(expect.any(String))
+      expect(second).toBe(first)
+    })
+
+    it('stays open when the stored event differs, says how, and sends nothing more', async () => {
+      const stored = {
+        startAt: new Date(START),
+        endAt: new Date(END),
+        visibility: 'busy',
+        locationVisible: false,
+        descriptionVisible: false,
+        details: [],
+        title: 'Walk',
+      }
+      createEventMock
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockImplementationOnce((sent: object) =>
+          Promise.resolve({
+            data: { ...sent, ...stored },
+          }),
+        )
+      const user = userEvent.setup()
+      render(<NewSeriesButton />)
+      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+      await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+
+      const told = `${ALREADY_SAVED}\nStored title: Walk.`
+      for (const button of ['save-one-off', 'save-series']) {
+        toastErrorMock.mockClear()
+        refreshMock.mockClear()
+        await user.click(screen.getByRole('button', { name: button }))
+        await waitFor(() => expect(toastErrorMock).toHaveBeenLastCalledWith(told, LONG))
+        expect(refreshMock).toHaveBeenCalledOnce()
+        expect(screen.getByRole('dialog')).toBeInTheDocument()
+      }
+      expect(createEventMock).toHaveBeenCalledTimes(2)
+      expect(createSeriesMock).not.toHaveBeenCalled()
+    })
+
+    it('sends nothing while Repeat is switched, and the same event when it is switched back', async () => {
+      createEventMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      createEventMock.mockResolvedValueOnce({ error: 'refused' })
+      const user = userEvent.setup()
+      render(<NewSeriesButton />)
+      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledOnce())
+      for (const presses of [1, 2]) {
+        await user.click(screen.getByRole('button', { name: 'save-series' }))
+        await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1 + presses))
+        expect(toastErrorMock).toHaveBeenLastCalledWith(NOT_SENT_AGAIN, LONG)
+        expect(screen.getByRole('dialog')).toBeInTheDocument()
+      }
+      expect(createSeriesMock).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(2))
+      const [first, second] = ids(createEventMock)
+      expect(first).toEqual(expect.any(String))
+      expect(second).toBe(first)
+    })
+  })
+
+  it('says only that it was not created after refusals, with nothing about an earlier try', async () => {
+    createEventMock.mockResolvedValue({ error: 'refused' })
+    const user = userEvent.setup()
+    render(<NewSeriesButton />)
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    for (const times of [1, 2]) {
+      await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(times))
+      expect(toastErrorMock).toHaveBeenLastCalledWith('Could not create habit')
+    }
+    await user.click(screen.getByRole('button', { name: 'save-series' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
 
   it('stays open on an onOpenChange(true) no-op', async () => {
     const user = userEvent.setup()
