@@ -3,7 +3,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { DataProvider } from '@/data/DataProvider'
 import type { CybondSource } from '@/data/source'
-import { describeStays, PHONE } from '@/data/testing-stays'
+import { describeStays, PHONE, PROFILE } from '@/data/testing-stays'
 import { createDemoSource } from '@/demo/demo-source'
 import { createMemoryStore } from '@/storage/key-value'
 import { createWeekCache } from '@/storage/week-cache'
@@ -27,7 +27,11 @@ const week = {
 describeStays({
   name: 'Today',
   screen: <TodayScreen />,
-  saved: { week, habits: makeHabits({ id: 'plants', weeklyTarget: 3, completedThisWeek: 2 }) },
+  saved: {
+    week,
+    profile: PROFILE,
+    habits: makeHabits({ id: 'plants', weeklyTarget: 3, completedThisWeek: 2 }),
+  },
   savedAtMs: Date.parse(at('11:50')),
   nowMs: Date.parse(at('12:00')),
   stays: [/Water the plants/, /Write a letter/, /2 of 3 this week/],

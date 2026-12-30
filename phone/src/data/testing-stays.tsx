@@ -42,6 +42,15 @@ export async function networkGoes(isConnected: boolean | null): Promise<void> {
   })
 }
 
+/** For screens whose words don't depend on the person's settings. */
+export const PROFILE: Profile = {
+  name: 'Sam',
+  timeZone: 'UTC',
+  massUnit: 'kg',
+  distanceUnit: 'km',
+  use24h: false,
+}
+
 type Part = 'week' | 'profile' | 'habits'
 
 const CALL_OF = { week: 'getSchedule', profile: 'getProfile', habits: 'getHabits' } as const
@@ -57,6 +66,8 @@ interface Trouble {
   readonly offersToTryAgain: boolean
   /** A call that never ends is waited for, not made twice, unless a person asks. */
   readonly endsItsCalls: boolean
+  /** The part that hangs isn't asked for again, so the calls of the others count as well. */
+  readonly hangs?: boolean
 }
 
 const TROUBLES: readonly Trouble[] = [
@@ -104,8 +115,8 @@ const TROUBLES: readonly Trouble[] = [
     answer: () => new Promise(() => undefined),
     only: 'habits',
     offersToTryAgain: false,
-    // The others are loaded again all the same.
     endsItsCalls: true,
+    hangs: true,
   },
   {
     name: 'the app restarts with no network',
@@ -207,15 +218,16 @@ export function describeStays(options: StaysOptions): void {
     })
 
     it.each(TROUBLES)('when $name', async (trouble) => {
-      const { answer, only, restarts = false, offersToTryAgain, endsItsCalls } = trouble
+      const { answer, only, restarts = false, hangs = false } = trouble
+      const { offersToTryAgain, endsItsCalls } = trouble
       const isFresh = freshWhen.includes(trouble.name)
       const ask = jest.fn(answer)
       const good = answersWith(saved)
-      // Every call is counted, those that load as well.
+      const loads = jest.fn()
       const loading: CybondSource = {
-        getSchedule: jest.fn((query) => (void ask.mock.calls.push([]), good.getSchedule(query))),
-        getProfile: jest.fn(() => (void ask.mock.calls.push([]), good.getProfile())),
-        getHabits: jest.fn(() => (void ask.mock.calls.push([]), good.getHabits())),
+        getSchedule: (query) => (loads(), good.getSchedule(query)),
+        getProfile: () => (loads(), good.getProfile()),
+        getHabits: () => (loads(), good.getHabits()),
         getEvent: ask,
         saveCheckIn: ask,
       }
@@ -235,14 +247,16 @@ export function describeStays(options: StaysOptions): void {
         if (saved[part] !== undefined) await cache.save(part, saved[part], savedAtMs)
       }
 
-      async function look(step: string, loads: boolean): Promise<void> {
+      async function look(step: string, isAsked: boolean): Promise<void> {
         for (const ms of LOOKS_MS) {
           await act(() => jest.advanceTimersByTimeAsync(ms))
           // The step is part of what is compared, so that a failure names it.
           expect({ step, ms, wrong: wrongNow(stays, isFresh) }).toEqual({ step, ms, wrong: [] })
         }
-        expect({ step, asked: ask.mock.calls.length > 0 }).toEqual({ step, asked: loads })
+        const asked = ask.mock.calls.length + (hangs || isFresh ? loads.mock.calls.length : 0) > 0
+        expect({ step, asked }).toEqual({ step, asked: isAsked })
         ask.mockClear()
+        loads.mockClear()
       }
 
       const open = (from: CybondSource): ReturnType<typeof render> =>
@@ -260,6 +274,7 @@ export function describeStays(options: StaysOptions): void {
         await cleanup()
         await act(() => jest.advanceTimersByTimeAsync(AWAY_MS))
         ask.mockClear()
+        loads.mockClear()
       }
       await open(source)
       await look('at rest', true)

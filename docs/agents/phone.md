@@ -29,11 +29,11 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   rejects when something stays behind.
 - **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
   another screen's state never hides it; a small line says it is old or that the refresh failed.
-  Only the first load, with nothing saved on the phone, shows the loading shape. Every screen that
-  loads holds this with `describeStays` from `src/data/testing-stays.tsx`. A day that was never
-  loaded (Saturday to Sunday at midnight, or a restart in a new week) shows the loading shape or the
-  error, since last week's day isn't today. A week whose earlier days did not load is `incomplete`:
-  the screen says so, never that nothing is planned, and it is asked for again every minute.
+  Only what was never loaded shows the loading shape, and that includes today when its week is new
+  (Saturday to Sunday at midnight, or a restart in a new week): last week's day isn't today. Every
+  screen that loads holds this with `describeStays` from `src/data/testing-stays.tsx`. A week whose
+  earlier days did not load is `incomplete`: the screen says so, never that nothing is planned, and
+  it is asked for again every minute.
 - `src/config.ts`: the API's address.
 
 ## Commands

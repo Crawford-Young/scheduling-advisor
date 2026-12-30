@@ -4,7 +4,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { DataProvider } from '@/data/DataProvider'
 import type { CybondSource } from '@/data/source'
-import { describeStays, PHONE } from '@/data/testing-stays'
+import { describeStays, PHONE, PROFILE } from '@/data/testing-stays'
 import { createDemoSource } from '@/demo/demo-source'
 import type { Habits } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
@@ -38,12 +38,16 @@ const base = {
   freshWhen: ['only the week fails', 'only the profile fails'],
 }
 
-describeStays({ ...base, name: 'Habits', saved: { week: WEEK, habits: HABITS } })
-describeStays({ ...base, name: 'Habits without a week', saved: { habits: HABITS } })
+describeStays({ ...base, name: 'Habits', saved: { week: WEEK, profile: PROFILE, habits: HABITS } })
+describeStays({
+  ...base,
+  name: 'Habits without a week',
+  saved: { profile: PROFILE, habits: HABITS },
+})
 describeStays({
   ...base,
   name: 'Habits with only the week before',
-  saved: { week: LAST_WEEK, habits: HABITS },
+  saved: { week: LAST_WEEK, profile: PROFILE, habits: HABITS },
 })
 
 it('still has the kept habits and profile when first opened minutes into being offline', async () => {

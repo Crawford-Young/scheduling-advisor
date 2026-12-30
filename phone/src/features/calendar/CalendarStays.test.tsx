@@ -1,4 +1,4 @@
-import { describeStays } from '@/data/testing-stays'
+import { describeStays, PROFILE } from '@/data/testing-stays'
 
 import { CalendarTab } from './CalendarTab'
 import { at, HABITS, makeEvent } from './testing'
@@ -32,7 +32,7 @@ describe.each([
   describeStays({
     name,
     screen: <CalendarTab />,
-    saved: { week, habits: HABITS },
+    saved: { week, profile: PROFILE, habits: HABITS },
     settings: { 'cybond.calendar.view': view },
     savedAtMs: Date.parse(at('11:50', SATURDAY)),
     nowMs: Date.parse(at('12:00', SATURDAY)),
