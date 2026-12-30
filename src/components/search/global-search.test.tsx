@@ -450,6 +450,14 @@ describe('GlobalSearch', () => {
     expect(screen.getByText('Calendar')).toBeInTheDocument()
   })
 
+  it('stays open when a phone puts its keyboard away', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    await act(async () => getInput().blur())
+    expect(document.body).toHaveFocus()
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
   it('keeps focus in the input when the list is pressed', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()

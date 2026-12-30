@@ -1119,15 +1119,18 @@ test.describe('at 1280px', () => {
     await seedUserEvents([
       { title, startAt, endAt: new Date(startAt.getTime() + SEARCHED_LENGTH_MS) },
     ])
-    await openView(page, 'week')
+    try {
+      await openView(page, 'week')
 
-    await page.keyboard.press('/')
-    await page.getByRole('combobox', { name: 'Global search' }).fill(title)
-    await expect(page.getByRole('option', { name: title })).toBeVisible()
-    await page.keyboard.press('Enter')
+      await page.keyboard.press('/')
+      await page.getByRole('combobox', { name: 'Global search' }).fill(title)
+      await expect(page.getByRole('option', { name: title })).toBeVisible()
+      await page.keyboard.press('Enter')
 
-    await expect(page.getByRole('button', { name: new RegExp(`^${title}`) })).toBeFocused()
-    await deleteEventsTitled(title)
+      await expect(page.getByRole('button', { name: new RegExp(`^${title}`) })).toBeFocused()
+    } finally {
+      await deleteEventsTitled(title)
+    }
   })
 })
 

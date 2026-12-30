@@ -106,6 +106,27 @@ describe('FocusSearchedEvent', () => {
     expect(chipButton()).toHaveFocus()
   })
 
+  it('still waits for the calendar to draw after a slow navigation', () => {
+    window.history.replaceState(null, '', '/calendar?date=2026-12-30')
+    const view = render(<Page chip={false} />)
+    ask()
+    wait(GIVE_UP_MS * 2)
+    window.history.replaceState(null, '', `/calendar?date=${DATE}`)
+    wait(FIND_MS)
+    expect(document.body).toHaveFocus()
+    view.rerender(<Page />)
+    wait(FIND_MS)
+    expect(chipButton()).toHaveFocus()
+  })
+
+  it('does nothing when the calendar never gets to that date', () => {
+    window.history.replaceState(null, '', '/calendar?date=2026-12-30')
+    render(<Page />)
+    ask()
+    wait(STALE_MS)
+    expect(document.body).toHaveFocus()
+  })
+
   it('falls back to the date title when the event never appears', () => {
     render(<Page chip={false} />)
     ask()

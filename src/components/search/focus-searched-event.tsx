@@ -18,7 +18,7 @@ interface FocusSearchedEventProps {
  * On /calendar: takes the person to the event chosen in search. Waits for the
  * calendar to draw it, then focuses and scrolls to its button, or to the date
  * title when it isn't drawn (folded into Month's "more"). Focus that has moved
- * on is left alone.
+ * on is left alone, and so is a page that never gets to that address.
  */
 export function FocusSearchedEvent({ use24h }: FocusSearchedEventProps): null {
   React.useEffect(() => {
@@ -29,17 +29,19 @@ export function FocusSearchedEvent({ use24h }: FocusSearchedEventProps): null {
       if (!request) return
       window.clearInterval(timer)
       unfinished = request
-      let attempts = 0
+      let waits = 0
+      let looks = 0
       timer = window.setInterval(() => {
-        attempts += 1
         // Not before the calendar moves: the old range may be about to redraw. The
         // whole query, since another view can already be showing the same date.
         const arrived = window.location.search === `?date=${request.date}`
+        if (arrived) looks += 1
+        else waits += 1
         const button = arrived ? findEventButton(document, { ...request, use24h }) : null
-        if (!button && attempts < (arrived ? FIND_ATTEMPTS : NAVIGATION_ATTEMPTS)) return
+        if (!button && looks < FIND_ATTEMPTS && waits < NAVIGATION_ATTEMPTS) return
         window.clearInterval(timer)
         unfinished = null
-        if (document.activeElement !== document.body) return
+        if (!arrived || document.activeElement !== document.body) return
         const target = button ?? document.querySelector<HTMLElement>(DATE_TITLE_BUTTON)
         target?.scrollIntoView({ block: 'center', inline: 'nearest' })
         target?.focus({ preventScroll: true })

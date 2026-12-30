@@ -7,6 +7,8 @@ import { settle } from '../support/settle'
 // per-day hours in their own section with 44px targets. Nothing here saves: the specs share one
 // database, so every change is discarded.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
+// Under 25rem tall, where a stuck bar would cover most of the page.
+const SHORT_VIEWPORT_HEIGHT_PX = 380
 const MIN_TOUCH_TARGET_PX = 44
 // Each hydration probe waits this long for the bar before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
@@ -110,6 +112,14 @@ test('a change shows the bar pinned to the bottom of the scroller; Discard hides
   await saveBar(page).getByRole('button', { name: 'Discard' }).click()
   await expect(saveBar(page)).toHaveCount(0)
   await expect(overrides(page)).toHaveCount(0)
+})
+
+test('the save bar scrolls with the page in a short window', async ({ page }) => {
+  await addDayAfterHydration(page, 'Wednesday')
+  await expect(saveBar(page)).toHaveCSS('position', 'sticky')
+  await page.setViewportSize({ ...PHONE_VIEWPORT, height: SHORT_VIEWPORT_HEIGHT_PX })
+  await expect(saveBar(page)).toHaveCSS('position', 'static')
+  await saveBar(page).getByRole('button', { name: 'Discard' }).click()
 })
 
 test('a control reached by Tab is never under the save bar', async ({ page }) => {

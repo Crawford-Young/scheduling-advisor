@@ -76,11 +76,10 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
     inputRef.current!.setAttribute('aria-expanded', String(open))
   }, [open, closeCount])
 
-  // Tabbing on must not leave the list over the page. A blur of the whole
-  // window leaves the input active, and that one keeps it open.
+  // Tabbing on must not leave the list over the page. Focus going nowhere (the
+  // window lost it, or a phone's keyboard was put away) keeps it open.
   function handleBlur(e: React.FocusEvent<HTMLDivElement>): void {
-    if (e.relatedTarget === null && document.activeElement === e.target) return
-    if (!e.currentTarget.contains(e.relatedTarget)) closeSearch()
+    if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) closeSearch()
   }
 
   // Ctrl/Cmd+K toggles: focuses the input when closed, closes + blurs when open.

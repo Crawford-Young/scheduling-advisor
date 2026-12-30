@@ -270,14 +270,9 @@ export function SettingsForm({
   ].filter((line): line is ErrorLine => Boolean(line))
 
   return (
-    // While the save bar shows, a control reached by Tab scrolls clear of it.
-    <div
-      ref={formRef}
-      tabIndex={-1}
-      data-settings-form
-      className="outline-none [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mb-[calc(var(--sticky-action-bar-height,0px)+--spacing(2))]"
-    >
-      <StaggerReveal className="space-y-6">
+    <div ref={formRef} tabIndex={-1} data-settings-form className="outline-none">
+      {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
+      <StaggerReveal className="space-y-6 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mb-[calc(var(--sticky-action-bar-height,0px)+--spacing(2))]">
         <ProfileSection
           draft={draft.profile}
           onChange={(profile) => edit({ profile })}
