@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NOT_A_NUMBER, boxText, parseTypedNumber } from './typed-number'
 
-const MARKS = 'Write it without thousands marks, like 1000.5'
+const MARKS = 'Write it with no thousands marks'
 
 describe('parseTypedNumber', () => {
   it.each([

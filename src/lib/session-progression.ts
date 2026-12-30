@@ -105,6 +105,7 @@ const BODYWEIGHT = 'bodyweight'
 const WEIGHT_PATTERN =
   /^(\s*(?:\d{1,3}\s*[×x]\s*)?)(\d{1,4}(?:\.\d{1,3})?)(\s*(lb|kg)s?(?:\s*each)?\s*)$/i
 const BARE_NUMBER = /^\s*(\d{1,4}(?:\.\d{1,3})?)\s*$/
+const DECIMAL_COMMA = /(\d),(\d{1,2})(?!\d)/
 /** Decimals a weight keeps, so 0.1 + 0.2 is written 0.3. */
 const WEIGHT_DECIMALS = 3
 
@@ -142,10 +143,14 @@ function parseWeight(text: string | undefined): Weight | null {
   }
 }
 
-/** The logged weight; a bare number is in the unit of the planned one. */
+/**
+ * The logged weight; a bare number is in the unit of the planned one. It is typed
+ * by hand, so a comma marks decimals too, but not before three digits ("1,000").
+ */
 function liftedWeight(logged: string | undefined, planned: Weight): Weight | null {
-  const bare = BARE_NUMBER.exec(logged ?? '')
-  return bare === null ? parseWeight(logged) : { ...planned, amount: Number(bare[1]) }
+  const text = logged?.replace(DECIMAL_COMMA, '$1.$2')
+  const bare = BARE_NUMBER.exec(text ?? '')
+  return bare === null ? parseWeight(text) : { ...planned, amount: Number(bare[1]) }
 }
 
 function stepOf({ amount, unit }: Weight): number {

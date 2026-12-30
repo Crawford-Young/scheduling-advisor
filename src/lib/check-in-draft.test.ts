@@ -377,14 +377,13 @@ describe('buildCheckInResults', () => {
     ).toEqual({ error: 'Choose Done, Partly or Skipped for Plank.', itemId: 'plank' })
   })
 
-  it('rejects a blank, negative, fractional-where-whole or non-numeric field', () => {
+  it('rejects a blank, negative, or non-numeric field', () => {
     const error = {
       error: 'Enter a number of 0 or more in each field for Goblet squat.',
       itemId: 'goblet',
     }
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '-1', '8'] })])).toEqual(error)
-    expect(buildCheckInResults([SETS], [draft({ values: ['8', '7.5', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', 'abc', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '8'] })])).toEqual(error)
   })
@@ -421,10 +420,15 @@ describe('buildCheckInResults — typed minutes', () => {
     })
   })
 
-  it('refuses a comma in a whole-number field', () => {
-    expect(
-      buildCheckInResults([HOLD], [draft({ status: 'done', values: ['30,5', '30'] })]),
-    ).toMatchObject({ itemId: HOLD.id })
+  it.each([
+    ['30,5', 'Enter a whole number in each field for Plank.'],
+    ['30.5', 'Enter a whole number in each field for Plank.'],
+    ['1,000', 'Write 1000 or 1 instead of 1,000 for Plank.'],
+    ['1000,000,0', 'Write it with no thousands marks for Plank.'],
+  ])('refuses %s in a whole-number field, saying why', (value, error) => {
+    expect(buildCheckInResults([HOLD], [draft({ status: 'done', values: [value, '30'] })])).toEqual(
+      { error, itemId: HOLD.id },
+    )
   })
 
   it('pre-fills planned minutes so that they read back as planned', () => {

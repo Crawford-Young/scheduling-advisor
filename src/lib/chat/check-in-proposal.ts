@@ -25,6 +25,7 @@ import {
   type SessionItem,
 } from '@/lib/schemas/session-plan'
 import { formatDose } from '@/lib/session-plan-format'
+import { boxText } from '@/lib/typed-number'
 
 // Cy's check-in proposal (cybond-specs#5, "Walk me through it"). A pure module:
 // it reads and writes nothing, so the tool and the card share it. The only
@@ -132,7 +133,7 @@ function reportedDraft(item: SessionItem, reported: ReportedItem): ItemDraft | W
   }
   return {
     status,
-    values: values?.map(String) ?? planned.values,
+    values: values?.map(boxText) ?? planned.values,
     weight: weight ?? planned.weight,
     note: note ?? '',
   }

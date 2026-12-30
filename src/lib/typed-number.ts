@@ -4,7 +4,7 @@
 // or a space, so those are refused with what to type instead.
 
 export const NOT_A_NUMBER = 'Enter a number'
-const NO_THOUSANDS_MARKS = 'Write it without thousands marks, like 1000.5'
+const NO_THOUSANDS_MARKS = 'Write it with no thousands marks'
 
 const PLAIN = /^-?(?:\d+[.,]?\d*|[.,]\d+)$/
 const READS_TWO_WAYS = /^-?[1-9]\d{0,2}[.,]\d{3}$/

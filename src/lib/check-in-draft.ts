@@ -184,13 +184,19 @@ export function markDoneIfUnset(draft: ItemDraft): ItemDraft {
   return draft.status === null ? { ...draft, status: 'done' } : draft
 }
 
-/** One typed field: a whole number, or a decimal (`parseTypedNumber`) where the field takes one. */
+const NOT_WHOLE = 'Enter a whole number in each field'
+
+/** One typed field, read by `parseTypedNumber`; a decimal only where the field takes one. */
 function parseValue(field: CheckInField, typed: string): number | { readonly error?: string } {
   const text = typed.trim()
-  if (field.inputMode === 'numeric') return WHOLE_NUMBER.test(text) ? Number(text) : {}
+  const isWhole = field.inputMode === 'numeric'
+  if (isWhole && WHOLE_NUMBER.test(text)) return Number(text)
   if (TRAILING_MARK.test(text)) return {}
   const parsed = parseTypedNumber(text)
-  if ('value' in parsed) return parsed.value < 0 ? {} : parsed.value
+  if ('value' in parsed) {
+    if (parsed.value < 0) return {}
+    return isWhole ? { error: NOT_WHOLE } : parsed.value
+  }
   return parsed.error === NOT_A_NUMBER ? {} : parsed
 }
 

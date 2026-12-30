@@ -439,7 +439,7 @@ describe('MeasureLogForm typed numbers', () => {
 
   it.each([
     ['1,000', 'Write 1000 or 1 instead of 1,000'],
-    ['1.000,5', 'Write it without thousands marks, like 1000.5'],
+    ['1.000,5', 'Write it with no thousands marks'],
     ['abc', 'Enter a number'],
   ])('keeps %s in the box and says why it is not saved', async (typed, message) => {
     const user = userEvent.setup()
