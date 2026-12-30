@@ -29,7 +29,15 @@ vi.mock('@/lib/redis', async (importOriginal) => {
 import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, oauthTokens, users } from '@/db/schema'
+import {
+  checkIns,
+  events,
+  eventSeries,
+  googleEventLinks,
+  googleImportCalendars,
+  oauthTokens,
+  users,
+} from '@/db/schema'
 import { GET as getEvent } from '@/app/api/v1/events/[eventId]/route'
 import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
@@ -108,7 +116,12 @@ beforeAll(async () => {
   await series(OTHER, 'Their habit')
   mySeries = await series(OWNER, 'My habit')
   theirs = await seedEvent(OTHER, { title: 'Theirs' })
-  mine = await seedEvent(OWNER, { title: 'Mine\n<b>typed</b>', visibility: 'private', fixed: true })
+  mine = await seedEvent(OWNER, {
+    title: 'Mine\n<b>typed</b>',
+    visibility: 'private',
+    fixed: true,
+    color: 'teal',
+  })
   // Theirs, planted on MY event's series: only the owner condition keeps it out of my count.
   const now = new Date()
   await seedEvent(OTHER, { seriesId: mySeries, startAt: now, status: 'completed' })
@@ -135,6 +148,24 @@ describe('the reads answer the token’s person and nobody else', () => {
     expect(await other.json()).toMatchObject({ name: 'Other', timeZone: 'Asia/Tokyo' })
   })
 
+  it('profile, with one id for each person at every sign-in', async () => {
+    const idFor = async (token: string): Promise<string> => {
+      const answer = await getProfile(request('/profile', token))
+      return profileSchema.parse(await answer.json()).id
+    }
+    const again = (await tokenFor(OWNER)).token
+    expect(again).not.toBe(myToken)
+    const [mine, mineAgain, theirs] = await Promise.all([myToken, again, theirToken].map(idFor))
+    expect(mineAgain).toBe(mine)
+    expect(theirs).not.toBe(mine)
+    for (const id of [mine, theirs]) {
+      expect(id).not.toContain(OWNER)
+      expect(id).not.toContain(OTHER)
+    }
+    const asked = await getProfile(request(`/profile?id=${OTHER}`, myToken))
+    expect(asked.status).toBe(400)
+  })
+
   it('schedule, with my check-in to the millisecond and my title as typed', async () => {
     const answer = await getSchedule(request(`/schedule?from=${DAY}&to=${DAY}`, myToken))
     const schedule = scheduleSchema.strict().parse(await answer.json()) as ApiSchedule
@@ -145,6 +176,7 @@ describe('the reads answer the token’s person and nobody else', () => {
       title: 'Mine\n<b>typed</b>',
       localDate: DAY,
       fixed: true,
+      color: 'teal',
       checkIn: { kind: 'day', answer: 'did', note: 'Mine', checkedInAt: CHECKED_AT.toISOString() },
     })
   })
@@ -152,7 +184,7 @@ describe('the reads answer the token’s person and nobody else', () => {
   it('one event, and nothing that tells a viewer how it is shared', async () => {
     const answer = await askEvent(mine, myToken)
     const event = eventSchema.strict().parse(await answer.json()) as ApiEvent
-    expect(event).toMatchObject({ id: mine, plan: null, checkIn: { note: 'Mine' } })
+    expect(event).toMatchObject({ id: mine, color: 'teal', plan: null, checkIn: { note: 'Mine' } })
     expect(Object.keys(event)).not.toContain('visibility')
   })
 
@@ -170,6 +202,89 @@ describe('the reads answer the token’s person and nobody else', () => {
     expect(missing.status).toBe(404)
     expect(await foreign.json()).toEqual(await missing.json())
     expect([...foreign.headers]).toEqual([...missing.headers])
+  })
+})
+
+describe('the colour of an imported event’s Google calendar', () => {
+  const IMPORT_DAY = '2027-06-14'
+  const CALENDAR = 'shared@group.calendar.google.test'
+  const MINE_HEX = '#0b8043'
+  const THEIR_HEX = '#d50000'
+  const at = (hour: number): { startAt: Date; endAt: Date } => ({
+    startAt: new Date(`${IMPORT_DAY}T${String(hour).padStart(2, '0')}:00:00Z`),
+    endAt: new Date(`${IMPORT_DAY}T${String(hour + 1).padStart(2, '0')}:00:00Z`),
+  })
+  let expected: (readonly [string, string | null, string | null])[] = []
+
+  async function link(
+    userId: string,
+    googleEventId: string,
+    target: { readonly eventId: string } | { readonly seriesId: string },
+  ): Promise<void> {
+    await db.insert(googleEventLinks).values({
+      userId,
+      calendarId: CALENDAR,
+      googleEventId,
+      etag: '"1"',
+      kind: 'eventId' in target ? 'event' : 'series',
+      ...target,
+    })
+  }
+
+  beforeAll(async () => {
+    // One calendar id in two colours, one per person.
+    await db.insert(googleImportCalendars).values(
+      [
+        { userId: OTHER, backgroundColor: THEIR_HEX },
+        { userId: OWNER, backgroundColor: MINE_HEX },
+      ].map((row) => ({
+        ...row,
+        calendarId: CALENDAR,
+        summary: 'Shared',
+        accessRole: 'owner' as const,
+      })),
+    )
+    const [series] = await db
+      .insert(eventSeries)
+      .values({
+        userId: OWNER,
+        title: 'Standup',
+        freq: 'weekly',
+        startMinutes: 600,
+        durationMin: 60,
+      })
+      .returning({ id: eventSeries.id })
+    const oneOff = await seedEvent(OWNER, at(8))
+    const session = await seedEvent(OWNER, { ...at(9), seriesId: series!.id })
+    const own = await seedEvent(OWNER, { ...at(10), color: 'teal' })
+    const allDay = await seedEvent(OWNER, { ...at(11), allDay: true })
+    const ordinary = await seedEvent(OWNER, at(12))
+    const linkedByThem = await seedEvent(OWNER, at(13))
+    await link(OWNER, 'one-off', { eventId: oneOff })
+    await link(OWNER, 'master', { seriesId: series!.id })
+    await link(OWNER, 'own', { eventId: own })
+    await link(OWNER, 'all-day', { eventId: allDay })
+    // Theirs, naming MY event: only the owner condition keeps their colour off it.
+    await link(OTHER, 'planted', { eventId: linkedByThem })
+    expected = [
+      [oneOff, null, MINE_HEX],
+      [session, null, MINE_HEX],
+      [own, 'teal', null],
+      [allDay, null, MINE_HEX],
+      [ordinary, null, null],
+      [linkedByThem, null, null],
+    ]
+  })
+
+  it('is answered in the schedule and on each event, from my calendars only', async () => {
+    const path = `/schedule?from=${IMPORT_DAY}&to=${IMPORT_DAY}`
+    const answer = await getSchedule(request(path, myToken))
+    const { events: found } = scheduleSchema.strict().parse(await answer.json()) as ApiSchedule
+    expect(found.map(({ id, color, colorHex }) => [id, color, colorHex])).toEqual(expected)
+    for (const [id, color, colorHex] of expected) {
+      const one = await askEvent(id, myToken)
+      expect(await one.json()).toMatchObject({ id, color, colorHex })
+    }
   })
 })
 

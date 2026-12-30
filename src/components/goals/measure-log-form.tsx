@@ -7,6 +7,7 @@ import { actionErrorText } from '@/lib/goals/builder'
 import type { EntryView, MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
 import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
+import { boxText, parseTypedNumber } from '@/lib/typed-number'
 import { CANONICAL_UNITS } from '@/lib/units'
 import { Button, Input } from '@/lib/ui'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
@@ -48,9 +49,9 @@ function openingTexts(entry: EditedEntry | undefined): ValueTexts {
   if (entry === undefined) return { amount: '', hours: '', minutes: '', done: '1' }
   const { typed } = entry
   return {
-    amount: String(typed),
+    amount: boxText(typed),
     hours: String(Math.floor(typed / MINUTES_PER_HOUR)),
-    minutes: String(typed % MINUTES_PER_HOUR),
+    minutes: boxText(typed % MINUTES_PER_HOUR),
     done: String(typed),
   }
 }
@@ -75,26 +76,30 @@ interface SentValue {
   readonly unit?: EntryUnit
 }
 
-// A number input's value is '' for anything unparsable, and the server
-// range-checks what arrives, so blank and negative are the cases to name here.
+// The server range-checks what arrives, so blank, unreadable and negative are
+// the cases to name here.
 
 /** A typed number: blank is missing, negative is refused. */
 function parseAmount(text: string): Parsed {
-  if (text === '') return { error: ENTER_VALUE }
-  const value = Number(text)
-  return value < 0 ? { error: NOT_NEGATIVE } : { value }
+  if (text.trim() === '') return { error: ENTER_VALUE }
+  const parsed = parseTypedNumber(text)
+  if ('error' in parsed) return parsed
+  return parsed.value < 0 ? { error: NOT_NEGATIVE } : parsed
 }
 
 /** Hours and minutes as minutes; either may be blank, not both. */
 function parseDuration(hours: string, minutes: string): Parsed {
-  if (hours === '' && minutes === '') return { error: ENTER_VALUE, fields: ['hours', 'minutes'] }
-  const h = Number(hours || 0)
-  const m = Number(minutes || 0)
+  if (hours.trim() === '' && minutes.trim() === '')
+    return { error: ENTER_VALUE, fields: ['hours', 'minutes'] }
+  const h = parseTypedNumber(hours.trim() || '0')
+  const m = parseTypedNumber(minutes.trim() || '0')
+  if ('error' in h) return { error: h.error, fields: ['hours'] }
+  if ('error' in m) return { error: m.error, fields: ['minutes'] }
   const negative: DurationField[] = []
-  if (h < 0) negative.push('hours')
-  if (m < 0) negative.push('minutes')
+  if (h.value < 0) negative.push('hours')
+  if (m.value < 0) negative.push('minutes')
   if (negative.length > 0) return { error: NOT_NEGATIVE, fields: negative }
-  return { value: h * MINUTES_PER_HOUR + m }
+  return { value: h.value * MINUTES_PER_HOUR + m.value }
 }
 
 function valueLabel(measure: LoggedMeasure): string {
@@ -250,10 +255,7 @@ export function MeasureLogForm({
                   <Input
                     {...aria}
                     {...durationAria('hours')}
-                    type="number"
                     inputMode="numeric"
-                    min={0}
-                    step={1}
                     value={hours}
                     onChange={(e) => setHours(e.target.value)}
                   />
@@ -264,10 +266,7 @@ export function MeasureLogForm({
                   <Input
                     {...aria}
                     {...durationAria('minutes')}
-                    type="number"
                     inputMode="numeric"
-                    min={0}
-                    step={1}
                     value={minutes}
                     onChange={(e) => setMinutes(e.target.value)}
                   />
@@ -286,10 +285,7 @@ export function MeasureLogForm({
             {(aria) => (
               <Input
                 {...aria}
-                type="number"
                 inputMode={measure.dimension === 'count' ? 'numeric' : 'decimal'}
-                min={0}
-                step={measure.dimension === 'count' ? 1 : 'any'}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />

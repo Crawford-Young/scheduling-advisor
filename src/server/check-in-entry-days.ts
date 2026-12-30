@@ -1,9 +1,9 @@
 // Keeping a check-in's goal values on the session's own day (#249). A PLAIN
 // server module, never 'use server' and never client-reachable: it takes the
 // caller's `userId`, so only a caller that derived it from a verified identity
-// may call it: the actions saveCheckIn and saveDayCheckIn, from auth(), and the
-// phone app's save (src/server/core/app-check-in.ts), from the token row. Every
-// read and write binds the user.
+// may call it: the actions saveCheckInChanges and saveDayCheckIn,
+// from auth(), and the phone app's save (src/server/core/app-check-in.ts), from
+// the token row. Every read and write binds the user.
 //
 // A value logged with a check-in is stamped with the session's start
 // (`logCheckInMeasures`). The action reads its check-ins' times before the

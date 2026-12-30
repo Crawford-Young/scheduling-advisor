@@ -1,7 +1,16 @@
 import { z } from 'zod'
+import { changedDetails, keepStoredShared, type ChangedDetails } from '@/lib/changed-sharing'
+import { sameDetails } from '@/lib/detail-blocks-draft'
 import type { DraftDetailBlock } from '@/lib/detail-templates'
+import { mergeDetails } from '@/lib/details-merge'
+import { changedValues } from '@/lib/field-changes'
 import { gearKey, gearNameSchema, normaliseGearName, unmetNeeds } from '@/lib/gear'
-import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import {
+  detailBlocksSchema,
+  detailsBaseSchema,
+  sharedChangedSchema,
+  type DetailBlock,
+} from '@/lib/schemas/detail-blocks'
 import { MAX_COLOR_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 
 // My templates (cybond-specs#31 slice 1): a person's own event templates.
@@ -38,6 +47,9 @@ export const TEMPLATE_TITLE_EMPTY_ERROR = 'Enter a title'
 export const TEMPLATE_TITLE_TOO_LONG_ERROR = `Keep the title to ${MAX_TEMPLATE_TITLE_LENGTH} characters or fewer`
 export const TEMPLATE_DURATION_ERROR = `Enter a length from 1 to ${MAX_TEMPLATE_DURATION_MINUTES} minutes`
 export const TEMPLATE_DETAILS_ERROR = "These details can't be kept in a template"
+/** An edit whose list no longer fits beside what was added on another page. */
+export const TEMPLATE_FULL_ERROR =
+  'This template has changed, and your additions no longer fit in it. Nothing was saved. Reload the page.'
 export const TEMPLATE_NEEDS_CAP_ERROR = `List up to ${MAX_TEMPLATE_NEEDS} pieces of gear`
 export const TEMPLATE_ALL_DAY_DURATION_ERROR = 'An all-day template lasts the whole day'
 
@@ -73,7 +85,7 @@ interface TemplateSaved {
   readonly data: EventTemplate
 }
 
-/** What `saveEventAsTemplate`, `createTemplate` and `updateTemplate` answer. */
+/** What `saveEventAsTemplate`, `createTemplate` and `editTemplate` answer. */
 export type SaveTemplateResult = TemplateSaved | TemplateFailure
 
 /** Counted in code points, as Postgres `char_length` counts them. */
@@ -116,8 +128,8 @@ const templateDurationSchema = z
 
 /**
  * Details as a template keeps them (`templateDetails`); a list it refuses is an
- * issue. The key is required (null is no blocks), so a whole-row update never
- * wipes the blocks by leaving the key out.
+ * issue. The key is required (null is no blocks), so leaving it out is never
+ * read as no blocks.
  */
 const templateDetailsSchema = z.unknown().transform((stored, ctx): DetailBlock[] => {
   const details = templateDetails(stored)
@@ -147,7 +159,7 @@ const templateFieldsSchema = z.strictObject({
   name: templateNameSchema,
   title: templateTitleSchema,
   durationMinutes: templateDurationSchema,
-  // Required, as details is, so a whole-row update never drops it.
+  // Required, as details is.
   allDay: z.boolean(),
   color: z.string().max(MAX_COLOR_LENGTH).nullable(),
   details: templateDetailsSchema,
@@ -173,14 +185,105 @@ export const createTemplateSchema = templateFieldsSchema
   .superRefine(allDayIsWholeDay)
 
 /**
- * Every field of one template, replaced whole. Strict, as `createTemplateSchema` is;
- * extended from the unrefined fields, since zod 4 refuses to extend a refined object.
- * `needs` alone may be left out (a page loaded before it existed sends none): the
- * stored list is then kept.
+ * An edit names what changed; what it leaves out stays as stored. The length and
+ * All day are one setting, so they go together. A list always says what was done
+ * to it, so it is merged over the stored one (`mergeTemplateDetails`,
+ * `mergeTemplateNeeds`), never put in its place.
  */
-export const updateTemplateSchema = templateFieldsSchema
-  .extend({ id: z.guid(), needs: templateNeedsSchema.optional() })
-  .superRefine(allDayIsWholeDay)
+export const editTemplateSchema = z.strictObject({
+  id: z.guid(),
+  name: templateNameSchema.optional(),
+  title: templateTitleSchema.optional(),
+  color: templateFieldsSchema.shape.color.optional(),
+  time: templateFieldsSchema
+    .pick({ durationMinutes: true, allDay: true })
+    .superRefine(allDayIsWholeDay)
+    .optional(),
+  details: z
+    .strictObject({
+      details: templateDetailsSchema,
+      detailsSharedChanged: sharedChangedSchema,
+      detailsBase: detailsBaseSchema,
+    })
+    .optional(),
+  needs: z.strictObject({ added: templateNeedsSchema, removed: templateNeedsSchema }).optional(),
+})
+type TemplateEdit = z.infer<typeof editTemplateSchema>
+type TemplateValues = Omit<EventTemplate, 'id'>
+
+/** What `changedTemplate` found; a field it leaves out was not changed. */
+interface TemplateChanges {
+  readonly name?: string
+  readonly title?: string
+  readonly color?: string | null
+  readonly time?: TemplateTime
+  readonly details?: ChangedDetails
+  readonly needs?: { readonly added: readonly string[]; readonly removed: readonly string[] }
+}
+
+/** What the Templates page sends `editTemplate`. */
+export interface TemplateEditInput extends TemplateChanges {
+  readonly id: string
+}
+
+/** What `editTemplate` is sent, without the id: the fields of `typed` that `opened` has otherwise. */
+export function changedTemplate(typed: TemplateValues, opened: TemplateValues): TemplateChanges {
+  const plain = ({ name, title, color, durationMinutes, allDay }: TemplateValues) => ({
+    name: name.trim(),
+    title: title.trim(),
+    color,
+    time: { durationMinutes, allDay },
+  })
+  const added = typed.needs.filter((name) => !opened.needs.includes(name))
+  const removed = opened.needs.filter((name) => !typed.needs.includes(name))
+  return {
+    ...changedValues(plain(opened), plain(typed)),
+    ...(!sameDetails(typed.details, opened.details) && {
+      details: changedDetails(typed.details, opened.details),
+    }),
+    ...(added.length + removed.length > 0 && { needs: { added, removed } }),
+  }
+}
+
+/**
+ * The blocks to store for an edit, merged by id over the ones stored now
+ * (`mergeDetails`). A block keeps its stored Shared unless that was switched in
+ * the edit, and the stored order stands unless the edit moved a block. Null when
+ * both together are over the limit.
+ */
+export function mergeTemplateDetails(
+  { details: sent, detailsSharedChanged, detailsBase }: NonNullable<TemplateEdit['details']>,
+  stored: readonly DetailBlock[],
+): DetailBlock[] | null {
+  const merged = mergeDetails(sent, stored, detailsBase, detailsSharedChanged)
+  if (merged === null) return null
+  const blocks = keepStoredShared(merged, stored, detailsSharedChanged)
+
+  const sentIds = sent.map(({ id }) => id)
+  const kept = detailsBase.opened.filter((id) => sentIds.includes(id))
+  const moved = sentIds.filter((id) => kept.includes(id)).some((id, index) => id !== kept[index])
+  if (moved) return blocks
+
+  const byId = new Map(blocks.map((block) => [block.id, block]))
+  const order = stored.map(({ id }) => id).filter((id) => byId.has(id))
+  // From the last one back, so that the block a new one stands before is in place.
+  for (const [index, id] of [...sentIds.entries()].reverse()) {
+    if (!byId.has(id) || order.includes(id)) continue
+    const next = sentIds.slice(index + 1).find((after) => order.includes(after))
+    order.splice(next === undefined ? order.length : order.indexOf(next), 0, id)
+  }
+  return order.flatMap((id) => byId.get(id) ?? [])
+}
+
+/** The gear to store for an edit: its names added to and taken from those stored now; null over the cap. */
+export function mergeTemplateNeeds(
+  { added, removed }: NonNullable<TemplateEdit['needs']>,
+  stored: readonly string[],
+): string[] | null {
+  const gone = removed.map(gearKey)
+  const needs = uniqueNeeds([...stored.filter((name) => !gone.includes(gearKey(name))), ...added])
+  return needs.length > MAX_TEMPLATE_NEEDS ? null : needs
+}
 
 /** Whole minutes from start to end, capped at a day; the default when either is missing or out of order. */
 export function templateDurationMinutes(startAt: Date | null, endAt: Date | null): number {
@@ -244,6 +347,11 @@ export function templateNeeds(stored: unknown): string[] {
     return cleaned === null ? [] : [cleaned.name]
   })
   return uniqueNeeds(names).slice(0, MAX_TEMPLATE_NEEDS)
+}
+
+/** A stored row as the owner sees it: `details` and `needs` read again by their rules. */
+export function storedTemplate(row: EventTemplate): EventTemplate {
+  return { ...row, details: templateDetails(row.details) ?? [], needs: templateNeeds(row.needs) }
 }
 
 interface NeedsList {

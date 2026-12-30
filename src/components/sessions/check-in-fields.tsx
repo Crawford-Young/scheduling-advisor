@@ -98,9 +98,6 @@ export function CheckInFields({
                   </Label>
                   <Input
                     id={`${fieldId}-v${index}`}
-                    type="number"
-                    min={0}
-                    step={field.inputMode === 'decimal' ? 'any' : 1}
                     inputMode={field.inputMode}
                     className={`${FIELD_CLASS} font-mono tabular-nums`}
                     value={draft.values[index] ?? ''}

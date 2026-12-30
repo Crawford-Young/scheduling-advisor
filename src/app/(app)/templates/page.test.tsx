@@ -6,7 +6,7 @@ import {
   createTemplate,
   deleteTemplate,
   renameTemplate,
-  updateTemplate,
+  editTemplate,
 } from '@/server/actions/event-templates'
 import TemplatesPage, { metadata } from './page'
 
@@ -28,7 +28,7 @@ vi.mock('@/lib/logger', () => ({ logger: { error: logError } }))
 vi.mock('@/server/actions/event-templates', () => ({
   saveEventAsTemplate: vi.fn(),
   createTemplate: vi.fn(),
-  updateTemplate: vi.fn(),
+  editTemplate: vi.fn(),
   renameTemplate: vi.fn(),
   deleteTemplate: vi.fn(),
 }))
@@ -121,7 +121,7 @@ describe('TemplatesPage (#828)', () => {
       templates: [LEG_DAY],
       ownedGear: ['Yoga mat', 'Desk'],
       createTemplate,
-      updateTemplate,
+      editTemplate,
       renameTemplate,
       deleteTemplate,
     })

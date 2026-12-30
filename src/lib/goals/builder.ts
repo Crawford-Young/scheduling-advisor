@@ -9,6 +9,7 @@ import type {
   TargetInput,
   TemplateKey,
 } from '@/lib/schemas/goals'
+import { parseTypedNumber } from '@/lib/typed-number'
 import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 
 // The goal builder's form state and its conversion to `createGoal` input
@@ -121,6 +122,11 @@ export function readsEachEntry(draft: Pick<GoalTargetDraft, 'kind' | 'window'>):
   return MAINTAIN_KINDS.has(draft.kind) && draft.window === 'entry'
 }
 
+/** What a draft reads of its entries: a maintain target on the entry window reads the latest. */
+function readAggregation(draft: GoalTargetDraft): DraftAggregation {
+  return readsEachEntry(draft) ? 'latest' : draft.aggregation
+}
+
 export function takesDueDate(kind: GoalDraftKind): boolean {
   return DUE_KINDS.has(kind)
 }
@@ -166,7 +172,8 @@ export function draftUnit(
   prefs: UnitPrefs,
 ): string {
   const measure = draftMeasure(draft, existing)
-  if (measure === null || isCounting(draft, measure.dimension)) return ''
+  const aggregation = readAggregation(draft)
+  if (measure === null || isCounting({ aggregation }, measure.dimension)) return ''
   return unitLabel(measure.dimension, prefs, measure.freeUnit)
 }
 
@@ -179,11 +186,9 @@ interface AmountError {
 type Parsed = ParsedAmount | AmountError
 
 function parseAmount(raw: string): Parsed {
-  const text = raw.trim()
-  const value = Number(text)
-  if (text === '' || !Number.isFinite(value)) return { error: 'Enter a number' }
-  if (value < 0) return { error: 'Enter 0 or more' }
-  return { value }
+  const parsed = parseTypedNumber(raw)
+  if ('value' in parsed && parsed.value < 0) return { error: 'Enter 0 or more' }
+  return parsed
 }
 
 interface Converted {
@@ -252,8 +257,9 @@ function convertDraft(
   if (measure.name === '') fail('newName', 'Name the measure')
   if (measure.freeUnit === '') fail('newFreeUnit', 'Enter a unit, such as pages')
 
+  const aggregation = readAggregation(draft)
   const canonical = (n: number): number =>
-    isCounting(draft, measure.dimension) ? n : toCanonical(measure.dimension, n, prefs)
+    isCounting({ aggregation }, measure.dimension) ? n : toCanonical(measure.dimension, n, prefs)
   const amount = (field: 'value' | 'valueHi' | 'baseline'): number | null => {
     const parsed = parseAmount(draft[field])
     if ('error' in parsed) {
@@ -284,7 +290,7 @@ function convertDraft(
     label: draft.label.trim() || measure.name,
     kind: draft.kind,
     window: draft.window,
-    aggregation: readsEachEntry(draft) ? 'latest' : draft.aggregation,
+    aggregation,
     value: draft.kind === 'change' && draft.direction === 'down' ? -value : value,
     ...(COMPARATOR_KINDS.has(draft.kind) ? { comparator: draft.comparator } : {}),
     ...(valueHi === undefined ? {} : { valueHi }),

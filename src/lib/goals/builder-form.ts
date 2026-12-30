@@ -16,11 +16,14 @@ import { addDays, daysBetween } from '@/lib/iso-date'
 import {
   MAX_TARGETS_PER_GOAL,
   editedTargetDateError,
+  isAchievementKind,
   type GoalKind,
   type TargetInput,
   type TemplateKey,
-  type UpdateGoalRequest,
+  type GoalChangesRequest,
 } from '@/lib/schemas/goals'
+import { changedValues } from '@/lib/field-changes'
+import { boxText } from '@/lib/typed-number'
 import type { UnitPrefs } from '@/lib/units'
 
 // How the goal builder's form state follows its templates (cybond-specs#39
@@ -96,7 +99,7 @@ export function dayAfter(date: string): string {
 }
 
 // The edit form (`/goals/[goalId]/edit`): the stored goal back to the drafts
-// the builder holds, and those drafts to `updateGoal` input. A draft made from
+// the builder holds, and those drafts to `saveGoalChanges` input. A draft made from
 // a stored target carries that target's id as its key.
 
 /** A stored target as the owner-bound query reads it: canonical values. */
@@ -140,7 +143,7 @@ function targetToDraft(
   const amount = (canonical: number | null): string => {
     if (canonical === null) return ''
     const size = Math.abs(canonical)
-    return convert ? typedAmount(measure.dimension, size, prefs) : String(size)
+    return convert ? typedAmount(measure.dimension, size, prefs) : boxText(size)
   }
   return {
     ...newTargetDraft(target.id, target.measureId),
@@ -184,12 +187,11 @@ export function keepsBaseline(goal: Pick<StoredGoal, 'targets'>, draft: GoalTarg
   return own !== null && own.baseline !== null
 }
 
-type UpdateTarget = UpdateGoalRequest['targets'][number]
+type EditedTargetRequest = NonNullable<GoalChangesRequest['edited']>[number]
 
 /**
- * A sent target that edits a stored one: it names it by id and keeps the start
- * its history counts from. A number whose field still holds what the form
- * showed is sent as stored, at full precision, so saving a goal whose numbers
+ * A built target that edits a stored one. A number whose field still holds what
+ * the form showed is taken as stored, at full precision, so saving a goal whose numbers
  * the display rounds (80 kg read as 176.4 lb) never moves them.
  */
 function keepStored(
@@ -197,25 +199,69 @@ function keepStored(
   draft: GoalTargetDraft,
   own: StoredTarget,
   shown: GoalTargetDraft,
-): UpdateTarget {
-  const countsAlike = (draft.aggregation === 'count') === (shown.aggregation === 'count')
+): TargetInput {
+  const countsAlike = (target.aggregation === 'count') === (own.aggregation === 'count')
   const kept = (field: AmountField): number | undefined => {
     const sent = target[field]
     const was = own[field]
     if (sent === undefined || was === null) return sent
-    if (!countsAlike || draft[field].trim() !== shown[field]) return sent
+    if (!countsAlike || Number(draft[field]) !== Number(shown[field])) return sent
     return sent < 0 ? -Math.abs(was) : Math.abs(was)
   }
   const valueHi = kept('valueHi')
   const baseline = kept('baseline')
   return {
     ...target,
-    id: own.id,
     value: kept('value') as number,
     ...(valueHi === undefined ? {} : { valueHi }),
     ...(baseline === undefined ? {} : { baseline }),
-    ...(own.startsOn === null ? {} : { startsOn: own.startsOn }),
   }
+}
+
+/** What a target's number means: a signed change, a count of entries, or an amount. */
+function meaning(target: Pick<StoredTarget, 'kind' | 'aggregation'>): string {
+  return `${target.kind === 'change'} ${target.aggregation === 'count'}`
+}
+
+/** A built target as it is stored, under `id`; an edit never moves a stored starting value. */
+function asStored(id: string, target: TargetInput, own: StoredTarget | null): StoredTarget {
+  const baseline = own?.baseline ?? target.baseline ?? null
+  return {
+    ...target,
+    id,
+    comparator: target.comparator ?? null,
+    valueHi: target.valueHi ?? null,
+    baseline: isAchievementKind(target.kind) ? baseline : null,
+    startsOn: own?.startsOn ?? null,
+    dueOn: target.dueOn ?? null,
+  }
+}
+
+/**
+ * What to send of a stored target: each field that `now` changes, or null when it
+ * changes none.
+ */
+function targetChanges(own: StoredTarget, now: StoredTarget): EditedTargetRequest | null {
+  const { id } = now
+  const names = new Set<string>(Object.keys(changedValues(own, now)))
+  if (names.size === 0) return null
+  const reread = meaning(own) !== meaning(now)
+  // The same number read another way is a new number.
+  if (reread) names.add('value').add('valueHi')
+  // An empty field is one its kind has no use for, but for a due date taken away.
+  const sent = Object.entries(now).filter(
+    ([field, value]) =>
+      names.has(field) && (value !== null || (field === 'dueOn' && takesDueDate(now.kind))),
+  )
+  const amount = Math.abs(now.value)
+  const turned = names.has('value') && !reread && Math.abs(own.value) === amount
+  const shown = {
+    label: own.label,
+    kind: own.kind,
+    aggregation: own.aggregation,
+    ...(turned ? { amount } : {}),
+  }
+  return { id, shown, ...Object.fromEntries(sent) }
 }
 
 export const STARTS_TODAY_DUE_ERROR =
@@ -227,7 +273,7 @@ function keptStartDueError(start: string): string {
 }
 
 /**
- * The day an edited draft's target counts from, as `updateGoal` writes it: a
+ * The day an edited draft's target counts from, as `saveGoalChanges` writes it: a
  * target the goal does not hold yet (added here, or moved to another measure)
  * starts today, and a kept one keeps its stored start, which may be none.
  */
@@ -272,7 +318,7 @@ export interface GoalEditFields extends Pick<GoalDraftFields, 'kind' | 'targetDa
 }
 
 interface UpdateBuilt {
-  readonly input: UpdateGoalRequest
+  readonly input: GoalChangesRequest
 }
 interface UpdateInvalid {
   readonly errors: DraftErrors
@@ -280,8 +326,9 @@ interface UpdateInvalid {
 export type UpdateResult = UpdateBuilt | UpdateInvalid
 
 /**
- * The edit form's state as `updateGoal` input, or the field errors that stop
- * it. Template keys are never sent, so the goal keeps its provenance.
+ * What the edit form changed of the goal it opened with, as `saveGoalChanges`
+ * input, or the field errors that stop it. The whole form is judged, and only
+ * what differs from the goal it opened with is sent.
  */
 export function buildGoalUpdate(
   goal: StoredGoal,
@@ -303,13 +350,37 @@ export function buildGoalUpdate(
   // On a shared field the form's own message (a checkpoint outside its goal) is the one shown.
   if ('errors' in built) return { errors: { ...dueErrors, ...built.errors } }
   if (Object.keys(dueErrors).length > 0) return { errors: dueErrors }
-  const targets = built.input.targets.map((target, index): UpdateTarget => {
+  const { measures, targets, title: builtTitle, kind = 'ongoing', targetDate = null } = built.input
+  const edited: EditedTargetRequest[] = []
+  const added: NonNullable<GoalChangesRequest['added']> = []
+  const replaced = new Set<string>()
+  const now = targets.map((target, index): StoredTarget => {
     const draft = drafts[index] as GoalTargetDraft
     const own = editedTarget(goal, draft)
-    if (own === null) return target
-    return keepStored(target, draft, own, targetToDraft(own, existing, prefs))
+    if (own === null) {
+      const id = newId()
+      const moved = goal.targets.some((t) => t.id === draft.key)
+      if (moved) replaced.add(draft.key)
+      added.push({ id, ...(moved ? { replaces: draft.key } : {}), ...target })
+      return asStored(id, target, null)
+    }
+    const kept = keepStored(target, draft, own, targetToDraft(own, existing, prefs))
+    const stored = asStored(own.id, kept, own)
+    const changes = targetChanges(own, stored)
+    if (changes !== null) edited.push(changes)
+    return stored
   })
-  return { input: { ...built.input, id: goal.id, targets } }
+  const staying = new Set([...now.map(({ id }) => id), ...replaced])
+  const removed = goal.targets.map(({ id }) => id).filter((id) => !staying.has(id))
+  const changed = changedValues<object>(goal, { title: builtTitle, kind, targetDate })
+  const kindSent = 'kind' in changed
+  const fieldChanges = {
+    ...('title' in changed ? { title: builtTitle } : {}),
+    ...(kindSent ? { kind } : {}),
+    // A kind goes with its date, and an ongoing goal has none.
+    ...(targetDate !== null && (kindSent || 'targetDate' in changed) ? { targetDate } : {}),
+  }
+  return { input: { id: goal.id, ...fieldChanges, measures, edited, added, removed } }
 }
 
 /** How many days a milestone's date moved (negative when earlier); 0 with no date on a side. */

@@ -1,0 +1,71 @@
+name: Phone APK
+
+# An Android build of the phone app to try on a phone, as a file on the run's page. It needs no
+# account and no secret. It is signed with React Native's public test key, which anyone has: good
+# for trying the app, not for a store (docs/agents/phone.md).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['phone/**', '.github/workflows/phone-apk.yml']
+  # Before merging, for changes that can break the native build. Only a run on main keeps its file, so
+  # that a file to install never comes from unmerged code.
+  pull_request:
+    branches: [main]
+    paths:
+      - phone/app.json
+      - phone/package.json
+      - phone/pnpm-lock.yaml
+      - phone/pnpm-workspace.yaml
+      - phone/assets/**
+      - .github/workflows/phone-apk.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: phone
+    env:
+      EXPO_NO_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from phone/package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: phone/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm, cache-dependency-path: phone/pnpm-lock.yaml }
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+          cache-dependency-path: phone/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec expo prebuild --platform android --no-install
+      # One processor type keeps the file small; every phone sold in recent years has it.
+      - run: ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+        working-directory: phone/android
+      # Another key would build fine, but could no longer update the app already on a phone.
+      - name: Check what signed it
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs "$apk" | tee certs.txt
+          grep -qi 'SHA-256 digest: fac61745' certs.txt
+          mv "$apk" cybond.apk
+          ls -l cybond.apk
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: cybond-android
+          path: phone/cybond.apk
+          if-no-files-found: error
+          retention-days: 30

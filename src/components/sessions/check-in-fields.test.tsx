@@ -127,7 +127,7 @@ describe('CheckInFields', () => {
     const reps = within(goblet).getByRole('group', { name: 'Reps per set' })
     const sets = ['Set 1', 'Set 2', 'Set 3'].map((label) => within(reps).getByLabelText(label))
     for (const field of sets) {
-      expect(field).toHaveValue(8)
+      expect(field).toHaveValue('8')
       expect(field).toHaveAttribute('inputmode', 'numeric')
       expect(field).toHaveClass('h-11')
     }
@@ -137,11 +137,11 @@ describe('CheckInFields', () => {
 
   it('asks for each side of a per-side set, and each side of a per-side hold', () => {
     renderItems()
-    expect(within(itemGroup('Lunge')).getByLabelText('Set 1 left')).toHaveValue(6)
-    expect(within(itemGroup('Lunge')).getByLabelText('Set 1 right')).toHaveValue(6)
+    expect(within(itemGroup('Lunge')).getByLabelText('Set 1 left')).toHaveValue('6')
+    expect(within(itemGroup('Lunge')).getByLabelText('Set 1 right')).toHaveValue('6')
     const side = within(itemGroup('Side plank')).getByRole('group', { name: 'Seconds held' })
-    expect(within(side).getByLabelText('Hold 1 left')).toHaveValue(30)
-    expect(within(side).getByLabelText('Hold 1 right')).toHaveValue(30)
+    expect(within(side).getByLabelText('Hold 1 left')).toHaveValue('30')
+    expect(within(side).getByLabelText('Hold 1 right')).toHaveValue('30')
     // A hold records the weight used too, free text, empty when the plan names none.
     expect(within(itemGroup('Side plank')).getByLabelText('Weight')).toHaveValue('')
     expect(within(itemGroup('Walk')).queryByLabelText('Weight')).not.toBeInTheDocument()
@@ -150,10 +150,10 @@ describe('CheckInFields', () => {
   it('asks for minutes as a decimal, and rounds completed for intervals and circuits', () => {
     renderItems()
     const minutes = within(itemGroup('Walk')).getByLabelText('Minutes')
-    expect(minutes).toHaveValue(1.5)
+    expect(minutes).toHaveValue('1.5')
     expect(minutes).toHaveAttribute('inputmode', 'decimal')
-    expect(within(itemGroup('Bike')).getByLabelText('Out of 6')).toHaveValue(6)
-    expect(within(itemGroup('Finisher')).getByLabelText('Out of 3')).toHaveValue(3)
+    expect(within(itemGroup('Bike')).getByLabelText('Out of 6')).toHaveValue('6')
+    expect(within(itemGroup('Finisher')).getByLabelText('Out of 3')).toHaveValue('3')
   })
 
   it('edits each value, the weight and the note', async () => {
@@ -167,8 +167,8 @@ describe('CheckInFields', () => {
     await user.clear(weight)
     await user.type(weight, '30 lb')
     await user.type(within(goblet).getByLabelText('Note (optional)'), 'Easy')
-    expect(set2).toHaveValue(7)
-    expect(within(goblet).getByLabelText('Set 1')).toHaveValue(8)
+    expect(set2).toHaveValue('7')
+    expect(within(goblet).getByLabelText('Set 1')).toHaveValue('8')
     expect(weight).toHaveValue('30 lb')
     expect(within(goblet).getByLabelText('Note (optional)')).toHaveValue('Easy')
   })
@@ -181,7 +181,7 @@ describe('CheckInFields', () => {
     expect(within(walk).queryByLabelText('Minutes')).not.toBeInTheDocument()
     expect(within(walk).getByLabelText('Note (optional)')).toBeInTheDocument()
     await user.click(within(walk).getByRole('radio', { name: 'Partly' }))
-    expect(within(walk).getByLabelText('Minutes')).toHaveValue(1.5)
+    expect(within(walk).getByLabelText('Minutes')).toHaveValue('1.5')
   })
 
   it('shows an empty input for a value the draft does not hold yet', () => {
@@ -194,6 +194,6 @@ describe('CheckInFields', () => {
         onChange={() => undefined}
       />,
     )
-    expect(screen.getByLabelText('Set 1')).toHaveValue(null)
+    expect(screen.getByLabelText('Set 1')).toHaveValue('')
   })
 })

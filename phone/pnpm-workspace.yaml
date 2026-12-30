@@ -1,0 +1,10 @@
+# Why this file exists: pnpm looks upwards for a workspace file, so without one here an install in
+# phone/ would act on the web app's workspace at the repo root. This makes phone/ its own project,
+# with its own lockfile. `packages` stays empty: there is nothing else to include.
+packages: []
+# Metro and Expo's native autolinking expect the flat node_modules layout.
+nodeLinker: hoisted
+# Neither needs its build script here (both ship prebuilt binaries).
+allowBuilds:
+  '@parcel/watcher': false
+  unrs-resolver: false

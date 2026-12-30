@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 // A session check-in moves the current plan of its series, on the series row
 // and on its upcoming sessions, against a real Postgres and through the real
-// `saveCheckIn`. The series runs Monday, Wednesday and Friday at 09:00 Auckland
+// `saveCheckInChanges`. The series runs Monday, Wednesday and Friday at 09:00 Auckland
 // time, the evening before in UTC, so a weekday read in the wrong zone is the
 // wrong day. Every save plays at the session's own time (only `Date` is faked).
 
@@ -18,6 +18,7 @@ import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
+import { type CheckInItemChange, everyChange } from '@/lib/check-in-merge'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { logger } from '@/lib/logger'
 import { SERIES_CHANGED } from '@/lib/refusals'
@@ -29,7 +30,7 @@ import {
 import { PUSH_UP_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import type { DayVariant, SeriesSlot } from '@/lib/schemas/series-variants'
 import type { CheckInResult, CheckInResults, SessionItem } from '@/lib/schemas/session-plan'
-import { saveCheckIn } from '@/server/actions/check-ins'
+import { saveCheckInChanges } from '@/server/actions/check-ins'
 import { updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { addToSeriesFor } from '@/server/core/series-added'
@@ -384,6 +385,8 @@ interface SaveOptions {
   readonly at?: Date
   /** The progression is made to fail: the save still succeeds and it is logged. */
   readonly progressionFails?: boolean
+  /** The fields changed on the page: all of them unless told. */
+  readonly changed?: readonly CheckInItemChange[]
 }
 
 /** The person saves this session's check-in. A progression that fails on the quiet fails the test. */
@@ -394,8 +397,10 @@ async function save(
 ): Promise<void> {
   const { startAt } = await rowOf(eventId)
   playAt(options.at ?? new Date(startAt!.getTime() + MS_PER_HOUR))
-  const { routeId = 'main', progressionFails = false } = options
-  expect(await saveCheckIn({ eventId, routeId, results })).toHaveProperty('data')
+  const { routeId = 'main', progressionFails = false, changed = everyChange(results) } = options
+  expect(
+    await saveCheckInChanges({ eventId, routeId, routeChanged: true, results, changed }),
+  ).toHaveProperty('data')
   expect(vi.mocked(logger.error).mock.calls.length > 0).toBe(progressionFails)
   vi.mocked(logger.error).mockClear()
 }
@@ -514,6 +519,22 @@ describe('session progression on Postgres', () => {
     expect(await planks(rest)).toEqual(rest.map(() => 27))
     expect(await presses(rest)).toEqual(rest.map(() => '17.5 lb'))
     expect(await templateOf(seriesId)).toEqual(details({ plank: 27, press: '17.5 lb' }))
+  })
+
+  it('a page with older results that saves a note keeps the step of the stored ones', async () => {
+    const { seriesId, ids } = await seed()
+    const [first, ...rest] = ids
+    await save(first!, MISSED)
+    await save(first!, MET)
+    expect(await planks(rest)).toEqual(rest.map(() => 33))
+
+    const noted = MISSED.map((result) => ({ ...result, note: 'Felt easy' }))
+    const changed = noted.map(({ itemId }) => ({ itemId, fields: ['note'] }))
+    await save(first!, noted, { changed })
+
+    expect(await planks(rest)).toEqual(rest.map(() => 33))
+    expect(await presses(rest)).toEqual(rest.map(() => '22.5 lb'))
+    expect(await templateOf(seriesId)).toEqual(details({ plank: 33, press: '22.5 lb' }))
   })
 
   it('a check-in corrected to skipped takes the step back', async () => {
@@ -2084,6 +2105,8 @@ describe('the rows it may not touch', () => {
     await save(ids[0]!, [pressDone(10)])
     expect(await snapshot(ids[0]!)).toEqual(before)
 
+    // A save keeps a stored item it leaves out, so this one starts from no check-in.
+    await db.delete(checkIns).where(eq(checkIns.eventId, ids[0]!))
     await save(ids[0]!, [plankDone(30)])
     expect(await planks(ids.slice(1))).toEqual(ids.slice(1).map(() => 33))
     expect(plankIn(await templateOf(seriesId))).toBe(33)

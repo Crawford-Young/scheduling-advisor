@@ -33,9 +33,10 @@ e2e *args:
 integration:
     pnpm exec vitest run -c vitest.integration.config.ts
 
-# Write docs/api/api-v1.schema.json from the /api/v1 contract (src/lib/api-v1/contract.ts)
+# Write docs/api/api-v1.schema.json, and the phone app's copy, from src/lib/api-v1/contract.ts
 api-schema:
     pnpm exec vitest run tests/unit/lib/api-v1/json-schema.test.ts --update
+    cp docs/api/api-v1.schema.json phone/src/api/schema.json
 
 # Lint
 lint:
@@ -49,6 +50,17 @@ typecheck:
 # For a local app, `node extension/build.mjs --origin=http://localhost:3000` builds `local/`.
 extension:
     node extension/build.mjs
+
+# The phone app in phone/: install, type check, lint, format check, tests with coverage, then the
+# iOS and Android bundles into phone/dist. CI's `phone` job runs exactly this (docs/agents/phone.md).
+[working-directory: 'phone']
+phone:
+    pnpm install --frozen-lockfile
+    pnpm typecheck
+    pnpm lint
+    pnpm format:check
+    pnpm test
+    EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 pnpm bundle
 
 # Full CI suite
 check: lint typecheck test e2e

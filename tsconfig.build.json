@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "node_modules",
+    "phone",
+    "extension",
+    "evals",
+    "tests",
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ]
+}

@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# A newer commit on a PR cancels that PR's older run. Each commit on `main` has a group of its
+# own, so a run on `main` is never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Lint, types and the audit: everything `check` gated before the unit suite was sharded.
   static:
@@ -162,6 +168,21 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  # The phone app, its own project with its own lockfile: types, lint, format,
+  # tests with coverage, and the iOS and Android bundles. Not a device build.
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from phone/package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+        with: { package_json_file: phone/package.json }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm, cache-dependency-path: phone/pnpm-lock.yaml }
+      - uses: extractions/setup-just@v4
+      - run: just phone
+
   # The MCP write statements against a real Postgres, through the Neon shim.
   # Its own job so no browser shard waits on it (it wipes its database).
   integration:
@@ -269,16 +290,16 @@ jobs:
   # Branch protection requires a check named exactly `e2e`. This job is that
   # check: it runs even when a job it needs failed, was cancelled or was
   # skipped, and passes only when `check`, the integration job, the build job, the
-  # extension job and every shard succeeded (`check` is here because nothing else waits on it, so a
-  # red unit run still blocks the merge). Without `always()` it would be skipped,
+  # extension job, the phone job and every shard succeeded (`check` is here because nothing else
+  # waits on it, so a red unit run still blocks the merge). Without `always()` it would be skipped,
   # and a skipped required check lets the merge through.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [check, integration, build, extension, e2e-shard]
+    needs: [check, integration, build, extension, phone, e2e-shard]
     if: always()
     steps:
-      - name: Require check, the integration job, the build job, the extension job and every e2e shard
+      - name: Require check, the integration job, the build job, the extension job, the phone job and every e2e shard
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

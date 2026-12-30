@@ -688,3 +688,20 @@ describe('draftDose', () => {
     expect(draftDose(draft)).toMatchObject({ kind: 'circuit' })
   })
 })
+
+describe('typed minutes', () => {
+  const typed = (minutes: string): ExerciseDraft => editDose(renamed(DURATION), { minutes })
+
+  it('reads a decimal comma as a decimal point', () => {
+    expect(builtOne(typed('22,5')).dose).toMatchObject({ minutes: 22.5 })
+  })
+
+  it('says what to type for a number that reads two ways', () => {
+    expect(problemOf([typed('1,000')]).message).toContain('Write 1000 or 1 instead of 1,000.')
+  })
+
+  it('keeps stored minutes with three decimals when the exercise is untouched', () => {
+    const source = item({ dose: { kind: 'duration', minutes: 1.125 } })
+    expect(builtOne(exerciseDraftOf(source))).toStrictEqual(source)
+  })
+})

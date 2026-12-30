@@ -18,7 +18,6 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMergeEvents, seriesMerges, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { saveCheckIn } from '@/server/actions/check-ins'
 import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { createSeriesFor } from '@/server/core/series'
 import {
@@ -28,6 +27,7 @@ import {
 } from '@/server/core/series-merge'
 import { resetDatabase } from '../e2e/support/database'
 import { HOLD_STATEMENT, holdAfter, restoreFetch } from './support/race'
+import { saveWholeCheckIn } from './support/session-check-in'
 
 const OWNER = '57200000-0000-4000-8000-000000000057'
 const ZONE = 'Europe/Berlin'
@@ -40,7 +40,8 @@ const POLL_ATTEMPTS = 100
 /** Undo's batch: its guard claims the merge record. */
 const UNDO_GUARD = 'with "claimed"'
 const CHECK_IN_INSERT = 'insert into "check_ins"'
-const SAVED = { data: { savedAt: expect.any(String) } }
+const DAY_SAVED = { data: { savedAt: expect.any(String) } }
+const SAVED = { data: { ...DAY_SAVED.data, results: expect.any(Array) } }
 
 const isSeriesLock = (statement: string): boolean =>
   statement.startsWith('select') &&
@@ -205,7 +206,7 @@ async function undoRows(checkedInId: string): Promise<unknown> {
 
 /** The session page's save. No measured value, so it moves no plan. */
 const saveSession = (eventId: string): Promise<unknown> =>
-  saveCheckIn({ eventId, routeId: 'main', results: [{ itemId: 'plank', status: 'done' }] })
+  saveWholeCheckIn({ eventId, routeId: 'main', results: [{ itemId: 'plank', status: 'done' }] })
 
 /** The day's save, "did it" for each event. */
 const saveDay = (eventIds: readonly string[]): Promise<unknown> =>
@@ -216,18 +217,21 @@ interface RaceCase {
   /** The sessions checked in, each with the series Undo gives it back to. */
   readonly sessions: (merged: Merged) => readonly { readonly id: string; readonly source: string }[]
   readonly save: (ids: readonly string[]) => Promise<unknown>
+  readonly answer: typeof DAY_SAVED
 }
 
 const CASES: readonly RaceCase[] = [
   {
-    name: 'saveCheckIn, on one session',
+    name: 'saveCheckInChanges, on one session',
     sessions: ({ push, pushEvent }) => [{ id: pushEvent, source: push }],
     save: ([id]) => saveSession(id!),
+    answer: SAVED,
   },
   {
     name: 'saveDayCheckInFor, with one entry',
     sessions: ({ pull, pullEvent }) => [{ id: pullEvent, source: pull }],
     save: saveDay,
+    answer: DAY_SAVED,
   },
   {
     name: 'saveDayCheckInFor, with entries of two source series',
@@ -236,11 +240,12 @@ const CASES: readonly RaceCase[] = [
       { id: pullEvent, source: pull },
     ],
     save: saveDay,
+    answer: DAY_SAVED,
   },
 ]
 
 describe('a first check-in while an Undo is between its series lock and its events lock', () => {
-  it.each(CASES)('$name: both land, on the source series', async ({ sessions, save }) => {
+  it.each(CASES)('$name: both land, on the source series', async ({ sessions, save, answer }) => {
     const merged = await seedMerged()
     const checked = sessions(merged)
     const { refused } = holdAfter(UNDO_GUARD, isSeriesLock)
@@ -249,7 +254,7 @@ describe('a first check-in while an Undo is between its series lock and its even
 
     const [saved, undone] = await Promise.all([save(checked.map(({ id }) => id)), undoing])
 
-    expect(saved, `the save's answer; Postgres refused with [${refused.join()}]`).toEqual(SAVED)
+    expect(saved, `the save's answer; Postgres refused with [${refused.join()}]`).toEqual(answer)
     expect(undone).toEqual({ data: { seriesIds: [merged.push, merged.pull] } })
     // No deadlock, and nothing else refused and tried again.
     expect(refused).toEqual([])

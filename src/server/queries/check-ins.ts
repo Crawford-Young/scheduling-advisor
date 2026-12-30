@@ -36,7 +36,12 @@ export async function getCheckInForEvent(eventId: string): Promise<SavedCheckIn 
   if (!parsedId.success) return null
 
   const [row] = await db
-    .select({ id: checkIns.id, routeId: checkIns.routeId, results: checkIns.results })
+    .select({
+      id: checkIns.id,
+      routeId: checkIns.routeId,
+      results: checkIns.results,
+      updatedAt: checkIns.updatedAt,
+    })
     .from(checkIns)
     .where(and(eq(checkIns.eventId, parsedId.data), eq(checkIns.userId, userId)))
     .limit(1)
@@ -47,7 +52,11 @@ export async function getCheckInForEvent(eventId: string): Promise<SavedCheckIn 
     reportMessage(`Invalid check-in results on check-in ${row.id}`)
     return null
   }
-  return { routeId: row.routeId, results: results.data }
+  return {
+    routeId: row.routeId,
+    results: results.data,
+    updatedAt: row.updatedAt.toISOString(),
+  }
 }
 
 export interface WeeklyCheckInCount {

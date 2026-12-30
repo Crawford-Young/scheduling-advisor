@@ -24,7 +24,7 @@ vi.mock('@/server/queries/goals', () => ({
   getGoal: (id: string) => getGoalMock(id),
   getMeasureList: () => getMeasureListMock(),
 }))
-vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn(), updateGoal: vi.fn() }))
+vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn(), saveGoalChanges: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn() }))
@@ -170,7 +170,7 @@ describe('EditGoalPage', () => {
     expect(screen.getByLabelText('Title')).toHaveValue('Run more')
     expect(screen.getByLabelText('Goal kind')).toHaveValue('ongoing')
     expect(targetGroup(1).getByLabelText('Measure')).toHaveValue(RUNS_ID)
-    expect(targetGroup(1).getByLabelText('Value (mi)')).toHaveValue(18.64)
+    expect(targetGroup(1).getByLabelText('Value (mi)')).toHaveValue('18.64')
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Create goal' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Cancel' })).toHaveAttribute(
@@ -192,7 +192,7 @@ describe('EditGoalPage', () => {
     expect(targetGroup(2).getByLabelText('Goal type')).toHaveValue('checkpoint')
     expect(targetGroup(2).getByLabelText('Due')).toHaveValue('2027-08-01')
     const baseline = targetGroup(3).getByLabelText('Starting value (lb)')
-    expect(baseline).toHaveValue(180.8)
+    expect(baseline).toHaveValue('180.8')
     expect(baseline).toHaveAttribute('readonly')
   })
 

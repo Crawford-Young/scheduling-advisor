@@ -26,7 +26,7 @@ import {
   type SaveDayCheckInInput,
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
-import { NO_TIME } from '@/lib/refusals'
+import { CHECK_IN_GONE_ERROR, CHECK_IN_SAVE_FAILED, NO_TIME } from '@/lib/refusals'
 import { currentSeriesId, lockEvents, lockSeriesOfEvents } from '@/server/check-in-writes'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -44,8 +44,8 @@ interface Failure {
   readonly error: unknown
 }
 export type SaveDayCheckInResult = DayCheckInSaved | Failure
+export { CHECK_IN_GONE_ERROR }
 
-const SAVE_FAILED = 'Failed to save check-in'
 export const EVENT_NOT_FOUND = 'Event not found'
 /** What a caller held to the check-in window hears for an event outside it. Names no time. */
 export const CHECK_IN_WINDOW_ERROR =
@@ -507,10 +507,11 @@ export async function saveDayCheckInFor(
     if (sessionRows.length > 0) return { error: SESSION_CHECK_IN_ERROR }
 
     if (held === null) {
-      // The app's order: the answer, then the status. Same rule as saveCheckIn:
+      // The app's order: the answer, then the status. Same rule as saveCheckInChanges:
       // did → completed, didn't → pending. neon-http has no transactions; a
       // re-save repairs a status update that failed here.
-      if (!(await saveAnswers(userId, entries, byId, now, false))) return { error: SAVE_FAILED }
+      if (!(await saveAnswers(userId, entries, byId, now, false)))
+        return { error: CHECK_IN_SAVE_FAILED }
       await updateStatus(userId, did, COMPLETED, now, null)
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
@@ -535,13 +536,13 @@ export async function saveDayCheckInFor(
       // is a failure.
       if (!(await saveAnswers(userId, entries, byId, now, held.keepCompleted))) {
         revalidateCheckIns()
-        return { error: SAVE_FAILED }
+        return { error: CHECK_IN_SAVE_FAILED }
       }
     }
   } catch (error) {
     // The name only: a driver error holds the statement and its bound values, a note included.
     logger.error({ userId, errorName: errorName(unwrapQueryError(error)) }, 'saveDayCheckIn failed')
-    return { error: SAVE_FAILED }
+    return { error: CHECK_IN_SAVE_FAILED }
   }
 
   revalidateCheckIns()

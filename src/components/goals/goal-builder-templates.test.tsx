@@ -172,9 +172,9 @@ describe('GoalBuilder: starting from templates', () => {
     expect(target(1).getByLabelText('Target name (optional)')).toHaveValue(
       'Weekly running distance',
     )
-    expect(target(1).getByLabelText('Value (km)')).toHaveValue(30)
+    expect(target(1).getByLabelText('Value (km)')).toHaveValue('30')
     expect(target(3).getByLabelText('Goal type')).toHaveValue('checkpoint')
-    expect(target(3).getByLabelText('Value (km)')).toHaveValue(10)
+    expect(target(3).getByLabelText('Value (km)')).toHaveValue('10')
 
     await save(user)
     expect(screen.getByLabelText('Target date')).toHaveAccessibleDescription('Choose a target date')
@@ -311,8 +311,8 @@ describe('GoalBuilder: starting from templates', () => {
       'Starting value for Weight lost',
     )
     // Nothing is invented: the starting weight is empty until the person types it.
-    expect(target(1).getByLabelText('Starting value (kg)')).toHaveValue(null)
-    expect(target(2).getByLabelText('Value (pages)')).toHaveValue(100)
+    expect(target(1).getByLabelText('Starting value (kg)')).toHaveValue('')
+    expect(target(2).getByLabelText('Value (pages)')).toHaveValue('100')
     await save(user)
     expect(target(1).getByLabelText('Starting value (kg)')).toHaveAccessibleDescription(
       'Enter a number',
@@ -358,8 +358,8 @@ describe('GoalBuilder: starting from templates', () => {
     await user.type(weekly, '40')
     await user.click(target(2).getByRole('button', { name: 'Remove target 2' }))
     await pick(user, 'Read every week')
-    expect(target(1).getByLabelText('Value (km)')).toHaveValue(40)
-    expect(target(3).getByLabelText('Value (pages)')).toHaveValue(100)
+    expect(target(1).getByLabelText('Value (km)')).toHaveValue('40')
+    expect(target(3).getByLabelText('Value (pages)')).toHaveValue('100')
     await setDate(user, RACE_DAY)
     // The removed longest-run target stays removed; the checkpoint takes its date.
     expect(target(2).getByLabelText('Goal type')).toHaveValue('checkpoint')
@@ -369,7 +369,7 @@ describe('GoalBuilder: starting from templates', () => {
     // Unpicking a template takes its targets, and the milestone, away again.
     await pick(user, 'Marathon')
     expect(screen.getByLabelText('Goal kind')).toHaveValue('ongoing')
-    expect(target(1).getByLabelText('Value (pages)')).toHaveValue(100)
+    expect(target(1).getByLabelText('Value (pages)')).toHaveValue('100')
     expect(screen.queryByRole('group', { name: 'Target 2' })).not.toBeInTheDocument()
   })
 
@@ -377,7 +377,7 @@ describe('GoalBuilder: starting from templates', () => {
     const user = setup()
     await user.type(target(1).getByLabelText('Measure name'), 'Steps')
     await pick(user, 'Sleep enough')
-    expect(target(1).getByLabelText('Value (min)')).toHaveValue(420)
+    expect(target(1).getByLabelText('Value (min)')).toHaveValue('420')
     expect(target(2).getByLabelText('Measure name')).toHaveValue('Steps')
     await user.click(screen.getByRole('button', { name: 'Add target' }))
     expect(target(3).getByLabelText('Measure')).toHaveValue('new')

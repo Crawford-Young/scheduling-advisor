@@ -10,7 +10,7 @@ import {
   goalRowCounts,
   goalTargetRows,
   measureEntryCount,
-  replaceGoalBatch,
+  goalEditBatch,
   seedNewUser,
   storedGoalEdit,
   writeGoalBatch,
@@ -94,22 +94,22 @@ test.describe('goal create batch (real Postgres)', () => {
     const [first, second, third] = await goalTargetRows(created.goalId)
     const measureId = created.measures[0]!.id
 
-    // The kept targets swap ends (each lands on the other's old position), the
+    // The kept targets stay where they are, one of them renamed; the
     // middle one is dropped and a new one takes its place.
-    await replaceGoalBatch({
-      ...created,
+    await goalEditBatch({
+      userId: created.userId,
+      goalId: created.goalId,
+      goal: {},
       measures: [],
-      targets: [
-        { ...WEEKLY, measureId, id: third!.id, label: 'Third, renamed' },
-        { ...WEEKLY, measureId, label: 'New' },
-        { ...WEEKLY, measureId, id: first!.id, label: 'First' },
-      ],
+      edited: [{ id: third!.id, set: { label: 'Third, renamed' } }],
+      added: [{ ...WEEKLY, measureId, id: randomUUID(), label: 'New', position: 1 }],
+      removed: [second!.id],
       now: new Date(),
     })
     const after = await goalTargetRows(created.goalId)
-    expect(after.map((t) => t.label)).toEqual(['Third, renamed', 'New', 'First'])
-    expect([after[0]!.id, after[2]!.id]).toEqual([third!.id, first!.id])
-    expect(after[0]!.createdAt).toEqual(third!.createdAt)
+    expect(after.map((t) => t.label)).toEqual(['First', 'New', 'Third, renamed'])
+    expect([after[0]!.id, after[2]!.id]).toEqual([first!.id, third!.id])
+    expect(after[2]!.createdAt).toEqual(third!.createdAt)
     expect(after.map((t) => t.id)).not.toContain(second!.id)
     expect(after[1]!.createdAt).not.toEqual(first!.createdAt)
   })
@@ -129,15 +129,22 @@ test.describe('goal create batch (real Postgres)', () => {
       }
       await writeGoalBatch(theirs)
       const [target] = await goalTargetRows(theirs.goalId)
-      await replaceGoalBatch({
-        ...mine,
+      const ownBefore = await goalTargetRows(mine.goalId)
+      expect(ownBefore).toHaveLength(1)
+      await goalEditBatch({
+        userId: mine.userId,
+        goalId: mine.goalId,
+        goal: {},
         measures: [],
-        targets: [{ ...WEEKLY, measureId: mine.measures[0]!.id, id: target!.id, label: 'Taken' }],
+        edited: [{ id: target!.id, set: { label: 'Taken' } }],
+        added: [],
+        removed: [target!.id],
         now: new Date(),
       })
-      // The update binds my goal and my user id, so it matched no row of theirs.
+      // The writes bind my goal and my user id, so they matched no row of theirs,
+      // and an edit touches only the targets it names, so mine is as it was.
       expect((await goalTargetRows(theirs.goalId)).map((t) => t.label)).toEqual(['Theirs'])
-      expect(await goalTargetRows(mine.goalId)).toEqual([])
+      expect(await goalTargetRows(mine.goalId)).toEqual(ownBefore)
     } finally {
       await deleteUser(other.id)
     }
@@ -148,21 +155,21 @@ test.describe('goal create batch (real Postgres)', () => {
       ['First', 'Second'].map((label) => ({ ...WEEKLY, measureId, label })),
     )
     await writeGoalBatch(created)
-    const [first] = await goalTargetRows(created.goalId)
+    const [first, second] = await goalTargetRows(created.goalId)
     const measureId = created.measures[0]!.id
     const edit = {
-      ...created,
-      title: 'Renamed',
+      userId: created.userId,
+      goalId: created.goalId,
+      goal: { title: 'Renamed' },
       measures: [{ ...created.measures[0]!, id: randomUUID(), name: 'Another measure' }],
-      targets: [
-        { ...WEEKLY, measureId, id: first!.id, label: 'First, renamed' },
-        { ...WEEKLY, measureId, label: 'New' },
-      ],
+      edited: [{ id: first!.id, set: { label: 'First, renamed' } }],
+      added: [{ ...WEEKLY, measureId, id: randomUUID(), label: 'New', position: 2 }],
+      removed: [second!.id],
       now: new Date(),
     }
     await archiveGoalRow(created.goalId, true)
     // The goal update matched no row, so the batch was rolled back as a whole.
-    expect(await replaceGoalBatch(edit)).toBe(false)
+    expect(await goalEditBatch(edit)).toBe(false)
     expect(await storedGoalEdit(created.goalId)).toMatchObject({
       title: 'Run every week',
       targets: [{ label: 'First' }, { label: 'Second' }],
@@ -171,7 +178,7 @@ test.describe('goal create batch (real Postgres)', () => {
 
     // Restored, the same edit applies.
     await archiveGoalRow(created.goalId, false)
-    expect(await replaceGoalBatch(edit)).toBe(true)
+    expect(await goalEditBatch(edit)).toBe(true)
     expect(await storedGoalEdit(created.goalId)).toMatchObject({
       title: 'Renamed',
       targets: [{ label: 'First, renamed' }, { label: 'New' }],
