@@ -68,8 +68,12 @@ export function lengthOfDraft({ startAt, endAt }: EventDraft, timeZone: string):
     : lengthOf(startAt, endAt, timeZone)
 }
 
-/** Starts it there; its end moves along. */
+/** Starts it there; its end moves along. An end at the start itself stays the mistake it is. */
 export function startedAt(draft: EventDraft, slot: Slot, timeZone: string): EventDraft {
+  if (!draft.allDay && draft.startAt !== null && draft.startAt === draft.endAt) {
+    const { startAt } = timedAt(slot, timeZone)
+    return { ...draft, startAt, endAt: startAt }
+  }
   const time = draft.allDay
     ? movedBy(draft, slot, timeZone)
     : timedAt(slot, timeZone, lengthOfDraft(draft, timeZone))

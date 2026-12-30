@@ -349,7 +349,10 @@ export function ChangeQuestion(props: ChangeQuestionProps): ReactElement | null 
       case 'changed_elsewhere':
         return {
           title: 'This event was changed somewhere else',
-          lines: [presentTimeText(stage.event, clock), 'Your change was not saved.'],
+          lines: [
+            presentTimeText(stage.event, clock),
+            isDelete ? 'It was not deleted.' : 'Your change was not saved.',
+          ],
           choices: [close],
         }
       case 'refused':

@@ -671,6 +671,25 @@ describe('editing', () => {
     ).toBeOnTheScreen()
   })
 
+  it('says so as well when that came in under a question', async () => {
+    const event = await held({ fixed: true })
+    const now = { ...event, startAt: at('19:00'), endAt: at('20:00') }
+    let arrive = (): void => undefined
+    jest
+      .spyOn(source, 'getEvent')
+      .mockImplementation(
+        () => new Promise((resolve) => (arrive = () => resolve({ ok: true, data: now }))),
+      )
+    await show({ kind: 'edit', event })
+    await type('Title', 'Clay')
+    await press('Save')
+    arrive()
+    await pass()
+    await back()
+
+    expect(screen.getByText(/^This event was changed somewhere else/)).toBeOnTheScreen()
+  })
+
   it('says nothing of a change that was saved and whose answer was lost', async () => {
     const event = await held()
     const real = edit.getMockImplementation()!

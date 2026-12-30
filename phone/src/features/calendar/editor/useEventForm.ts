@@ -183,10 +183,11 @@ export function useEventForm(options: EventFormOptions): EventForm {
       if (event === null || news === null) return
       setDraft(rebased(event, now, draft))
       // The list of events leaves out the notes: to learn them is no news. Nor is an own save, also
-      // one whose answer was lost, or what the question on show says already.
+      // one whose answer was lost, or what the answer on show says already.
       const open = changesOf(now, draft) ?? {}
       const isOther = Object.keys(news).some((field) => field in open)
-      if (isOther && event.description !== undefined && stage === null && !isLocked) setIsNews(true)
+      const isSaid = stage?.name === 'changed_elsewhere' || stage?.name === 'sending' || isLocked
+      if (isOther && event.description !== undefined && !isSaid) setIsNews(true)
     },
   }
 }

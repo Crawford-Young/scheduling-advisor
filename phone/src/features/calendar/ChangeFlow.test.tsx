@@ -251,6 +251,15 @@ describe('a delete', () => {
     expect(remove.mock.calls[0]?.[1]).toMatchObject({ allowFixed: 'true' })
   })
 
+  it('of an event changed elsewhere says that it is still there', async () => {
+    remove.mockResolvedValue(refused('event_changed', { ...SAVED, startAt: at('19:00') }))
+    await show(SINGLE, null)
+    await press('Delete event')
+
+    expect(screen.getByText('It was not deleted.')).toBeOnTheScreen()
+    expect(screen.queryByText('Your change was not saved.')).toBeNull()
+  })
+
   it('asks again when the event is fixed by now', async () => {
     remove.mockResolvedValueOnce(refused('event_fixed'))
     await show(SINGLE, null)
