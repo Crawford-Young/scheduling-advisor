@@ -3,7 +3,11 @@ import {
   API_ERROR_CODES,
   API_ERROR_STATUS,
   API_ROUTES,
+  apiErrorSchema,
   checkInSchema,
+  createEventRequestSchema,
+  deleteEventQuerySchema,
+  editEventRequestSchema,
   eventSchema,
   habitsQuerySchema,
   planItemSchema,
@@ -100,6 +104,111 @@ describe('the check-in request', () => {
   })
 })
 
+const EVENT_ID = '3f1d2c4b-5a69-4788-9c0d-1e2f3a4b5c6d'
+const NEW_EVENT = {
+  id: EVENT_ID,
+  title: 'Read a chapter',
+  startAt: '2027-01-04T15:00:00.000Z',
+  endAt: '2027-01-04T16:00:00.000Z',
+}
+
+describe('the create request', () => {
+  const ask = (body: object): boolean => createEventRequestSchema.safeParse(body).success
+
+  it('takes the four fields an event needs, and the rest of the form', () => {
+    expect(ask(NEW_EVENT)).toBe(true)
+    expect(ask({ ...NEW_EVENT, allDay: false, location: null, color: 'teal', fixed: true })).toBe(
+      true,
+    )
+  })
+
+  it('trims a place and a description, and stores an empty one as none', () => {
+    const { location, description } = createEventRequestSchema.parse({
+      ...NEW_EVENT,
+      location: '  Park ',
+      description: '   ',
+    })
+    expect(location).toBe('Park')
+    expect(description).toBeNull()
+  })
+
+  it.each([
+    ['no id', { id: undefined }],
+    ['an id that is no uuid', { id: 'local-1' }],
+    ['a blank title', { title: '  ' }],
+    ['a title past the cap', { title: 'x'.repeat(201) }],
+    ['a title with U+0000', { title: NUL }],
+    ['a place with half a surrogate pair', { location: HALF_PAIR }],
+    ['a description past the cap', { description: 'x'.repeat(2001) }],
+    ['no end', { endAt: undefined }],
+    ['an end at the start', { endAt: NEW_EVENT.startAt }],
+    ['a start with an offset', { startAt: '2027-01-04T09:00:00.000-06:00' }],
+    ['a year no column can hold', { startAt: '0000-01-04T15:00:00.000Z' }],
+    ['a colour of its own', { color: '#ff0000' }],
+    ['the name of the default colour', { color: 'default' }],
+    ['a user id', { userId: 'someone' }],
+    ['a visibility', { visibility: 'public' }],
+  ])('refuses %s', (_, change) => {
+    expect(ask({ ...NEW_EVENT, ...change })).toBe(false)
+  })
+})
+
+const IN_SERIES = { scope: 'series', seriesSeen: EVENT_ID }
+
+describe('the edit request', () => {
+  const SEEN = { startAt: NEW_EVENT.startAt, endAt: NEW_EVENT.endAt, allDay: false }
+  const MOVED = { startAt: '2027-01-05T15:00:00.000Z', endAt: '2027-01-05T16:00:00.000Z' }
+  const UNTIMED = { startAt: null, endAt: null, allDay: false }
+  const ask = (change: object): boolean =>
+    editEventRequestSchema.safeParse({ scope: 'event', timeSeen: SEEN, ...change }).success
+
+  it.each([
+    ['a title', { title: 'Read two chapters' }],
+    ['the colour taken off, in series', { color: null, ...IN_SERIES }],
+    ['a new end alone', { endAt: '2027-01-04T17:00:00.000Z' }],
+    ['a move', MOVED],
+    ['a time for an event without one', { ...MOVED, timeSeen: UNTIMED }],
+    ['a rename of an event without a time', { title: 'Read', timeSeen: UNTIMED }],
+  ])('takes %s', (_, change) => {
+    expect(ask(change)).toBe(true)
+  })
+
+  it.each([
+    ['nothing to change', {}],
+    ['nothing to change in series', IN_SERIES],
+    ['a series scope that does not name the series', { title: 'Read', scope: 'series' }],
+    ['a series named for one event', { title: 'Read', seriesSeen: EVENT_ID }],
+    ['a confirmation alone', { allowFixed: true }],
+    ['no time seen', { title: 'Read', timeSeen: undefined }],
+    ['an unknown scope', { title: 'Read', scope: 'day' }],
+    ['a start past the end seen', { startAt: '2027-01-04T18:00:00.000Z' }],
+    ['a time taken away', { startAt: null, endAt: null }],
+    ['a start alone for an event without a time', { startAt: SEEN.startAt, timeSeen: UNTIMED }],
+    ['a blank title', { title: ' ' }],
+    ['a plan', { title: 'Read', details: [] }],
+  ])('refuses %s', (_, change) => {
+    expect(ask(change)).toBe(false)
+  })
+})
+
+describe('the delete query', () => {
+  const ask = (query: object): boolean => deleteEventQuerySchema.safeParse(query).success
+
+  it('takes a scope, and the confirmation of a fixed event', () => {
+    expect(ask({ scope: 'event' })).toBe(true)
+    expect(ask({ ...IN_SERIES, allowFixed: 'true' })).toBe(true)
+  })
+
+  it('refuses no scope, an unknown one and an unknown key', () => {
+    expect(ask({})).toBe(false)
+    expect(ask({ scope: 'day' })).toBe(false)
+    expect(ask({ scope: 'series' })).toBe(false)
+    expect(ask({ scope: 'event', seriesSeen: EVENT_ID })).toBe(false)
+    expect(ask({ scope: 'event', allowFixed: 'yes' })).toBe(false)
+    expect(ask({ scope: 'event', added: 'delete' })).toBe(false)
+  })
+})
+
 describe('the answers', () => {
   it('stay open to a new field', () => {
     const profile = {
@@ -132,6 +241,12 @@ describe('the answers', () => {
         plan: null,
       }).success,
     ).toBe(true)
+  })
+
+  it('name an error with or without the event it is about', () => {
+    const error = { code: 'event_changed', message: 'Changed' }
+    expect(apiErrorSchema.safeParse({ error }).success).toBe(true)
+    expect(apiErrorSchema.safeParse({ error, event: { id: EVENT_ID } }).success).toBe(false)
   })
 
   it('never carry the mark of an edited plan item', () => {

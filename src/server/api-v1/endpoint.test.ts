@@ -30,15 +30,22 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
   ...store,
 }))
 
-import { API_ERROR_CODES, API_ERROR_STATUS, apiErrorSchema } from '@/lib/api-v1/contract'
+import {
+  API_ERROR_CODES,
+  API_ERROR_STATUS,
+  apiErrorSchema,
+  type ApiEvent,
+} from '@/lib/api-v1/contract'
 import { NOT_FOUND } from '@/lib/refusals'
 import {
   API_BODY_MAX_BYTES,
   apiError,
   invalidRequest,
+  refusalResponse,
   refuseAllBut,
   serveApi,
   serveQuery,
+  serveQueryWrite,
   serveWrite,
   writtenResponse,
 } from '@/server/api-v1/endpoint'
@@ -242,6 +249,12 @@ describe('serveQuery', () => {
     expect(read).toHaveBeenCalledOnce()
   })
 
+  it('answers a read’s own refusal by its code', async () => {
+    const read = vi.fn(async () => ({ refusal: 'not_in_series' }) as const)
+    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), route, read)
+    await expectError(answer, 'not_in_series')
+  })
+
   it('answers 400 naming the bad parameter, and reads nothing', async () => {
     const read = vi.fn()
     const answer = await serveQuery(request(undefined, `${URL_BASE}?day=monday`), route, read)
@@ -264,6 +277,40 @@ describe('serveQuery', () => {
     })
     await expectError(answer, 'invalid_request')
     expect(read).not.toHaveBeenCalled()
+  })
+})
+
+describe('serveQueryWrite', () => {
+  const schema = z.strictObject({ scope: z.enum(['one', 'all']) })
+  const write = vi.fn<(userId: string, query: { scope: string }) => Promise<Response>>()
+  const asked = (query: string): Request => request(undefined, `${URL_BASE}${query}`)
+
+  beforeEach(() => {
+    write.mockImplementation(async () => Response.json({ ok: true }))
+  })
+
+  it('hands the write the token’s user and the parsed query, on the write limit', async () => {
+    expect((await serveQueryWrite(asked('?scope=all'), schema, write)).status).toBe(200)
+    expect(write).toHaveBeenCalledExactlyOnceWith('user-1', { scope: 'all' })
+    expect(limiters.apiWriteRatelimit.limit).toHaveBeenCalledExactlyOnceWith('api-w:u:user-1')
+  })
+
+  it.each(['', '?scope=some', '?scope=all&scope=one', '?scope=all&userId=user-2'])(
+    'refuses the query "%s", writing nothing',
+    async (query) => {
+      await expectError(await serveQueryWrite(asked(query), schema, write), 'invalid_request')
+      expect(write).not.toHaveBeenCalled()
+    },
+  )
+
+  it('refuses a user over their write limit, and every write while the limiter is down', async () => {
+    limiters.apiWriteRatelimit.limit.mockResolvedValueOnce({ success: false })
+    const over = await serveQueryWrite(asked('?scope=all'), schema, write)
+    await expectError(over, 'too_many_requests')
+    limiters.apiWriteRatelimit.limit.mockRejectedValueOnce(new Error('upstash down'))
+    const down = await serveQueryWrite(asked('?scope=all'), schema, write)
+    await expectError(down, 'too_many_requests')
+    expect(write).not.toHaveBeenCalled()
   })
 })
 
@@ -386,12 +433,54 @@ describe('the answers', () => {
     ])
   })
 
-  it('refuses every method but the allowed one, in the error shape, with no CORS header', async () => {
+  it('refuses every method but the allowed ones, in the error shape, with no CORS header', async () => {
     const refused = refuseAllBut('PUT')
     expect(Object.keys(refused).sort()).toEqual(['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST'])
     const answer = refused.OPTIONS()
     expect(answer.headers.get('Allow')).toBe('PUT')
     expect(answer.headers.get('Access-Control-Allow-Origin')).toBeNull()
     await expectError(answer, 'method_not_allowed')
+
+    const two = refuseAllBut('GET', 'DELETE')
+    expect(Object.keys(two).sort()).toEqual(['OPTIONS', 'PATCH', 'POST', 'PUT'])
+    expect(two.PATCH().headers.get('Allow')).toBe('GET, DELETE')
+  })
+
+  const EVENT: ApiEvent = {
+    id: '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+    title: 'Core',
+    startAt: null,
+    endAt: null,
+    allDay: false,
+    status: 'pending',
+    fixed: false,
+    tracked: false,
+    seriesId: null,
+    location: null,
+    color: null,
+    description: null,
+    checkIn: null,
+    hasPlan: false,
+    plan: null,
+  }
+
+  it('of a refusal carries the event it is about, and no field the contract does not name', async () => {
+    const stored = { ...EVENT, visibility: 'private' }
+    const answer = refusalResponse({ refusal: 'event_changed', event: stored })
+    expect(await answer.clone().json()).toMatchObject({ event: EVENT })
+    expect(JSON.stringify(await answer.clone().json())).not.toContain('visibility')
+    await expectError(answer, 'event_changed')
+
+    const bare = refusalResponse({ refusal: 'not_found' })
+    expect(await bare.clone().json()).not.toHaveProperty('event')
+    await expectError(bare, 'not_found')
+  })
+
+  it('of a refusal whose event is off the contract is a fault, reported by where', async () => {
+    const event = { ...EVENT, title: 7 } as unknown as ApiEvent
+    await expectError(refusalResponse({ refusal: 'event_changed', event }), 'server_error')
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      new Error('API answer of event_changed is off the contract at title'),
+    )
   })
 })
