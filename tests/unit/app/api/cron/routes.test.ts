@@ -23,7 +23,7 @@ const cleanupRoute = await import('@/app/api/cron/cleanup-conversations/route')
 const remindersRoute = await import('@/app/api/cron/send-reminders/route')
 
 const SECRET = 'route-test-cron-secret'
-const SWEEP_COUNTS = { codes: 1, tokens: 2, grants: 3, clients: 4, audit: 5 }
+const SWEEP_COUNTS = { codes: 1, tokens: 2, grants: 3, clients: 4, audit: 5, keptGrants: 6 }
 const CLEANUP_COUNTS = { conversations: 6 }
 const REMINDER_COUNTS = { claimed: 2, sent: 3 }
 

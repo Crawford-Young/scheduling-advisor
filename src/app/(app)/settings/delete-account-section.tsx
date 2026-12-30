@@ -15,7 +15,7 @@ export function DeleteAccountSection(person: DeleteAccountPerson): React.JSX.Ele
   return (
     <SettingsSection id="delete-account" title="Delete account">
       <Row
-        label="Delete your account and everything in it"
+        label="Delete your account and what is in it"
         description="You cannot undo this."
         trailing={
           <AlertDialog

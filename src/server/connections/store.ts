@@ -10,7 +10,7 @@ import {
 } from '@/lib/google-calendar-scopes'
 import { logger } from '@/lib/logger'
 import { TokenDecryptError, decryptToken, encryptToken } from '@/lib/token-crypto'
-import { deselectAll, detachAll } from '@/server/google-import/stop'
+import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
 
 // The one reader and writer of `connections` (cybond-specs#63). A PLAIN
@@ -245,7 +245,11 @@ export async function saveConnection({
   const pickedElsewhere =
     replaces || (provider === GOOGLE && connected === null && signIn === undefined)
   const stopImport = pickedElsewhere
-    ? [deselectAll(userId, now, stored), ...detachAll(userId, now, { when: stored })]
+    ? [
+        markImported(userId, { when: stored }),
+        deselectAll(userId, now, stored),
+        ...detachAll(userId, now, { when: stored }),
+      ]
     : []
   const [, saved] = await run(db.batch([lockPerson(userId), save, ...clearSignIn, ...stopImport]))
   return saved.length > 0
@@ -344,6 +348,7 @@ export async function takeSignInCalendar(
   // The import stops before the connection goes: `another` looks at it.
   const first = [
     lockPerson(userId),
+    markImported(userId, { when }),
     deselectAll(userId, now, when),
     ...detachAll(userId, now, { when }),
   ] as const

@@ -84,7 +84,6 @@ let capturedOnEventResolved:
 let capturedCarriedProposals: readonly CarriedProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
-let capturedSignupDeal: { readonly label: string; readonly tokens: number } | null | undefined
 let capturedWalk: { readonly eventId: string; readonly checkedIn: boolean } | undefined
 let chatSurfaceMounts = 0
 
@@ -101,7 +100,6 @@ vi.mock('@/components/chat/chat-surface', () => ({
     inlineDayPreview,
     onTitleGenerated,
     onEnsureConversation,
-    signupDeal,
     prefill,
     awaitingReply,
     showStarters,
@@ -127,14 +125,12 @@ vi.mock('@/components/chat/chat-surface', () => ({
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
     onEnsureConversation?: () => Promise<{ id: string }>
-    signupDeal?: { readonly label: string; readonly tokens: number } | null
     prefill?: string
     awaitingReply?: boolean
     showStarters?: boolean
     walk?: { readonly eventId: string; readonly checkedIn: boolean }
   }) => {
     capturedWalk = walk
-    capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
     capturedOnEnsureConversation = onEnsureConversation
     React.useEffect(() => {
@@ -512,19 +508,6 @@ describe('FullPageChatLayout', () => {
       )
       expect(capturedInitialBalance).toBe(42)
       expect(capturedInitialMessages).toBe(initialMessages)
-    })
-
-    it('hands ChatSurface the active signup deal for the top-up note', () => {
-      const deal = { label: 'Launch week', tokens: 50 }
-      render(
-        <FullPageChatLayout
-          conversation={conversation}
-          initialMessages={initialMessages}
-          tokenBalance={0}
-          signupDeal={deal}
-        />,
-      )
-      expect(capturedSignupDeal).toEqual(deal)
     })
 
     // cybond-specs#29: the server-built day reflection seeds the composer; the

@@ -9,9 +9,12 @@ import { USAGE, describePromotion, parseCommand } from './promotion-args.mjs'
 
 const url = process.env.DATABASE_URL ?? ''
 
+// `grants` counts every grant given: a deleted account leaves its own as a row in
+// deleted_account_grants. A deal is ended, never deleted; both tables refuse it.
 const COLUMNS = `p.id, p.kind, p.code, p.label, p.tokens, p.starts_at AS "startsAt",
   p.ends_at AS "endsAt", p.max_grants AS "maxGrants",
-  (SELECT count(*)::int FROM promotion_grants g WHERE g.promotion_id = p.id) AS grants`
+  ((SELECT count(*) FROM promotion_grants g WHERE g.promotion_id = p.id) +
+   (SELECT count(*) FROM deleted_account_grants k WHERE k.promotion_id = p.id))::int AS grants`
 
 /** @param {ReturnType<typeof neon>} sql */
 async function list(sql, now) {

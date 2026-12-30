@@ -35,6 +35,7 @@ import {
   importShared,
   NEW_YORK,
   OWNER,
+  remove,
   restoreFetch,
   RULE,
   saveSeries,
@@ -100,6 +101,58 @@ describe('a series carried on after a disconnect with "remove"', () => {
     expect(await saveSeries({ startMinutes: TEN })).not.toHaveProperty('error')
 
     expect(await closed()).toEqual([HIDDEN, OTHER])
+  })
+})
+
+describe('a series carried on once its only hidden session is shown again', () => {
+  /** `carriedOn`, then the first hidden session is shown and another one hidden. */
+  async function hiddenAfter(): Promise<void> {
+    await carriedOn()
+    await show(HIDDEN)
+    expect(await choices()).toEqual([])
+    await hide(OTHER)
+  }
+
+  it('remembers the next session the person hides', async () => {
+    await hiddenAfter()
+
+    expect(await originals()).toEqual([OTHER])
+  })
+
+  it('keeps it hidden through new weekdays and back, as a linked series does', async () => {
+    const newDaysAndBack = async (): Promise<readonly string[]> => {
+      expect(await saveSeries({ weekdays: [WE] })).not.toHaveProperty('error')
+      expect(await saveSeries({ weekdays: [TU, WE] })).not.toHaveProperty('error')
+      return closed()
+    }
+    await importShared(RULE)
+    await hide(OTHER)
+    const linked = await newDaysAndBack()
+    expect(linked).toContain(OTHER)
+
+    await hiddenAfter()
+
+    expect(await newDaysAndBack()).toEqual(linked)
+  })
+
+  it('keeps it hidden when it is deleted and the series moves to a new hour', async () => {
+    await hiddenAfter()
+
+    await remove(OTHER)
+    expect(await saveSeries({ startMinutes: TEN })).not.toHaveProperty('error')
+
+    expect(await closed()).toEqual([OTHER])
+  })
+
+  it('shows it once the person shows it', async () => {
+    await hiddenAfter()
+
+    await show(OTHER)
+    expect(await choices()).toEqual([])
+    expect(await saveSeries({ weekdays: [WE] })).not.toHaveProperty('error')
+    expect(await saveSeries({ weekdays: [TU, WE] })).not.toHaveProperty('error')
+
+    expect(await closed()).toEqual([])
   })
 })
 
