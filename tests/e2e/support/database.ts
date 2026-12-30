@@ -703,15 +703,18 @@ export async function seedChatFixtures(): Promise<void> {
 /**
  * Stores one exchange the way `/api/chat` does (the user's text, then the
  * reply), for a spec that answers that route itself and so never reaches it.
+ * `clientMessageId` is the id the browser sent the text with: a chat opened
+ * again finds the turn of a card it drew by it.
  */
 export async function recordChatExchange(
   conversationId: string,
   userText: string,
   replyText: string,
+  clientMessageId?: string,
 ): Promise<void> {
   const now = Date.now()
   await db.insert(schema.messages).values([
-    { conversationId, role: 'user', content: userText, createdAt: new Date(now) },
+    { conversationId, role: 'user', content: userText, clientMessageId, createdAt: new Date(now) },
     {
       conversationId,
       role: 'assistant',
