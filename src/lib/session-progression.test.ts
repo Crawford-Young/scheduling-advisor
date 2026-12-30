@@ -286,6 +286,10 @@ describe('progressItem: weighted sets going up', () => {
     expectDose(item(sets({ weight: '30 lb' })), reps(TOPPED, logged), sets({ weight: '32.5 lb' }))
   })
 
+  it('starts from a weight logged with a comma when none was planned', () => {
+    expectDose(item(sets()), reps(TOPPED, '22,5 lb'), sets({ weight: '22.5 lb' }))
+  })
+
   it('does not guess at a logged weight that reads two ways', () => {
     expectRepeat(item(sets({ weight: '30 lb' })), reps(TOPPED, '30,500'))
   })

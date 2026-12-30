@@ -143,14 +143,10 @@ function parseWeight(text: string | undefined): Weight | null {
   }
 }
 
-/**
- * The logged weight; a bare number is in the unit of the planned one. It is typed
- * by hand, so a comma marks decimals too, but not before three digits ("1,000").
- */
+/** The logged weight; a bare number is in the unit of the planned one. */
 function liftedWeight(logged: string | undefined, planned: Weight): Weight | null {
-  const text = logged?.replace(DECIMAL_COMMA, '$1.$2')
-  const bare = BARE_NUMBER.exec(text ?? '')
-  return bare === null ? parseWeight(text) : { ...planned, amount: Number(bare[1]) }
+  const bare = BARE_NUMBER.exec(logged ?? '')
+  return bare === null ? parseWeight(logged) : { ...planned, amount: Number(bare[1]) }
 }
 
 function stepOf({ amount, unit }: Weight): number {
@@ -262,7 +258,8 @@ function nextSets(
   loggedText: string | undefined,
   week: readonly SessionItem[],
 ): SessionItem {
-  const logged = loadOf(loggedText)
+  // Typed by hand, so a comma marks decimals too, but not before three digits ("1,000").
+  const logged = loadOf(loggedText?.replace(DECIMAL_COMMA, '$1.$2'))
   if (loadOf(dose.weight) === undefined && logged !== undefined) {
     // Nobody planned a weight: the one lifted is where the plan starts.
     const start = isMet ? parseWeight(logged) : null
