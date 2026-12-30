@@ -1,10 +1,12 @@
 // The agenda: a section for each day that has something, with the texts of its rows.
 
 import { addDays, formatDayTitle } from './days'
-import { formatStartAndLength, formatTime } from './event-time'
+import { formatTime, lengthText } from './event-time'
 import { partTime, type DayPart, type DayParts } from './calendar-parts'
 import { buildDay } from './today'
 import type { Habits } from './types'
+
+const MS_PER_MINUTE = 60_000
 
 export interface AgendaRow {
   readonly key: string
@@ -35,13 +37,11 @@ function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-function lengthOf(
-  { event, fromBefore }: DayPart,
-  { timeZone, use24h }: AgendaInput,
-): string | null {
+function lengthOf({ event, fromBefore }: DayPart): string | null {
   if (event.allDay || fromBefore) return null
-  // "5:30 PM, 1 hr", or the start alone.
-  return formatStartAndLength(event.startAt, event.endAt, timeZone, use24h).split(', ')[1] ?? null
+  if (event.endAt === null) return null
+  const minutes = Math.round((Date.parse(event.endAt) - Date.parse(event.startAt)) / MS_PER_MINUTE)
+  return minutes > 0 ? lengthText(minutes) : null
 }
 
 /** The habit's week, by the rules Today has. */
@@ -60,7 +60,7 @@ function rowOf(part: DayPart, input: AgendaInput): AgendaRow {
     event.allDay || fromBefore
       ? capitalized(partTime(part, timeZone, use24h))
       : formatTime(event.startAt, timeZone, use24h)
-  const details = [lengthOf(part, input), event.location, progressOf(part, input)].filter(
+  const details = [lengthOf(part), event.location, progressOf(part, input)].filter(
     (text) => text !== null,
   )
   return {

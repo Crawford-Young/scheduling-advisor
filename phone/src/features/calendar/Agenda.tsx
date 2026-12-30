@@ -17,9 +17,9 @@ import {
 import type { DayParts } from '@/pure/calendar-parts'
 import { formatDayLabel } from '@/pure/days'
 import type { Habits, ScheduleEvent } from '@/pure/types'
-import { eventColor } from '@/theme/event-colors'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
+import { fillOf } from './event-look'
 
 const PIN_SIZE = 18
 const TIME_WIDTH = 72
@@ -62,7 +62,7 @@ function Row({ row, onOpenEvent }: RowProps): ReactElement {
           <View
             testID="event-bar"
             className="w-1 rounded-full"
-            style={{ backgroundColor: eventColor(event.color) }}
+            style={{ backgroundColor: fillOf(event) }}
           />
           <View className="flex-1 justify-center">
             <Text className="font-sans-medium text-base leading-[22px] text-foreground">
@@ -85,7 +85,13 @@ function Row({ row, onOpenEvent }: RowProps): ReactElement {
   )
 }
 
-function SectionTitle({ section }: { readonly section: AgendaSection }): ReactElement {
+interface SectionTitleProps {
+  readonly section: AgendaSection
+  /** A line sets a day apart from the one above. */
+  readonly divided: boolean
+}
+
+function SectionTitle({ section, divided }: SectionTitleProps): ReactElement {
   const { date, title, subtitle } = section
   const day = formatDayLabel(date)
 
@@ -94,7 +100,8 @@ function SectionTitle({ section }: { readonly section: AgendaSection }): ReactEl
       accessible
       accessibilityRole="header"
       accessibilityLabel={day.startsWith(title) ? day : `${title}, ${day}`}
-      className="flex-row flex-wrap items-baseline gap-x-2 bg-background px-4 pb-1 pt-3"
+      className="flex-row flex-wrap items-baseline gap-x-2 border-border bg-background px-4 pb-1 pt-3"
+      style={divided ? { borderTopWidth: 1 } : undefined}
     >
       <Text className="font-sans-bold text-[17px] leading-6 text-foreground">{title}</Text>
       <Text className="font-sans text-sm text-muted-foreground">{subtitle}</Text>
@@ -148,7 +155,9 @@ export function Agenda(props: AgendaProps): ReactElement {
       initialNumToRender={FIRST_ROWS}
       stickySectionHeadersEnabled
       refreshControl={refreshControl}
-      renderSectionHeader={({ section }) => <SectionTitle section={section} />}
+      renderSectionHeader={({ section }) => (
+        <SectionTitle section={section} divided={section.date !== sections[0]!.date} />
+      )}
       renderItem={({ item }) => <Row row={item} onOpenEvent={onOpenEvent} />}
       onContentSizeChange={open}
       // Too far down to be drawn yet: the list stays at the top.

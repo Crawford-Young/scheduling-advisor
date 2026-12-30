@@ -2,6 +2,7 @@ import { useState, type ReactElement, type ReactNode } from 'react'
 import { RefreshControl, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Button } from '@/components/Button'
+import { DemoBadge } from '@/components/DemoBadge'
 import type { WeekState } from '@/data/week-state'
 import { formatDayLabel, formatDayTitle } from '@/pure/days'
 import { buildDay, datesWithEvents, type Day } from '@/pure/today'
@@ -30,11 +31,7 @@ function Title({ text, spoken, demo }: TitleProps): ReactElement {
       >
         {text}
       </Text>
-      {demo ? (
-        <Text className="rounded-full border border-border px-2 py-0.5 font-sans-medium text-xs text-muted-foreground">
-          Demo
-        </Text>
-      ) : null}
+      {demo ? <DemoBadge /> : null}
     </View>
   )
 }

@@ -2,10 +2,10 @@ import type { ReactElement, ReactNode } from 'react'
 import { ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AlignLeft, Clock, MapPin, Move, Pin, X, type LucideIcon } from 'lucide-react-native'
+import { Button } from '@/components/Button'
 import { whenLines } from '@/pure/calendar-parts'
-import { eventColor } from '@/theme/event-colors'
 import { useTheme } from '@/theme/useTheme'
-import { ActionButton } from './ActionButton'
+import { fillOf } from './event-look'
 import { IconButton } from './IconButton'
 import type { EventDetailsProps } from './types'
 
@@ -52,7 +52,7 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
       </View>
       <ScrollView className="flex-1" contentContainerClassName="gap-5 px-4 pb-6 pt-1">
         <View className="flex-row gap-3">
-          <View className="w-1 rounded-full" style={{ backgroundColor: eventColor(event.color) }} />
+          <View className="w-1 rounded-full" style={{ backgroundColor: fillOf(event) }} />
           <Text
             accessibilityRole="header"
             className="flex-1 font-sans-bold text-2xl tracking-[-0.44px] text-foreground"
@@ -85,9 +85,9 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
           style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
         >
           {event.hasPlan ? (
-            <ActionButton label="Open session" onPress={() => onOpenSession(event)} />
+            <Button label="Open session" onPress={() => onOpenSession(event)} />
           ) : (
-            <ActionButton label="Check in" onPress={() => onCheckIn(event)} />
+            <Button label="Check in" onPress={() => onCheckIn(event)} />
           )}
         </View>
       ) : null}

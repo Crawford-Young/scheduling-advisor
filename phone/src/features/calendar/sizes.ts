@@ -23,6 +23,8 @@ export interface GridSizes {
   readonly edge: number
   readonly padX: number
   readonly padY: number
+  /** Narrow blocks give the right side to the words, and cut them without dots. */
+  readonly tight: boolean
   /** How far text grows with the system's: narrow columns hold only so much. */
   readonly maxTextScale: number
   /** The free strip at the right of the last day. */
@@ -41,6 +43,7 @@ export const SIZES: Readonly<Record<GridViewName, GridSizes>> = {
     edge: 5,
     padX: 8,
     padY: 5,
+    tight: false,
     maxTextScale: 3,
     endGap: 12,
   },
@@ -55,6 +58,7 @@ export const SIZES: Readonly<Record<GridViewName, GridSizes>> = {
     edge: 4,
     padX: 6,
     padY: 4,
+    tight: false,
     maxTextScale: 1.6,
     endGap: 2,
   },
@@ -69,6 +73,7 @@ export const SIZES: Readonly<Record<GridViewName, GridSizes>> = {
     edge: 3,
     padX: 3,
     padY: 3,
+    tight: true,
     maxTextScale: 1.4,
     endGap: 2,
   },

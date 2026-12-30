@@ -1,4 +1,10 @@
-import { formatStartAndLength, formatTime, formatTimeRange, formatUntil } from './event-time'
+import {
+  formatStartAndLength,
+  lengthText,
+  formatTime,
+  formatTimeRange,
+  formatUntil,
+} from './event-time'
 
 const UTC = 'UTC'
 const on = (time: string, day = '05'): string => `2027-01-${day}T${time}:00.000Z`
@@ -74,5 +80,15 @@ describe('formatUntil', () => {
   it('writes when an event from the day before ends', () => {
     expect(formatUntil(on('01:00'), UTC, false)).toBe('until 1:00 AM')
     expect(formatUntil(on('01:00'), UTC, true)).toBe('until 1:00')
+  })
+})
+
+describe('lengthText', () => {
+  it.each([
+    [30, '30 min'],
+    [60, '1 hr'],
+    [135, '2 hr 15 min'],
+  ])('writes %i minutes as %s', (minutes, text) => {
+    expect(lengthText(minutes)).toBe(text)
   })
 })

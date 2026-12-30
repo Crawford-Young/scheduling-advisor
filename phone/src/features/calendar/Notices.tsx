@@ -1,11 +1,15 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
+import { Button } from '@/components/Button'
 import { formatDayTitle, localDateOf } from '@/pure/days'
 import { formatTime } from '@/pure/event-time'
-import { ActionButton } from './ActionButton'
 import type { CalendarRange } from './types'
 
 const WHY = { offline: 'Offline.', failed: 'Could not refresh.' } as const
+const MISSING = {
+  offline: 'Some days need a connection.',
+  failed: 'Some days did not load.',
+} as const
 
 export interface NoticesProps {
   readonly range: CalendarRange
@@ -41,6 +45,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
   if (stale !== null) {
     lines.push(loadedAtMs === null ? WHY[stale] : `${WHY[stale]} ${loadedText(loadedAtMs, props)}`)
   }
+  if (range.partial) lines.push(MISSING[stale ?? 'failed'])
   if (truncated) lines.push('Some events are left out.')
   if (empty) lines.push('Nothing planned')
   if (lines.length === 0) return null
@@ -52,9 +57,7 @@ export function Notices(props: NoticesProps): ReactElement | null {
           <Notice key={line} text={line} />
         ))}
       </View>
-      {stale === 'failed' ? (
-        <ActionButton label="Try again" look="outline" onPress={refresh} />
-      ) : null}
+      {stale === 'failed' ? <Button label="Try again" look="outline" onPress={refresh} /> : null}
     </View>
   )
 }

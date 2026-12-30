@@ -1,0 +1,311 @@
+import { act, renderHook } from '@testing-library/react-native'
+import type { ReactElement, ReactNode } from 'react'
+
+import { addDays } from '@/pure/days'
+import type { Habits, Profile, Schedule, ScheduleEvent } from '@/pure/types'
+import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { createWeekCache } from '@/storage/week-cache'
+
+import { DataProvider } from './DataProvider'
+import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from './source'
+import { useCalendarRange, type CalendarData } from './useCalendarRange'
+import { useWeek } from './useWeek'
+
+const ZONE = 'UTC'
+/** A Tuesday at noon. */
+const NOW = Date.parse('2027-01-05T12:00:00.000Z')
+const MINUTE = 60_000
+const WEEK = '2027-01-03'
+const NEXT_WEEK = '2027-01-10'
+const TODAY = ['2027-01-05']
+/** Saturday to Monday: the end of one week and the start of the next. */
+const OVER_THE_EDGE = ['2027-01-09', '2027-01-10', '2027-01-11']
+
+jest
+  .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+  .mockImplementation(
+    () => ({ timeZone: ZONE, hourCycle: 'h12' }) as Intl.ResolvedDateTimeFormatOptions,
+  )
+
+function event(id: string, date: string, title = id): ScheduleEvent {
+  return {
+    id,
+    title,
+    startAt: `${date}T09:00:00.000Z`,
+    endAt: null,
+    localDate: date,
+    allDay: false,
+    status: 'pending',
+    location: null,
+    seriesId: null,
+    tracked: false,
+    fixed: false,
+    hasPlan: false,
+    checkIn: null,
+    color: null,
+  }
+}
+
+const PROFILE: Profile = {
+  name: 'Sam',
+  timeZone: ZONE,
+  massUnit: 'kg',
+  distanceUnit: 'km',
+  use24h: true,
+}
+const HABITS: Habits = { timeZone: ZONE, weekStart: WEEK, weekEnd: '2027-01-09', habits: [] }
+
+const good = <T,>(data: T): ApiResult<T> => ({ ok: true, data })
+const bad = (kind: ApiFailure['kind']): { ok: false; error: ApiFailure } => ({
+  ok: false,
+  error: { kind },
+})
+
+/** Each week has a Tuesday event, and the Saturday has one that both weeks bring. */
+const ALL = [event('tue', '2027-01-05'), event('sat', '2027-01-09'), event('mon', '2027-01-11')]
+
+const answerTo = ({ from, to }: ScheduleQuery, truncated = false): ApiResult<Schedule> =>
+  good({
+    timeZone: ZONE,
+    from,
+    to,
+    events: ALL.filter((item) => item.localDate >= from && item.localDate <= to),
+    truncated,
+  })
+
+function makeCalls() {
+  return {
+    getProfile: jest.fn(async (): Promise<ApiResult<Profile>> => good(PROFILE)),
+    getHabits: jest.fn(async (): Promise<ApiResult<Habits>> => good(HABITS)),
+    getSchedule: jest.fn(async (query: ScheduleQuery) => answerTo(query)),
+    getEvent: jest.fn(),
+    saveCheckIn: jest.fn(),
+  }
+}
+
+let calls: ReturnType<typeof makeCalls>
+let store: KeyValueStore
+const makeSource = (): CybondSource => calls
+
+/** How often the seven days from a Sunday were asked for. */
+const loadsOf = (weekStart: string): number =>
+  calls.getSchedule.mock.calls.filter(
+    ([{ from, to }]) => from === weekStart && to === addDays(weekStart, 6),
+  ).length
+
+async function pass(ms: number): Promise<void> {
+  await act(() => jest.advanceTimersByTimeAsync(ms))
+}
+
+function wrapper({ children }: { readonly children: ReactNode }): ReactElement {
+  return (
+    <DataProvider mode="live" makeSource={makeSource} store={store}>
+      {children}
+    </DataProvider>
+  )
+}
+
+async function open(dates: readonly string[] = TODAY) {
+  return renderHook((shown: readonly string[]) => useCalendarRange(shown), {
+    initialProps: dates,
+    wrapper,
+  })
+}
+
+async function openAndSettle(dates: readonly string[] = TODAY) {
+  const view = await open(dates)
+  await pass(2_000)
+  return view
+}
+
+const ids = ({ range }: CalendarData): string[] => range.events.map((item) => item.id)
+
+async function keep(minutesAgo: number): Promise<void> {
+  const savedAt = new Date(NOW - minutesAgo * MINUTE)
+  await createWeekCache(store, 'live', () => savedAt).save({
+    week: {
+      timeZone: ZONE,
+      from: '2027-01-02',
+      to: '2027-01-09',
+      events: [event('kept', '2027-01-05')],
+      truncated: false,
+    },
+    profile: PROFILE,
+    habits: HABITS,
+  })
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: NOW })
+  calls = makeCalls()
+  store = createMemoryStore()
+})
+
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+describe('a range', () => {
+  it('loads its week, with the habits and the clock of the person', async () => {
+    const { result } = await open()
+    expect(result.current.range).toMatchObject({ status: 'loading', events: [], stale: null })
+
+    await pass(0)
+
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: null,
+      loadedAtMs: NOW,
+      truncated: false,
+      refreshing: false,
+      partial: false,
+    })
+    expect(ids(result.current)).toEqual(['tue', 'sat'])
+    expect(result.current.habits).toEqual(HABITS)
+    expect(result.current.use24h).toBe(true)
+  })
+
+  it('asks for the current week once, with Today', async () => {
+    await renderHook(() => [useWeek(), useCalendarRange(TODAY)], { wrapper })
+    await pass(2_000)
+
+    expect(loadsOf(WEEK)).toBe(1)
+    expect(calls.getProfile).toHaveBeenCalledTimes(1)
+    expect(calls.getHabits).toHaveBeenCalledTimes(1)
+  })
+
+  it('joins two weeks over an edge, with each event once', async () => {
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range.status).toBe('ready')
+    expect(ids(result.current)).toEqual(['tue', 'sat', 'mon'])
+  })
+
+  it('takes an event that came twice as the later load had it', async () => {
+    const moved = event('sat', '2027-01-09', 'Moved')
+    calls.getSchedule.mockImplementation(async (query) => {
+      if (query.from !== '2027-01-09' || query.to !== '2027-01-09') return answerTo(query)
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      return good({
+        timeZone: ZONE,
+        from: query.from,
+        to: query.to,
+        events: [moved],
+        truncated: false,
+      })
+    })
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range.events.filter((item) => item.id === 'sat')).toEqual([moved])
+  })
+
+  it('loads the weeks on both sides ahead, once it is there', async () => {
+    await openAndSettle()
+
+    expect(loadsOf('2026-12-27')).toBe(1)
+    expect(loadsOf(NEXT_WEEK)).toBe(1)
+    expect(loadsOf('2027-01-17')).toBe(0)
+  })
+
+  it('keeps quiet about a neighbour that fails', async () => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      query.from >= NEXT_WEEK ? bad('refused') : answerTo(query),
+    )
+    const { result } = await openAndSettle()
+
+    expect(result.current.range).toMatchObject({ status: 'ready', stale: null })
+  })
+
+  it('never shows the old events as those of new dates', async () => {
+    const { result, rerender } = await openAndSettle()
+    calls.getSchedule.mockReturnValue(new Promise(() => undefined))
+
+    await rerender(['2027-03-02'])
+
+    expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+  })
+
+  it('waits for both weeks', async () => {
+    calls.getSchedule.mockImplementation((query) =>
+      query.from >= NEXT_WEEK ? new Promise(() => undefined) : Promise.resolve(answerTo(query)),
+    )
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range).toMatchObject({ status: 'loading', events: [] })
+  })
+
+  it('says when a week was cut short', async () => {
+    calls.getSchedule.mockImplementation(async (query) => answerTo(query, query.from === NEXT_WEEK))
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range.truncated).toBe(true)
+  })
+
+  it('loads again when pulled, and says while it does', async () => {
+    const { result } = await openAndSettle()
+    let answer: (result: ApiResult<Profile>) => void = () => undefined
+    calls.getProfile.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+
+    await act(() => result.current.range.refresh())
+    expect(result.current.range.refreshing).toBe(true)
+    await act(() => answer(good(PROFILE)))
+    await pass(0)
+
+    expect(result.current.range.refreshing).toBe(false)
+    expect(loadsOf(WEEK)).toBe(2)
+    expect(calls.getHabits).toHaveBeenCalledTimes(2)
+  })
+
+  it('tries again after nothing loaded', async () => {
+    calls.getSchedule.mockResolvedValue(bad('refused'))
+    const { result } = await openAndSettle()
+    expect(result.current.range).toMatchObject({ status: 'error', stale: 'failed', events: [] })
+
+    calls.getSchedule.mockImplementation(async (query) => answerTo(query))
+    await act(() => result.current.range.retry())
+    await pass(2_000)
+
+    expect(result.current.range.status).toBe('ready')
+  })
+})
+
+describe('without a connection', () => {
+  beforeEach(async () => {
+    await keep(10)
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+  })
+
+  it('shows the kept week, with the time it was loaded', async () => {
+    const { result } = await openAndSettle()
+
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: 'offline',
+      loadedAtMs: NOW - 10 * MINUTE,
+      partial: false,
+    })
+    expect(ids(result.current)).toEqual(['kept'])
+  })
+
+  it('has nothing for another week', async () => {
+    const { result } = await openAndSettle(['2027-01-12'])
+
+    expect(result.current.range).toMatchObject({ status: 'error', stale: 'offline', events: [] })
+  })
+
+  it('shows the kept part of a range that starts in the kept week', async () => {
+    const { result } = await openAndSettle(OVER_THE_EDGE)
+
+    expect(result.current.range).toMatchObject({
+      status: 'ready',
+      stale: 'offline',
+      partial: true,
+    })
+  })
+
+  it('shows nothing of a range that starts before the kept week', async () => {
+    const { result } = await openAndSettle(['2027-01-02', '2027-01-03', '2027-01-04'])
+
+    expect(result.current.range).toMatchObject({ status: 'error', stale: 'offline' })
+  })
+})

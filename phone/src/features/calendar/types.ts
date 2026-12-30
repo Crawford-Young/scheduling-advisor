@@ -1,21 +1,9 @@
+import type { CalendarRange } from '@/data/calendar-range'
 import type { CalendarViewName } from '@/pure/calendar'
 import type { Habits, ScheduleEvent } from '@/pure/types'
 
+export type { CalendarRange } from '@/data/calendar-range'
 export type { CalendarViewName } from '@/pure/calendar'
-
-/** The events around the dates on show, and how loading them went. */
-export interface CalendarRange {
-  readonly status: 'loading' | 'error' | 'ready'
-  readonly events: readonly ScheduleEvent[]
-  /** Why the events may be old: no connection, or a refresh that did not work. */
-  readonly stale: 'offline' | 'failed' | null
-  readonly loadedAtMs: number | null
-  /** The server held back some events, because there were too many. */
-  readonly truncated: boolean
-  readonly retry: () => void
-  readonly refreshing: boolean
-  readonly refresh: () => void
-}
 
 export interface CalendarProps {
   readonly view: CalendarViewName
@@ -30,6 +18,8 @@ export interface CalendarProps {
   readonly timeZone: string
   readonly use24h: boolean
   readonly habits: Habits | null
+  /** The events are made up, which the header says. */
+  readonly demo?: boolean
   readonly onOpenEvent: (event: ScheduleEvent) => void
 }
 

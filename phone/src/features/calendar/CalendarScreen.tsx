@@ -25,7 +25,7 @@ const AGENDA_SKELETON_INSET = 16
 /** The person's calendar, read only: Day, 3 days, Week and Agenda. */
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
-  const { habits, onOpenEvent } = props
+  const { habits, demo = false, onOpenEvent } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
@@ -157,7 +157,8 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
   }
 
   function body(): ReactElement {
-    if (range.status === 'error') return <LoadFailed retry={range.retry} />
+    if (range.status === 'error')
+      return <LoadFailed reason={range.stale ?? 'failed'} retry={range.retry} />
     return (
       <>
         {ready ? (
@@ -177,6 +178,7 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         onPickDate={() => setPicking(true)}
         onStep={step}
         onToday={goToToday}
+        demo={demo}
       />
       <ViewSwitch view={view} onViewChange={onViewChange} />
       <View testID="calendar-swipe" className="flex-1" {...swipeHandlers}>

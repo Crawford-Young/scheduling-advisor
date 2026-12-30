@@ -60,6 +60,11 @@ export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] =
   mode,
   weekStart,
 ]
+export const eventKey = (mode: CacheMode, eventId: string): readonly string[] => [
+  'event',
+  mode,
+  eventId,
+]
 export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
 export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
 

@@ -1,7 +1,14 @@
+import type { ScheduleEvent } from '@/pure/types'
+import { eventColor } from '@/theme/event-colors'
 import type { GridSizes } from './sizes'
 
 /** Text on every event colour, in both themes. */
 export const ON_EVENT = '255 255 255'
+
+/** The colour of an event's block and bar. */
+export function fillOf(event: ScheduleEvent): string {
+  return eventColor(event.color)
+}
 
 export interface FaceLines {
   /** How many lines the title may take. */

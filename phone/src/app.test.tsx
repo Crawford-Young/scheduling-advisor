@@ -74,17 +74,24 @@ describe('the app', () => {
     expect(screen.getByLabelText('Calendar')).toBeOnTheScreen()
   })
 
-  it.each(['Calendar', 'Habits', 'Cy'] as const)(
-    'opens %s, which is not here yet',
-    async (name) => {
-      await openApp()
+  it('opens Calendar on the demo’s day', async () => {
+    await openApp()
 
-      await userEvent.press(screen.getByRole('button', { name: spoken(name) }))
+    await userEvent.press(screen.getByRole('button', { name: spoken('Calendar') }))
+    await settle()
 
-      expect(screen.getByRole('header', { name })).toBeOnTheScreen()
-      expect(screen.getByText('Not here yet')).toBeOnTheScreen()
-    },
-  )
+    expect(screen.getByRole('radio', { name: 'Day' })).toBeChecked()
+    expect(screen.getByRole('button', { name: /^Morning stretch, / })).toBeOnTheScreen()
+  })
+
+  it.each(['Habits', 'Cy'] as const)('opens %s, which is not here yet', async (name) => {
+    await openApp()
+
+    await userEvent.press(screen.getByRole('button', { name: spoken(name) }))
+
+    expect(screen.getByRole('header', { name })).toBeOnTheScreen()
+    expect(screen.getByText('Not here yet')).toBeOnTheScreen()
+  })
 
   it.each(['light', 'dark'] as const)(
     'colours the selected tab as foreground and the others as muted in %s',
@@ -207,7 +214,7 @@ describe('a session', () => {
     await settle()
 
     expect(screen.queryByRole('header', { name: 'Session' })).toBeNull()
-    expect(screen.getByRole('header', { name: 'Calendar' })).toBeOnTheScreen()
+    expect(screen.getByRole('radio', { name: 'Day' })).toBeOnTheScreen()
   })
 
   it('goes back to Today when a link opened it', async () => {

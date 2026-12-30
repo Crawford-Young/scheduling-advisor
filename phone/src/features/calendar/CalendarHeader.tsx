@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { Pressable, Text, View } from 'react-native'
 import { CalendarCheck, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react-native'
+import { DemoBadge } from '@/components/DemoBadge'
 import { monthLabel, monthTitle, stepName, type CalendarViewName } from '@/pure/calendar'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
@@ -15,6 +16,7 @@ export interface CalendarHeaderProps {
   readonly onPickDate: () => void
   readonly onStep: (direction: 1 | -1) => void
   readonly onToday: () => void
+  readonly demo: boolean
 }
 
 /** The month, which opens the picker, and the steps. With large text the steps take a new row. */
@@ -36,6 +38,7 @@ export function CalendarHeader(props: CalendarHeaderProps): ReactElement {
         </Text>
         <ChevronDown size={CHEVRON_SIZE} color={color('foreground')} />
       </Pressable>
+      {props.demo ? <DemoBadge /> : null}
       <View className="ml-auto flex-row">
         <IconButton
           label={`Previous ${stepName(view)}`}

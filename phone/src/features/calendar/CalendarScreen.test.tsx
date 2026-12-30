@@ -487,6 +487,15 @@ describe('the month picker', () => {
 })
 
 describe('the agenda', () => {
+  it('draws a line above each day after the first', async () => {
+    const events = [POTTERY, makeEvent('Swim', at('09:00', TOMORROW), null)]
+    await show({ view: 'agenda' }, { events })
+
+    const [first, second] = screen.getAllByRole('header')
+    expect(first).not.toHaveStyle({ borderTopWidth: 1 })
+    expect(second).toHaveStyle({ borderTopWidth: 1 })
+  })
+
   const SKETCH = makeEvent('Sketching', at('19:15'), at('19:45'), {
     tracked: true,
     seriesId: 'sketching',
@@ -589,6 +598,22 @@ describe('loading and trouble', () => {
     expect(screen.getByRole('radio', { name: 'Week' })).toBeOnTheScreen()
   })
 
+  it('says that other days need a connection', async () => {
+    await show({}, { status: 'error', events: [], stale: 'offline' })
+    expect(
+      screen.getByText("You're offline. These days need a connection to load."),
+    ).toBeOnTheScreen()
+    expect(button('Try again')).toBeOnTheScreen()
+  })
+
+  it.each([
+    ['offline', 'Some days need a connection.'],
+    ['failed', 'Some days did not load.'],
+  ] as const)('says when some days are missing, %s', async (stale, line) => {
+    await show({}, { stale, partial: true })
+    expect(screen.getByText(line)).toBeOnTheScreen()
+  })
+
   it('says it is offline and when the events were loaded', async () => {
     await show({}, { stale: 'offline', loadedAtMs: Date.parse(at('07:40')) })
     expect(screen.getByText('Offline. Loaded at 7:40 AM.')).toBeOnTheScreen()
@@ -629,5 +654,26 @@ describe('loading and trouble', () => {
     expect(control.props.refreshing).toBe(true)
     control.props.onRefresh()
     expect(range.refresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the narrow blocks of Week', () => {
+  it('give their words the whole width, cut without dots', async () => {
+    await show({ view: 'week' }, { events: [POTTERY] })
+
+    const face = screen.getByTestId('event-face')
+    expect(face).toHaveStyle({ paddingRight: 0, paddingLeft: 3 })
+    expect(within(face).getByText('Pottery class')).toHaveProp('ellipsizeMode', 'clip')
+  })
+})
+
+describe('the demo mark', () => {
+  it('shows only for the demo', async () => {
+    const { update } = await show()
+    expect(screen.queryByText('Demo')).toBeNull()
+
+    await update({ demo: true })
+
+    expect(screen.getByText('Demo')).toBeOnTheScreen()
   })
 })

@@ -26,6 +26,11 @@ const STEP_NAMES: Readonly<Record<CalendarViewName, string>> = {
   agenda: '7 days',
 }
 
+/** Whether a text kept or typed somewhere names a view. */
+export function isViewName(value: string | null): value is CalendarViewName {
+  return value !== null && Object.hasOwn(DAYS_SHOWN, value)
+}
+
 function daysFrom(date: string, count: number): string[] {
   return Array.from({ length: count }, (_, i) => addDays(date, i))
 }

@@ -2,9 +2,8 @@ import type { ReactElement } from 'react'
 import { Text, useWindowDimensions, View } from 'react-native'
 import { Pin } from 'lucide-react-native'
 import type { DayPart } from '@/pure/calendar-parts'
-import { eventColor } from '@/theme/event-colors'
 import { fonts, rgb } from '@/theme/tokens'
-import { faceLines, ON_EVENT } from './event-look'
+import { faceLines, fillOf, ON_EVENT } from './event-look'
 import type { GridSizes } from './sizes'
 
 const PIN_SIZE = 16
@@ -36,14 +35,14 @@ export function EventFace({ part, sizes, height, sub }: EventFaceProps): ReactEl
       className={`overflow-hidden ${isLow ? 'justify-center' : ''}`}
       style={{
         height,
-        backgroundColor: eventColor(event.color),
+        backgroundColor: fillOf(event),
         borderTopLeftRadius: topRadius,
         borderTopRightRadius: topRadius,
         borderBottomLeftRadius: bottomRadius,
         borderBottomRightRadius: bottomRadius,
         paddingVertical: isLow ? 0 : sizes.padY,
         paddingLeft: sizes.padX + (event.fixed ? sizes.edge : 0),
-        paddingRight: hasPin ? PIN_ROOM + sizes.padX : sizes.padX,
+        paddingRight: sizes.tight ? 0 : sizes.padX + (hasPin ? PIN_ROOM : 0),
       }}
     >
       {event.fixed ? (
@@ -55,7 +54,7 @@ export function EventFace({ part, sizes, height, sub }: EventFaceProps): ReactEl
       ) : null}
       <Text
         numberOfLines={lines.title}
-        ellipsizeMode={isLow ? 'clip' : 'tail'}
+        ellipsizeMode={isLow || sizes.tight ? 'clip' : 'tail'}
         maxFontSizeMultiplier={lines.titleScale}
         style={{
           ...sizes.title,
