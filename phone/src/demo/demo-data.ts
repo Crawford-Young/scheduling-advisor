@@ -174,7 +174,14 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
   })
 
   return {
-    profile: { name: null, timeZone, massUnit: 'kg', distanceUnit: 'km', use24h: false },
+    profile: {
+      id: 'demo',
+      name: null,
+      timeZone,
+      massUnit: 'kg',
+      distanceUnit: 'km',
+      use24h: false,
+    },
     habits: SERIES.map(({ id: seriesId, title, pattern, weeklyTarget }) => ({
       id: seriesId,
       title,

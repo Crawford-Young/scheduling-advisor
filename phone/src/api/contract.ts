@@ -265,7 +265,8 @@ export const errorSchema = z.object({
     ]),
     message: z.string(),
   }),
-  event: eventDetailSchema.optional(),
+  // An event that can't be read must not cost the code beside it.
+  event: eventDetailSchema.optional().catch(undefined),
 })
 
 export type ErrorCode = z.output<typeof errorSchema>['error']['code']

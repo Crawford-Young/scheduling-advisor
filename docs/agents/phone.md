@@ -79,9 +79,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   make a second queue. Its API client gets only its own sign-in's tokens, null once that is over.
 - `src/data/check-ins-on-phone.ts` knows whose check-ins are whose. Before the tokens change it
   stops the queue (`stop()`) and moves what is left out of the live list
-  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id` (the API
-  sends none yet), else to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the
-  queue; the next sign-in does the move.
+  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id`, else
+  to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the queue; the next
+  sign-in does the move.
 - `openData().earlier` is for the unknown ones, which are never sent before the person says so:
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
   Today asks, in `EarlierCheckIns`.

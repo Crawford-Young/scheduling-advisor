@@ -587,13 +587,14 @@ describe('changing all in series', () => {
       .set({ fixed: true })
       .where(inArray(events.id, [first, second]))
     const before = await rowOf(second)
+    expect(before).toBeDefined()
     const confirmed = await patch(first, inSeries(id, { ...MOVE, allowFixed: true }))
     expect(await edited(first, confirmed)).toBe('saved')
     expect(await startsOf([first])).toEqual([LATER.startAt])
     expect(await seriesOf(id)).toMatchObject({ startMinutes: NINE + 60 })
     expect(await rowOf(second)).toMatchObject({
-      startAt: before.startAt,
-      endAt: before.endAt,
+      startAt: before?.startAt,
+      endAt: before?.endAt,
       fixed: true,
     })
   })

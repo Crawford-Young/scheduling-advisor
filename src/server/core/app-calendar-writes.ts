@@ -388,8 +388,8 @@ async function editOnce(
   const confirmed = asked.allowFixed === true || (series === null && sendsOnlyFixed(asked))
   if (event.fixed && !confirmed) return { refusal: 'event_fixed' }
 
-  // Taking the lock off a whole series is asked from a session that has it. One
-  // without it only says how it is, which is no yes to moving the fixed ones.
+  // A session without the lock can take it off its series, but `fixed: false`
+  // from there is no yes to moving the fixed ones in the same request.
   const { fixed: lock, ...withoutLock } = asked
   const moves = changesTime(target, asked.timeSeen)
   if (series?.fixed === true && !event.fixed && lock === false && moves) {
