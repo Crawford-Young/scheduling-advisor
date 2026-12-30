@@ -83,8 +83,14 @@ const SENT_KEYS = [...FIELD_KEYS, ...TIME_KEYS] as const
 type FieldKey = (typeof FIELD_KEYS)[number]
 type SentKey = (typeof SENT_KEYS)[number]
 
+interface CoreDone {
+  readonly data: unknown
+}
+interface CoreRefused {
+  readonly error: unknown
+}
 /** What the core functions answer, as far as this module reads it. */
-type CoreAnswer = { readonly data: unknown } | { readonly error: unknown }
+type CoreAnswer = CoreDone | CoreRefused
 
 /** What each answer of the core functions becomes; any other text is `server_error`. */
 const REFUSAL_OF: ReadonlyMap<unknown, ApiErrorCode> = new Map([
