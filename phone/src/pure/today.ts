@@ -1,7 +1,7 @@
 // One day of the loaded week, split into the habit path (tracked events that start on it) and
 // the rest, with the texts Today shows and Cy's line, which is built from counts.
 
-import { localDateOf, todayIn } from './days'
+import { addDays, localDateOf, todayIn } from './days'
 import { formatStartAndLength, formatTime, formatUntil } from './event-time'
 import type { Habits, ScheduleEvent } from './types'
 
@@ -219,4 +219,35 @@ export function buildDay(input: DayInput): Day {
   })
   const rest = others.map((event): RestRow => ({ event, timeText: restText(event, input) }))
   return { path, rest, line: lineFor(path, input) }
+}
+
+/** Every day the events touch, for the dots of the week. */
+export function datesWithEvents(
+  events: readonly ScheduleEvent[],
+  timeZone: string,
+): ReadonlySet<string> {
+  const dates = new Set<string>()
+  for (const event of events) {
+    const [first, last] = span(event, timeZone)
+    for (let date = first; date <= last; date = addDays(date, 1)) dates.add(date)
+  }
+  return dates
+}
+
+function uncapitalized(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1)
+}
+
+/** "Strength at home, next, 5:30 PM, 1 of 3 this week", for a screen reader. */
+export function stepLabel({ event, timeText, progress }: HabitStep): string {
+  const parts = [event.title, uncapitalized(timeText)]
+  if (progress !== null) parts.push(progress.text)
+  return parts.join(', ')
+}
+
+/** "Call with a friend, 8:00 PM, fixed", for a screen reader. */
+export function restLabel({ event, timeText }: RestRow): string {
+  const parts = [event.title, uncapitalized(timeText)]
+  if (event.fixed) parts.push('fixed')
+  return parts.join(', ')
 }

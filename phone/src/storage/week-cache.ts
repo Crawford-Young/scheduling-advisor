@@ -13,8 +13,10 @@ export type CacheMode = 'live' | 'demo'
 
 export interface LoadedWeek {
   readonly week: Schedule
-  readonly profile: Profile
-  readonly habits: Habits
+  /** Null when it did not load; the week is worth keeping without it. */
+  readonly profile: Profile | null
+  /** Null when they did not load. */
+  readonly habits: Habits | null
 }
 
 export interface CachedWeek extends LoadedWeek {
@@ -42,8 +44,8 @@ export function createWeekCache(
     mode: z.literal(mode),
     savedAt: z.iso.datetime(),
     week: scheduleSchema,
-    profile: profileSchema,
-    habits: habitsSchema,
+    profile: profileSchema.nullable(),
+    habits: habitsSchema.nullable(),
   })
 
   return {

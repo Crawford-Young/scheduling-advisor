@@ -1,6 +1,9 @@
 import type { ReactElement } from 'react'
-import { NotHereYet } from '@/components/NotHereYet'
+import { useSession } from '@/data/session-store'
+import { useWeek } from '@/data/useWeek'
+import { TodayView } from './TodayView'
 
 export function TodayScreen(): ReactElement {
-  return <NotHereYet title="Today" line="Your day will show here." />
+  const demo = useSession((session) => session.mode === 'demo')
+  return <TodayView week={useWeek()} demo={demo} />
 }

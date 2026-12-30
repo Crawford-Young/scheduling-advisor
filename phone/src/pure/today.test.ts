@@ -1,4 +1,4 @@
-import { buildDay, type Day, type DayInput } from './today'
+import { buildDay, datesWithEvents, restLabel, stepLabel, type Day, type DayInput } from './today'
 import type { Habit, Habits, ScheduleEvent, SessionCheckIn } from './types'
 
 const TODAY = '2027-01-05'
@@ -358,5 +358,49 @@ describe('buildDay: the line', () => {
     const run = event('Run', at('09:00', date), { status: 'completed' })
     expect(day([walk], { date }).line).toBe('One planned.')
     expect(day([walk, run], { date }).line).toBe('One of two done.')
+  })
+})
+
+describe('what a screen reader says', () => {
+  it('reads a step as one sentence, with its state, time and week', () => {
+    const list = habits({ id: 's', weeklyTarget: 3, completedThisWeek: 1 })
+    const result = day([stretch, { ...strength, seriesId: 's' }, guitar], { habits: list })
+    expect(result.path.map(stepLabel)).toEqual([
+      'Stretch, done at 7:20 AM',
+      'Strength, next, 5:30 PM, 1 of 3 this week',
+      'Guitar, 7:15 PM, 30 min',
+    ])
+  })
+
+  it('reads a row of the rest of the day, and says when it is fixed', () => {
+    const rows = day([
+      event('Call', at('20:00'), { tracked: false, fixed: true }),
+      event('Books', at('00:00'), { tracked: false, allDay: true }),
+    ]).rest
+    expect(rows.map(restLabel)).toEqual(['Books, all day', 'Call, 8:00 PM, fixed'])
+  })
+})
+
+describe('datesWithEvents', () => {
+  it('has every day an event touches, once', () => {
+    const night = event('Movie', at('23:00'), { endAt: at('01:00', '2027-01-06') })
+    const untilMidnight = event('Late', at('22:00', '2027-01-08'), {
+      endAt: at('00:00', '2027-01-09'),
+    })
+    expect([...datesWithEvents([stretch, night, untilMidnight], 'UTC')].sort()).toEqual([
+      '2027-01-05',
+      '2027-01-06',
+      '2027-01-08',
+    ])
+  })
+
+  it('has the days between the first and the last', () => {
+    const trip = event('Trip', at('10:00'), { endAt: at('10:00', '2027-01-08') })
+    expect([...datesWithEvents([trip], 'UTC')]).toEqual([
+      '2027-01-05',
+      '2027-01-06',
+      '2027-01-07',
+      '2027-01-08',
+    ])
   })
 })
