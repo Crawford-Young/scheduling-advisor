@@ -12,6 +12,7 @@
 // the drift test: decide there what v1 answers for it.
 import { z } from 'zod'
 import { daysBefore } from '@/lib/day-rating'
+import { STORED_EVENT_COLORS } from '@/lib/event-colors'
 import { hasStorableYear, STORABLE_YEAR_MESSAGE } from '@/lib/schemas/instant'
 import { localDateSchema, namedZoneSchema } from '@/lib/schemas/local-date'
 import {
@@ -217,6 +218,19 @@ const eventFields = {
   tracked: z.boolean().describe('A session of a habit'),
   seriesId: idSchema.nullable().describe('The series it belongs to; null for a one-off event'),
   location: z.string().nullable(),
+  color: z
+    .string()
+    .nullable()
+    .describe(
+      `Its own colour by name (${STORED_EVENT_COLORS.join(', ')}). Draw it when \`colorHex\` is null; when both are null, or the name is one the client does not know, draw the default colour`,
+    ),
+  colorHex: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/)
+    .nullable()
+    .describe(
+      'The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour',
+    ),
   hasPlan: z.boolean().describe('Whether `GET /events/{eventId}` answers a plan'),
   checkIn: checkInSchema.nullable(),
 }

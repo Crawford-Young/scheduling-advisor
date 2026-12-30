@@ -85,3 +85,9 @@ it('offers to try again when the week failed', async () => {
   await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
   expect(retry).toHaveBeenCalledTimes(1)
 })
+
+it.each(['offline', 'offline-week'] as const)('says it is offline (%s)', async (reason) => {
+  await open({ status: 'error', reason, retry: jest.fn() })
+
+  expect(screen.getByText("You're offline and your habits aren't saved yet.")).toBeOnTheScreen()
+})

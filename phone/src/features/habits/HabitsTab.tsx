@@ -31,7 +31,12 @@ function loadedFrom(week: WeekState): Loaded {
     case 'loading':
       return NOTHING
     case 'error':
-      return { ...NOTHING, status: 'error', stale: week.reason, retry: week.retry }
+      return {
+        ...NOTHING,
+        status: 'error',
+        stale: week.reason === 'failed' ? 'failed' : 'offline',
+        retry: week.retry,
+      }
     case 'ready': {
       const { habits, habitsError, habitsLoadedAtMs, refreshing, refresh, use24h } = week
       const missing = habitsError === null ? 'loading' : 'error'

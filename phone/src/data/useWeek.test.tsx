@@ -40,10 +40,12 @@ function event(id: string, startAt: string): ScheduleEvent {
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
   }
 }
 
-const LATE = event('late', '2027-01-03T03:00:00.000Z')
+/** At 9 PM on Saturday in Chicago, which is Sunday in UTC. */
+const LATE = { ...event('late', '2027-01-03T03:00:00.000Z'), localDate: '2027-01-02' }
 const LUNCH = event('lunch', '2027-01-05T18:30:00.000Z')
 const PROFILE: Profile = {
   name: 'Sam',
@@ -199,6 +201,31 @@ describe('a first load', () => {
     expect(ready(result.current)).toMatchObject({ events: [LUNCH], stale: null })
   })
 
+  it('keeps the earlier day before when only that call fails later', async () => {
+    const { result } = await openAndSettle()
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('refused') : good(schedule(query, [LUNCH])),
+    )
+    await act(() => ready(result.current).refresh())
+    await pass(0)
+    expect(ready(result.current).events).toEqual([LATE, LUNCH])
+    expect((await createWeekCache(store, 'live').read())?.week).toMatchObject({
+      from: '2027-01-02',
+      events: [LATE, LUNCH],
+    })
+  })
+
+  it('does not keep a day before that was read in another zone', async () => {
+    const { result } = await openAndSettle()
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('refused') : good(schedule(query, [LUNCH])),
+    )
+    phone.timeZone = 'America/New_York'
+    await appGoes('active')
+    await pass(0)
+    expect(ready(result.current).events).toEqual([LUNCH])
+  })
+
   it.each(['the day before', 'the week'])('says when %s was cut short', async (part) => {
     calls.getSchedule.mockImplementation(async (query) =>
       good(schedule(query, [], isDayBefore(query) === (part === 'the day before'))),
@@ -289,12 +316,89 @@ describe('the week kept on the phone', () => {
       habits: HABITS,
       use24h: true,
       loadedAtMs: NOW - 10 * MINUTE,
-      stale: null,
+      stale: 'kept',
     })
 
     await act(() => answer(good(schedule({ from: '2027-01-03', to: '2027-01-09' }, []))))
     await pass(0)
-    expect(ready(result.current)).toMatchObject({ events: [], loadedAtMs: NOW })
+    expect(ready(result.current)).toMatchObject({ events: [], loadedAtMs: NOW, stale: null })
+  })
+
+  it('stays marked while the first load tries again', async () => {
+    await keep(10)
+    calls.getSchedule.mockResolvedValue(bad('server'))
+    const { result } = await open()
+    await pass(500)
+    expect(ready(result.current).stale).toBe('kept')
+    await pass(2_000)
+    expect(ready(result.current).stale).toBe('failed')
+  })
+
+  it('is not marked when it is fresh enough to need no load', async () => {
+    await keep(0.5)
+    const { result } = await openAndSettle()
+    expect(ready(result.current).stale).toBeNull()
+  })
+
+  const keptHabits = async (): Promise<Habits | null | undefined> =>
+    (await createWeekCache(store, 'live').read())?.habits
+
+  it('never passes old habit counts off as fresh when only the habits fail', async () => {
+    await keep(10)
+    calls.getHabits.mockResolvedValue(bad('server'))
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({
+      habits: null,
+      habitsError: 'failed',
+      stale: null,
+    })
+    expect(await keptHabits()).toBeNull()
+  })
+
+  it('does not keep old counts under the new time while the new ones are on the way', async () => {
+    await keep(10)
+    calls.getHabits.mockReturnValue(new Promise(() => undefined))
+    await openAndSettle()
+    expect(await keptHabits()).toBeNull()
+  })
+
+  it('drops the counts when a later load of the week has none, offline after it too', async () => {
+    const { result } = await openAndSettle()
+    await pass(1_000)
+    calls.getHabits.mockResolvedValue(bad('offline'))
+    await act(() => ready(result.current).refresh())
+    await pass(2_000)
+    expect(ready(result.current).habits).toBeNull()
+    expect(await keptHabits()).toBeNull()
+
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    await act(() => ready(result.current).refresh())
+    await pass(2_000)
+    expect(ready(result.current)).toMatchObject({ habits: null, stale: 'offline' })
+    expect(await keptHabits()).toBeNull()
+  })
+
+  it('keeps the counts when everything is offline, though they came in first', async () => {
+    calls.getSchedule.mockImplementation(async (query) => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      return good(schedule(query, [LUNCH]))
+    })
+    const { result } = await openAndSettle()
+    await pass(1_000)
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    calls.getHabits.mockResolvedValue(bad('offline'))
+    await act(() => ready(result.current).refresh())
+    await pass(2_000)
+    expect(ready(result.current)).toMatchObject({ habits: HABITS, stale: 'offline' })
+    expect(await keptHabits()).toEqual(HABITS)
+  })
+
+  it.each(['loaded', 'kept'])('never shows counts of an earlier week that were %s', async (how) => {
+    const old: Habits = { ...HABITS, weekStart: '2026-12-27', weekEnd: '2027-01-02' }
+    if (how === 'kept') await keep(0.5, { habits: old })
+    else calls.getHabits.mockResolvedValue(good(old))
+    const { result } = await openAndSettle()
+    expect(ready(result.current).habits).toBeNull()
   })
 
   it('is enough for the first minute', async () => {
@@ -347,7 +451,21 @@ describe('the week kept on the phone', () => {
     await keep(10, { week: schedule({ from: '2026-12-26', to: '2027-01-02' }, [LATE]) })
     calls.getSchedule.mockResolvedValue(bad('offline'))
     const { result } = await openAndSettle()
-    expect(result.current.status).toBe('error')
+    expect(result.current).toMatchObject({ status: 'error', reason: 'offline-week' })
+    // Long after an unused query would have been dropped.
+    await pass(10 * MINUTE)
+    expect(result.current).toMatchObject({ status: 'error', reason: 'offline-week' })
+  })
+
+  it('is known to be there when a new week starts with no network', async () => {
+    jest.setSystemTime(Date.parse('2027-01-10T05:59:30.000Z'))
+    const { result } = await open()
+    await pass(0)
+    calls.getSchedule.mockResolvedValue(bad('offline'))
+    // Midnight first, so the screen asks for the new week; then the one retry.
+    await pass(30_000)
+    await pass(2_000)
+    expect(result.current).toMatchObject({ status: 'error', reason: 'offline-week' })
   })
 
   it('is written with the time of the load, without what failed', async () => {
@@ -458,6 +576,47 @@ describe('time and place', () => {
     expect(calls.getSchedule).toHaveBeenLastCalledWith(
       expect.objectContaining({ timeZone: 'Asia/Tokyo' }),
     )
+  })
+
+  it('asks only the new source once the day has changed', async () => {
+    jest.setSystemTime(Date.parse('2027-01-06T05:59:30.000Z'))
+    const first = calls
+    const second = makeCalls()
+    makeSource.mockImplementationOnce(() => first).mockImplementationOnce(() => second)
+    await open()
+    await pass(0)
+    const asked = first.getSchedule.mock.calls.length
+
+    await pass(30_000)
+
+    expect(second.getSchedule).toHaveBeenCalled()
+    expect(second.getHabits).toHaveBeenCalled()
+    expect(second.getProfile).toHaveBeenCalled()
+    expect(first.getSchedule).toHaveBeenCalledTimes(asked)
+  })
+
+  it.each([
+    ['the zone changes', '2027-01-05T18:00:00.000Z', 'Asia/Tokyo'],
+    ['midnight passes', '2027-01-06T05:59:30.000Z', ZONE],
+  ])('starts the first load again when %s during it', async (_, now, timeZone) => {
+    jest.setSystemTime(Date.parse(now))
+    calls.getSchedule.mockReturnValue(new Promise(() => undefined))
+    calls.getHabits.mockReturnValue(new Promise(() => undefined))
+    calls.getProfile.mockReturnValue(new Promise(() => undefined))
+    const { result } = await open()
+    await pass(0)
+    expect(result.current.status).toBe('loading')
+    const next = makeCalls()
+    makeSource.mockImplementationOnce(() => next)
+
+    phone.timeZone = timeZone
+    if (timeZone === ZONE) await pass(30_000)
+    else await appGoes('active')
+    await pass(0)
+
+    expect(next.getSchedule).toHaveBeenCalledWith(expect.objectContaining({ timeZone }))
+    expect(next.getProfile).toHaveBeenCalled()
+    expect(ready(result.current).events).toEqual([LATE, LUNCH])
   })
 
   it('keeps its source while the day and the zone stay the same', async () => {

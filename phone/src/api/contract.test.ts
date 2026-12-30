@@ -56,6 +56,7 @@ interface Node {
   readonly items?: Node | false
   readonly prefixItems?: readonly Node[]
   readonly format?: string
+  readonly pattern?: string
   readonly minItems?: number
   readonly minimum?: number
   readonly exclusiveMinimum?: number
@@ -67,6 +68,7 @@ const STRINGS: Readonly<Record<string, string>> = {
   uuid: '00000000-0000-4000-8000-000000000001',
   'date-time': '2027-01-04T15:30:00.000Z',
   date: '2027-01-04',
+  '^#[0-9a-f]{6}$': '#a1b2c3',
 }
 
 /**
@@ -88,7 +90,7 @@ function samples(node: Node): unknown[] {
     case 'boolean':
       return [true, false]
     case 'string':
-      return [STRINGS[node.format ?? ''] ?? 'x']
+      return [STRINGS[node.format ?? node.pattern ?? ''] ?? 'x']
     case 'number':
     case 'integer':
       return [node.minimum ?? (node.exclusiveMinimum ?? 0) + 1]
@@ -181,16 +183,6 @@ describe.each(Object.entries(READERS))('%s', (name, reader) => {
       const extended = reader.parse(withExtras(sample))
       expect(extended).toEqual(reader.parse(sample))
     }
-  })
-})
-
-describe('color', () => {
-  it('reads as null when the server does not send it', () => {
-    expect(eventDetailSchema.parse(EVENT).color).toBeNull()
-  })
-
-  it.each(['violet', null])('reads %p', (color) => {
-    expect(eventDetailSchema.parse({ ...EVENT, color }).color).toBe(color)
   })
 })
 
