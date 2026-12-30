@@ -60,7 +60,7 @@ The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`)
 - **No request names both.** To another client `blocker:read` is an unknown scope (`invalid_scope`); the extension asking for anything else, or for nothing, gets the same. A `resource` of the other world is `invalid_target`.
 - **A token works in one place.** The endpoint's bearer check is `verifyClientToken` (`src/server/oauth/tokens.ts`), which takes a client, a resource and a scope and answers only a token with exactly those. `/api/mcp` looks up its own resource and refuses a scope that is not a calendar one. A refresh keeps its token's client, resource and scopes.
 - **The client is answered from code**, never from its `oauth_clients` row, which only holds the foreign key. Its id is neither a `dcr_` id nor an https URL, so none can be registered as it. The redirect host is refused at registration and again at use.
-- **The id is pinned.** `EXTENSION_PUBLIC_KEY` is the manifest's `key`, and `extensionIdOf` derives the id from it. Changing the key changes the id and the redirect. The private key is needed only for a store upload and is never in this repo.
+- **The id is pinned.** `EXTENSION_PUBLIC_KEY` is the manifest's `key`, and `extensionIdOf` derives the id from it. Changing the key changes the id and the redirect. No private key is kept or needed: before the first store upload the store's own public key replaces this one (`extension/README.md`).
 - **MCP discovery documents do not list `blocker:read`.** The extension is built with its endpoints and needs no discovery.
 - The grant shows in Settings → Connected apps, and Disconnect ends it like any other.
 

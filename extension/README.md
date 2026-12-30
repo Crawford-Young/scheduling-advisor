@@ -26,3 +26,15 @@ A private (incognito, InPrivate) window is not blocked unless you turn that on i
 - `just test` runs its unit tests with the app's.
 - `E2E_PG_URL=… just e2e tests/e2e/signed-in/browser-extension.spec.ts --project=signed-in` runs the browser test (`docs/agents/testing-and-qa.md`).
 - Before a new release, raise `version` in `static/manifest.json`.
+
+## Before the first store upload
+
+Loading the folder unpacked needs only the public key in the manifest. No private key is kept
+anywhere, and none is needed. When the extension goes to the Chrome Web Store:
+
+1. Create a draft item with the zip. The store gives the draft its own ID and public key before
+   anything is published.
+2. In one small PR, put that public key in the manifest's `key` and in `EXTENSION_PUBLIC_KEY`
+   (`src/server/oauth/extension-client.ts`). The ID and the sign-in redirect follow from it.
+3. Deploy that PR before publishing the draft: until then the store's copy can't sign in. A copy
+   loaded unpacked has to be loaded again and signed in again, because its ID changes.
