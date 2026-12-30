@@ -14,6 +14,13 @@ updates:
       # Node types track the engines.node floor (>=22), not the newest Node.
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']
+  # Expo pins the native packages of an SDK together, so versions move with the SDK, by hand.
+  # A limit of 0 turns version updates off; security updates still arrive.
+  - package-ecosystem: npm
+    directory: /phone
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
   - package-ecosystem: github-actions
     directory: /
     schedule:

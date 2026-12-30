@@ -34,7 +34,10 @@ interface Failure {
 }
 export type ReadResult<T> = ReadData<T> | Failure
 
-/** Only what a result needs, so a sharing or colour column never leaves the database. */
+/**
+ * Only what a result needs, so a sharing column never leaves the database. The
+ * colour is the app's alone: the MCP readers build their answers without it.
+ */
 export const EVENT_COLUMNS = {
   id: events.id,
   title: events.title,
@@ -46,6 +49,7 @@ export const EVENT_COLUMNS = {
   tracked: events.tracked,
   seriesId: events.seriesId,
   location: events.location,
+  color: events.color,
   description: events.description,
   details: events.details,
 }

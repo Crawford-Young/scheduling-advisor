@@ -3,13 +3,16 @@ import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest'
 // Seeded walks of what a person does to a series and its sessions, each ending in
 // "Every <Weekday>" saves, against a real Postgres (docs/agents/series-and-habits.md,
 // "One weekday's rebuild"): what must hold after every save, whatever came before.
+// Each walk then ends in one save that makes the whole series' sharing stricter in some
+// parts. Its level, location and description are checked on every session, its plan on
+// the sessions whose weekday has no list of its own at their time.
 // Every walk is told by its seed, so a failing one repeats.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import {
   checkIns,
@@ -23,7 +26,7 @@ import { editedPlansOf } from '@/lib/edited-plans'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { zonedWallClock } from '@/lib/series-generation'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
-import { createSeriesFor } from '@/server/core/series'
+import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor } from '@/server/core/series-edit'
 import { mergeSeriesFor } from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
@@ -43,6 +46,7 @@ const DAY_MS = 86_400_000
 const DAY_MINUTES = 1440
 const SEED_STEP = 0x6d2b79f5
 const UINT32 = 2 ** 32
+/** Loosest first. */
 const LEVELS = ['public', 'friends', 'busy', 'private']
 
 type Row = typeof events.$inferSelect
@@ -74,14 +78,14 @@ function dice(seed: number): Dice {
   return { below, pick: (items) => items[below(items.length)]! }
 }
 
-function plan(holdSec: number): DetailBlock[] {
+function plan(holdSec: number, shared = false): DetailBlock[] {
   const dose = { kind: 'hold', holds: 3, holdSec } as const
   const items = [{ id: 'plank', name: 'Plank', dose, cues: ['Brace'] }]
   return [
     {
       id: 'ex',
       kind: 'exercise',
-      shared: false,
+      shared,
       plan: { routes: [{ id: 'r', name: 'R', items }] },
     },
   ]
@@ -333,7 +337,87 @@ async function check(
   }
 }
 
-async function walk(seed: number): Promise<number> {
+/**
+ * The parts of its sharing in which a session is looser than its series: the level, the
+ * location and the description of any session, and the plan of one whose weekday (the one
+ * it stands on, or was moved from) has no list of its own at its time.
+ */
+function looserParts(row: Row, series: Series): string[] {
+  const hasOwnList = (at: Date): boolean =>
+    series.dayVariants.some(
+      ({ weekday, slot = 0, details }) =>
+        details !== undefined &&
+        slot === row.seriesSlot &&
+        weekday === local(series.timeZone!, at).weekday,
+    )
+  const ownList = hasOwnList(row.startAt!) && hasOwnList(row.movedFromAt ?? row.startAt!)
+  const shares = ({ details }: Row | Series): boolean => details.some(({ shared }) => shared)
+  return [
+    ...(LEVELS.indexOf(row.visibility) < LEVELS.indexOf(series.visibility) ? ['level'] : []),
+    ...(row.locationVisible && !series.locationVisible ? ['location'] : []),
+    ...(row.descriptionVisible && !series.descriptionVisible ? ['description'] : []),
+    ...(!ownList && shares(row) && !shares(series) ? ['plan'] : []),
+  ]
+}
+
+/**
+ * Saves the series stricter in some parts: no session is looser in one that
+ * `looserParts` checks, done and moved ones included. Whatever sharing the walk left is
+ * set first: the series and every session open, then one session closed by hand, which
+ * the save must leave closed. Rolls its own dice, so the walk before it stays as its seed
+ * tells it. Returns the sessions the save had to make stricter.
+ */
+async function stricterSave({ below, pick }: Dice, id: string, trail: string): Promise<Row[]> {
+  const sharing = (visibility: string, location: boolean, description: boolean, own: boolean) => ({
+    id,
+    visibility,
+    locationVisible: location,
+    descriptionVisible: description,
+    details: plan(30, own),
+    detailsSharedChanged: ['ex'],
+  })
+  expect(await updateSeriesFor(OWNER, sharing('public', true, true, true))).toHaveProperty('data')
+  await db
+    .update(events)
+    .set({
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: true,
+      details: sql`jsonb_set(${events.details}, '{0,shared}', 'true')`,
+    })
+    .where(eq(events.seriesId, id))
+  const closed = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+  const byHand = pick((await rowsOf()).filter((row) => row.seriesId === id))
+  expect(await updateEventFor(OWNER, { id: byHand.id, ...closed })).toHaveProperty('data')
+  const before = (await rowsOf()).filter((row) => row.seriesId === id)
+  const save = sharing(pick(LEVELS), below(2) === 0, below(2) === 0, below(2) === 0)
+  expect(await updateSeriesFor(OWNER, save)).toHaveProperty('data')
+
+  const series = await seriesOf(id)
+  const { visibility, locationVisible, descriptionVisible } = save
+  expect(series).toMatchObject({ visibility, locationVisible, descriptionVisible })
+  const after = await rowsOf()
+  const sessions = after.filter((row) => before.some((stood) => stood.id === row.id))
+  expect(sessions).toHaveLength(before.length)
+  const looser = sessions.flatMap((row) =>
+    looserParts(row, series).map((part) => `${part} ${row.startAt!.toISOString()} ${row.status}`),
+  )
+  const told = `${trail}\nSTRICTER ${JSON.stringify(save)}`
+  expect(looser, told).toEqual([])
+  expect(
+    sessions.find((row) => row.id === byHand.id),
+    told,
+  ).toMatchObject(closed)
+  return before.filter((row) => looserParts(row, series).length > 0)
+}
+
+interface Walked {
+  readonly saves: number
+  /** The sessions the last save had to make stricter. */
+  readonly tightened: readonly Row[]
+}
+
+async function walk(seed: number): Promise<Walked> {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   await db.delete(users).where(eq(users.id, OWNER))
   await db
@@ -381,7 +465,8 @@ async function walk(seed: number): Promise<number> {
       })
     }
   }
-  return saves
+  const story = `walk ${seed}\n${trail.join('\n')}`
+  return { saves, tightened: await stricterSave(dice(seed + SEEDS), id, story) }
 }
 
 beforeAll(async () => {
@@ -394,11 +479,14 @@ afterEach(() => {
 
 describe('"Every <Weekday>" after any order of moves, deletions, check-ins and saves', () => {
   it(
-    'leaves every other weekday as it was, and its own with one session a time',
+    'leaves every other weekday as it was, and its own with one session a time; then a stricter save reaches its sessions, plans only where the weekday has no list of its own',
     async () => {
-      let saves = 0
-      for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed += 1) saves += await walk(seed)
-      expect(saves).toBeGreaterThan(SEEDS)
+      const walks: Walked[] = []
+      for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed += 1) walks.push(await walk(seed))
+      expect(walks.reduce((sum, { saves }) => sum + saves, 0)).toBeGreaterThan(SEEDS)
+      const tightened = walks.flatMap((walked) => walked.tightened)
+      expect(tightened.filter(({ status }) => status === 'completed').length).toBeGreaterThan(0)
+      expect(tightened.filter(({ movedFromAt }) => movedFromAt !== null).length).toBeGreaterThan(0)
     },
     TIMEOUT_MS,
   )
