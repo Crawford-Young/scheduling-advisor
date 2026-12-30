@@ -109,7 +109,7 @@ describe('IncomingRequestsList', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('disables Accept/Decline while the action is pending', async () => {
+  it('holds Accept and Decline, keeping focus, while the action is pending', async () => {
     const user = userEvent.setup()
     let resolveAction: (value: Awaited<ReturnType<typeof acceptFriendRequest>>) => void = () => {}
     vi.mocked(acceptFriendRequest).mockImplementation(
@@ -123,11 +123,13 @@ describe('IncomingRequestsList', () => {
 
     await user.click(acceptButton)
 
-    await vi.waitFor(() => expect(acceptButton).toBeDisabled())
+    await vi.waitFor(() => expect(acceptButton).toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-disabled', 'true')
+    expect(acceptButton).toHaveFocus()
 
     resolveAction({ data: {} as never })
 
-    await vi.waitFor(() => expect(acceptButton).not.toBeDisabled())
+    await vi.waitFor(() => expect(acceptButton).not.toHaveAttribute('aria-disabled'))
   })
 })
 
@@ -163,7 +165,7 @@ describe('OutgoingRequestsList', () => {
 
   it('gives Cancel a 44px phone target', () => {
     render(<OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />)
-    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('button', { name: 'Cancel request' })).toHaveClass('min-h-11')
   })
 
   it('cancels an outgoing request and refreshes on success', async () => {
@@ -171,7 +173,7 @@ describe('OutgoingRequestsList', () => {
     vi.mocked(cancelFriendRequest).mockResolvedValue({ data: { success: true } })
     render(<OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />)
 
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel request' }))
 
     await vi.waitFor(() => {
       expect(cancelFriendRequest).toHaveBeenCalledWith({ friendshipId: 'friendship-1' })
@@ -184,7 +186,7 @@ describe('OutgoingRequestsList', () => {
     vi.mocked(cancelFriendRequest).mockResolvedValue({ error: 'boom' })
     render(<OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />)
 
-    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel request' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
@@ -192,7 +194,7 @@ describe('OutgoingRequestsList', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('disables Cancel while the action is pending', async () => {
+  it('holds "Cancel request", keeping focus, while the action is pending', async () => {
     const user = userEvent.setup()
     let resolveAction: (value: Awaited<ReturnType<typeof cancelFriendRequest>>) => void = () => {}
     vi.mocked(cancelFriendRequest).mockImplementation(
@@ -202,14 +204,91 @@ describe('OutgoingRequestsList', () => {
         }),
     )
     render(<OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />)
-    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
+    const cancelButton = screen.getByRole('button', { name: 'Cancel request' })
 
     await user.click(cancelButton)
 
-    await vi.waitFor(() => expect(cancelButton).toBeDisabled())
+    await vi.waitFor(() => expect(cancelButton).toHaveAttribute('aria-disabled', 'true'))
+    expect(cancelButton).toHaveFocus()
 
     resolveAction({ data: { success: true } })
 
-    await vi.waitFor(() => expect(cancelButton).not.toBeDisabled())
+    await vi.waitFor(() => expect(cancelButton).not.toHaveAttribute('aria-disabled'))
+  })
+})
+
+const THREE = [
+  makeRequest({ friendshipId: 'f-1', userId: 'u-1', username: 'ada', name: 'Ada' }),
+  makeRequest({ friendshipId: 'f-2', userId: 'u-2', username: 'bo', name: 'Bo' }),
+  makeRequest({ friendshipId: 'f-3', userId: 'u-3', username: 'cy', name: 'Cy' }),
+]
+
+describe('request rows that leave', () => {
+  beforeEach(() => {
+    vi.mocked(acceptFriendRequest)
+      .mockReset()
+      .mockResolvedValue({ data: {} as never })
+    vi.mocked(declineFriendRequest)
+      .mockReset()
+      .mockResolvedValue({ data: { success: true } })
+    vi.mocked(cancelFriendRequest)
+      .mockReset()
+      .mockResolvedValue({ data: { success: true } })
+  })
+
+  it.each([
+    { press: 'Accept', says: 'You and Bo are now friends.' },
+    { press: 'Decline', says: "Declined Bo's friend request." },
+  ])('$press: says so and focuses Accept in the next row', async ({ press, says }) => {
+    const user = userEvent.setup()
+    const list = (requests: typeof THREE): React.JSX.Element => (
+      <IncomingRequestsList requests={requests} isFiltered={false} />
+    )
+    const { rerender } = render(list(THREE))
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    screen.getAllByRole('button', { name: press })[1]!.focus()
+
+    await user.keyboard('{Enter}')
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(says))
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    expect(screen.getAllByRole('button', { name: 'Accept' })[1]).toHaveFocus()
+  })
+
+  it('Cancel request: says so and focuses the row above when the last one leaves', async () => {
+    const user = userEvent.setup()
+    const list = (requests: typeof THREE): React.JSX.Element => (
+      <OutgoingRequestsList requests={requests} isFiltered={false} />
+    )
+    const { rerender } = render(list(THREE))
+    screen.getAllByRole('button', { name: 'Cancel request' })[2]!.focus()
+
+    await user.keyboard('{Enter}')
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Canceled your request to Cy.'),
+    )
+    rerender(list([THREE[0]!, THREE[1]!]))
+
+    expect(screen.getAllByRole('button', { name: 'Cancel request' })[1]).toHaveFocus()
+  })
+
+  it.each([
+    { name: 'Incoming', List: IncomingRequestsList, press: 'Accept' },
+    { name: 'Outgoing', List: OutgoingRequestsList, press: 'Cancel request' },
+  ])('$name: hands off when the only row leaves', async ({ List, press }) => {
+    const user = userEvent.setup()
+    const onEmptied = vi.fn()
+    const list = (requests: typeof THREE): React.JSX.Element => (
+      <List requests={requests} isFiltered={false} onEmptied={onEmptied} />
+    )
+    const { rerender } = render(list([THREE[0]!]))
+    const status = screen.getByRole('status')
+
+    await user.click(screen.getByRole('button', { name: press }))
+    await vi.waitFor(() => expect(status).not.toBeEmptyDOMElement())
+    rerender(list([]))
+
+    expect(onEmptied).toHaveBeenCalledOnce()
+    expect(screen.getByRole('status')).toBe(status)
   })
 })

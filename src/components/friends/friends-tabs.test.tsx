@@ -24,10 +24,18 @@ vi.mock('./friends-list', () => ({
   FriendsList: ({
     friends,
     isFiltered,
+    onEmptied,
   }: {
     friends: readonly FriendUser[]
     isFiltered: boolean
-  }) => <div data-testid="friends-list" data-count={friends.length} data-filtered={isFiltered} />,
+    onEmptied?: () => void
+  }) => (
+    <div data-testid="friends-list" data-count={friends.length} data-filtered={isFiltered}>
+      <button type="button" onClick={onEmptied}>
+        Empty the list
+      </button>
+    </div>
+  ),
 }))
 
 vi.mock('./add-friend-dialog', () => ({
@@ -338,5 +346,16 @@ describe('FriendsTabs', () => {
 
     expect(screen.getByTestId('friends-list')).toHaveAttribute('data-filtered', 'false')
     expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '6')
+  })
+})
+
+describe('FriendsTabs when a list empties', () => {
+  it('hands focus to "Add friend"', async () => {
+    const user = userEvent.setup()
+    render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Empty the list' }))
+
+    expect(screen.getByRole('button', { name: 'Add friend' })).toHaveFocus()
   })
 })

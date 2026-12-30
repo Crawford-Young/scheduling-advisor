@@ -22,7 +22,8 @@ export const FRIEND_ACTION_ERROR_CLASS = 'text-destructive-text max-w-28 text-ri
 interface FriendRequestAction {
   readonly isPending: boolean
   readonly hasError: boolean
-  readonly run: (action: () => Promise<FriendActionResult>) => void
+  /** `onDone` runs only after a success, before the route refreshes. */
+  readonly run: (action: () => Promise<FriendActionResult>, onDone?: () => void) => void
 }
 
 /**
@@ -40,7 +41,7 @@ export function useFriendRequestAction(): FriendRequestAction {
   const [hasError, setHasError] = React.useState(false)
   const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
 
-  function run(action: () => Promise<FriendActionResult>): void {
+  function run(action: () => Promise<FriendActionResult>, onDone?: () => void): void {
     setHasError(false)
     startTransition(async () => {
       const result = await action().catch(noticeUnconfirmed)
@@ -53,6 +54,7 @@ export function useFriendRequestAction(): FriendRequestAction {
         setHasError(true)
         return
       }
+      onDone?.()
       React.startTransition(() => router.refresh())
     })
   }
