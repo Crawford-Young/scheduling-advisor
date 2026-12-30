@@ -59,6 +59,9 @@ export function MeasureProposalCard({
   const { measureId, measureName, value, unit, date, amount } = proposal
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
+  const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
+  const cardRef = React.useRef<HTMLDivElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
@@ -103,7 +106,15 @@ export function MeasureProposalCard({
 
   const confirm = useTrackedSave(handleConfirm)
 
+  function handleDenyClick(event: React.MouseEvent): void {
+    // A keyboard's click counts no presses.
+    setDenyByKeyboard(event.detail === 0)
+    setState('denying')
+  }
+
   function handleCancel(): void {
+    // Cancel goes with the box: Deny takes the focus it held.
+    if (cardRef.current?.contains(document.activeElement)) denyRef.current?.focus()
     setState('pending')
     setReason('')
   }
@@ -123,79 +134,83 @@ export function MeasureProposalCard({
   return (
     <Card className="shadow-sm">
       <CardContent className="pt-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-card-foreground text-sm font-medium break-words">{measureName}</p>
-            <p className="text-card-foreground mt-0.5 text-sm">{amount}</p>
-            <p className="text-muted-foreground mt-0.5 text-xs">{formatLocalDate(date)}</p>
-          </div>
+        <div ref={cardRef}>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="text-card-foreground text-sm font-medium break-words">{measureName}</p>
+              <p className="text-card-foreground mt-0.5 text-sm">{amount}</p>
+              <p className="text-muted-foreground mt-0.5 text-xs">{formatLocalDate(date)}</p>
+            </div>
 
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-3">
+            {showActions ? (
+              <div className="flex shrink-0 items-center gap-3">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Confirm: ${summary}`}
+                  onClick={confirm}
+                  disabled={submitting}
+                  className={CONFIRM_BUTTON_CLASS}
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+                <Button
+                  ref={denyRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Deny: ${summary}`}
+                  onClick={handleDenyClick}
+                  disabled={submitting}
+                  className={DENY_BUTTON_CLASS}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            ) : state === 'confirmed' ? (
+              <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
+                Logged
+              </Badge>
+            ) : state === 'denied' ? (
+              <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
+                Declined
+              </Badge>
+            ) : refused || state === 'unsure' ? null : (
               <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Confirm: ${summary}`}
+                variant="outline"
+                size="sm"
+                aria-label="Retry"
                 onClick={confirm}
                 disabled={submitting}
-                className={CONFIRM_BUTTON_CLASS}
+                className="shrink-0"
               >
-                <Check className="h-4 w-4" />
+                Retry
               </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Deny: ${summary}`}
-                onClick={() => setState('denying')}
-                disabled={submitting}
-                className={DENY_BUTTON_CLASS}
-              >
-                <X className="h-4 w-4" />
-              </Button>
+            )}
+          </div>
+
+          {state === 'error' && (
+            <p role="alert" className="text-destructive-text mt-2 text-sm">
+              {error}
+            </p>
+          )}
+
+          {state === 'unsure' && (
+            <div className="mt-2">
+              <UnsureLog />
             </div>
-          ) : state === 'confirmed' ? (
-            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-              Logged
-            </Badge>
-          ) : state === 'denied' ? (
-            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-              Declined
-            </Badge>
-          ) : refused || state === 'unsure' ? null : (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="Retry"
-              onClick={confirm}
+          )}
+
+          {state === 'denying' && (
+            <DenyReasonForm
+              takesFocus={denyByKeyboard}
               disabled={submitting}
-              className="shrink-0"
-            >
-              Retry
-            </Button>
+              reason={reason}
+              onReasonChange={setReason}
+              onCancel={handleCancel}
+              onSend={handleSend}
+            />
           )}
         </div>
-
-        {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-sm">
-            {error}
-          </p>
-        )}
-
-        {state === 'unsure' && (
-          <div className="mt-2">
-            <UnsureLog />
-          </div>
-        )}
-
-        {state === 'denying' && (
-          <DenyReasonForm
-            disabled={submitting}
-            reason={reason}
-            onReasonChange={setReason}
-            onCancel={handleCancel}
-            onSend={handleSend}
-          />
-        )}
       </CardContent>
     </Card>
   )

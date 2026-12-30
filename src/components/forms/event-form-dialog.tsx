@@ -1054,6 +1054,8 @@ export function EventFormDialog({
   const formId = React.useId()
   const keepPrivateHintId = `${formId}-keep-private`
   const titleId = React.useId()
+  // Set by typing in Title or asking it to save: a form just opened has no fault yet.
+  const [titleTried, setTitleTried] = React.useState(false)
   const dateFieldId = React.useId()
   const repeatId = React.useId()
   const visibilityId = React.useId()
@@ -1531,10 +1533,17 @@ export function EventFormDialog({
             id={titleId}
             aria-label="Title"
             aria-required
-            aria-invalid={title.trim() === '' || undefined}
+            aria-invalid={(titleTried && title.trim() === '') || undefined}
             aria-describedby={title.trim() === '' ? blockedReasonId : undefined}
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              setTitleTried(true)
+              setTitle(e.target.value)
+            }}
+            // Enter submits nothing while Save is disabled, so this is the refusal.
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') setTitleTried(true)
+            }}
             placeholder="Event title"
             maxLength={MAX_TITLE_LENGTH}
           />

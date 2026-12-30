@@ -191,6 +191,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               it clears the fixed Cy fab: 96px, the fab's 56px, its 24px inset
               and a 16px gap; chat hides the fab and opts out (data-no-fab). */}
             <div
+              id="main-content"
               data-app-content
               className={`flex-[1_0_auto] p-4 sm:p-6 ${SHELL_BOTTOM_PADDING_CLASS} md:has-[[data-no-fab]]:pb-6`}
             >

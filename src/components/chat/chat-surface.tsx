@@ -65,7 +65,7 @@ import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
 
 const CHAT_API_ROUTE = '/api/chat'
-// Read out when a reply lands; its words are in the log, so they are not repeated.
+// Read out when a reply lands: only that it arrived, not the answer's words.
 const REPLIED_NOTE = 'Cy replied.'
 const WAITING_NOTE = 'Cy replied. Confirm or deny is waiting.'
 const MIN_TITLE_MESSAGE_COUNT = 2
@@ -580,7 +580,11 @@ export function ChatSurface({
     const cut = last !== undefined && isCutOffMessage(last)
     const retryFailed = cut && last.id === firstAwaitedId
     if (cut && !retryFailed) setLiveCutId(last.id)
-    if (!cut && last?.role === 'assistant') setReplyNote(REPLIED_NOTE)
+    // The history is text only: what waits is what this tab kept of the cards.
+    if (!cut && last?.role === 'assistant') {
+      const waits = openCards(conversationId).some((card) => card.outcome === undefined)
+      setReplyNote(waits ? WAITING_NOTE : REPLIED_NOTE)
+    }
     setRefusedAfterId(retryFailed ? last.id : unansweredTurnId(initialMessages))
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
@@ -591,6 +595,7 @@ export function ChatSurface({
     firstAwaitedId,
     setMessages,
     initialTokenBalance,
+    conversationId,
   ])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 

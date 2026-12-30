@@ -2294,11 +2294,24 @@ describe('labels + validation feedback', () => {
     expect(screen.getByText('Add a title to save.')).toBeVisible()
     const title = screen.getByRole('textbox', { name: 'Title' })
     expect(title).toBeRequired()
-    expect(title).toHaveAttribute('aria-invalid', 'true')
+    // Nothing is wrong yet with a form just opened.
+    expect(title).not.toHaveAttribute('aria-invalid')
     expect(title).toHaveAccessibleDescription('Add a title to save.')
     fireEvent.change(title, { target: { value: 'Swim' } })
     expect(title).not.toHaveAttribute('aria-invalid')
     expect(title).not.toHaveAttribute('aria-describedby')
+    fireEvent.change(title, { target: { value: ' ' } })
+    expect(title).toHaveAttribute('aria-invalid', 'true')
+    expect(title).toHaveAccessibleDescription('Add a title to save.')
+  })
+
+  it('marks an untouched empty title invalid once Enter asks to save it', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { startAt: localIso(9) } })} />)
+    const title = screen.getByRole('textbox', { name: 'Title' })
+    fireEvent.keyDown(title, { key: 'a' })
+    expect(title).not.toHaveAttribute('aria-invalid')
+    fireEvent.keyDown(title, { key: 'Enter' })
+    expect(title).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('explains a disabled Save when the date is missing', () => {

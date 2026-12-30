@@ -1,3 +1,4 @@
+import type { CarriedProposal } from '@/lib/chat/pending-proposals'
 import * as React from 'react'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react'
@@ -1622,5 +1623,35 @@ describe('ChatSurface — says a reply has arrived', () => {
       />,
     )
     expect(announced()).toContain(replied)
+  })
+
+  it.each([
+    ['open', undefined, waiting],
+    ['already confirmed', 'confirmed' as const, replied],
+  ])('says whether an %s card waits when the page waited for the reply', (_, outcome, note) => {
+    forgetOpenCards()
+    const stored: ConversationMessage[] = [{ id: 'u1', role: 'user', content: 'Plan' }]
+    const card: CarriedProposal = {
+      toolCallId: 't1',
+      title: 'Lunch swim',
+      date: '2027-02-18',
+      start: '12:00',
+      end: '13:00',
+      questionId: 'u1',
+      unfinished: true,
+      ...(outcome && { outcome }),
+    }
+    const draw = (awaitingReply: boolean, messages = stored): React.JSX.Element => (
+      <ChatSurface
+        conversation={existingConversation}
+        initialMessages={messages}
+        initialTokenBalance={50}
+        awaitingReply={awaitingReply}
+        carriedProposals={[card]}
+      />
+    )
+    const view = render(draw(true))
+    view.rerender(draw(false, [...stored, { id: 'a1', role: 'assistant', content: 'Done' }]))
+    expect(announced()).toBe(note)
   })
 })

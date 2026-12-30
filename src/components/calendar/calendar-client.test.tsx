@@ -3212,13 +3212,13 @@ describe('CalendarClient — Add menu Event', () => {
     expect(region.parentElement!.firstElementChild).toBe(region)
   })
 
-  it('says deleting one day of a repeating event leaves the other days', async () => {
+  it('says an event repeats and only the one chosen is deleted', async () => {
     const user = userEvent.setup()
     renderClient(EVENTS.map((e) => ({ ...e, seriesId: 'series-1' })))
 
     await user.click(screen.getByRole('button', { name: 'trigger-delete' }))
     expect(screen.getByRole('alertdialog')).toHaveTextContent(
-      'This removes only this day. The other days stay.',
+      'This event repeats. Only this one is deleted.',
     )
   })
 

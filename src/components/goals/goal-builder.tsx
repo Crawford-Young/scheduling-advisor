@@ -292,6 +292,8 @@ export function GoalBuilder({
       setFormError(null)
       return false
     }
+    // Cleared first: the same words refused twice are then read out twice.
+    flushSync(() => setFormError(null))
     flushSync(() => {
       setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
       setFormError('Check the highlighted fields.')

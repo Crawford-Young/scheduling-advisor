@@ -2189,7 +2189,7 @@ export function CalendarClient({
               {`Delete "${deleteTarget?.title ?? ''}"? ${
                 events.find((e) => e.id === deleteTarget?.id)?.seriesId == null
                   ? 'This removes the event.'
-                  : 'This removes only this day. The other days stay.'
+                  : 'This event repeats. Only this one is deleted.'
               }`}
             </AlertDialogDescription>
           </AlertDialogHeader>

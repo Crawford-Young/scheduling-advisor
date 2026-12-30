@@ -426,7 +426,12 @@ export function EventsList({
   // First in both returns, so it is mounted before the list turns empty.
   const noMatch = (
     <p role="status" data-no-match-announcer="" className="sr-only">
-      {isEmpty && hasActiveFilters(view) ? NO_MATCH_ANNOUNCEMENT : ''}
+      {isEmpty && hasActiveFilters(view) && (
+        // A new node for each search, so a second empty one is read out too.
+        <span key={JSON.stringify([view.q, view.type, view.tracking])}>
+          {NO_MATCH_ANNOUNCEMENT}
+        </span>
+      )}
     </p>
   )
 

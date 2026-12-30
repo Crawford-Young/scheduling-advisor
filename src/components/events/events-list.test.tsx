@@ -636,7 +636,7 @@ describe('EventsList — empty', () => {
     )
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText('No events match this search and filters.')).toBeInTheDocument()
-    expect(screen.getByText('No events match.')).toHaveAttribute('role', 'status')
+    expect(screen.getByText('No events match.').parentElement).toHaveAttribute('role', 'status')
     expect(screen.getByRole('link', { name: 'Clear filters' })).toHaveAttribute(
       'href',
       '/events?past=1',
@@ -1228,5 +1228,14 @@ describe('EventsList — announcing no matches', () => {
     )
     expect(view.container.querySelector('[data-no-match-announcer]')).toBe(region)
     expect(region).toHaveTextContent('No events match.')
+
+    // One empty search after another: a new node, so it is read out again.
+    const first = region.firstChild
+    const nothing = { upcoming: none, recurring: none, past: none }
+    view.rerender(<EventsList {...props({ groups: nothing }, { q: 'zzz' })} />)
+    expect(region.firstChild).toBe(first)
+    view.rerender(<EventsList {...props({ groups: nothing }, { q: 'zzzz' })} />)
+    expect(region).toHaveTextContent(/^No events match\.$/)
+    expect(region.firstChild).not.toBe(first)
   })
 })

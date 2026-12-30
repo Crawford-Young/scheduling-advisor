@@ -86,6 +86,18 @@ describe('GoalBuilder', () => {
     expect(createGoalMock).not.toHaveBeenCalled()
   })
 
+  it('says it again when Enter is refused a second time from the same field', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), '{Enter}')
+    const first = screen.getByRole('alert')
+    await user.keyboard('{Enter}')
+    const second = screen.getByRole('alert')
+    expect(second).toHaveTextContent('Check the highlighted fields.')
+    // A new node is what gets read out; the same one with the same words is not.
+    expect(second).not.toBe(first)
+  })
+
   it('reads an existing measure in a weekly range, with a change target added and one removed', async () => {
     const user = userEvent.setup()
     createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
