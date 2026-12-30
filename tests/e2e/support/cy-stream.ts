@@ -70,3 +70,36 @@ export async function fakeToolReply(
   )
   return followUps
 }
+
+/** The id the browser sends its next chat text with, for `recordChatExchange` to store. */
+export async function nextTurnId(page: Page): Promise<string> {
+  const request = await page.waitForRequest('**/api/chat')
+  const { messages } = request.postDataJSON() as { readonly messages: readonly { id: string }[] }
+  return messages.at(-1)!.id
+}
+
+/**
+ * Keeps back the end of the first `/api/chat` reply for as long as its chat is
+ * open: what came before it is on screen, and the reply is still running. Call
+ * it before the first `goto`.
+ */
+export async function holdReplyEnd(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window)
+    let held = false
+    window.fetch = async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (held || !url.endsWith('/api/chat')) return send(input, init)
+      held = true
+      const reply = await send(input, init)
+      const [start] = (await reply.text()).split('data: {"type":"finish"}')
+      const body = new ReadableStream({
+        start: (controller) => {
+          controller.enqueue(new TextEncoder().encode(start))
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason))
+        },
+      })
+      return new Response(body, { status: reply.status, headers: reply.headers })
+    }
+  })
+}
