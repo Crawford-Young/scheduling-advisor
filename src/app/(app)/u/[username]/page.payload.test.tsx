@@ -61,6 +61,7 @@ const OWNER = 'owner-1'
 vi.mock('@/auth', () => ({ auth: async () => ({ user: { id: VIEWER } }) }))
 vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: async () => null }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'UTC' }))
+vi.mock('@/server/queries/user-time-zone', () => ({ getStoredTimeZone: async () => 'UTC' }))
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
