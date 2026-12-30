@@ -14,7 +14,9 @@ import {
   saveCheckInResponseSchema,
   scheduleSchema,
 } from './contract'
+import { sendInTime, type Answer, type FetchInit, type FetchLike } from './transport'
 
+export type { FetchInit, FetchLike, FetchResponse } from './transport'
 export type { ApiFailure, ApiResult }
 
 const TIMEOUT_MS = 15_000
@@ -25,35 +27,17 @@ const TOO_MANY_REQUESTS = 429
 const CLIENT_ERRORS = 400
 const SERVER_ERRORS = 500
 
-export interface FetchResponse {
-  readonly status: number
-  readonly headers: { get(name: string): string | null }
-  text(): Promise<string>
-}
-
-export interface FetchInit {
-  readonly method: 'GET' | 'PUT'
-  readonly headers: Record<string, string>
-  readonly body?: string
-  readonly signal: AbortSignal
-  /** The API never redirects, so the token follows nowhere else. */
-  readonly redirect: 'error'
-}
-
-/** The part of `fetch` the client uses. */
-export type FetchLike = (url: string, init: FetchInit) => Promise<FetchResponse>
-
 export interface ApiClientOptions {
   readonly baseUrl: string
   readonly fetch: FetchLike
   /** Null when signed out. Rejects when the token can't be had just now. */
   readonly getAccessToken: () => Promise<string | null>
   /**
-   * The server refused the token: answer a new one, or null when the sign-in is over.
+   * The server refused this token: answer a newer one, or null when the sign-in is over.
    * Reject when it can't be renewed just now (no network), which reads as offline.
    * The function given must share one renewal between callers at the same time.
    */
-  readonly onUnauthorized: () => Promise<string | null>
+  readonly onUnauthorized: (failedToken: string) => Promise<string | null>
 }
 
 export type ApiClient = CybondSource
@@ -64,21 +48,7 @@ interface Call {
   readonly body?: string
 }
 
-interface Answer {
-  readonly status: number
-  readonly retryAfter: string | null
-  readonly body: unknown
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
-
-function failureOf({ status, retryAfter, body }: Answer): ApiFailure {
+function failureOf({ status, retryAfterSec, body }: Answer): ApiFailure {
   const kind =
     status === UNAUTHORIZED
       ? 'unauthorized'
@@ -90,12 +60,11 @@ function failureOf({ status, retryAfter, body }: Answer): ApiFailure {
             ? 'refused'
             : 'unreadable'
   const code = errorSchema.safeParse(body).data?.error.code
-  const seconds = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) : undefined
   return {
     kind,
     status,
     ...(code !== undefined && { code }),
-    ...(seconds !== undefined && { retryAfterSec: seconds }),
+    ...(retryAfterSec !== undefined && { retryAfterSec }),
   }
 }
 
@@ -109,12 +78,11 @@ function withQuery(path: string, query: object): string {
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const { baseUrl, fetch, getAccessToken, onUnauthorized } = options
 
-  /** One attempt. Rejects when no whole answer arrives in time. */
-  async function send(call: Call, token: string): Promise<Answer> {
-    const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS)
-    try {
-      const response = await fetch(`${baseUrl}${call.path}`, {
+  const send = (call: Call, token: string): Promise<Answer> =>
+    sendInTime(
+      fetch,
+      `${baseUrl}${call.path}`,
+      {
         method: call.method,
         headers: {
           Accept: 'application/json',
@@ -122,18 +90,9 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
           ...(call.body !== undefined && { 'Content-Type': 'application/json' }),
         },
         ...(call.body !== undefined && { body: call.body }),
-        signal: abort.signal,
-        redirect: 'error',
-      })
-      return {
-        status: response.status,
-        retryAfter: response.headers.get('Retry-After'),
-        body: parseJson(await response.text()),
-      }
-    } finally {
-      clearTimeout(timer)
-    }
-  }
+      },
+      TIMEOUT_MS,
+    )
 
   async function request<S extends z.ZodType>(
     build: () => Call,
@@ -152,7 +111,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
       let answer = await send(call, token)
       if (answer.status === UNAUTHORIZED) {
-        const renewed = await onUnauthorized()
+        const renewed = await onUnauthorized(token)
         if (renewed !== null) answer = await send(call, renewed)
       }
 
