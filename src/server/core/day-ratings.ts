@@ -6,7 +6,13 @@ import { dayRatings } from '@/db/schema'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/day-rating'
+import {
+  dayRatingDateError,
+  NOTE_SAVE_FAILED,
+  RATING_SAVE_FAILED,
+  setDayRatingSchema,
+  type DayRating,
+} from '@/lib/day-rating'
 
 // The day-rating core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: the function takes
@@ -17,9 +23,6 @@ import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/da
 // the owner's alone: nothing here returns one to anyone but its caller. The
 // optional day note rides the same write and is never returned at all.
 // tests/unit/server-core-boundary.test.ts enforces the boundary.
-
-const RATING_SAVE_FAILED = 'Failed to save rating'
-const NOTE_SAVE_FAILED = 'Failed to save note'
 
 interface DayRatingSet {
   readonly data: { readonly date: string; readonly rating: DayRating }
