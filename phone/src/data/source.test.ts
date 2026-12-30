@@ -1,0 +1,24 @@
+import { createLiveSource, type CybondSource } from './source'
+
+const CALLS = ['getProfile', 'getSchedule', 'getEvent', 'getHabits', 'saveCheckIn'] as const
+
+it('answers the five calls with the client', async () => {
+  const client = Object.fromEntries(
+    CALLS.map((name) => [name, jest.fn(async () => ({ ok: true, data: name }))]),
+  ) as unknown as CybondSource
+  const source = createLiveSource(client)
+  const day = { from: '2027-01-03', to: '2027-01-09' }
+  const answer = { kind: 'day', answer: 'did', checkedInAt: '2027-01-04T15:30:00.000Z' } as const
+
+  await source.getProfile()
+  await source.getSchedule(day)
+  await source.getEvent('e1')
+  await source.getHabits({ timeZone: 'Etc/UTC' })
+  await source.saveCheckIn('e1', answer)
+
+  expect(client.getProfile).toHaveBeenCalledWith()
+  expect(client.getSchedule).toHaveBeenCalledWith(day)
+  expect(client.getEvent).toHaveBeenCalledWith('e1')
+  expect(client.getHabits).toHaveBeenCalledWith({ timeZone: 'Etc/UTC' })
+  expect(client.saveCheckIn).toHaveBeenCalledWith('e1', answer)
+})
