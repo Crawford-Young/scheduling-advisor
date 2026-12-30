@@ -5,6 +5,7 @@ import {
   type CheckInMeasureEntryInput,
   type EntryUnit,
 } from '@/lib/schemas/goals'
+import { parseTypedNumber } from '@/lib/typed-number'
 import { fromCanonical, roundForDisplay, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import type { CheckInPromptMeasure } from '@/server/queries/goals'
 
@@ -19,7 +20,6 @@ import type { CheckInPromptMeasure } from '@/server/queries/goals'
 
 const MINUTES_PER_HOUR = 60
 const DONE_THRESHOLD = 0.5
-const NOT_A_NUMBER = 'Enter a number'
 const NOT_NEGATIVE = 'Enter zero or more'
 const TOO_LONG = 'Enter a shorter time'
 const TOO_LARGE = `Enter less than ${MAX_MEASURE_VALUE.toLocaleString('en-US')}`
@@ -33,11 +33,6 @@ export interface MeasureDraft {
   readonly hours: string
   readonly minutes: string
   readonly done: string
-  /**
-   * The boxes holding text the browser could not read as a number: a number
-   * input then reports '' for it, which would otherwise read as blank.
-   */
-  readonly unreadable?: Readonly<Partial<Record<MeasureDraftPart, boolean>>>
 }
 
 export const BLANK_MEASURE_DRAFT: MeasureDraft = { amount: '', hours: '', minutes: '', done: '' }
@@ -112,10 +107,13 @@ function parsedValue(dimension: MeasureDimension, draft: MeasureDraft): number |
   if (dimension === 'done') return draft.done === '' ? null : Number(draft.done)
   const parts: readonly MeasureDraftPart[] =
     dimension === 'duration' ? ['hours', 'minutes'] : ['amount']
-  if (parts.some((part) => draft.unreadable?.[part] === true)) return { refused: NOT_A_NUMBER }
-  if (parts.every((part) => draft[part] === '')) return null
-  const numbers = parts.map((part) => Number(draft[part] || 0))
-  if (numbers.some(Number.isNaN)) return { refused: NOT_A_NUMBER }
+  if (parts.every((part) => draft[part].trim() === '')) return null
+  const numbers: number[] = []
+  for (const part of parts) {
+    const parsed = parseTypedNumber(draft[part].trim() || '0')
+    if ('error' in parsed) return { refused: parsed.error }
+    numbers.push(parsed.value)
+  }
   if (Math.min(...numbers) < 0) return { refused: NOT_NEGATIVE }
   const [first, minutes] = numbers as [number, number?]
   return minutes === undefined ? first : first * MINUTES_PER_HOUR + minutes

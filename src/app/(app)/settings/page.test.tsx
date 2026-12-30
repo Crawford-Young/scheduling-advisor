@@ -64,11 +64,11 @@ vi.mock('@/server/actions/google-import', () => ({
   syncGoogleImportNow: vi.fn(),
   restoreGoogleImport: vi.fn(),
 }))
-vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
+vi.mock('@/server/actions/profile', () => ({ saveProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
 vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 vi.mock('@/server/actions/calendar-prefs', () => ({
-  setCalendarWindow: vi.fn(),
+  saveCalendarPrefs: vi.fn(),
   setRemindersEnabled: vi.fn(),
 }))
 vi.mock('@/server/actions/google-calendar', () => ({

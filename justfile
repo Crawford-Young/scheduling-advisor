@@ -50,6 +50,17 @@ typecheck:
 extension:
     node extension/build.mjs
 
+# The phone app in phone/: install, type check, lint, format check, tests with coverage, then the
+# iOS and Android bundles into phone/dist. CI's `phone` job runs exactly this (docs/agents/phone.md).
+[working-directory: 'phone']
+phone:
+    pnpm install --frozen-lockfile
+    pnpm typecheck
+    pnpm lint
+    pnpm format:check
+    pnpm test
+    EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 pnpm bundle
+
 # Full CI suite
 check: lint typecheck test e2e
 

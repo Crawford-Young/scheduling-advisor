@@ -399,8 +399,9 @@ export interface ImportedTargets {
  * The Google calendar colour of the person's own imported rows (#674 part C,
  * `importedColors`, `src/server/google-import/links.ts`): their own event and
  * series ids only, each with its calendar's stored `background_color`.
- * Server-side only; the calendar page puts one colour on each of the owner's
- * own events and nothing else of it leaves the server.
+ * Server-side only; the calendar page and the phone app's reads
+ * (`src/server/core/app-reads.ts`) put one colour on each of the owner's own
+ * events and nothing else of it leaves the server.
  */
 export interface ImportedColors {
   /** Events with a link of their own (active or kept), by event id. */

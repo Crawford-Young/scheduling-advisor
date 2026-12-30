@@ -5,12 +5,7 @@ import { and, asc, eq, inArray, like, ne, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
-import {
-  DEFAULT_SLEEP_MINUTES,
-  DEFAULT_WAKE_MINUTES,
-  MAX_DISPLAY_MINUTES,
-  type DayWindow,
-} from '@/lib/calendar-windows'
+import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES, type DayWindow } from '@/lib/calendar-windows'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { DayVariant } from '@/lib/schemas/series-variants'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
@@ -41,6 +36,7 @@ import {
  */
 neonConfig.fetchEndpoint = NEON_SHIM_SQL_URL
 
+const LAST_MINUTE_OF_DAY = 1439
 const db = drizzle(neon(E2E_DATABASE_URL), { schema })
 
 const MIGRATIONS_FOLDER = fileURLToPath(new URL('../../../src/db/migrations', import.meta.url))
@@ -703,15 +699,18 @@ export async function seedChatFixtures(): Promise<void> {
 /**
  * Stores one exchange the way `/api/chat` does (the user's text, then the
  * reply), for a spec that answers that route itself and so never reaches it.
+ * `clientMessageId` is the id the browser sent the text with: a chat opened
+ * again finds the turn of a card it drew by it.
  */
 export async function recordChatExchange(
   conversationId: string,
   userText: string,
   replyText: string,
+  clientMessageId?: string,
 ): Promise<void> {
   const now = Date.now()
   await db.insert(schema.messages).values([
-    { conversationId, role: 'user', content: userText, createdAt: new Date(now) },
+    { conversationId, role: 'user', content: userText, clientMessageId, createdAt: new Date(now) },
     {
       conversationId,
       role: 'assistant',
@@ -2264,7 +2263,7 @@ export async function setUse24h(userId: string, use24h: boolean): Promise<void> 
 export async function setAwakeAllDay(userId: string): Promise<void> {
   await db
     .update(schema.calendarPrefs)
-    .set({ workingHoursStart: 0, workingHoursEnd: MAX_DISPLAY_MINUTES })
+    .set({ workingHoursStart: 0, workingHoursEnd: LAST_MINUTE_OF_DAY })
     .where(eq(schema.calendarPrefs.userId, userId))
 }
 
@@ -2967,7 +2966,7 @@ export async function seedOvernightUser(): Promise<{ readonly id: string }> {
     userId: id,
     sharingSetupAt: new Date(),
     workingHoursStart: 0,
-    workingHoursEnd: MAX_DISPLAY_MINUTES,
+    workingHoursEnd: LAST_MINUTE_OF_DAY,
   })
   await db.insert(schema.events).values({
     userId: id,

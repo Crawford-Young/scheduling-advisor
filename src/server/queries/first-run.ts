@@ -11,8 +11,6 @@ export interface FirstRunProfile {
   readonly username: string | null
   /** The Google profile photo; shown, never uploaded. */
   readonly image: string | null
-  /** Passed back unchanged by `updateProfile`, which writes name and bio together. */
-  readonly bio: string | null
   /** False while the 14-day rename window is open (the generated name never starts it). */
   readonly canRename: boolean
 }
@@ -36,7 +34,6 @@ export async function getPendingFirstRunForUser(userId: string): Promise<FirstRu
       name: users.name,
       username: users.username,
       image: users.image,
-      bio: users.bio,
       lastUsernameChangeAt: users.lastUsernameChangeAt,
       firstRunDoneAt: users.firstRunDoneAt,
       // Bound to the session id, not correlated to users.id: drizzle renders a
@@ -52,7 +49,6 @@ export async function getPendingFirstRunForUser(userId: string): Promise<FirstRu
     name: row.name,
     username: row.username,
     image: row.image,
-    bio: row.bio,
     canRename: !isRenameBlocked({
       currentUsername: row.username,
       lastChangeAt: row.lastUsernameChangeAt,

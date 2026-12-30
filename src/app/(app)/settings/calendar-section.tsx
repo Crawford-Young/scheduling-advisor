@@ -14,10 +14,15 @@ import { Row } from '@/components/ui-shims/row'
 import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
 import type { CalendarDayOverrides, UpdateWakeSleep } from '@/lib/schemas/calendar-prefs'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
-import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import {
+  minutesToTimeString,
+  timeStringToMinutes,
+  windDownMinutes,
+  windDownTime,
+} from '@/lib/time-of-day'
 import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
+import { changedValues, settleFields } from '@/lib/field-changes'
 import { SettingsSection } from './settings-section'
 
 export const WEEKDAYS = [
@@ -75,11 +80,7 @@ export function buildCalendarDraft(initial: CalendarInitial): CalendarDraft {
   const dayOverrides: Record<string, DayHours | null> = {}
   WEEKDAYS.forEach((_, index) => {
     const key = String(index)
-    const override = initial.initialDayOverrides[key as keyof CalendarDayOverrides] ?? null
-    // TimeInput has no 24:00; migrated 1440-minute rows clamp to 23:59.
-    dayOverrides[key] = override
-      ? { wake: override.wake, sleep: Math.min(override.sleep, MAX_DISPLAY_MINUTES) }
-      : null
+    dayOverrides[key] = initial.initialDayOverrides[key as keyof CalendarDayOverrides] ?? null
   })
   return {
     wake: initial.initialWakeMinutes,
@@ -93,8 +94,8 @@ export function buildCalendarDraft(initial: CalendarInitial): CalendarDraft {
   }
 }
 
-/** The `setCalendarWindow` input a draft saves as; also what dirtiness compares. */
-export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
+/** Every field a draft holds, as `saveCalendarPrefs` takes them. */
+function toCalendarPayload(draft: CalendarDraft): Required<UpdateWakeSleep> {
   const dayOverrides: CalendarDayOverrides = {}
   WEEKDAYS.forEach((_, index) => {
     const key = String(index) as keyof CalendarDayOverrides
@@ -110,6 +111,34 @@ export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
     defaultVisibility: draft.defaultVisibility,
     shareDetailsByDefault: draft.shareDetailsByDefault,
   }
+}
+
+/**
+ * The `saveCalendarPrefs` input for the settings that differ between two
+ * drafts, empty when none do. Default hours are one setting: wake and sleep go
+ * together.
+ */
+export function changedCalendarPrefs(from: CalendarDraft, to: CalendarDraft): UpdateWakeSleep {
+  const payload = toCalendarPayload(to)
+  const changed = changedValues(toCalendarPayload(from), payload)
+  if (changed.workingHoursStart === undefined && changed.workingHoursEnd === undefined) {
+    return changed
+  }
+  const { workingHoursStart, workingHoursEnd } = payload
+  return { ...changed, workingHoursStart, workingHoursEnd }
+}
+
+/** `settleFields` for the calendar draft: auto-delete's switch and days are one setting. */
+export function settleCalendarDraft(
+  current: CalendarDraft,
+  sent: CalendarDraft,
+  stored: CalendarDraft,
+): CalendarDraft {
+  const settled = settleFields(current, sent, stored)
+  const { ttlEnabled, ttlDays } = current
+  return ttlEnabled === sent.ttlEnabled && ttlDays === sent.ttlDays
+    ? settled
+    : { ...settled, ttlEnabled, ttlDays }
 }
 
 interface CalendarSectionProps {
@@ -166,9 +195,9 @@ export function CalendarSection({
               startLabel="Wake"
               endLabel="Sleep"
               start={minutesToTimeString(draft.wake)}
-              end={minutesToTimeString(draft.sleep)}
+              end={windDownTime(draft.sleep)}
               onStartChange={(next) => update({ wake: timeStringToMinutes(next) })}
-              onEndChange={(next) => update({ sleep: timeStringToMinutes(next) })}
+              onEndChange={(next) => update({ sleep: windDownMinutes(next) })}
               use24h={draft.use24h}
             />
           }

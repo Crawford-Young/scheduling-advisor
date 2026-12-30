@@ -13,6 +13,11 @@ export function knownColor(color: string | null): CalendarEventColor {
   return EVENT_COLORS.find((c) => c === color) ?? DEFAULT_COLOR
 }
 
+/** A picked colour as a template stores it. */
+export function storedColor(color: CalendarEventColor): string | null {
+  return color === DEFAULT_COLOR ? null : color
+}
+
 /** The colour in words ("Blue"), so a swatch never says it alone. */
 export function colorName(color: CalendarEventColor): string {
   return color.charAt(0).toUpperCase() + color.slice(1)

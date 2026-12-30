@@ -13,7 +13,8 @@ import {
 import { goalHeadline } from '@/lib/goals/view'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
 import type { MeasureDimension } from '@/lib/units'
-import { getViewerTimeZone } from '@/server/viewer-zone'
+import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
+import { getStoredTimeZone } from '@/server/queries/user-time-zone'
 
 // The one cross-user goal read (cybond-specs#39 slice 5). A plain module, never
 // a server-action file and never client-reachable: only the profile page may
@@ -147,7 +148,8 @@ async function measuresOf(
 /**
  * `ownerId`'s active goals shared as `progress`, each as the four fields.
  * `gate` is the friendship condition for a friend's read; the owner's own
- * preview passes none.
+ * preview passes none. "Today" is the owner's, from their stored zone: their
+ * entries carry their own dates, so a reader's date would drop or add a day.
  */
 async function sharedGoals(ownerId: string, gate: SQL | undefined): Promise<FriendGoal[]> {
   const rows = await db
@@ -175,8 +177,11 @@ async function sharedGoals(ownerId: string, gate: SQL | undefined): Promise<Frie
     ownerId,
     rows.map((g) => g.id),
   )
-  const [byMeasure, zone] = await Promise.all([measuresOf(ownerId, targets), getViewerTimeZone()])
-  const today = localDateKey(new Date(), zone)
+  const [byMeasure, ownerZone] = await Promise.all([
+    measuresOf(ownerId, targets),
+    getStoredTimeZone(ownerId),
+  ])
+  const today = localDateKey(new Date(), resolveViewerTimeZone(ownerZone))
   return rows.map((goal) => {
     const results = targets
       .filter((t) => t.goalId === goal.id)

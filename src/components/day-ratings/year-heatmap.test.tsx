@@ -99,6 +99,12 @@ describe('YearHeatmapView', () => {
     expect(screen.getByText('Tap or focus a square to read its day.')).toBeInTheDocument()
   })
 
+  it('names no day to tap while there is none, on the first day', () => {
+    render(<YearHeatmapView heatmap={buildYearHeatmap(TODAY, [], TODAY)} onEditDay={vi.fn()} />)
+    expect(screen.queryByText(/Tap yesterday/)).not.toBeInTheDocument()
+    expect(screen.getByText('Tap or focus a square to read its day.')).toBeInTheDocument()
+  })
+
   it('opens a day from the last 30 by tap or Enter; older days stay view-only', async () => {
     const user = userEvent.setup()
     const onEditDay = vi.fn()

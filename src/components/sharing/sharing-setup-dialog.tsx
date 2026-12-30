@@ -70,7 +70,9 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
         <DialogHeader>
           <DialogTitle>Share with friends?</DialogTitle>
           <DialogDescription>
-            Show your events and their details to friends. You can change this any time in Settings.
+            New events and habits you make start shared with friends, details included. Ones already
+            made stay as they are, copies and later weeks of them too, and imported calendars stay
+            private. You can change this any time in Settings.
           </DialogDescription>
         </DialogHeader>
         {/* Always mounted so it is a live region before text arrives. */}

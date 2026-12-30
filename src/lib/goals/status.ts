@@ -4,9 +4,10 @@ import { localWeekday } from '@/lib/series-generation'
 import type { MeasureDimension } from '@/lib/units'
 
 // Goal target status (cybond-specs#39, design §2). Pure and zone-free: the
-// caller passes "today" as the viewer's local date (`localDateKey(now, zone)`)
-// and every entry carries the local date it was logged on, so all bucketing is
-// calendar-date arithmetic on `YYYY-MM-DD` strings: no instants, no DST.
+// caller passes "today" as a local date (`localDateKey(now, zone)`: the viewer's,
+// or the owner's when a friend reads shared goals) and every entry carries the
+// local date it was logged on, so all bucketing is calendar-date arithmetic on
+// `YYYY-MM-DD` strings: no instants, no DST.
 // Status is never stored; it is derived here on every read.
 
 export type TargetKind = (typeof TARGET_KINDS)[number]
@@ -50,7 +51,7 @@ export interface StatusInput {
   readonly dimension: MeasureDimension
   readonly goal: StatusGoal
   readonly entries: readonly StatusEntry[]
-  /** The viewer's local date, `YYYY-MM-DD`. */
+  /** The local date to judge on, `YYYY-MM-DD`: the owner's when a friend reads. */
   readonly today: string
 }
 

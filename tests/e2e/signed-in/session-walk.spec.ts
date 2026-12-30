@@ -11,7 +11,7 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { axeViolations } from '../support/axe'
-import { FOLLOW_UP_REPLY, fakeToolReply } from '../support/cy-stream'
+import { FOLLOW_UP_REPLY, fakeToolReply, holdReplyEnd, nextTurnId } from '../support/cy-stream'
 import {
   ELSEWHERE_RESULTS,
   REMINDER_EVENT_TITLE,
@@ -176,6 +176,31 @@ async function walkToCard(page: Page, walker: Walker): Promise<string[]> {
   return followUps
 }
 
+/** To Cy's card, off to the session page and back to the chat, where Confirm still saves. */
+async function confirmAfterReturning(
+  page: Page,
+  walker: Walker,
+  { replyHeld = false }: { readonly replyHeld?: boolean } = {},
+): Promise<void> {
+  if (replyHeld) await holdReplyEnd(page)
+  await page.goto(`/sessions/${walker.eventId}`)
+  await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
+  const turnId = nextTurnId(page)
+  await walkToCard(page, walker)
+  const conversationId = new URL(page.url()).pathname.split('/').at(-1)!
+  await recordChatExchange(conversationId, WORDS, PROPOSED, await turnId)
+  // Still running as the chat is left: the end is held for as long as it is open.
+  if (replyHeld) await expect(page.getByTestId('loading-dots')).toBeVisible()
+  await page.goBack()
+  await page.waitForURL(`**/sessions/${walker.eventId}`)
+  await page.goForward()
+  await expect(page.getByText(PROPOSED, { exact: true })).toBeVisible()
+  await expect(confirmButton(page)).toHaveCount(1)
+  await confirmButton(page).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  expect(await checkInsOf(walker.id)).toHaveLength(1)
+}
+
 async function expectSound(page: Page, shot: string): Promise<void> {
   await page.waitForLoadState('networkidle')
   // The sidebar's active item fades in after a move: axe and the shot read the end of it.
@@ -310,18 +335,14 @@ test('a second tap goes back to the same walk, and the popup never opens it', as
 })
 
 test('an undecided card is still there on the way back to the chat', async ({ page, walker }) => {
-  await page.goto(`/sessions/${walker.eventId}`)
-  await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
-  await walkToCard(page, walker)
-  await recordChatExchange(new URL(page.url()).pathname.split('/').at(-1)!, WORDS, PROPOSED)
-  await page.goBack()
-  await page.waitForURL(`**/sessions/${walker.eventId}`)
-  await page.goForward()
-  await expect(page.getByText(PROPOSED, { exact: true })).toBeVisible()
-  await expect(confirmButton(page)).toHaveCount(1)
-  await confirmButton(page).click()
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
-  expect(await checkInsOf(walker.id)).toHaveLength(1)
+  await confirmAfterReturning(page, walker)
+})
+
+test('an undecided card is still there when the chat was left before its reply ended', async ({
+  page,
+  walker,
+}) => {
+  await confirmAfterReturning(page, walker, { replyHeld: true })
 })
 
 for (const theme of THEMES) {

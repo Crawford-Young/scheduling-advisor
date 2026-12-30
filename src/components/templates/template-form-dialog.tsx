@@ -23,7 +23,7 @@ import {
   type EventTemplate,
   type SaveTemplateResult,
 } from '@/lib/event-templates'
-import { DEFAULT_COLOR, knownColor } from './template-color'
+import { knownColor, storedColor } from './template-color'
 import { TemplateNeedsField } from './template-needs-field'
 
 // The one dialog behind New template and each row's Edit on /templates (#828):
@@ -40,7 +40,7 @@ const INVALID_TEMPLATE = "This template can't be saved as it is."
 // Codes whose own message is meant for the person.
 const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'not_found', 'cap'])
 
-/** The fields a save sends: `createTemplate`'s input, and `updateTemplate`'s without the id. */
+/** The fields of the form: `createTemplate`'s input, and what an edit is worked out from. */
 export interface TemplateFields {
   readonly name: string
   readonly title: string
@@ -144,7 +144,7 @@ export function TemplateFormDialog({
       title,
       durationMinutes: allDay ? ALL_DAY_TEMPLATE_DURATION_MINUTES : durationMinutes,
       allDay,
-      color: color === DEFAULT_COLOR ? null : color,
+      color: storedColor(color),
       details: savedDetails,
       needs: 'error' in added ? needs : added.needs,
     })
