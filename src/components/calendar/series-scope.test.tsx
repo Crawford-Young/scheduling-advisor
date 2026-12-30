@@ -1,8 +1,13 @@
 import * as React from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+const { fetchOpenedCount } = vi.hoisted(() => ({
+  fetchOpenedCount: vi.fn<() => Promise<number | null>>(),
+}))
+vi.mock('@/lib/opened-count', () => ({ fetchOpenedCount }))
+
 import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './series-scope'
 
 // cybond-specs#26 part 2: changing one occurrence of a series asks whether the
@@ -214,17 +219,20 @@ describe('useSeriesScope', () => {
   describe('an edit that shares more', () => {
     const SAVE =
       'Save the changes to only this "Run", or to this one and every upcoming one in its series?'
-    const sharing = (count: number): SeriesScopeContext['sharing'] => ({
+    const sharing: SeriesScopeContext['sharing'] = {
       opened: { visibility: 'friends' },
       level: 'friends',
       names: [],
-      count: async () => ({ data: { count } }),
+      ask: { seriesId: 'series-1', eventId: 'event-1', visibility: 'friends' },
       includesThis: true,
+    }
+    beforeEach(() => {
+      fetchOpenedCount.mockReset().mockResolvedValue(12)
     })
 
     it('asks what "All in series" does with the upcoming ones, kept unless told', async () => {
       const user = userEvent.setup()
-      const { results } = setup({ title: 'Run', action: 'edit', sharing: sharing(12) })
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
       await user.click(screen.getByRole('button', { name: 'ask' }))
 
       const line = 'With All in series, also show 12 upcoming sessions to friends?'
@@ -243,7 +251,7 @@ describe('useSeriesScope', () => {
 
     it('answers "allShared" once told to share them, and asks afresh the next time', async () => {
       const user = userEvent.setup()
-      const { results } = setup({ title: 'Run', action: 'edit', sharing: sharing(3) })
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
       await user.click(screen.getByRole('button', { name: 'ask' }))
       await user.click(await screen.findByRole('radio', { name: 'Share them too' }))
       await user.click(screen.getByRole('button', { name: 'All in series' }))
@@ -255,13 +263,30 @@ describe('useSeriesScope', () => {
       await waitFor(() => expect(results).toEqual(['allShared', 'all']))
     })
 
+    it('keeps the room of the question while it waits, and "all" keeps the sessions', async () => {
+      const user = userEvent.setup()
+      fetchOpenedCount.mockReturnValue(new Promise(() => undefined))
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+
+      const dialog = await screen.findByRole('alertdialog')
+      expect(dialog).toHaveAccessibleDescription(SAVE)
+      const waiting = within(dialog).getByText(/^With All in series, also show/)
+      expect(waiting).toHaveAttribute('aria-hidden', 'true')
+      expect(waiting).toHaveClass('invisible')
+      expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(results).toEqual(['all']))
+    })
+
     it('leaves the other answers as they are', async () => {
       const user = userEvent.setup()
       const { results } = setup({
         title: 'Run',
         action: 'edit',
         weekday: { name: 'Monday', time: '07:00' },
-        sharing: sharing(3),
+        sharing,
       })
       for (const name of ['This event', 'Every Monday, 07:00']) {
         await user.click(screen.getByRole('button', { name: 'ask' }))
@@ -273,9 +298,11 @@ describe('useSeriesScope', () => {
 
     it('asks nothing when no session would open, or the edit shares no more', async () => {
       const user = userEvent.setup()
-      setup({ title: 'Run', action: 'edit', sharing: sharing(0) })
+      fetchOpenedCount.mockResolvedValue(0)
+      setup({ title: 'Run', action: 'edit', sharing })
       await user.click(screen.getByRole('button', { name: 'ask' }))
-      await waitFor(() => expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('alertdialog').textContent).not.toMatch(/show/))
+      expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
       expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(SAVE)
       cleanup()
 
@@ -287,7 +314,7 @@ describe('useSeriesScope', () => {
 
     it('has no violations in either theme', async () => {
       const user = userEvent.setup()
-      setup({ title: 'Run', action: 'edit', sharing: sharing(12) })
+      setup({ title: 'Run', action: 'edit', sharing })
       await user.click(screen.getByRole('button', { name: 'ask' }))
       await screen.findByText(/12 upcoming sessions/)
       const options = { rules: { 'aria-hidden-focus': { enabled: false } } }

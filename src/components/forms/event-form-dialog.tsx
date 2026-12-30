@@ -38,9 +38,8 @@ import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import type { UpcomingSharing } from '@/lib/schemas/upcoming-sharing'
-import { openedParts, type OpenedParts } from '@/lib/sharing-strictness'
+import { openedParts } from '@/lib/sharing-strictness'
 import { openedPartNames } from '@/lib/upcoming-sharing-line'
-import type { OpenedCountResult } from '@/server/core/series-opened-count'
 import { cn } from '@/lib/utils'
 import { FormSheet } from './form-sheet'
 import { HIT_AREA_44_CLASS, HIT_AREA_CLASS } from '@/lib/hit-area'
@@ -49,6 +48,7 @@ import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { useDiscardOnBack } from './discard-changes'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
+import { sameRule, timesMoved, type RuleFields } from './rule-change'
 import { UpcomingSharingChoice, useUpcomingSharing } from './upcoming-sharing'
 import { RepeatOnDays } from './repeat-on-days'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
@@ -262,8 +262,8 @@ export interface EventFormDialogProps {
   readonly mode?: 'create' | 'edit'
   /** The edit is of a whole series, so the heading says so. */
   readonly editsSeries?: boolean
-  /** Counts the upcoming sessions a series edit would open, for the question beside Save. */
-  readonly countOpened?: (opened: OpenedParts) => Promise<OpenedCountResult>
+  /** The series of a series edit: its upcoming sessions are counted for the question beside Save. */
+  readonly seriesId?: string
   /**
    * Hides the Repeat section at consumers whose submit path cannot persist a
    * rule — the plain-event edit sites (calendar popover edit, one-off event
@@ -516,24 +516,6 @@ const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
 const SERIES_UNFIXED_HINT = 'Upcoming events in this series will be movable again.'
 
 /**
- * The time and Repeat rule the dialog was seeded with. On a STORED-fixed event
- * or series, switching Fixed back on restores these, so the read-only fields
- * always show what will be saved (the callers send no time for it).
- */
-interface SeededTime {
-  readonly taskDate: Date | undefined
-  readonly startTime: string
-  readonly endTime: string
-  readonly allDay: boolean
-  readonly freq: SeriesFreq | 'none'
-  readonly weekdays: readonly number[]
-  readonly monthlyMode: 'day' | 'nth'
-  readonly nthOrdinal: number | undefined
-  readonly nthWeekday: number | undefined
-  readonly untilDate: Date | undefined
-}
-
-/**
  * The day and hours to show for a draft holding a typed slot its day skips. The
  * instants then hold the moved time, so the hours come from the slot. A start moved
  * over midnight stands on the day after the picked one, so that day comes back too.
@@ -541,7 +523,7 @@ interface SeededTime {
 function seedSlot(
   start: Date,
   slot: WallClockSlot,
-): Pick<SeededTime, 'taskDate' | 'startTime' | 'endTime'> {
+): Pick<RuleFields, 'taskDate' | 'startTime' | 'endTime'> {
   const movedOverMidnight = timeStringToMinutes(toTimeSlot(start.toISOString())) < slot.startMinutes
   return {
     taskDate: new Date(
@@ -554,7 +536,12 @@ function seedSlot(
   }
 }
 
-function seedTime(initialValues: Partial<EventFormValues> | undefined): SeededTime {
+/**
+ * The time and Repeat rule the dialog was seeded with. On a STORED-fixed event
+ * or series, switching Fixed back on restores these, so the read-only fields
+ * always show what will be saved (the callers send no time for it).
+ */
+function seedTime(initialValues: Partial<EventFormValues> | undefined): RuleFields {
   const startAt = initialValues?.startAt
   const recurrence = initialValues?.recurrence
   const start = startAt ? new Date(startAt) : undefined
@@ -583,7 +570,7 @@ function sortedKey(days: readonly number[]): string {
   return [...days].sort((x, y) => x - y).join()
 }
 
-function sameTime(a: SeededTime, b: SeededTime): boolean {
+function sameTime(a: RuleFields, b: RuleFields): boolean {
   return (
     sameDate(a.taskDate, b.taskDate) &&
     a.startTime === b.startTime &&
@@ -847,7 +834,7 @@ export function EventFormDialog({
   use24h = false,
   mode,
   editsSeries = false,
-  countOpened,
+  seriesId,
   showRecurrence = true,
   showTracking = mode === 'create',
   showUsesGear = false,
@@ -1111,6 +1098,19 @@ export function EventFormDialog({
       .filter((id) => id !== null)
       .join(' ') || undefined
 
+  const shownTime: RuleFields = {
+    taskDate,
+    startTime,
+    endTime,
+    allDay,
+    freq,
+    weekdays,
+    monthlyMode,
+    nthOrdinal,
+    nthWeekday,
+    untilDate,
+  }
+
   function handleFixedChange(next: boolean): void {
     setFixed(next)
     setTimeRestored(false)
@@ -1118,19 +1118,7 @@ export function EventFormDialog({
     // The days' own starts and lengths are time too: back as stored, titles kept.
     setDayVariants((draft) => withSeededTimes(draft, seededVariants))
     setSlots(seededSlots)
-    const current: SeededTime = {
-      taskDate,
-      startTime,
-      endTime,
-      allDay,
-      freq,
-      weekdays,
-      monthlyMode,
-      nthOrdinal,
-      nthWeekday,
-      untilDate,
-    }
-    if (sameTime(current, seeded)) return
+    if (sameTime(shownTime, seeded)) return
     setTaskDate(seeded.taskDate)
     setStartTime(seeded.startTime)
     setEndTime(seeded.endTime)
@@ -1233,10 +1221,9 @@ export function EventFormDialog({
   const ruleVariants = variantsOnRuleDays(dayVariants, freq, weekdays)
   const perDayShown = isSeriesEdit && showRecurrence && ruleDays.length > 0
   const savedVariants = ruleVariants.filter(ownsAField)
+  const seededRuleVariants = variantsOnRuleDays(seededVariants, freq, weekdays)
   const variantsChanged =
-    perDayShown &&
-    JSON.stringify(savedVariants) !==
-      JSON.stringify(variantsOnRuleDays(seededVariants, freq, weekdays))
+    perDayShown && JSON.stringify(savedVariants) !== JSON.stringify(seededRuleVariants)
   // A listed day's typed length must be whole minutes in range (#888); an
   // all-day series shows no length, so its stored one blocks nothing.
   const dayLengthInvalid =
@@ -1247,23 +1234,21 @@ export function EventFormDialog({
   // series has no time to add to.
   const timesShown = showRecurrence && ruleDays.length > 0 && !allDay
   const ruleSlots = slotsOnRuleDays(slots, ruleDays)
-  const slotsChanged =
-    timesShown &&
-    JSON.stringify(ruleSlots) !== JSON.stringify(slotsOnRuleDays(seededSlots, ruleDays))
+  const seededRuleSlots = slotsOnRuleDays(seededSlots, ruleDays)
+  const slotsChanged = timesShown && JSON.stringify(ruleSlots) !== JSON.stringify(seededRuleSlots)
   const baseTimes = {
     title,
     startMinutes: timeStringToMinutes(startTime),
     durationMin: Math.max(MIN_DAY_LENGTH_MIN, shownLengthMinutes),
   }
-  const timesClash =
-    timesShown &&
-    slotClash({
-      ...baseTimes,
-      freq: freq === 'daily' ? 'daily' : 'weekly',
-      weekdays,
-      slots: ruleSlots,
-      dayVariants: ruleVariants,
-    }) !== null
+  const daysRule = {
+    ...baseTimes,
+    freq: freq === 'daily' ? 'daily' : 'weekly',
+    weekdays,
+    slots: ruleSlots,
+    dayVariants: ruleVariants,
+  } as const
+  const timesClash = timesShown && slotClash(daysRule) !== null
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,
@@ -1282,12 +1267,22 @@ export function EventFormDialog({
   const opened = isSeriesEdit
     ? openedParts(openedSharing, { visibility, locationVisible, descriptionVisible, details })
     : null
+  const changesRule =
+    !sameRule(shownTime, seeded) ||
+    (timesShown &&
+      timesMoved(
+        { ...daysRule, slots: seededRuleSlots, dayVariants: seededRuleVariants },
+        daysRule,
+      ))
   const upcomingSharing = useUpcomingSharing(
     opened && {
       opened,
       level: visibility,
       names: openedPartNames(opened, details),
-      count: countOpened && (() => countOpened(opened)),
+      ask:
+        seriesId === undefined
+          ? undefined
+          : { seriesId, ...opened, visibility, ...(changesRule ? { changesRule } : {}) },
     },
   )
 
@@ -1473,11 +1468,17 @@ export function EventFormDialog({
       // reason takes the left and centres on the buttons' 40px line.
       // A series edit adds the kept-fixed line (#285) and, while its fields share
       // more than the series does, the question about its upcoming sessions, above
-      // the reason. Their status regions are always mounted, empty until there is a line, so
+      // the reason; the buttons then stay on the bottom line, where they were
+      // before it came. Their status regions are always mounted, empty until there is a line, so
       // while the notes column is empty it takes back the 12px the stacked
       // phone footer's gap would still give it.
       footer={({ formId: sheetFormId, close }) => (
-        <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
+        <div
+          className={cn(
+            'flex w-full flex-col gap-3 sm:flex-row',
+            upcomingSharing.question === null ? 'sm:items-center' : 'sm:items-end',
+          )}
+        >
           {(isSeriesEdit || blockedReason !== null) && (
             <div
               className={cn(

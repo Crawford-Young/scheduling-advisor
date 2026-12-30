@@ -522,6 +522,38 @@ const AT_EVENTS = 'Also show 2 upcoming sessions to anyone who can open your pro
 const ALL_IN_SERIES =
   'With All in series, also show 3 upcoming sessions to anyone who can open your profile?'
 
+interface HeldCounts {
+  /** How many counts are waiting. */
+  readonly waiting: () => number
+  readonly release: () => void
+}
+
+/** Holds every count of the sessions a save would open, until released. */
+async function holdOpenedCounts(page: Page): Promise<HeldCounts> {
+  let held = 0
+  let release = (): void => undefined
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/series/opened-count?*', async (route) => {
+    held += 1
+    await released
+    await route.continue()
+  })
+  return { waiting: () => held, release: () => release() }
+}
+
+/** Where a button stands in the window once nothing moves it any more. */
+async function settledBox(button: Locator): Promise<unknown> {
+  let last: unknown = null
+  await expect(async () => {
+    const before = last
+    last = await button.boundingBox()
+    expect(last).toEqual(before)
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
+  return last
+}
+
 for (const width of [390, 1280]) {
   test.describe(`a series shared more widely, ${width} wide`, () => {
     test.use({ viewport: { width, height: 800 } })
@@ -568,6 +600,66 @@ for (const width of [390, 1280]) {
       for (const [id, row] of before) {
         if (!opened.includes(id)) expect(rowOf(after, id)).toEqual(row)
       }
+    })
+
+    test('/events saves while the count is still out, and keeps the upcoming sessions', async ({
+      page,
+      owner,
+    }) => {
+      const before = await rowsOf(owner)
+      const counts = await holdOpenedCounts(page)
+
+      await editSeries(page, owner, async (dialog) => {
+        await pickLevel(page, dialog, 'Public')
+        await expect.poll(counts.waiting).toBeGreaterThan(0)
+        await expect(dialog.getByRole('radiogroup', { name: /^Also show/ })).toBeHidden()
+      })
+      // The dialog has closed on the stored save, and the count is still held.
+      await expectSeries(owner, { visibility: 'public' })
+      expect(await rowsOf(owner)).toEqual(before)
+      counts.release()
+    })
+
+    test('Save stays where it is when the question comes', async ({ page, owner }) => {
+      const counts = await holdOpenedCounts(page)
+      await page.goto(`/events?edit=${owner.seriesId}`)
+      const dialog = page.getByRole('dialog', { name: 'Edit series' })
+      const save = dialog.getByRole('button', { name: 'Save', exact: true })
+      await pickLevel(page, dialog, 'Public')
+      await expect.poll(counts.waiting).toBeGreaterThan(0)
+      const stood = await settledBox(save)
+
+      counts.release()
+      await expectChoice(dialog, AT_EVENTS)
+      expect(await settledBox(save)).toEqual(stood)
+    })
+
+    test('"All in series" stays where it is when the question comes', async ({ page, owner }) => {
+      const counts = await holdOpenedCounts(page)
+      const question = await shareSessionWider(page, owner)
+      const all = question.getByRole('button', { name: 'All in series' })
+      await expect.poll(counts.waiting).toBeGreaterThan(0)
+      await expect(question.getByRole('radiogroup')).toBeHidden()
+      const stood = await settledBox(all)
+
+      counts.release()
+      await expectChoice(question, ALL_IN_SERIES)
+      expect(await settledBox(all)).toEqual(stood)
+    })
+
+    test('"All in series" keeps the upcoming sessions when it is pressed before the count', async ({
+      page,
+      owner,
+    }) => {
+      const counts = await holdOpenedCounts(page)
+      const question = await shareSessionWider(page, owner)
+      await expect.poll(counts.waiting).toBeGreaterThan(0)
+      await question.getByRole('button', { name: 'All in series' }).click()
+      await expectSeries(owner, { visibility: 'public' })
+
+      const after = await rowsOf(owner)
+      expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual(AS_SEEDED)
+      counts.release()
     })
 
     test('"All in series" keeps the upcoming sessions as they are unless told otherwise', async ({

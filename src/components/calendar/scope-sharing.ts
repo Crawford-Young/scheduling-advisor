@@ -2,7 +2,6 @@ import type { UpcomingSharingRequest } from '@/components/forms/upcoming-sharing
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { openedParts, type OpenedParts, type SharedParts } from '@/lib/sharing-strictness'
 import { openedPartNames } from '@/lib/upcoming-sharing-line'
-import { countOpenedSessions } from '@/server/actions/series'
 
 /** What "All in series" would open, asked in "This event / All in series". */
 export interface ScopeSharing extends UpcomingSharingRequest {
@@ -47,7 +46,13 @@ export function scopeSharing({
     opened,
     level: fields.visibility ?? series.visibility,
     names: openedPartNames(opened, fields.details ?? []),
-    count: () => countOpenedSessions({ seriesId, eventId, ...opened }),
+    ask: {
+      seriesId,
+      eventId,
+      ...opened,
+      // The level the save writes, when it writes one: what the sessions end at.
+      ...(fields.visibility === undefined ? {} : { visibility: fields.visibility }),
+    },
     includesThis: here !== null,
   }
 }

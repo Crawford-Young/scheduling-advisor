@@ -13,7 +13,7 @@ import { heldTo } from '@/server/core/series-merge-sharing'
 // How many upcoming sessions a series save would open when it shares them too,
 // for the question the forms ask before it. A plain module, never
 // `'use server'`: `userId` comes from the caller's `auth()`
-// (src/server/actions/series.ts). It answers with a number alone, and a save
+// (src/server/queries/opened-count.ts). It answers with a number alone, and a save
 // decides again for itself (docs/agents/series-and-habits.md).
 
 interface OpenedCounted {

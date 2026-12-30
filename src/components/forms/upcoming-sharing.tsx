@@ -2,12 +2,12 @@
 import * as React from 'react'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { reportBoundaryError, sendClientError } from '@/lib/client-error'
+import { fetchOpenedCount, type OpenedCountAsk } from '@/lib/opened-count'
 import type { UpcomingSharing } from '@/lib/schemas/upcoming-sharing'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { OpenedParts } from '@/lib/sharing-strictness'
 import { Label, RadioGroup, RadioGroupItem } from '@/lib/ui'
 import { NEW_SESSIONS_LINE, upcomingSharingQuestion } from '@/lib/upcoming-sharing-line'
-import type { OpenedCountResult } from '@/server/core/series-opened-count'
 
 // What a series save that shares more does with the upcoming sessions: asked by
 // the series form beside Save, and by "This event / All in series"
@@ -20,11 +20,13 @@ export interface UpcomingSharingRequest {
   readonly level: Visibility
   /** The shares it switches on, in words (`openedPartNames`). */
   readonly names: readonly string[]
-  /** Counts the sessions it would open; without it the question names no number. */
-  readonly count?: () => Promise<OpenedCountResult>
+  /** What the sessions it would open are counted with; without it the question names no number. */
+  readonly ask?: OpenedCountAsk
 }
 
 export interface UpcomingSharingAsked {
+  /** The question while its number is still out, for the room it will take; else null. */
+  readonly awaited: string | null
   /** The question in words, or null when there is nothing to ask. */
   readonly question: string | null
   /** What to send with the save; undefined when nothing was asked. */
@@ -35,6 +37,8 @@ export interface UpcomingSharingAsked {
 }
 
 const DEFAULT_ANSWER: UpcomingSharing = 'keep'
+/** Two digits, as most numbers of upcoming sessions have. */
+const AWAITED_COUNT = 99
 
 /** Something settled for one question, told apart by its key. */
 interface ForQuestion<T> {
@@ -42,55 +46,63 @@ interface ForQuestion<T> {
   readonly value: T
 }
 
-function valueFor<T>(key: string | null, settled: ForQuestion<T> | null): T | null {
-  return settled !== null && settled.key === key ? settled.value : null
+/** What settled for the question `key`; undefined while nothing has. */
+function valueFor<T>(key: string | null, settled: ForQuestion<T> | null): T | undefined {
+  return settled !== null && settled.key === key ? settled.value : undefined
+}
+
+/** The count, or null when it was refused, took too long or failed. */
+async function countFor(ask: OpenedCountAsk): Promise<number | null> {
+  try {
+    return await fetchOpenedCount(ask)
+  } catch (error) {
+    reportBoundaryError(error, window.location.pathname, sendClientError)
+    noticeActionError(error)
+    return null
+  }
 }
 
 /**
  * The question about `request`, or about nothing while it is null. It stands
- * at once, takes its number when the count answers, and goes when that is zero;
- * a count that is slow, refused or failing leaves it without one. An answer
- * belongs to the parts it was given for: when other parts open, or on a new
- * `turn`, it is "keep" again.
+ * once its count has answered, unless that is zero, or could not be had: it then
+ * names no number. Until it stands there is no answer to send, and the server
+ * keeps the sessions as they are. An answer belongs to the parts and the count
+ * it was given for: when either changes, or on a new `turn`, it is "keep" again.
  */
 export function useUpcomingSharing(
   request: UpcomingSharingRequest | null,
   turn = 0,
 ): UpcomingSharingAsked {
-  const key = request === null ? null : JSON.stringify([turn, request.opened])
-  const [counted, setCounted] = React.useState<ForQuestion<number> | null>(null)
+  const { opened, ask } = request ?? {}
+  const key = request === null ? null : JSON.stringify([turn, opened, ask])
+  const [counted, setCounted] = React.useState<ForQuestion<number | null> | null>(null)
   const [answered, setAnswered] = React.useState<ForQuestion<UpcomingSharing> | null>(null)
-  const startCount = React.useEffectEvent(async () => request?.count?.())
+  const startCount = React.useEffectEvent(() => (ask === undefined ? undefined : countFor(ask)))
 
   React.useEffect(() => {
     if (key === null) return
     let active = true
-    startCount()
-      .then((result) => {
-        // A refused count was answered for by the action: nothing to report.
-        if (!active || result === undefined || 'error' in result) return
-        setCounted({ key, value: result.data.count })
-      })
-      .catch((error: unknown) => {
-        reportBoundaryError(error, window.location.pathname, sendClientError)
-        noticeActionError(error)
-      })
+    void startCount()?.then((value) => {
+      if (active) setCounted({ key, value })
+    })
     return () => {
       active = false
     }
   }, [key])
 
-  const count = valueFor(key, counted)
-  const asks = request !== null && key !== null && count !== 0
+  const count = ask === undefined ? null : valueFor(key, counted)
+  const asks = request !== null && count !== undefined && count !== 0
+  const questionFor = (shown: number | null): string | null =>
+    request &&
+    upcomingSharingQuestion({
+      level: request.level,
+      opensLevel: request.opened.visibility !== undefined,
+      names: request.names,
+      count: shown,
+    })
   return {
-    question: asks
-      ? upcomingSharingQuestion({
-          level: request.level,
-          opensLevel: request.opened.visibility !== undefined,
-          names: request.names,
-          count,
-        })
-      : null,
+    question: asks ? questionFor(count) : null,
+    awaited: count === undefined ? questionFor(AWAITED_COUNT) : null,
     answer: asks ? (valueFor(key, answered) ?? DEFAULT_ANSWER) : undefined,
     onAnswer: (value) => {
       if (key !== null) setAnswered({ key, value })
@@ -140,4 +152,15 @@ export function UpcomingSharingChoice({
       <p className="text-muted-foreground">{NEW_SESSIONS_LINE}</p>
     </div>
   )
+}
+
+/**
+ * The room of the two answers and the line under them while the number is still
+ * out, so that the buttons below stay where they are: two 44px rows and a 20px
+ * line.
+ */
+export function UpcomingSharingSpace({
+  sharing: { awaited },
+}: Pick<UpcomingSharingChoiceProps, 'sharing'>): React.JSX.Element | null {
+  return awaited === null ? null : <div aria-hidden="true" className="h-27" />
 }

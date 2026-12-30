@@ -19,13 +19,13 @@ vi.mock('@/server/actions/series', () => ({
   updateSeries: updateSeriesMock,
   deleteSeries: vi.fn(),
   countKeptFixedOccurrences: vi.fn().mockResolvedValue({ data: { count: 0 } }),
-  countOpenedSessions: countOpenedMock,
 }))
+vi.mock('@/lib/opened-count', () => ({ fetchOpenedCount: countOpenedMock }))
 
 beforeEach(() => {
   vi.stubEnv('TZ', 'UTC')
   updateSeriesMock.mockReset().mockResolvedValue({ data: {} })
-  countOpenedMock.mockReset().mockResolvedValue({ data: { count: 9 } })
+  countOpenedMock.mockReset().mockResolvedValue(9)
 })
 
 afterEach(() => {
@@ -77,6 +77,7 @@ describe('useSeriesActions: a series shared more', () => {
     ).toBeVisible()
     expect(countOpenedMock).toHaveBeenCalledExactlyOnceWith({
       seriesId: SERIES.id,
+      visibility: 'friends',
       locationVisible: true,
     })
     expect(await saved(user)).toMatchObject({ locationVisible: true, upcomingSharing: 'keep' })
@@ -84,16 +85,24 @@ describe('useSeriesActions: a series shared more', () => {
 
   it('sends the choice to share them too', async () => {
     const user = await edit('Share location')
-    await user.click(screen.getByRole('radio', { name: 'Share them too' }))
+    await user.click(await screen.findByRole('radio', { name: 'Share them too' }))
 
     expect(await saved(user)).toMatchObject({ locationVisible: true, upcomingSharing: 'share' })
   })
 
   it('asks and sends nothing about them when no session would be opened', async () => {
-    countOpenedMock.mockResolvedValue({ data: { count: 0 } })
+    countOpenedMock.mockResolvedValue(0)
     const user = await edit('Share location')
 
-    await waitFor(() => expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument())
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    expect(await saved(user)).not.toHaveProperty('upcomingSharing')
+  })
+
+  it('saves while the count is still out, and says nothing about them', async () => {
+    countOpenedMock.mockReturnValue(new Promise(() => undefined))
+    const user = await edit('Share location')
+
+    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
     expect(await saved(user)).not.toHaveProperty('upcomingSharing')
   })
 

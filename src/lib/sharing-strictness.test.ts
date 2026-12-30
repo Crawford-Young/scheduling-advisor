@@ -7,6 +7,7 @@ import {
   loosensSharing,
   openedParts,
   sharingCut,
+  showsDetails,
   stricterOf,
   type Sharing,
 } from './sharing-strictness'
@@ -33,6 +34,12 @@ function sharing(overrides: Partial<Sharing> = {}): Sharing {
     ...overrides,
   }
 }
+
+describe('showsDetails', () => {
+  it('is true for the levels that show another person more than a time', () => {
+    expect(LEVELS.filter(showsDetails)).toEqual(['public', 'friends'])
+  })
+})
 
 describe('isStricter and stricterOf', () => {
   it.each(PAIRS)('compares $a with $b', ({ a, b, i, j }) => {

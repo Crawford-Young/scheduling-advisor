@@ -187,7 +187,6 @@ vi.mock('@/server/check-in-kept', () => ({
 
 import {
   countKeptFixedOccurrences,
-  countOpenedSessions,
   createDaySeries,
   createSeries,
   updateSeries,
@@ -1995,42 +1994,6 @@ describe('deleteSeries', () => {
     )
     expect(reportError).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
-  })
-})
-
-describe('countOpenedSessions', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  const INPUT = { seriesId: VALID_ID, visibility: 'public' }
-
-  it('returns Unauthorized when no session, and reads nothing', async () => {
-    const { auth } = await import('@/auth')
-    vi.mocked(auth).mockResolvedValueOnce(null as never)
-
-    expect(await countOpenedSessions(INPUT)).toEqual({ error: 'Unauthorized' })
-    expect(mockSelect).not.toHaveBeenCalled()
-  })
-
-  it('returns Too many requests when rate-limited', async () => {
-    const { ratelimit } = await import('@/lib/redis')
-    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
-
-    expect(await countOpenedSessions(INPUT)).toEqual({ error: 'Too many requests' })
-    expect(mockSelect).not.toHaveBeenCalled()
-  })
-
-  it('counts for the session user only: a userId in the input is refused', async () => {
-    expect(await countOpenedSessions({ ...INPUT, userId: 'someone-else' })).toHaveProperty('error')
-    expect(mockSelect).not.toHaveBeenCalled()
-  })
-
-  it('answers the core’s count, read for the session user', async () => {
-    mockSelectLimit.mockResolvedValueOnce([])
-
-    expect(await countOpenedSessions(INPUT)).toEqual({ data: { count: 0 } })
-    expect(vi.mocked(eq).mock.calls).toContainEqual([eventSeries.userId, 'user-123'])
   })
 })
 

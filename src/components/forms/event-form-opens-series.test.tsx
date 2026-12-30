@@ -1,7 +1,12 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+
+const { fetchOpenedCount } = vi.hoisted(() => ({ fetchOpenedCount: vi.fn() }))
+vi.mock('@/lib/opened-count', () => ({ fetchOpenedCount }))
+
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 
@@ -23,6 +28,7 @@ afterEach(() => {
 
 const LINE = 'Also show upcoming sessions to anyone who can open your profile?'
 const LINE_TEST_ID = 'upcoming-sharing'
+const SERIES_ID = 'series-1'
 const KEPT = '3 occurrences are kept.'
 const SERIES: Partial<EventFormValues> = {
   title: 'Run',
@@ -80,6 +86,10 @@ function expectNoLine(): void {
   expect(saveDescription()).toEqual([])
 }
 
+beforeEach(() => {
+  fetchOpenedCount.mockReset().mockResolvedValue(7)
+})
+
 describe('EventFormDialog: a series edit that shares more', () => {
   type Step = (user: User) => Promise<void>
   it.each<readonly [string, string, Step, Step]>([
@@ -120,23 +130,54 @@ describe('EventFormDialog: a series edit that shares more', () => {
 
   it('sends the answer with the save, "keep" unless told otherwise', async () => {
     const onSubmit = vi.fn()
-    const countOpened = vi.fn(async () => ({ data: { count: 7 } }))
-    const user = open({}, { onSubmit, countOpened })
+    const user = open({}, { onSubmit, seriesId: SERIES_ID })
     await press(user, 'Save')
     expect(onSubmit.mock.lastCall![0]).not.toHaveProperty('upcomingSharing')
-    expect(countOpened).not.toHaveBeenCalled()
+    expect(fetchOpenedCount).not.toHaveBeenCalled()
 
     await press(user, 'Share location')
     expect(
       await screen.findByText('Also show the location of 7 upcoming sessions to friends?'),
     ).toBeVisible()
-    expect(countOpened).toHaveBeenCalledWith({ locationVisible: true })
+    expect(fetchOpenedCount).toHaveBeenCalledExactlyOnceWith({
+      seriesId: SERIES_ID,
+      visibility: 'friends',
+      locationVisible: true,
+    })
     await press(user, 'Save')
     expect(onSubmit.mock.lastCall![0]).toMatchObject({ upcomingSharing: 'keep' })
 
     await user.click(screen.getByRole('radio', { name: 'Share them too' }))
     await press(user, 'Save')
     expect(onSubmit.mock.lastCall![0]).toMatchObject({ upcomingSharing: 'share' })
+  })
+
+  it('counts by the rule the save writes, a fixed series freed with a new time too', async () => {
+    const user = open({ fixed: true }, { seriesId: SERIES_ID })
+    await press(user, 'Share location')
+    const asked = { seriesId: SERIES_ID, visibility: 'friends', locationVisible: true }
+    expect(fetchOpenedCount).toHaveBeenLastCalledWith(asked)
+
+    await user.click(screen.getByRole('switch', { name: FIXED_SWITCH_LABEL }))
+    expect(fetchOpenedCount).toHaveBeenCalledTimes(1)
+    await press(user, 'Tuesday')
+    expect(fetchOpenedCount).toHaveBeenLastCalledWith({ ...asked, changesRule: true })
+    expect(fetchOpenedCount).toHaveBeenCalledTimes(2)
+
+    // Fixed again: the rule is back as stored, and so is what the save does.
+    await user.click(screen.getByRole('switch', { name: FIXED_SWITCH_LABEL }))
+    expect(fetchOpenedCount).toHaveBeenLastCalledWith(asked)
+  })
+
+  it('counts by the level the save writes, a stricter one too', async () => {
+    const user = open({ visibility: 'public' }, { seriesId: SERIES_ID })
+    await press(user, 'Share location')
+    await pickLevel(user, 'Friends')
+    expect(fetchOpenedCount).toHaveBeenLastCalledWith({
+      seriesId: SERIES_ID,
+      visibility: 'friends',
+      locationVisible: true,
+    })
   })
 
   it('measures a draft against the series as stored', () => {

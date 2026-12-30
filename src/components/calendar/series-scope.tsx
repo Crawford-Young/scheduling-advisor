@@ -10,7 +10,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/lib/ui'
-import { UpcomingSharingChoice, useUpcomingSharing } from '@/components/forms/upcoming-sharing'
+import {
+  UpcomingSharingChoice,
+  UpcomingSharingSpace,
+  useUpcomingSharing,
+} from '@/components/forms/upcoming-sharing'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { useBackCloses } from '@/lib/use-back-closes'
@@ -143,6 +147,12 @@ export function useSeriesScope(): SeriesScopeAsk {
                 {aboutAll(sharing.question)}
               </span>
             )}
+            {sharing.awaited !== null && (
+              // Its room, so that the buttons stay where they are when it comes.
+              <span aria-hidden="true" className="invisible mt-3 block">
+                {aboutAll(sharing.awaited)}
+              </span>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <UpcomingSharingChoice
@@ -150,6 +160,7 @@ export function useSeriesScope(): SeriesScopeAsk {
           labelledBy={sharingId}
           includesThis={asked?.sharing?.includesThis}
         />
+        <UpcomingSharingSpace sharing={sharing} />
         <AlertDialogFooter className={FOOTER_CLASS}>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('one')}>

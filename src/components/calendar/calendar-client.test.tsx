@@ -34,7 +34,7 @@ const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
 const createSeriesMock = vi.fn()
-const countOpenedSessionsMock = vi.fn()
+const fetchOpenedCountMock = vi.fn()
 const createDaySeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const moveEventsMock = vi.fn()
@@ -89,9 +89,12 @@ vi.mock('@/server/actions/events', () => ({
 }))
 
 vi.mock('@/server/actions/series', () => ({
-  countOpenedSessions: (input: unknown) => countOpenedSessionsMock(input),
   createSeries: (input: unknown) => createSeriesMock(input),
   createDaySeries: (input: unknown) => createDaySeriesMock(input),
+}))
+
+vi.mock('@/lib/opened-count', () => ({
+  fetchOpenedCount: (ask: unknown) => fetchOpenedCountMock(ask),
 }))
 
 vi.mock('@/server/actions/chat-mutations', () => ({
@@ -1337,8 +1340,8 @@ function resetMocks(): void {
   updateEventMock.mockResolvedValue({ data: { id: 'evt-1' } })
   deleteEventMock.mockClear()
   deleteEventMock.mockResolvedValue({ data: { success: true } })
-  countOpenedSessionsMock.mockReset()
-  countOpenedSessionsMock.mockResolvedValue({ data: { count: 2 } })
+  fetchOpenedCountMock.mockReset()
+  fetchOpenedCountMock.mockResolvedValue(2)
   createSeriesMock.mockClear()
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
   createDaySeriesMock.mockClear()
@@ -6402,7 +6405,7 @@ describe('CalendarClient — This event / All in series', () => {
           'With All in series, also show 2 upcoming sessions to anyone who can open your profile?',
         ),
       )
-      expect(countOpenedSessionsMock).toHaveBeenCalledExactlyOnceWith({
+      expect(fetchOpenedCountMock).toHaveBeenCalledExactlyOnceWith({
         seriesId: 'series-1',
         eventId: 'evt-1',
         visibility: 'public',
