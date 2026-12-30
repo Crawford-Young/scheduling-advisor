@@ -68,6 +68,7 @@ const SERIES_ENTRY: SeriesEntry = {
   pieces: [],
 }
 const ONE_OFF_ENTRY: OneOffEntry = {
+  id: 'e1',
   ...ENTRY_BASE,
   when: 'No time set',
   isCompleted: false,

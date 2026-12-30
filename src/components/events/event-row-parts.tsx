@@ -6,11 +6,13 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, ListPlus, Pencil, Trash2 } from 'lucide-react'
-import { Badge, Button, Progress, Spinner, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { Badge, Progress, Spinner, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   useEventActions,
   useSeriesActions,
+  type EventActionsRow,
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
@@ -50,6 +52,8 @@ export interface EntryDisplayProps {
    * printed in it, so the server render and the browser's hydration agree.
    */
   readonly timeZone: string
+  /** Told when marking a one-off complete (or pending again) has been saved. */
+  readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
 }
 
 /** "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start. */
@@ -170,6 +174,7 @@ export function useSeriesEntry(
 }
 
 export interface OneOffEntry extends EntryActions {
+  readonly id: string
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
   /** The start ("No time set" when it has none). */
@@ -185,7 +190,7 @@ export interface OneOffEntry extends EntryActions {
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
   row: EventListRowData,
-  { use24h, shareDetailsByDefault, timeZone }: EntryDisplayProps,
+  { use24h, shareDetailsByDefault, timeZone, onCompleteSaved }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
   const add = useAddToSeries()
@@ -193,8 +198,9 @@ export function useOneOffEntry(
     updateEvent({ id: event.id, tracked: next }),
   )
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event, tracked, use24h, shareDetailsByDefault })
+    useEventActions({ event, tracked, use24h, shareDetailsByDefault, onCompleteSaved })
   return {
+    id: event.id,
     tracked,
     toggleTracked,
     when: event.startAt === null ? NO_TIME_SET : formatDateTime(event.startAt, use24h, timeZone),
@@ -426,6 +432,10 @@ interface IconActionProps {
   readonly disabled?: boolean
   /** Still working on the press: it stays enabled, so focus stays on it. */
   readonly busy?: boolean
+  /** A save is running: looks and acts disabled, but keeps its focus. */
+  readonly saving?: boolean
+  /** Names the event, so the list can find this button again once the row has moved. */
+  readonly completes?: string
   readonly children: React.ReactNode
 }
 
@@ -435,11 +445,15 @@ function IconAction({
   onClick,
   disabled,
   busy,
+  saving,
+  completes,
   children,
 }: IconActionProps): React.JSX.Element {
   return (
     <IconTooltip label={tooltip}>
-      <Button
+      <HeldButton
+        busy={saving}
+        data-complete-id={completes}
         variant="ghost"
         size="icon"
         className={ROW_ACTION_CLASS}
@@ -449,7 +463,7 @@ function IconAction({
         aria-busy={busy}
       >
         {children}
-      </Button>
+      </HeldButton>
     </IconTooltip>
   )
 }
@@ -511,7 +525,8 @@ export function OneOffActions({
         tooltip={entry.completeLabel}
         label={`${entry.completeLabel}: ${title}`}
         onClick={entry.handleComplete}
-        disabled={entry.isPending}
+        saving={entry.isPending}
+        completes={entry.id}
       >
         <Check className="h-4 w-4" aria-hidden />
       </IconAction>

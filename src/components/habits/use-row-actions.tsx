@@ -298,6 +298,8 @@ export interface UseEventActionsArgs {
   readonly use24h?: boolean
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean
+  /** Told when a complete or pending save lands, before the page refreshes. */
+  readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
 }
 
 export interface UseEventActionsResult {
@@ -326,6 +328,7 @@ export function useEventActions({
   tracked,
   use24h,
   shareDetailsByDefault,
+  onCompleteSaved,
 }: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
@@ -355,6 +358,7 @@ export function useEventActions({
         toast.error('Could not update event')
         return
       }
+      onCompleteSaved?.(event, !isComplete)
       router.refresh()
     })
   }

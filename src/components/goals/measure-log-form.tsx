@@ -9,7 +9,8 @@ import { shiftDate } from '@/lib/day-rating'
 import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
 import { boxText, parseTypedNumber } from '@/lib/typed-number'
 import { CANONICAL_UNITS } from '@/lib/units'
-import { Button, Input } from '@/lib/ui'
+import { Input } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -317,9 +318,9 @@ export function MeasureLogForm({
         )}
       </FormField>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={pending}>
+        <HeldButton type="submit" busy={pending}>
           {entry === undefined ? 'Log' : 'Save'}
-        </Button>
+        </HeldButton>
         <p role="status" className="text-muted-foreground text-sm">
           {logged ? 'Logged.' : ''}
         </p>
