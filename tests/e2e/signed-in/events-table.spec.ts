@@ -1136,6 +1136,31 @@ test.describe('the merge dialog on a 375px phone', () => {
 })
 
 for (const theme of THEMES) {
+  test(`a merged series row lists its times apart, fits a phone, ${theme}`, async ({
+    page,
+    eventsUser,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await seedMergePair(eventsUser.id)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await openEvents(page)
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await mergeSwims(page)
+    const words = page.getByRole('button', { name: new RegExp(`: ${MERGED_NAME}$`) }).filter({
+      hasText: 'Tue',
+    })
+    const row = entry(page, MERGED_NAME)
+    await expect(words).toBeVisible()
+    await expect(row.getByRole('listitem').filter({ hasText: '7:00 AM · 30m' })).toHaveCount(1)
+    await expect(row.getByRole('listitem').filter({ hasText: /^2 variants$/ })).toHaveCount(1)
+    expect((await fitsWidth(page)).every(Boolean)).toBe(true)
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+}
+
+for (const theme of THEMES) {
   test(`the merge preview has no WCAG AA axe violations in the ${theme} theme`, async ({
     page,
     eventsUser,

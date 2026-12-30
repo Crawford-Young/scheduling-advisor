@@ -777,6 +777,19 @@ describe('planSeriesGeneration', () => {
     expect(starts).not.toContain('2026-01-19T10:00:00.000Z')
   })
 
+  it('counts no row it is told to leave out: its day still gets its own', async () => {
+    const onMonday = { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: true }
+    const starts = async (leftOut?: ReadonlySet<string>): Promise<string[]> => {
+      mockSelectWhere.mockResolvedValueOnce([{ ...onMonday, id: 'from-tuesday' }])
+      const options = { skipFixedDays: true, leftOut }
+      return startsOf((await planSeriesGeneration(makeSeriesRow(), now, undefined, options)).rows)
+    }
+
+    expect(await starts()).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(await starts(new Set(['another']))).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(await starts(new Set(['from-tuesday']))).toContain('2026-01-12T10:00:00.000Z')
+  })
+
   it('with replacing and keepFixed false, a fixed row is removed too: its day is rebuilt', async () => {
     mockSelectWhere.mockResolvedValueOnce([
       { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true },
@@ -1704,34 +1717,6 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
     })
 
     const weekLater = new Date('2026-01-12T10:00:00Z')
-    /** The session a rebuild names at 10:00 or 18:00, where the moved ones stand and where they were. */
-    const named = (
-      plan: Awaited<ReturnType<typeof planSeriesGeneration>>,
-      time: string,
-    ): unknown[] =>
-      [plan.standing, plan.pairing].map((pairs) => pairs!.byStart.get(at(time).getTime())?.id)
-
-    it.each([
-      ['done', done, rebuild],
-      [
-        'Fixed',
-        { ...done, fixed: true, movedFromAt: weekLater },
-        { ...rebuild, replacing: { ...rebuild.replacing, keepFixed: true }, skipFixedDays: true },
-      ],
-    ])('names a %s one at the time it stands at too', async (_name, overrides, options) => {
-      stored([session('moved', '18:00', { seriesSlot: 1, ...overrides })])
-      const plan = await planSeriesGeneration(series, monday, day, options)
-      expect(named(plan, '18:00')[0]).toBe('moved')
-      expect(plan.standing).not.toBe(plan.pairing)
-    })
-
-    it('names one the read by start alone holds, on the day it stands', async () => {
-      const row = session('moved', '09:00', { ...done, movedFromAt: weekLater })
-      const now = at('09:30')
-      stored([], [row])
-      const plan = await planSeriesGeneration(series, now, { from: now, to: day.to }, rebuild)
-      expect(named(plan, '10:00')).toEqual(['moved', undefined])
-    })
 
     describe('standing at a time the rule plans, on a day it did not come from', () => {
       const tuesday = new Date('2026-01-06T10:00:00.000Z')
@@ -1789,66 +1774,6 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
         stored([], [session('moved', '00:00', row)])
         const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
         expect(planned(plan.rows)).toEqual([])
-      })
-    })
-
-    describe('when one weekday alone is saved', () => {
-      const MONDAY = 1
-      const wednesday = new Date('2026-01-07T10:00:00.000Z')
-      const both = [
-        ['10:00', 0],
-        ['18:00', 1],
-      ]
-      const evening = [['18:00', 1]]
-      const save = {
-        skipFixedDays: true,
-        skipStartedDay: true,
-        onlyWeekday: MONDAY,
-        onlySlots: [0, 1],
-        replacing: { after: monday, keepFixed: true },
-      }
-      const off = { movedFromAt: at('10:00'), startAt: wednesday }
-      const onto = { movedFromAt: wednesday }
-
-      it.each([
-        ['one moved off it still holds its day', off, evening],
-        ['a Fixed one moved off it does too', { ...off, fixed: true }, evening],
-        [
-          'an all-day one moved off it does too',
-          { ...off, allDay: true, startAt: new Date('2026-01-07T00:00:00.000Z') },
-          evening,
-        ],
-        ['one moved onto it holds nothing there', onto, both],
-        [
-          'one moved within it is made again',
-          { movedFromAt: at('10:00'), startAt: at('12:00') },
-          both,
-        ],
-        ['one of a merged series is read as before', { ...off, seriesId: 'merged-away' }, both],
-      ])('%s', async (_name, row, rows) => {
-        stored([session('moved', '10:00', row)])
-        const plan = await planSeriesGeneration(series, monday, day, save)
-        expect(planned(plan.rows)).toEqual(rows)
-      })
-
-      it('reads one of a time that is not saved as before', async () => {
-        stored([session('moved', '10:00', { ...off, movedFromAt: at('18:00'), seriesSlot: 1 })])
-        const plan = await planSeriesGeneration(series, monday, day, { ...save, onlySlots: [0] })
-        expect(planned(plan.rows)).toEqual([['10:00', 0]])
-      })
-
-      it('holds no day for one past the end of the series', async () => {
-        const ended = makeSeriesRow({ until: new Date('2026-01-06T23:59:59.000Z') })
-        stored([session('moved', '10:00', off)])
-        const plan = await planSeriesGeneration(ended, monday, day, save)
-        expect(planned(plan.rows)).toEqual([['10:00', 0]])
-      })
-
-      it('makes the edited one the session of the day it stands on, as before', async () => {
-        const edited = { ...save, replacing: { ...save.replacing, movedId: 'moved' } }
-        stored([session('moved', '10:00', off)])
-        const plan = await planSeriesGeneration(series, monday, day, edited)
-        expect(planned(plan.rows)).toEqual(both)
       })
     })
 
@@ -1936,12 +1861,6 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       ])
       const plan = await planSeriesGeneration(series, monday, day, {})
       expect(planned(plan.rows)).toEqual([['18:00', 1]])
-    })
-
-    it('makes one pairing where no session was moved', async () => {
-      stored([session('there', '10:00')])
-      const plan = await planSeriesGeneration(series, monday, day, rebuild)
-      expect(plan.standing).toBe(plan.pairing)
     })
 
     it('takes one moved off a later start today from the window alone', async () => {

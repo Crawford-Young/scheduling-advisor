@@ -25,7 +25,10 @@ const mockSelectFor = vi.hoisted(() => vi.fn())
 const mockSelectRows = vi.hoisted(() => vi.fn())
 /** The rows a rule edit's sharing check locks in their order, as the subquery it reads them from. */
 const mockSelectOrderBy = vi.hoisted(() =>
-  vi.fn(() => ({ for: () => ({ as: () => ({ changed: 'changed', arrived: 'arrived' }) }) })),
+  vi.fn(() => ({
+    for: () => ({ as: () => ({ changed: 'changed', arrived: 'arrived' }) }),
+    then: (resolve: (rows: unknown) => unknown) => resolve(mockSelectRows()),
+  })),
 )
 /** A select's WHERE: limited, locked, or awaited as it stands. */
 const selectWhereResult = vi.hoisted(() => () => ({
@@ -215,6 +218,7 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
@@ -222,6 +226,7 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+  notInArray: vi.fn((col: unknown, val: unknown) => ({ op: 'notInArray', col, val })),
   max: vi.fn((col: unknown) => ({ op: 'max', col })),
   count: vi.fn(() => ({ op: 'count' })),
   // `as` names a column of a subquery; hidden, so a fragment compares by its text and values.
@@ -1381,21 +1386,30 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       values: [zoneClock(zone)('events.startAt' as never), weekday],
     }
   }
-  /** Not moved there from another weekday. */
-  function ofWeekday(zone: string, weekday: number): unknown {
-    return {
-      op: 'sql',
-      text: '(? is null or extract(dow from ?) = ?)',
-      values: ['events.movedFromAt', zoneClock(zone)('events.movedFromAt' as never), weekday],
-    }
-  }
   /** A stored mark: a weekday-scoped rebuild stops there. */
   const STORED = new Date('2026-02-01T00:00:00.000Z')
   /** The edited time's rows (cybond-specs#58): slot 0 on a series with one a day. */
   const OF_BASE_SLOT = { op: 'inArray', col: 'events.seriesSlot', val: [0] }
+  /** The rows of a weekday, less those moved there by hand from another. */
+  function ofWeekday(zone: string, weekday: number): unknown {
+    const cameFrom = {
+      op: 'sql',
+      text: expect.stringContaining('extract(dow from'),
+      values: [zoneClock(zone)('events.movedFromAt' as never), weekday],
+    }
+    const unmoved = { op: 'isNull', col: 'events.movedFromAt' }
+    return { op: 'and', args: [onWeekday(zone, weekday), { op: 'or', args: [unmoved, cameFrom] }] }
+  }
   /** What a weekday-scoped rebuild adds to its DELETE: the edited times of that weekday. */
   function scopedTo(zone: string, weekday: number): unknown {
-    return { op: 'and', args: [onWeekday(zone, weekday), ofWeekday(zone, weekday), OF_BASE_SLOT] }
+    return { op: 'and', args: [{ op: 'and', args: [ofWeekday(zone, weekday)] }, OF_BASE_SLOT] }
+  }
+  /** The rows a weekday-scoped rebuild fills: one time of that weekday. */
+  function filledAt(zone: string, weekday: number): unknown {
+    return {
+      op: 'and',
+      args: [ofWeekday(zone, weekday), { op: 'eq', col: 'events.seriesSlot', val: 0 }],
+    }
   }
   /** What a weekday's fill adds: one time of that weekday. */
   function atBaseSlot(zone: string, weekday: number): unknown {
@@ -1703,10 +1717,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 3)
   })
 
-  // #888 (debt from #882): the scoped DELETE takes one weekday's rows, but a
-  // mid-day `until` can leave another weekday's unchecked row past the end;
-  // the whole rule's DELETE would take it, so the scoped one does too.
-  it('a weekday-scoped rebuild also removes the unkept rows past the end on every weekday', async () => {
+  it('a weekday-scoped rebuild leaves the rows past the end on the other weekdays', async () => {
     const until = new Date('2026-03-04T12:00:00.000Z')
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ until, generatedThrough: STORED })])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow()])
@@ -1719,21 +1730,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toHaveProperty('onlyWeekday', 1)
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [
-        FUTURE_PENDING_OF_B,
-        NOT_FIXED_ITSELF,
-        NOT_LINKED,
-        NO_CHECK_IN,
-        {
-          op: 'and',
-          args: [
-            {
-              op: 'or',
-              args: [scopedTo('UTC', 1), { op: 'gt', col: 'events.startAt', val: until }],
-            },
-          ],
-        },
-      ],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN, scopedTo('UTC', 1)],
     })
   })
 
@@ -1760,9 +1757,9 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
       args: [
-        { op: 'and', args: [FUTURE_PENDING_OF_B, ofWeekday('America/Chicago', 1)] },
+        { op: 'and', args: [FUTURE_PENDING_OF_B] },
         NO_CHECK_IN,
-        atBaseSlot('America/Chicago', 1),
+        filledAt('America/Chicago', 1),
       ],
     })
   })
@@ -1806,7 +1803,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Legs', updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [{ op: 'and', args: [FUTURE_PENDING_OF_B, ofWeekday('UTC', 1)] }, atBaseSlot('UTC', 1)],
+      args: [{ op: 'and', args: [FUTURE_PENDING_OF_B] }, filledAt('UTC', 1)],
     })
   })
 
@@ -1823,8 +1820,6 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
   })
   describe('a weekday-scoped rebuild reads where the upcoming rows stand first', () => {
     const NOW = new Date('2026-01-05T09:30:00.000Z')
-    /** The sliding window from NOW: eight weeks on. */
-    const FULL_WINDOW = { from: NOW, to: new Date('2026-03-02T09:30:00.000Z') }
     const STORED_MARK = new Date('2026-02-01T00:00:00.000Z')
     /** Wednesday has its own slot, 10:00 for 45 minutes; Monday only a title. */
     const STORED_VARIANTS = [
@@ -1840,10 +1835,15 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       ],
     }
     const SLOT = (startAt: string, endAt: string | null, allDay = false) => ({
+      id: startAt,
       startAt: new Date(startAt),
       endAt: endAt === null ? null : new Date(endAt),
       allDay,
+      movedFromAt: null,
       seriesSlot: 0,
+      status: 'pending',
+      checkedIn: false,
+      goes: true,
     })
     /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
     const ON_PATTERN = [
@@ -1881,15 +1881,6 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       const result = await updateSeriesFor(USER_B, EDIT)
 
       expect(result).toHaveProperty('data')
-      // The rows the DELETE would remove, on every weekday: kept rows are never read,
-      // nor rows of a time of the day the edit leaves alone (cybond-specs#58).
-      expect(mockSelectWhere).toHaveBeenCalledWith({
-        op: 'and',
-        args: [
-          { op: 'and', args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN] },
-          OF_BASE_SLOT,
-        ],
-      })
       expect(mockDeleteWhere).toHaveBeenCalledWith({
         op: 'and',
         args: [
@@ -1933,43 +1924,48 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     })
 
     it.each([
-      ['an all-day row', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:30:00.000Z', true)],
-      ['a row with no end', SLOT('2026-01-12T08:00:00.000Z', null)],
-      ['a row with no start', { startAt: null, endAt: null, allDay: false, seriesSlot: 0 }],
+      ['an all-day row', SLOT('2026-01-16T08:00:00.000Z', '2026-01-16T08:30:00.000Z', true)],
+      ['a row with no end', SLOT('2026-01-16T08:00:00.000Z', null)],
+      [
+        'a row with no start',
+        { ...SLOT('2026-01-16T08:00:00.000Z', null), id: 'dateless', startAt: null },
+      ],
       [
         'a row moved to a day the rule skips',
         SLOT('2026-01-13T08:00:00.000Z', '2026-01-13T08:30:00.000Z'),
       ],
-      ['a row moved within its day', SLOT('2026-01-12T09:00:00.000Z', '2026-01-12T09:30:00.000Z')],
-      ['a row with its own length', SLOT('2026-01-12T08:00:00.000Z', '2026-01-12T08:45:00.000Z')],
       [
         'a row at the series’ time on a day with its own',
         SLOT('2026-01-14T08:00:00.000Z', '2026-01-14T08:30:00.000Z'),
       ],
-    ])(
-      '%s: the whole rule is rebuilt, and the fill still reaches the weekday alone',
-      async (_, row) => {
-        mockSelectRows.mockReturnValueOnce([...ON_PATTERN, row])
+    ])('%s: that weekday alone still', async (_, row) => {
+      mockSelectRows.mockReturnValueOnce([...ON_PATTERN, row])
 
-        const result = await updateSeriesFor(USER_B, EDIT)
+      const result = await updateSeriesFor(USER_B, EDIT)
 
-        expect(result).toHaveProperty('data')
-        expect(mockDeleteWhere).toHaveBeenCalledWith({
-          op: 'and',
-          args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED, NO_CHECK_IN],
-        })
-        expect(planned().options.onlyWeekday).toBeUndefined()
-        expect(planned().window).toEqual(FULL_WINDOW)
-        expect(mockUpdateSet).toHaveBeenCalledWith(
-          expect.objectContaining({ generatedThrough: PLANNED_MARK }),
-        )
-        expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
-        expect(mockUpdateWhere).toHaveBeenLastCalledWith({
-          op: 'and',
-          args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('Europe/Berlin', 1)],
-        })
-      },
-    )
+      expect(result).toHaveProperty('data')
+      expect(mockDeleteWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          FUTURE_PENDING_OF_B,
+          NOT_FIXED_ITSELF,
+          NOT_LINKED,
+          NO_CHECK_IN,
+          scopedTo('Europe/Berlin', 1),
+        ],
+      })
+      expect(planned().options).toHaveProperty('onlyWeekday', 1)
+      expect(planned().window).toEqual({ from: NOW, to: new Date(STORED_MARK.getTime() + 1) })
+      expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Arms', updatedAt: NOW })
+      expect(mockUpdateWhere).toHaveBeenLastCalledWith({
+        op: 'and',
+        args: [
+          { op: 'and', args: [FUTURE_PENDING_OF_B] },
+          NO_CHECK_IN,
+          filledAt('Europe/Berlin', 1),
+        ],
+      })
+    })
   })
 
   // A Per day title or description with no new time (#887 review): the

@@ -30,7 +30,6 @@ import {
   findExerciseBlock,
   parseStoredDetails,
   type DetailBlock,
-  storedBlockShares,
 } from '@/lib/schemas/detail-blocks'
 import {
   NOT_ON_SERIES_DAY,
@@ -75,13 +74,12 @@ import {
 import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
-import { hasCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import {
   LIST_MERGE_RETRIES,
   WEEKDAYS,
   atWeekdaySlot,
-  ofWeekday,
+  ofWeekdaySlot,
   mergedListMoved,
   mergeSentVariants,
   rebuildSeriesWeekday,
@@ -1503,13 +1501,6 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       allDay: events.allDay,
       fixed: events.fixed,
       seriesSlot: events.seriesSlot,
-      movedFromAt: events.movedFromAt,
-      status: events.status,
-      checkedIn: hasCheckIn(),
-      visibility: events.visibility,
-      locationVisible: events.locationVisible,
-      descriptionVisible: events.descriptionVisible,
-      details: events.details,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -1591,20 +1582,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       ...at,
       dayVariants,
       fill,
-      edited: {
-        id: eventId,
-        startAt: start,
-        endAt: end,
-        stoodAt: edited.startAt,
-        movedFromAt: edited.movedFromAt,
-        done: edited.checkedIn === true || edited.status === 'completed',
-        shares: {
-          visibility: edited.visibility,
-          locationVisible: edited.locationVisible,
-          descriptionVisible: edited.descriptionVisible,
-          details: storedBlockShares(edited.details),
-        },
-      },
+      edited: { id: eventId, startAt: start, endAt: end },
       replaceEditedPlans,
     })
     if ('error' in rebuilt) return rebuilt
@@ -1622,8 +1600,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         and(
           eq(events.status, 'pending'),
           gt(events.startAt, now),
-          atWeekdaySlot(zoneClock(zone), at),
-          ofWeekday(zoneClock(zone), at.weekday),
+          // A session moved there from another weekday is not one of its own.
+          ofWeekdaySlot(zoneClock(zone), at),
         ),
       ),
     )

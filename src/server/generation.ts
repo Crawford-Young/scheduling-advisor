@@ -96,8 +96,8 @@ interface StartedRows {
 }
 type StartedRow = Omit<WindowRow, 'status' | 'checkedIn' | keyof SharedParts>
 
-/** What a row shares, its blocks only where the plan compares them: on one a person moved. */
-function sharedColumns() {
+/** The columns a window row is read with. */
+function windowColumns() {
   return {
     visibility: events.visibility,
     locationVisible: events.locationVisible,
@@ -106,13 +106,6 @@ function sharedColumns() {
       sql<unknown>`case when ${events.movedFromAt} is not null then ${events.details} end`.mapWith(
         events.details,
       ),
-  }
-}
-
-/** The columns a window row is read with. */
-function windowColumns() {
-  return {
-    ...sharedColumns(),
     startAt: events.startAt,
     endAt: events.endAt,
     allDay: events.allDay,
@@ -147,8 +140,6 @@ export interface GenerationPlan {
   readonly heldDates?: SettledDates
   /** A rebuild's: which stored session each time was paired with (`pairSessions`). */
   readonly pairing?: SessionPairing
-  /** The same with every moved session on the day it stands, which its details are read from. */
-  readonly standing?: SessionPairing
   readonly renumbered?: readonly RenumberedSession[]
   /**
    * The moved sessions that stay where they stand, for `heldBeside`. The plan's
@@ -185,8 +176,8 @@ export interface GenerationOptions {
    * removed nor seen, and the new rule's slot later the same day would land
    * beside it. Any status counts: a series holds one occurrence a day and slot,
    * done or not, so a day's other slots are still made (cybond-specs#58). An all-day one that began before that day and is still under way
-   * holds its own span instead (#301), and one a person moved the day it came
-   * from. Off for the sweep, whose mark already covers the day.
+   * holds its own span instead (#301). Off for the sweep, whose mark already
+   * covers the day.
    */
   readonly skipStartedDay?: boolean
   /**
@@ -198,10 +189,8 @@ export interface GenerationOptions {
    * src/server/check-in-kept.ts, in both rebuilds' DELETE), nor is a completed
    * one (#797: both DELETEs take pending rows alone): it takes its own
    * instant, so no second occurrence lands on it, and, unless it is kept as
-   * fixed, holds no day, as a kept linked row does. One a person moved takes the
-   * day it came from (`movedFromAt`) in place of that instant, while the rule
-   * plans that day (`holdMoved`). With `onlyWeekday`, one moved between that
-   * weekday and another is not removed either (`leftInPlace`).
+   * fixed, holds no day, as a kept linked row does. One a person moved also
+   * holds the day it came from (`movedFromAt`), while the rule plans that day.
    *
    * `keptStartAtMs` (#416): the instants, as epoch milliseconds, taken for a
    * reason the read here cannot see. A rule edit's DELETE keeps every event a
@@ -270,6 +259,8 @@ export interface GenerationOptions {
   readonly onlyWeekday?: number
   /** A slot-scoped rule edit (cybond-specs#58): only these slots are planned. */
   readonly onlySlots?: readonly number[]
+  /** The ids of rows the plan does not count: they stay beside what it makes. */
+  readonly leftOut?: ReadonlySet<string>
 }
 
 /**
@@ -290,8 +281,9 @@ export interface GenerationOptions {
  * any depth (cybond-specs#57): a merge leaves a source's upcoming event that
  * is done or checked in on the source, so the merged series' rebuild gives
  * its slot no twin. The same family is read for `skipStartedDay`. A session a
- * person moved counts for the day it came from (`movedFromAt`), wherever it
- * stands now, in the window or out of it: `holdMoved` below. (The old
+ * person moved is still the session of the day it came from (`movedFromAt`):
+ * that day gets no second one while the rule plans it, wherever the session
+ * stands now, in the window or out of it. (The old
  * 0021-transition `activityId` arm went with the column in migration 0028:
  * rows from the retired activity-schedule sweep all lie months in the past,
  * outside any window this generates into.)
@@ -307,7 +299,10 @@ export async function planSeriesGeneration(
   options: GenerationOptions,
 ): Promise<GenerationPlan> {
   const existingRows: readonly WindowRow[] = await db
-    .select({ ...windowColumns(), ...(options.replacing && { id: events.id }) })
+    .select({
+      ...windowColumns(),
+      ...((options.replacing ?? options.leftOut) && { id: events.id }),
+    })
     .from(events)
     .where(
       and(
@@ -403,8 +398,6 @@ function planFromRows(
   const sessions: StoredSession[] = []
   /** The series' own sessions of the times this rebuild leaves alone (`onlySlots`). */
   const outsideSessions: StoredSession[] = []
-  /** The moved rows on the days they stand: `holdMoved` counts them where they came from. */
-  const standingMoved: StoredSession[] = []
   const blockedStarts: number[] = []
   const keptSlotStarts: KeptSlotStart[] = [...(options.keptSlotStarts ?? [])]
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
@@ -421,7 +414,6 @@ function planFromRows(
       fixed,
       cameFrom,
     }: Pick<StoredSession, 'deletable' | 'holdsTime' | 'fixed' | 'cameFrom'>,
-    standsOnly = false,
   ): void => {
     // A row of a merged series is numbered in its own: it stands for the nearest time.
     const own = row.seriesId === series.id
@@ -440,10 +432,6 @@ function planFromRows(
       fixed,
       cameFrom,
     }
-    if (standsOnly) {
-      if (!outside && (!moved || holdsTime)) standingMoved.push(session)
-      return
-    }
     if (outside && own) outsideSessions.push(session)
     else if (!outside && (!moved || holdsTime)) sessions.push(session)
     else if (!deletable) blockedStarts.push(session.startAtMs)
@@ -456,17 +444,9 @@ function planFromRows(
   /** Where a moved row came from, while the rule still plans that day. */
   const plannedOrigin = ({ movedFromAt }: StartedRow): Date | undefined =>
     movedFromAt != null && plansDayOf(series, movedFromAt) ? movedFromAt : undefined
-  // A moved session holds the day it came from and nothing else, with two
-  // exceptions. A Fixed one still to come holds the instant it stands on too; a
-  // rebuild reads it there alone, as it reads one it removes or keeps for its
-  // Google link alone.
-  /** Adds a moved row that stays: to its `origin`'s day, and to `standing` where it stands. */
-  const holdMoved = (row: StartedRow, origin: Date | undefined, holdsTime?: boolean): void => {
-    if (origin !== undefined) {
-      addSession(row, origin, { deletable: false, holdsTime: true, fixed: false, cameFrom: true })
-    }
-    if (row.startAt === null || holdsTime === undefined) return
-    addSession(row, row.startAt, { deletable: false, holdsTime, fixed: false }, true)
+  /** Adds a moved row that stays as the session of the day it came from, and of no other. */
+  const holdOrigin = (row: StartedRow, origin: Date): void => {
+    addSession(row, origin, { deletable: false, holdsTime: true, fixed: false, cameFrom: true })
   }
   const beside = new Map<number, SharedParts[]>()
   /** Notes what a moved row that stays shares, for a new session made at its start. */
@@ -477,24 +457,6 @@ function planFromRows(
     const shares = { visibility, locationVisible, descriptionVisible, details }
     beside.set(startAt.getTime(), [...(beside.get(startAt.getTime()) ?? []), shares])
   }
-  const { onlyWeekday, onlySlots } = options
-  const onSavedWeekday = (at: Date): boolean =>
-    plansDayOf({ freq: 'weekly', weekdays: [onlyWeekday!], timeZone: series.timeZone }, at)
-  /**
-   * How a weekday-scoped edit finds a row still to come that it leaves where it
-   * stands: moved `off` that weekday to another, whose day it still holds, or
-   * `onto` it from another. Undefined for any other row, one of a time the edit
-   * does not plan or past the series' end included.
-   */
-  const leftInPlace = (row: WindowRow, startAt: Date): 'off' | 'onto' | undefined => {
-    if (replacing === undefined || onlyWeekday === undefined || row.movedFromAt == null) return
-    if (row.seriesId !== series.id || row.id === replacing.movedId) return
-    if (onlySlots?.includes(row.seriesSlot) === false) return
-    if (series.until !== null && startAt > series.until) return
-    const cameFromIt = onSavedWeekday(row.movedFromAt)
-    if (cameFromIt === onSavedWeekday(startAt)) return
-    return cameFromIt ? 'off' : 'onto'
-  }
   /** The same where no pairing is made: that day gets no second session of the row's time. */
   const keepOriginSlot = (row: StartedRow, origin: Date): void => {
     keptSlotStarts.push({
@@ -504,21 +466,13 @@ function planFromRows(
   }
   const keptAllDaySpans: KeptSpan[] = [...(options.keptAllDaySpans ?? [])]
   for (const row of existingRows) {
-    if (row.startAt === null) continue
+    if (row.startAt === null || (row.id !== undefined && options.leftOut?.has(row.id))) continue
     const moved = row.movedFromAt != null
     const origin = plannedOrigin(row)
     // Read only for the day it came from: it stands outside the window.
     const elsewhere = row.startAt < window.from || row.startAt >= window.to
     if (elsewhere && origin === undefined) continue
     const done = row.checkedIn === true || row.status === 'completed'
-    const ahead = !done && replacing !== undefined && row.startAt > replacing.after
-    const left = ahead ? leftInPlace(row, row.startAt) : undefined
-    if (left === 'off' && !row.allDay) {
-      holdMoved(row, origin, elsewhere ? undefined : false)
-      standsAt(row.startAt, row)
-      continue
-    }
-    if (left === 'off' && origin !== undefined) keepOriginSlot(row, origin)
     if (
       replacing !== undefined &&
       row.startAt > replacing.after &&
@@ -530,12 +484,12 @@ function planFromRows(
       // here, and one removed in between leaves the slot empty, as a row fixed
       // or un-fixed in that window does.
       const stays = done || replacing.keptStartAtMs?.has(row.startAt.getTime()) === true
-      if (moved && (stays || left !== undefined)) standsAt(row.startAt, row)
+      if (moved && stays) standsAt(row.startAt, row)
       if (row.allDay) {
         if (stays && !(done && moved)) existingStartAtMs.add(row.startAt.getTime())
         if (done && origin !== undefined) keepOriginSlot(row, origin)
-      } else if (moved && (done || (left === 'onto' && !stays))) {
-        holdMoved(row, origin, elsewhere ? undefined : false)
+      } else if (done && moved) {
+        if (origin !== undefined) holdOrigin(row, origin)
       } else if (elsewhere) {
         // The caller's DELETE removes it, so the day it came from is free.
         continue
@@ -545,15 +499,18 @@ function planFromRows(
       continue
     }
     // One begun, completed or checked in is no reason to refuse the save.
-    const fixed = ahead && row.fixed && replacing?.keepFixed === true
+    const fixed =
+      row.fixed && replacing?.keepFixed === true && row.startAt > replacing.after && !done
     if (moved && !fixed) standsAt(row.startAt, row)
     if (rebuilds && !row.allDay) {
       const holdsTime = options.skipFixedDays === true && row.fixed
-      if (!fixed && moved) holdMoved(row, origin, elsewhere ? undefined : holdsTime)
-      else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
+      if (!fixed && moved) {
+        if (origin !== undefined) holdOrigin(row, origin)
+      } else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
       continue
     }
     if (!fixed && origin !== undefined) keepOriginSlot(row, origin)
+    // Moved, it holds the instant it stands on only while it is Fixed and still to come.
     if (elsewhere || (moved && (done || !row.fixed))) continue
     existingStartAtMs.add(row.startAt.getTime())
     if (options.skipFixedDays !== true || !row.fixed) continue
@@ -574,9 +531,9 @@ function planFromRows(
       if (row.movedFromAt != null) {
         const origin = plannedOrigin(row)
         // One moved from a start in the window is among the rows above.
-        const read = origin !== undefined && origin >= window.from && origin < window.to
-        const stands = !row.allDay && row.startAt >= dayStart
-        holdMoved(row, read ? undefined : origin, stands ? true : undefined)
+        if (origin !== undefined && (origin < window.from || origin >= window.to)) {
+          holdOrigin(row, origin)
+        }
         continue
       }
       if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
@@ -626,7 +583,7 @@ function planFromRows(
       keptSlotStarts,
       keptAllDaySpans,
       skipLocalDays: options.skipLocalDays,
-      onlyWeekday,
+      onlyWeekday: options.onlyWeekday,
       onlySlots,
     })
   const upcoming = seedsIn(window, series.generatedThrough)
@@ -656,17 +613,6 @@ function planFromRows(
   )
   const times = [...planned, ...freed.map(timeOf(false))]
   const pairing = pairSessions(times, [...sessions, ...taking], severalTimes)
-  // A session's details are read where it stands, so the moved ones are paired there too.
-  const standing =
-    standingMoved.length === 0
-      ? pairing
-      : pairSessions(
-          times,
-          [...sessions, ...taking]
-            .filter(({ cameFrom }) => cameFrom !== true)
-            .concat(standingMoved),
-          severalTimes,
-        )
   // A time whose session stays gets no second row.
   const seeds = [...upcoming, ...freed].filter(
     ({ startAt }) => pairing.byStart.get(startAt.getTime())?.deletable !== false,
@@ -706,7 +652,6 @@ function planFromRows(
   return {
     ...(rebuilds && {
       pairing,
-      standing,
       renumbered: times.flatMap(({ startAtMs, slot }) => {
         const session = pairing.byStart.get(startAtMs)
         return session !== undefined &&

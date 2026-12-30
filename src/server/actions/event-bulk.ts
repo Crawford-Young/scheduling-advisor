@@ -53,6 +53,8 @@ interface StoredRow {
 }
 
 const NOT_FOUND = 'Not found'
+// A write that matched no row, though every row reads writable.
+const WRITE_FAILED = "Couldn't save that change. Try again."
 
 // Reads the rows by id AND user, for the refusal: every id must be the
 // caller's, and a fixed row needs `allowFixed` (the person confirmed it). The
@@ -76,6 +78,17 @@ async function ownedRows(
   if (rows.length !== ids.length) return { error: NOT_FOUND }
   if (allowFixed !== true && rows.some((r) => r.fixed)) return { error: FIXED_EVENT_ERROR }
   return rows
+}
+
+// Why a guarded delete or edit wrote nothing, from the rows as they read now:
+// a row that is gone, one fixed since the first read, or else a plain failure.
+async function writeRefusal(
+  userId: string,
+  ids: readonly string[],
+  allowFixed: boolean | undefined,
+): Promise<Refused> {
+  const rows = await ownedRows(userId, ids, allowFixed)
+  return 'error' in rows ? rows : { error: WRITE_FAILED }
 }
 
 function revalidateCalendar(): void {
@@ -146,7 +159,7 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   })
   // A row changed since the read: the guarded statement moved none.
   if (updated.length !== moves.length) {
-    return (await moveRefusal(userId, moves, allowFixed)) ?? { error: NOT_FOUND }
+    return (await moveRefusal(userId, moves, allowFixed)) ?? { error: WRITE_FAILED }
   }
 
   revalidateCalendar()
@@ -169,7 +182,7 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
     .delete(events)
     .where(writableRows(userId, ids, allowFixed))
     .returning({ id: events.id })
-  if (deleted.length !== ids.length) return { error: NOT_FOUND }
+  if (deleted.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()
   logger.info({ userId, count: deleted.length }, 'Events deleted')
@@ -222,7 +235,7 @@ export async function editEvents(input: unknown): Promise<Result<EventRow[]>> {
     },
     now,
   )
-  if (updated.length !== ids.length) return { error: NOT_FOUND }
+  if (updated.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events edited')

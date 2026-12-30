@@ -353,21 +353,20 @@ describe('a session that would go away is named first', () => {
     )
   })
 
-  /** A session dragged onto the next one's day: that day holds one planned row for two plans. */
-  async function twoOnOneDay() {
+  it('by "Every <Weekday>", which takes the same agreed ids', async () => {
     const seriesId = await addSeries()
-    const [first, second] = await upcoming(seriesId)
+    const [first] = await upcoming(seriesId)
+    // The next week's session dragged onto this one's day: one planned row for two plans.
+    const from = new Date(first!.startAt.getTime() + 7 * MS_PER_DAY)
+    const [dragged] = await onDate(seriesId, dateOf(from))
     await writeByHand(first!.id)
-    await writeByHand(second!.id)
+    await writeByHand(dragged!.id)
     const startAt = new Date(first!.startAt.getTime() + MS_PER_HOUR)
     const endAt = new Date(startAt.getTime() + MS_PER_HOUR)
-    await db.update(events).set({ startAt, endAt }).where(eq(events.id, second!.id))
-    return { seriesId, first: first!, second: { id: second!.id, startAt } }
-  }
-
-  it('by "Every <Weekday>", which takes the same agreed ids', async () => {
-    const { seriesId, first, second } = await twoOnOneDay()
-    const start = first.startAt.getTime() + 7 * MS_PER_DAY
+    const move = { startAt, endAt, movedFromAt: from }
+    await db.update(events).set(move).where(eq(events.id, dragged!.id))
+    const second = { id: dragged!.id, startAt }
+    const start = from.getTime() + 7 * MS_PER_DAY
     const [edited] = await onDate(seriesId, dateOf(new Date(start)))
     const input = {
       eventId: edited!.id,
@@ -382,7 +381,7 @@ describe('a session that would go away is named first', () => {
     expect(await storedRows(seriesId)).toEqual(before)
     const agreed = await updateSeriesDayFor(OWNER, { ...input, replaceEditedPlans: [second.id] })
     expect(agreed).toHaveProperty('data')
-    expect(await namesOn(seriesId, dateOf(first.startAt))).toEqual(KEPT)
+    expect(await namesOn(seriesId, dateOf(first!.startAt))).toEqual(KEPT)
   })
 
   it('refuses ids that are not ids', async () => {

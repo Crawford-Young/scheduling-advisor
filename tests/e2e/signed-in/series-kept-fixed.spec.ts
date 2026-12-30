@@ -158,11 +158,14 @@ test('"Delete future events too" says one occurrence is kept, and leaves it as a
 }) => {
   await openEvents(page)
   const question = page.getByRole('alertdialog', { name: 'Delete this series?' })
-  // Retried until hydration makes the row's button live.
+  // Retried until hydration makes the row's button live. The question waits for
+  // its counts, so one that is up is not pressed past.
   await expect(async () => {
-    await seriesEntry(page)
-      .getByRole('button', { name: `Delete series: ${KEPT_FIXED_TITLE}` })
-      .click()
+    if (!(await question.isVisible())) {
+      await seriesEntry(page)
+        .getByRole('button', { name: `Delete series: ${KEPT_FIXED_TITLE}` })
+        .click({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    }
     await expect(question).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
   }).toPass()
   await expect(question.getByRole('status')).toHaveText(KEPT_LINE)

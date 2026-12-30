@@ -2,7 +2,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { DEFAULT_TIME_ZONE, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import {
   loosensSharing,
-  stricterOf,
+  noLooserThan,
   type SharedParts,
   type Sharing,
 } from '@/lib/sharing-strictness'
@@ -94,22 +94,7 @@ function standsAs(row: MadeSession, slot: LateSlot): boolean {
 
 /** `slot` sharing no more than any of `rows` does. */
 function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): HeldSlot<T> {
-  if (rows.length === 0) return { slot, held: false }
-  const unshared = new Set(
-    rows.flatMap((row) => row.details.filter((block) => !block.shared).map((block) => block.id)),
-  )
-  return {
-    slot: {
-      ...slot,
-      visibility: rows.reduce((level, row) => stricterOf(level, row.visibility), slot.visibility),
-      locationVisible: slot.locationVisible && rows.every((row) => row.locationVisible),
-      descriptionVisible: slot.descriptionVisible && rows.every((row) => row.descriptionVisible),
-      details: slot.details.map((block) =>
-        unshared.has(block.id) ? { ...block, shared: false } : block,
-      ),
-    },
-    held: true,
-  }
+  return { slot: rows.reduce(noLooserThan, slot), held: rows.length > 0 }
 }
 
 /**

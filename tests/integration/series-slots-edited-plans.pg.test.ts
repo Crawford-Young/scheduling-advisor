@@ -573,13 +573,8 @@ describe('a mark years out, with several times a day', () => {
       return send(input, init)
     }
 
-    // A time moved by hand to another weekday: the save plans the time on every day.
-    const { id: moved } = await rowAt(id, WED, NINE)
-    await db
-      .update(events)
-      .set({ startAt: at('2027-03-04', SEVEN), endAt: at('2027-03-04', SEVEN + LENGTH) })
-      .where(eq(events.id, moved))
-    expect(await everyWeekday(id, NEXT_MON, [NINE, TEN])).toHaveProperty('data')
+    // The rule's own time: the save plans it on every day.
+    expect(await save(id, { startMinutes: TEN })).toHaveProperty('data')
 
     expect(await plans(id, MON)).toContain(`10:00 #0 ${MORNING_PLAN}`)
     expect(Math.max(...sent)).toBeGreaterThan(10_000)

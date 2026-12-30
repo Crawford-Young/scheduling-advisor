@@ -357,6 +357,34 @@ describe('mergeSeriesFor', () => {
     expect(records!.params).toEqual(expect.arrayContaining([mergeId, PULL, 'inserted']))
   })
 
+  it('writes one of them beside a moved session no more shared than that one', async () => {
+    mergeable([push({ visibility: 'public' }), pull({ visibility: 'public' })])
+    const at = (startAt: string): Row => ({
+      userId: USER,
+      seriesId: PULL,
+      startAt: new Date(startAt),
+      endAt: new Date(startAt),
+      seriesSlot: 0,
+      details: [],
+    })
+    const standing = { locationVisible: true, descriptionVisible: true, details: [] }
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: series.id === PULL ? ([NEXT_TUESDAY, LATE_TUESDAY].map(at) as never) : [],
+      generatedThrough: MARK,
+      beside: new Map([[Date.parse(LATE_TUESDAY), [{ ...standing, visibility: 'friends' }]]]),
+    }))
+
+    expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toHaveProperty(
+      'data',
+    )
+
+    const [events] = batched().slice(-2)
+    expect(events!.params.filter((value) => value === 'public' || value === 'friends')).toEqual([
+      'public',
+      'friends',
+    ])
+  })
+
   // cybond-specs#58: Pull shares Push's Monday, so there it is an extra time,
   // numbered above the highest number the sources' events have (4).
   it('moves the events of a time that becomes an extra one onto its new number', async () => {
@@ -969,6 +997,81 @@ describe('undoSeriesMergeFor', () => {
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
 
     expect(written()!.params.filter((value) => value === 'private')).toHaveLength(1)
+  })
+
+  /** The columns Undo reads a moved session's old start, status, sharing and `fixed` in. */
+  const [FROM_AT, STATUS_AT, PLACE_AT, FIXED_AT] = [2, 3, 11, 16]
+  /** A session the merge moved, which a person moved from `NEXT_TUESDAY` to `LATE_TUESDAY`. */
+  const carried = (): unknown[] => {
+    const [, ...rest] = madeAt(LATE_TUESDAY, true)
+    return [MOVED, ...rest.slice(0, 5), 'reparented', PULL, ...rest.slice(7)].with(
+      FROM_AT,
+      NEXT_TUESDAY,
+    )
+  }
+  const THIRD_TUESDAY = '2026-05-12T09:00:00.000Z'
+
+  function lateTuesdays(): void {
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows:
+        series.id === PULL
+          ? ([NEXT_TUESDAY, LATE_TUESDAY, THIRD_TUESDAY].map(lateRow) as never)
+          : [],
+      generatedThrough: MARK,
+    }))
+  }
+
+  it.each([
+    ['still to come', carried(), [LATE_TUESDAY, THIRD_TUESDAY]],
+    ['done', carried().with(STATUS_AT, 'completed'), [LATE_TUESDAY, THIRD_TUESDAY]],
+    [
+      'Fixed and done',
+      carried().with(STATUS_AT, 'completed').with(FIXED_AT, true),
+      [LATE_TUESDAY, THIRD_TUESDAY],
+    ],
+    // As the nightly fill has it: a Fixed one still to come holds where it stands too.
+    ['Fixed and still to come', carried().with(FIXED_AT, true), [THIRD_TUESDAY]],
+  ])(
+    'counts a moved session going back for the day it came from: %s',
+    async (_state, row, made) => {
+      stored({ target: standing })
+      madeRows(madeAt(null, true), row)
+      lateTuesdays()
+
+      expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+      const starts = [LATE_TUESDAY, NEXT_TUESDAY, THIRD_TUESDAY].filter((start) =>
+        written()!.params.includes(start),
+      )
+      expect(starts).toEqual(made)
+    },
+  )
+
+  it('makes one beside a moved session as that one stands, and as the merge recorded it', async () => {
+    const recorded = {
+      eventId: MOVED,
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: false,
+      updatedAt: STAMP,
+    }
+    stored({
+      target: standing,
+      merge: {
+        sources: sources.map((source) => ({
+          ...source,
+          ...(source.seriesId === PULL && { sharingBefore: [recorded] }),
+        })),
+      },
+    })
+    madeRows(madeAt(null, true), carried().with(PLACE_AT, false))
+    lateTuesdays()
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    // Place and description, of the one beside it and then of the next.
+    const shown = written()!.params.filter((value) => typeof value === 'boolean')
+    expect(shown).toEqual([false, false, true, true])
   })
 
   it('compares with no events when the merged series had none as read', async () => {

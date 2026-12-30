@@ -163,11 +163,16 @@ async function undone({ mergeId }: Merged): Promise<void> {
   await generateEvents(OWNER)
 }
 
-/** The series' only session starting exactly when `row` did. */
-async function sessionAt(seriesId: string, row: EventRow): Promise<EventRow> {
-  const found = (await rowsOf(seriesId)).filter(
+/** The series' sessions starting exactly when `row` did. */
+async function sessionsAt(seriesId: string, row: EventRow): Promise<EventRow[]> {
+  return (await rowsOf(seriesId)).filter(
     (event) => event.startAt!.getTime() === row.startAt!.getTime(),
   )
+}
+
+/** The series' only session starting exactly when `row` did. */
+async function sessionAt(seriesId: string, row: EventRow): Promise<EventRow> {
+  const found = await sessionsAt(seriesId, row)
   expect(found).toHaveLength(1)
   return found[0]!
 }
@@ -373,18 +378,39 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     })
   })
 
-  it('adds no second session where one the merge moved now stands', async () => {
+  it('gives a day its own session beside one the merge moved, once moved there', async () => {
     const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
-    const [row, taken] = m.latePush
+    const [row, next] = m.latePush
     const early = (await rowsOf(m.target)).find((event) => event.title === 'Push')!
     await edit(row!, { visibility: 'private' })
-    await db.delete(events).where(eq(events.id, taken!.id))
-    await edit(early, shiftedBy(taken!, 0))
+    await edit(early, shiftedBy(next!, 0))
 
     await undone(m)
 
-    expect((await sessionAt(m.push, taken!)).id).toBe(early.id)
+    const there = await sessionsAt(m.push, next!)
+    expect(there.map((event) => event.id === early.id).sort()).toEqual([false, true])
     expect((await sessionAt(m.push, row!)).visibility).toBe('private')
+  })
+
+  it('counts a done session for the day it came from, through a merge, a move and a nightly fill', async () => {
+    const m = await mergePair(await seed('Push', MONDAY), await seed('Pull', TUESDAY))
+    const [row, next, other] = m.latePush
+    await edit(row!, { status: 'completed', visibility: 'friends', ...shiftedBy(next!, 0) })
+    weeksOn()
+    await generateEvents(OWNER)
+    await edit(other!, { locationVisible: false })
+
+    await undone(m)
+
+    const there = await sessionsAt(m.push, next!)
+    expect(there.map((event) => event.id === row!.id).sort()).toEqual([false, true])
+    for (const event of there) expect(event.visibility).toBe('friends')
+    expect(await sessionsAt(m.push, row!)).toEqual([])
+    expect(await sessionAt(m.push, other!)).toMatchObject({ locationVisible: false })
+    // Once more changes nothing.
+    const before = await rowsOf(m.push)
+    await generateEvents(OWNER)
+    expect(await rowsOf(m.push)).toEqual(before)
   })
 
   it('makes the whole of a held series’ late sessions, so its mark moves on, and only its', async () => {

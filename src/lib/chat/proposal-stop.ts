@@ -2,24 +2,7 @@ import type { StopCondition, ToolSet } from 'ai'
 import { z } from 'zod'
 import { isToolError, rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { isAlreadyDone } from '@/lib/chat/already-done'
-import {
-  actionCardSummary,
-  eventCardSummary,
-  habitCardSummary,
-  measureCardSummary,
-  proposedLine,
-} from '@/lib/chat/card-signal'
-import {
-  CHECK_IN_PROPOSAL_TOOL_NAME,
-  checkInCardDetail,
-  checkInCardSummary,
-  parseCheckInProposal,
-} from '@/lib/chat/check-in-proposal'
-import { parseHabitProposal } from '@/lib/chat/habit-proposal'
-import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
-import { changeProposalSummaries } from '@/lib/chat/change-proposal'
-import { parsePlanChangeProposal, PLAN_CHANGE_TOOL_NAME } from '@/lib/chat/plan-change'
-import { planChangeProposedLine } from '@/lib/chat/saved-plan-lines'
+import { proposalLines } from '@/lib/chat/proposal-lines'
 
 // cybond-specs#52: a proposal card is Cy's answer for the turn. The person
 // confirms or declines it next, so a model step after it only restates the
@@ -84,59 +67,6 @@ function leftSomethingOut({ toolResults }: StoppingStep): boolean {
 export const stopAfterProposal: StopCondition<ToolSet> = ({ steps }) => {
   const last = steps.at(-1)
   return last !== undefined && drewCard(last) && !stepFailed(last) && !leftSomethingOut(last)
-}
-
-/** The fields of a `proposeEvent` output its card names. */
-const eventProposalSchema = z.object({
-  title: z.string(),
-  date: z.string(),
-  start: z.string(),
-  end: z.string(),
-  recurrence: z.string().optional(),
-})
-
-/** The fields of a `proposeAction` output (an update or delete) its card names. */
-const actionProposalSchema = z.object({
-  action: z.string(),
-  date: z.string().optional(),
-  time: z.string().optional(),
-  detail: z.string().optional(),
-})
-
-/** What the cards for one tool output propose; none when it is no proposal this reads. */
-function proposalSummaries(toolName: string, output: unknown): string[] {
-  if (toolName === 'proposeChanges') return changeProposalSummaries(output)
-  if (toolName === 'proposeEvent') {
-    const event = eventProposalSchema.safeParse(output)
-    return event.success
-      ? [eventCardSummary({ ...event.data, recurring: Boolean(event.data.recurrence) })]
-      : []
-  }
-  if (toolName === 'proposeAction') {
-    const action = actionProposalSchema.safeParse(output)
-    return action.success ? [actionCardSummary(action.data)] : []
-  }
-  if (toolName === 'proposeHabit') {
-    const habit = parseHabitProposal(output)
-    return habit === null ? [] : [habitCardSummary(habit)]
-  }
-  const measure = parseMeasureProposal(output)
-  return measure === null ? [] : [measureCardSummary(measure, false)]
-}
-
-/** The `Proposed:` lines for one tool output; a walk card's also holds all it shows. */
-function proposalLines(toolName: string, output: unknown): string[] {
-  if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) {
-    const checkIn = parseCheckInProposal(output)
-    return checkIn === null
-      ? []
-      : [proposedLine(checkInCardSummary(checkIn, false), checkInCardDetail(checkIn))]
-  }
-  if (toolName === PLAN_CHANGE_TOOL_NAME) {
-    const change = parsePlanChangeProposal(output)
-    return change === null ? [] : [planChangeProposedLine(change)]
-  }
-  return proposalSummaries(toolName, output).map((summary) => proposedLine(summary))
 }
 
 /**
