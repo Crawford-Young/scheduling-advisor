@@ -85,6 +85,7 @@ function event(over: Partial<EventRow> = {}): EventRow {
     tracked: true,
     seriesId: SERIES,
     location: 'Gym',
+    color: 'teal',
     description: 'Bring shoes',
     details: [{ id: 'x1', kind: 'exercise', plan: PLAN, shared: true }],
     ...over,
@@ -136,7 +137,14 @@ describe('getAppScheduleFor', () => {
   it('answers each event with its local date and check-in, the text as typed', async () => {
     rows.scheduleRows.mockResolvedValue([
       event(),
-      event({ id: BARE, seriesId: null, endAt: null, details: undefined, location: null }),
+      event({
+        id: BARE,
+        seriesId: null,
+        endAt: null,
+        details: undefined,
+        location: null,
+        color: null,
+      }),
     ])
     rows.checkInRows.mockResolvedValue([{ ...checkIn, eventId: EVENT }])
     const result = await getAppScheduleFor(USER, WEEK)
@@ -160,6 +168,7 @@ describe('getAppScheduleFor', () => {
           endAt: '2027-01-05T02:00:00.000Z',
           seriesId: SERIES,
           location: 'Gym',
+          color: 'teal',
           hasPlan: true,
           checkIn: { kind: 'day', answer: 'did', note: 'ok', checkedInAt: CHECKED.toISOString() },
         },
@@ -169,6 +178,7 @@ describe('getAppScheduleFor', () => {
           endAt: null,
           seriesId: null,
           location: null,
+          color: null,
           hasPlan: false,
           checkIn: null,
         },
@@ -216,6 +226,7 @@ describe('getAppEventFor', () => {
       data: {
         id: EVENT,
         description: 'Bring shoes',
+        color: 'teal',
         hasPlan: true,
         plan: PLAN,
         checkIn: { kind: 'day', answer: 'did' },

@@ -214,6 +214,10 @@
           "description": "The series it belongs to; null for a one-off event"
         },
         "location": { "type": ["string", "null"] },
+        "color": {
+          "description": "Its own colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia). Null, or a name the client does not know: draw the default colour",
+          "type": ["string", "null"]
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -235,6 +239,7 @@
         "tracked",
         "seriesId",
         "location",
+        "color",
         "hasPlan",
         "checkIn",
         "startAt",
@@ -259,6 +264,10 @@
           "description": "The series it belongs to; null for a one-off event"
         },
         "location": { "type": ["string", "null"] },
+        "color": {
+          "description": "Its own colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia). Null, or a name the client does not know: draw the default colour",
+          "type": ["string", "null"]
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -281,6 +290,7 @@
         "tracked",
         "seriesId",
         "location",
+        "color",
         "hasPlan",
         "checkIn",
         "startAt",

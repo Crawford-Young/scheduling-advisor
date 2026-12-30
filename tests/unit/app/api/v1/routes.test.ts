@@ -93,6 +93,7 @@ const EVENT: ApiEvent = {
   tracked: false,
   seriesId: null,
   location: null,
+  color: null,
   description: null,
   checkIn: null,
   hasPlan: false,

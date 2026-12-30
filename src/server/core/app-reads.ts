@@ -45,8 +45,8 @@ import {
 // missing one. It shares its queries with the MCP read core (read-rows.ts) and
 // nothing after them: the app gets the person's text as they typed it and the
 // plan as data, where a model gets safe, flattened lines (reads.ts). Answers
-// are built field by field, in the contract's shapes, so sharing, colour and
-// reminder fields never leave. The queries come in parsed by the contract's own
+// are built field by field, in the contract's shapes, so sharing and reminder
+// fields never leave. The queries come in parsed by the contract's own
 // schemas (src/server/api-v1/endpoint.ts).
 
 /** One row past the answer is asked for, so a cut is known without a count query. */
@@ -72,6 +72,7 @@ function toEventFields(row: EventRow, checkIn: ApiCheckIn | null): EventFields {
     tracked: row.tracked,
     seriesId: row.seriesId,
     location: row.location,
+    color: row.color,
     checkIn,
   }
 }

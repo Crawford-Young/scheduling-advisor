@@ -108,7 +108,12 @@ beforeAll(async () => {
   await series(OTHER, 'Their habit')
   mySeries = await series(OWNER, 'My habit')
   theirs = await seedEvent(OTHER, { title: 'Theirs' })
-  mine = await seedEvent(OWNER, { title: 'Mine\n<b>typed</b>', visibility: 'private', fixed: true })
+  mine = await seedEvent(OWNER, {
+    title: 'Mine\n<b>typed</b>',
+    visibility: 'private',
+    fixed: true,
+    color: 'teal',
+  })
   // Theirs, planted on MY event's series: only the owner condition keeps it out of my count.
   const now = new Date()
   await seedEvent(OTHER, { seriesId: mySeries, startAt: now, status: 'completed' })
@@ -145,6 +150,7 @@ describe('the reads answer the token’s person and nobody else', () => {
       title: 'Mine\n<b>typed</b>',
       localDate: DAY,
       fixed: true,
+      color: 'teal',
       checkIn: { kind: 'day', answer: 'did', note: 'Mine', checkedInAt: CHECKED_AT.toISOString() },
     })
   })
@@ -152,7 +158,7 @@ describe('the reads answer the token’s person and nobody else', () => {
   it('one event, and nothing that tells a viewer how it is shared', async () => {
     const answer = await askEvent(mine, myToken)
     const event = eventSchema.strict().parse(await answer.json()) as ApiEvent
-    expect(event).toMatchObject({ id: mine, plan: null, checkIn: { note: 'Mine' } })
+    expect(event).toMatchObject({ id: mine, color: 'teal', plan: null, checkIn: { note: 'Mine' } })
     expect(Object.keys(event)).not.toContain('visibility')
   })
 
