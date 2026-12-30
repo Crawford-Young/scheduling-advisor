@@ -177,13 +177,20 @@ async function walkToCard(page: Page, walker: Walker): Promise<string[]> {
 }
 
 /** To Cy's card, off to the session page and back to the chat, where Confirm still saves. */
-async function confirmAfterReturning(page: Page, walker: Walker): Promise<void> {
+async function confirmAfterReturning(
+  page: Page,
+  walker: Walker,
+  { replyHeld = false }: { readonly replyHeld?: boolean } = {},
+): Promise<void> {
+  if (replyHeld) await holdReplyEnd(page)
   await page.goto(`/sessions/${walker.eventId}`)
   await expect(startButton(page)).toBeVisible({ timeout: FIRST_LOAD_TIMEOUT_MS })
   const turnId = nextTurnId(page)
   await walkToCard(page, walker)
   const conversationId = new URL(page.url()).pathname.split('/').at(-1)!
   await recordChatExchange(conversationId, WORDS, PROPOSED, await turnId)
+  // Still running as the chat is left: the end is held for as long as it is open.
+  if (replyHeld) await expect(page.getByTestId('loading-dots')).toBeVisible()
   await page.goBack()
   await page.waitForURL(`**/sessions/${walker.eventId}`)
   await page.goForward()
@@ -335,8 +342,7 @@ test('an undecided card is still there when the chat was left before its reply e
   page,
   walker,
 }) => {
-  await holdReplyEnd(page)
-  await confirmAfterReturning(page, walker)
+  await confirmAfterReturning(page, walker, { replyHeld: true })
 })
 
 for (const theme of THEMES) {
