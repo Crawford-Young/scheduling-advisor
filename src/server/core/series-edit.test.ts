@@ -391,38 +391,6 @@ describe('updateSeriesOccurrencesFor over a list changed since the form opened',
     expect(bound).toContain(JSON.stringify([block('a', 'changed since'), block('b', 'typed here')]))
   })
 
-  it('keeps a block only the series has on its row', async () => {
-    const block = (id: string, on: boolean): Record<string, unknown> => ({
-      id,
-      kind: 'note',
-      text: 'kept',
-      shared: on,
-    })
-    mockSelectLimit
-      .mockResolvedValueOnce([
-        { seriesId: SERIES_ID, startAt: null, endAt: null, fixed: false, details: [] },
-      ])
-      .mockResolvedValueOnce([
-        {
-          freq: 'weekly',
-          timeZone: 'UTC',
-          visibility: 'friends',
-          dayVariants: [],
-          slots: [],
-          details: [block('later', true)],
-        },
-      ])
-    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
-
-    await updateSeriesOccurrencesFor(USER_B, {
-      eventId: EVENT_ID,
-      fields: { details: [block('mine', false)], detailsBase: base },
-    })
-
-    const bound = vi.mocked(sql).mock.calls.flatMap((call) => call.slice(1))
-    expect(bound).toContain(JSON.stringify([block('mine', false), block('later', true)]))
-  })
-
   it('writes nothing when the two no longer fit', async () => {
     mockSelectLimit
       .mockResolvedValueOnce([

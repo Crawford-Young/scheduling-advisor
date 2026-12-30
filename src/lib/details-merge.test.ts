@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { detailsBase, keptBeside, mergeDetails, mergeSeriesDetails } from '@/lib/details-merge'
+import { detailsBase, mergeDetails, mergeSeriesDetails } from '@/lib/details-merge'
 import { MAX_DETAIL_BLOCKS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const note = (id: string, text: string, shared = false): DetailBlock => ({
@@ -13,13 +13,6 @@ const note = (id: string, text: string, shared = false): DetailBlock => ({
 const X = note('x', 'x one')
 const Y = note('y', 'y one')
 const OPENED = [X, Y]
-const SQUAT = { id: 'i', name: 'Squat', dose: { kind: 'duration' as const, minutes: 1 }, cues: [] }
-const plan = (id: string): DetailBlock => ({
-  id,
-  kind: 'exercise',
-  plan: { routes: [{ id: 'r', name: 'Main', items: [SQUAT] }] },
-  shared: false,
-})
 const base = (typed: readonly DetailBlock[]) => detailsBase(typed, OPENED)
 
 describe('detailsBase', () => {
@@ -107,53 +100,9 @@ describe('mergeSeriesDetails', () => {
     })
   })
 
-  it('keeps a block the form never showed for the series alone', () => {
-    const later = note('later', 'added to the series', true)
-
-    expect(run([X], OPENED, [...OPENED, later])).toEqual({
-      details: [X],
-      sharedChanged: [],
-      seriesOnly: [later],
-    })
-  })
-
-  it('removes from the series a block the form showed and the person removed', () => {
-    expect(run([X], OPENED, OPENED)).toEqual({ details: [X], sharedChanged: [] })
-  })
-
-  it('leaves the series’ exercise block to the plan’s own rule', () => {
-    expect(run([...OPENED, plan('mine')], OPENED, [...OPENED, plan('theirs')])).toEqual({
-      details: [...OPENED, plan('mine')],
-      sharedChanged: [],
-    })
-  })
-
-  it('leaves out the series’ own blocks when they would not fit beside the list', () => {
-    const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`m${at}`, 'mine'))
-
-    expect(run(full, [], [note('later', 'added to the series')])).toEqual({
-      details: full,
-      sharedChanged: [],
-    })
-  })
-
   it('answers null when the lists do not fit together', () => {
     const theirs = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`t${at}`, 'theirs'))
 
     expect(run([...OPENED, note('mine', 'mine')], theirs, [])).toBeNull()
-  })
-})
-
-describe('keptBeside', () => {
-  const later = note('later', 'added to the series')
-
-  it('answers the extra blocks while they fit beside the list', () => {
-    expect(keptBeside(OPENED, [later])).toEqual([later])
-  })
-
-  it('answers none once both together are over a limit', () => {
-    const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`m${at}`, 'mine'))
-
-    expect(keptBeside(full, [later])).toEqual([])
   })
 })

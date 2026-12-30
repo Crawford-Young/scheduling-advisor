@@ -368,103 +368,21 @@ describe('a list another save changes while this one is in flight', () => {
   })
 })
 
-const LATER = note('later', 'added to the series', true)
-const RETYPED = [note('x', 'x two'), OPENED[1]!]
-
-const sessionRows = async (seriesId: string): Promise<unknown[]> =>
-  (await sessions(seriesId)).map(({ visibility, details }) => ({ visibility, details }))
-
-// A list edit of every session, from a form that never showed the series' `LATER`.
-async function editAllAfterSeriesAdded(fields: Record<string, unknown> = {}): Promise<string> {
-  const seriesId = await weekly()
-  const [first] = await sessions(seriesId)
-  await setSeriesList(seriesId, [...OPENED, LATER])
-
-  expect(
-    await updateSeriesOccurrencesFor(OWNER, {
-      eventId: first!.id,
-      fields: { ...form(RETYPED), ...fields },
-    }),
-  ).not.toHaveProperty('error')
-  return seriesId
-}
-
-describe('a block only the series has', () => {
-  it('stays on the series through "All in series", and reaches no session', async () => {
-    const seriesId = await editAllAfterSeriesAdded()
-
-    expect((await seriesRow(seriesId)).details).toEqual([...RETYPED, LATER])
-    for (const row of await sessionRows(seriesId)) {
-      expect(row).toEqual({ visibility: 'private', details: RETYPED })
-    }
-  })
-
-  it('stays unshared under a looser visibility sent', async () => {
-    const seriesId = await editAllAfterSeriesAdded({ visibility: 'friends' })
-
-    expect((await seriesRow(seriesId)).details).toEqual([...RETYPED, { ...LATER, shared: false }])
-    for (const row of await sessionRows(seriesId)) {
-      expect(row).toEqual({ visibility: 'friends', details: RETYPED })
-    }
-  })
-
-  it('goes once the person removes it from a list that showed it', async () => {
-    const seriesId = await weekly([...OPENED, LATER])
+describe('a block removed from one session', () => {
+  it('is removed from the series too by "All in series", as before', async () => {
+    const seriesId = await weekly()
     const [first] = await sessions(seriesId)
+    const kept = [OPENED[0]!]
+    await save(first!.id, form(kept))
+    const retyped = [note('x', 'x two')]
 
     expect(
       await updateSeriesOccurrencesFor(OWNER, {
         eventId: first!.id,
-        fields: form(OPENED, [...OPENED, LATER]),
+        fields: form(retyped, kept),
       }),
     ).not.toHaveProperty('error')
-    expect((await seriesRow(seriesId)).details).toEqual(OPENED)
-  })
-
-  // A series whose own list is `stored`, its edited session's list replaced by one
-  // note, then retyped for "All in series".
-  async function editAllOverOneNote(stored: DetailBlock[]): Promise<string> {
-    const seriesId = await weekly(stored)
-    const [first] = await sessions(seriesId)
-    const mine = [note('mine', 'one')]
-    await save(first!.id, form(mine, stored))
-
-    expect(
-      await updateSeriesOccurrencesFor(OWNER, {
-        eventId: first!.id,
-        fields: form([note('mine', 'two')], mine),
-      }),
-    ).not.toHaveProperty('error')
-    return seriesId
-  }
-
-  const numbered = (count: number): DetailBlock[] =>
-    Array.from({ length: count }, (_, at) => note(`n${String(at)}`, 'kept'))
-
-  const PLAN: DetailBlock = {
-    id: 'ex',
-    kind: 'exercise',
-    shared: false,
-    plan: {
-      routes: [
-        {
-          id: 'main',
-          name: 'Main',
-          items: [{ id: 'a', name: 'A', dose: { kind: 'hold', holds: 3, holdSec: 10 }, cues: [] }],
-        },
-      ],
-    },
-  }
-
-  it('is left out when the list would not fit with it', async () => {
-    const seriesId = await editAllOverOneNote(numbered(20))
-
-    expect((await seriesRow(seriesId)).details).toEqual([note('mine', 'two')])
-  })
-
-  it('is left out of a write that would not fit beside the plan', async () => {
-    const seriesId = await editAllOverOneNote([PLAN, ...numbered(19)])
-
-    expect((await seriesRow(seriesId)).details).toEqual([note('mine', 'two'), PLAN])
+    expect((await seriesRow(seriesId)).details).toEqual(retyped)
+    for (const row of await sessions(seriesId)) expect(row.details).toEqual(retyped)
   })
 })
