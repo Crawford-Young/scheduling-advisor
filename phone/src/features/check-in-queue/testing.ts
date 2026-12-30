@@ -135,10 +135,10 @@ export function createDisk(): Disk {
     locked: false,
     writeAfter: undefined,
     store: {
-      async getItem(key) {
-        if (disk.locked) throw new Error('locked')
-        return entries.get(key) ?? null
-      },
+      getItem: (key) =>
+        disk.locked
+          ? Promise.reject(new Error('locked'))
+          : Promise.resolve(entries.get(key) ?? null),
       setItem: (key, value) => write(() => void entries.set(key, value)),
       removeItem: (key) => write(() => void entries.delete(key)),
     },

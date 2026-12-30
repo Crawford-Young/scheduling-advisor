@@ -36,7 +36,7 @@ const EMPTY: StoredList = { waiting: [], refused: [], unreadable: [] }
 const LIST: StoredList = {
   waiting: [RUN, GYM],
   refused: [SWIM, NO_CODE],
-  unreadable: [{ from: 'an earlier run' }],
+  unreadable: ['an earlier run'],
 }
 
 it('reads back what was written', () => {
@@ -47,31 +47,52 @@ it('reads nothing stored as an empty list', () => {
   expect(readStoredList(null)).toEqual(EMPTY)
 })
 
+/** A list as it is written, holding only these. */
+const text = (list: object): string =>
+  JSON.stringify({ version: 1, waiting: [], refused: [], unreadable: [], ...list })
+
 it('sets aside each entry it cannot read, whole, and reads the rest', () => {
   const noMoment = { eventId: 'x', checkIn: { kind: 'day', answer: 'did' } }
   const newKind = { eventId: 'y', checkIn: { kind: 'mood', checkedInAt: RUN.checkIn.checkedInAt } }
   const newCode = { ...SWIM, code: 'moved' }
-  const text = JSON.stringify({
-    version: 1,
-    waiting: [noMoment, RUN, newKind, null],
-    refused: [newCode, SWIM],
-    unreadable: ['older'],
-  })
-  const list = readStoredList(text)
+  const list = readStoredList(
+    text({
+      waiting: [noMoment, RUN, newKind, null],
+      refused: [newCode, SWIM],
+      unreadable: ['older'],
+    }),
+  )
   expect(list).toEqual({
     waiting: [RUN],
     refused: [SWIM],
-    unreadable: ['older', noMoment, newKind, null, newCode],
+    unreadable: [
+      'older',
+      text({ waiting: [noMoment] }),
+      text({ waiting: [newKind] }),
+      text({ waiting: [null] }),
+      text({ refused: [newCode] }),
+    ],
   })
   expect(readStoredList(storedListText(list))).toEqual(list)
+})
+
+it('reads what was set aside once it can, before what came later', () => {
+  const list = readStoredList(
+    text({
+      waiting: [GYM],
+      refused: [NO_CODE],
+      unreadable: ['older', text({ waiting: [RUN] }), text({ refused: [SWIM] })],
+    }),
+  )
+  expect(list).toEqual({ waiting: [RUN, GYM], refused: [SWIM, NO_CODE], unreadable: ['older'] })
 })
 
 it.each([
   ['not JSON', '{"version":1,"wai'],
   ['foreign', '["something else"]'],
-  ['of another version', JSON.stringify({ version: 2, waiting: [RUN], refused: [] })],
-])('sets aside a whole text that is %s', (_, text) => {
-  const list = readStoredList(text)
-  expect(list).toEqual({ ...EMPTY, unreadable: [text] })
+  ['of another version', text({ version: 2, waiting: [RUN] })],
+])('sets aside a whole text that is %s', (_, whole) => {
+  const list = readStoredList(whole)
+  expect(list).toEqual({ ...EMPTY, unreadable: [whole] })
   expect(readStoredList(storedListText(list))).toEqual(list)
 })

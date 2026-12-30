@@ -1,7 +1,9 @@
+import type { SaveCheckInRequest } from '@/api/contract'
 import type { ApiFailure } from '@/data/source'
-import type { ItemResult } from '@/pure/types'
+import type { CheckIn, ItemResult } from '@/pure/types'
 
 import { createCheckInQueue, type CheckInQueue, type TappedCheckIn } from './check-in-queue'
+import { storedListText, type StoredList } from './stored-list'
 import {
   createClock,
   createDisk,
@@ -27,11 +29,29 @@ const LIMITED: ApiFailure = { kind: 'rate_limited', status: 429, code: 'too_many
 let clock: Clock
 let disk: Disk
 let server: FakeServer
+/** Whether person-1 is the one signed in. */
+let current: boolean
 
 /** The app opened, on what is on the phone. */
 function open(account = 'person-1'): CheckInQueue {
-  return createCheckInQueue({ store: disk.store, account, send: server.send, now: clock.now })
+  return createCheckInQueue({
+    store: disk.store,
+    account,
+    send: server.send,
+    isCurrent: () => current,
+    now: clock.now,
+  })
 }
+
+/** What an earlier run of the app left on the phone. */
+function leave(list: Partial<StoredList>): void {
+  const text = storedListText({ waiting: [], refused: [], unreadable: [], ...list })
+  disk.entries.set('cybond.check-ins.person-1', text)
+}
+const at = (tapped: TappedCheckIn, checkedInAt: string): SaveCheckInRequest => ({
+  ...tapped,
+  checkedInAt,
+})
 
 const waitingEvents = (queue: CheckInQueue): string[] =>
   queue.list().waiting.map(({ eventId }) => eventId)
@@ -42,6 +62,7 @@ beforeEach(() => {
   clock = createClock()
   disk = createDisk()
   server = createFakeServer(clock.now)
+  current = true
 })
 
 describe('enqueue', () => {
@@ -283,6 +304,8 @@ describe('a second check-in for the same event', () => {
   it.each<[string, number, string]>([
     ['in the same millisecond', 0, '2027-01-05T18:00:00.001Z'],
     ['after the clock was set back a little', -240, '2027-01-05T18:00:00.001Z'],
+    ['after the clock was set back by just under 5 minutes', -299.999, '2027-01-05T18:00:00.001Z'],
+    ['after the clock was set back by 5 minutes', -300, '2027-01-05T17:55:00.000Z'],
     ['after a clock far ahead was put right', -3600, '2027-01-05T17:00:00.000Z'],
   ])('counts as the later one %s', async (_, seconds, moment) => {
     const queue = open()
@@ -299,7 +322,217 @@ describe('a second check-in for the same event', () => {
   })
 })
 
+describe('a session check-in', () => {
+  const TAKEN = { ok: true }
+  const NOT_TAKEN = { ok: false, code: 'session_check_in_exists' }
+
+  it('that waits is not replaced by a yes or no, and the caller learns why', async () => {
+    const queue = open()
+    expect(await queue.enqueue('gym', SESSION)).toEqual(TAKEN)
+    server.fail = () => OFFLINE
+    await queue.flush()
+    clock.advance(5)
+    const before = queue.list()
+    expect(await queue.enqueue('gym', DID)).toEqual(NOT_TAKEN)
+    expect(queue.list()).toBe(before)
+    expect(await queue.enqueue('run', DID)).toEqual(TAKEN)
+    server.fail = () => undefined
+    expect((await queue.flush({ retryNow: true })).refused).toEqual([])
+    expect(server.stored.get('gym')).toMatchObject(SESSION)
+  })
+
+  it('on its way is not replaced by a yes or no either, however its request ends', async () => {
+    const queue = open()
+    await queue.enqueue('gym', SESSION)
+    server.fail = () => OFFLINE
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    clock.advance(5)
+    expect(await queue.enqueue('gym', DID)).toEqual(NOT_TAKEN)
+    gate.open()
+    await flushed
+    expect(queue.list()).toMatchObject({ waiting: [{ checkIn: SESSION }], refused: [] })
+  })
+
+  it('replaces a yes or no and an older session check-in', async () => {
+    const queue = open()
+    await queue.enqueue('gym', DID)
+    await queue.enqueue('gym', SESSION)
+    expect(queue.list().waiting).toMatchObject([{ checkIn: SESSION }])
+    const newer: TappedCheckIn = { kind: 'session', routeId: 'gym', results: [] }
+    expect(await queue.enqueue('gym', newer)).toEqual(TAKEN)
+    expect(queue.list().waiting).toMatchObject([{ checkIn: newer }])
+  })
+
+  it('wins over a yes or no when the list is read, and the newest of each kind stays', async () => {
+    const older = at({ ...SESSION, routeId: 'old' }, '2027-01-05T16:00:00.000Z')
+    const newer = at(SESSION, '2027-01-05T16:30:00.000Z')
+    const day = at(DID, '2027-01-05T17:00:00.000Z')
+    const lastDay = at(DIDNT, '2027-01-05T17:30:00.000Z')
+    leave({
+      waiting: [
+        { eventId: 'gym', checkIn: older },
+        { eventId: 'gym', checkIn: newer },
+        { eventId: 'gym', checkIn: day },
+        { eventId: 'run', checkIn: day },
+        { eventId: 'run', checkIn: lastDay },
+      ],
+    })
+    const queue = open()
+    await settled()
+    expect(queue.list().waiting).toEqual([
+      { eventId: 'gym', checkIn: newer },
+      { eventId: 'run', checkIn: lastDay },
+    ])
+  })
+})
+
+describe('a session check-in the server kept a newer one than', () => {
+  const LATER = '2027-01-05T19:00:00.000Z'
+  const NEWER_DAY: CheckIn = { kind: 'day', answer: 'didnt', note: null, checkedInAt: LATER }
+  const TAPPED = '2027-01-05T18:00:00.000Z'
+
+  /** Sends `tapped`, which the server answers with `kept_newer` and what it holds. */
+  async function answered(tapped: TappedCheckIn, held: CheckIn): Promise<CheckInQueue> {
+    const queue = createCheckInQueue({
+      store: disk.store,
+      account: 'person-1',
+      send: () => Promise.resolve({ ok: true, data: { outcome: 'kept_newer', checkIn: held } }),
+      isCurrent: () => true,
+      now: clock.now,
+    })
+    await queue.enqueue('gym', tapped)
+    const { sent, refused } = await queue.flush()
+    expect(sent).toEqual([{ eventId: 'gym', outcome: 'kept_newer', checkIn: held }])
+    expect(refused).toEqual([])
+    expect(queue.list().waiting).toEqual([])
+    return queue
+  }
+
+  it('is told with its results until dismissed, over a restart too', async () => {
+    await answered(SESSION, NEWER_DAY)
+    const refusal = { eventId: 'gym', checkIn: at(SESSION, TAPPED), code: 'kept_newer' }
+    const reopened = open()
+    await settled()
+    expect(reopened.list()).toMatchObject({ refused: [refusal], unreadable: [] })
+    await reopened.dismiss(reopened.list().refused[0]!)
+    const again = open()
+    await settled()
+    expect(again.list().refused).toEqual([])
+  })
+
+  it.each<[string, Partial<Extract<CheckIn, { kind: 'session' }>>]>([
+    ['moment', { checkedInAt: LATER }],
+    ['results', { results: [{ itemId: 'squat', status: 'skipped' }] }],
+  ])('is told when the one kept has another %s', async (_, other) => {
+    const held: CheckIn = {
+      kind: 'session',
+      answer: 'did',
+      routeId: 'gym',
+      results: RESULTS,
+      checkedInAt: TAPPED,
+      ...other,
+    }
+    expect((await answered(SESSION, held)).list().refused).toHaveLength(1)
+  })
+
+  it('is not told when the one kept is the same, however it is written', async () => {
+    const held: CheckIn = {
+      checkedInAt: '2027-01-05T18:00:00Z',
+      results: [
+        {
+          actual: { weight: '20 kg', reps: [5, 5], kind: 'sets' },
+          status: 'done',
+          itemId: 'squat',
+        },
+      ],
+      routeId: 'gym',
+      answer: 'did',
+      kind: 'session',
+    }
+    expect((await answered(SESSION, held)).list().refused).toEqual([])
+  })
+
+  it('is not told for a yes or no', async () => {
+    expect((await answered(DID, NEWER_DAY)).list().refused).toEqual([])
+  })
+
+  it('stays forgotten when the list was cleared before the answer', async () => {
+    const queue = open()
+    await queue.enqueue('gym', SESSION)
+    server.stored.set('gym', NEWER_DAY)
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    await queue.clear()
+    gate.open()
+    expect((await flushed).sent).toMatchObject([{ outcome: 'kept_newer' }])
+    expect(queue.list().refused).toEqual([])
+    expect(disk.entries.size).toBe(0)
+  })
+})
+
 describe('a refusal', () => {
+  const PLAN_MISMATCH: ApiFailure = { kind: 'refused', status: 409, code: 'plan_mismatch' }
+
+  it.each<[string, TappedCheckIn, TappedCheckIn]>([
+    ['a yes or no', DID, DIDNT],
+    ['a yes or no, by a session check-in', DID, SESSION],
+    ['a session check-in', SESSION, SESSION],
+  ])('is dropped once the event is saved: %s', async (_, first, second) => {
+    const queue = open()
+    server.fail = () => PLAN_MISMATCH
+    await queue.enqueue('gym', first)
+    await queue.enqueue('run', first)
+    await queue.flush()
+    server.fail = () => undefined
+    await queue.enqueue('gym', second)
+    await queue.flush()
+    expect(queue.list()).toMatchObject({ waiting: [], refused: [{ eventId: 'run' }] })
+  })
+
+  it('of a session check-in outlives a saved yes or no: it holds the results', async () => {
+    const queue = open()
+    server.fail = () => PLAN_MISMATCH
+    await queue.enqueue('gym', SESSION)
+    await queue.flush()
+    server.fail = () => undefined
+    await queue.enqueue('gym', DID)
+    expect((await queue.flush()).sent).toMatchObject([{ outcome: 'saved' }])
+    expect(queue.list().refused).toMatchObject([{ checkIn: SESSION }])
+  })
+
+  it('stays when the server kept a newer check-in than the one sent', async () => {
+    const queue = open()
+    server.fail = () => PLAN_MISMATCH
+    await queue.enqueue('run', DID)
+    await queue.flush()
+    server.fail = () => undefined
+    const checkedInAt = '2027-01-05T19:00:00.000Z'
+    server.stored.set('run', { kind: 'day', answer: 'did', note: null, checkedInAt })
+    await queue.enqueue('run', DIDNT)
+    clock.advance(7200)
+    expect((await queue.flush()).sent).toMatchObject([{ outcome: 'kept_newer' }])
+    expect(queue.list().refused).toHaveLength(1)
+  })
+
+  it('dismissed before the list was read writes nothing', async () => {
+    await open().enqueue('run', DID)
+    disk.locked = true
+    const queue = open()
+    await settled()
+    disk.locked = false
+    await queue.dismiss({ eventId: 'swim', checkIn: at(DID, '2027-01-05T17:00:00.000Z') })
+    await queue.dismissUnreadable()
+    expect(queue.list().loaded).toBe(false)
+    const reopened = open()
+    await settled()
+    expect(waitingEvents(reopened)).toEqual(['run'])
+  })
+
   it.each<[number, ApiFailure['code']]>([
     [400, 'invalid_request'],
     [400, 'clock_ahead'],
@@ -367,7 +600,7 @@ describe('a refusal', () => {
     server.fail = ({ checkIn }) =>
       checkIn.kind === 'day' && checkIn.answer === 'did'
         ? { kind: 'refused', status: 409, code: 'no_start_time' }
-        : undefined
+        : OFFLINE
     const answer = createGate()
     server.answerAfter = answer.opened
     const flushed = queue.flush()
@@ -380,8 +613,13 @@ describe('a refusal', () => {
     await settled()
     writing.open()
     await Promise.all([other, second, flushed])
-    expect(queue.list()).toMatchObject({ waiting: [], refused: [{ eventId: 'run', checkIn: DID }] })
-    expect(server.stored.get('run')).toMatchObject(DIDNT)
+    expect(queue.list()).toMatchObject({
+      waiting: [
+        { eventId: 'swim', checkIn: DIDNT },
+        { eventId: 'run', checkIn: DIDNT },
+      ],
+      refused: [{ eventId: 'run', checkIn: DID }],
+    })
   })
 
   it('says the clock is ahead, and a new tap after it was set right goes through', async () => {
@@ -391,6 +629,7 @@ describe('a refusal', () => {
       store: disk.store,
       account: 'person-1',
       send: server.send,
+      isCurrent: () => true,
       now: phone,
     })
     await queue.enqueue('run', DID)
@@ -451,6 +690,7 @@ describe('what stops the round', () => {
       store: disk.store,
       account: 'person-1',
       send: () => Promise.reject(new Error('broken')),
+      isCurrent: () => true,
       now: clock.now,
     })
     await queue.enqueue('run', DID)
@@ -459,7 +699,184 @@ describe('what stops the round', () => {
   })
 })
 
+describe("another person's token", () => {
+  it('is never used: nothing is sent once the account is not the current one', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    current = false
+    expect(await queue.flush()).toEqual({
+      sent: [],
+      refused: [],
+      stopped: 'unauthorized',
+      retryAt: null,
+    })
+    expect(server.calls).toEqual([])
+    expect(waitingEvents(queue)).toEqual(['run'])
+    current = true
+    expect((await queue.flush()).sent).toHaveLength(1)
+  })
+
+  it.each<[string, ApiFailure | undefined]>([
+    ['a refusal', { kind: 'refused', status: 404, code: 'not_found' }],
+    ['a yes', undefined],
+  ])('may have got the answer, so %s drops nothing', async (_, failure) => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    await queue.enqueue('swim', DID)
+    server.fail = () => failure
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    current = false
+    gate.open()
+    expect(await flushed).toEqual({
+      sent: [],
+      refused: [],
+      stopped: 'unauthorized',
+      retryAt: null,
+    })
+    expect(sentEvents()).toEqual(['run'])
+    expect(waitingEvents(queue)).toEqual(['run', 'swim'])
+  })
+})
+
+describe('an error thrown in a round', () => {
+  it('by a send that throws at once counts as no network, and jams nothing', async () => {
+    let broken = true
+    const queue = createCheckInQueue({
+      store: disk.store,
+      account: 'person-1',
+      send: (eventId, checkIn) => {
+        if (broken) throw new Error('broken')
+        return server.send(eventId, checkIn)
+      },
+      isCurrent: () => true,
+      now: clock.now,
+    })
+    await queue.enqueue('run', DID)
+    expect(await queue.flush()).toMatchObject({ stopped: 'offline', retryAt: inSeconds(5) })
+    broken = false
+    expect((await queue.flush({ retryNow: true })).sent).toHaveLength(1)
+  })
+
+  it('by a listener reaches neither the other listeners, the caller nor the round', async () => {
+    const queue = open()
+    await settled()
+    const changed = jest.fn()
+    queue.subscribe(() => {
+      throw new Error('listener')
+    })
+    queue.subscribe(changed)
+    expect(await queue.enqueue('run', DID)).toEqual({ ok: true })
+    expect((await queue.flush()).sent).toHaveLength(1)
+    expect(changed).toHaveBeenCalledTimes(2)
+    expect(queue.list().waiting).toEqual([])
+  })
+
+  it('by the clock ends that round only, and what was on its way can be replaced', async () => {
+    let broken = false
+    const queue = createCheckInQueue({
+      store: disk.store,
+      account: 'person-1',
+      send: server.send,
+      isCurrent: () => true,
+      now: () => {
+        if (broken) throw new Error('clock')
+        return clock.now()
+      },
+    })
+    await queue.enqueue('run', DID)
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    server.fail = () => ({ kind: 'unreadable', status: 200 })
+    const flushed = queue.flush()
+    await settled()
+    broken = true
+    gate.open()
+    await expect(flushed).rejects.toThrow('clock')
+    broken = false
+    server.fail = () => undefined
+    await queue.enqueue('run', DIDNT)
+    expect(queue.list().waiting).toHaveLength(1)
+    expect((await queue.flush()).sent).toHaveLength(1)
+  })
+})
+
 describe('when it tries again', () => {
+  it('tries once more when asked to during a request that then finds no network', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    let answers = 0
+    server.fail = () => (++answers === 1 ? OFFLINE : undefined)
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    void queue.flush({ retryNow: true })
+    gate.open()
+    expect(await flushed).toMatchObject({ stopped: null, sent: [{ eventId: 'run' }] })
+    expect(server.calls).toHaveLength(2)
+  })
+
+  it('tries only once more in a round, however often it is asked', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => {
+      void queue.flush({ retryNow: true })
+      return OFFLINE
+    }
+    expect(await queue.flush()).toMatchObject({ stopped: 'offline', retryAt: inSeconds(5) })
+    expect(server.calls).toHaveLength(2)
+  })
+
+  it('does not try again for a request to try at once that began the round', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => OFFLINE
+    await queue.flush({ retryNow: true })
+    expect(server.calls).toHaveLength(1)
+  })
+
+  it('forgets a request to try at once when its round is over', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => OFFLINE
+    await queue.flush({ retryNow: true })
+    expect(await queue.flush()).toMatchObject({ stopped: null, retryAt: inSeconds(5) })
+    expect(server.calls).toHaveLength(1)
+  })
+
+  it.each([
+    [0, 5],
+    [4, 5],
+    [6, 6],
+    [899, 899],
+    [901, 900],
+    [31_536_000, 900],
+  ])('takes a Retry-After of %i s as %i s', async (retryAfterSec, seconds) => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => ({ ...LIMITED, retryAfterSec })
+    expect((await queue.flush()).retryAt).toBe(inSeconds(seconds))
+  })
+
+  it.each<[string, ApiFailure]>([
+    ['a refusal', { kind: 'refused', status: 404, code: 'not_found' }],
+    ['a server error', SERVER_ERROR],
+  ])('starts from the shortest wait for the network again after %s', async (_, answer) => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => OFFLINE
+    await queue.flush()
+    await queue.enqueue('swim', DID)
+    server.fail = ({ eventId }) => (eventId === 'run' ? answer : OFFLINE)
+    expect(await queue.flush({ retryNow: true })).toMatchObject({
+      stopped: 'offline',
+      retryAt: inSeconds(5),
+    })
+  })
+
   it('waits as long as a 429 says, whoever asks', async () => {
     const queue = open()
     await queue.enqueue('run', DID)
@@ -576,6 +993,89 @@ describe('when it tries again', () => {
   })
 })
 
+describe('a check-in whose answer can never be read', () => {
+  const UNREADABLE: ApiFailure = { kind: 'unreadable', status: 200 }
+  const DAY = 86_400
+
+  /** Each try in a new run of the app, evenly spread. */
+  async function tryTimes(times: number, seconds: number): Promise<CheckInQueue> {
+    let queue = open()
+    for (let count = 0; count < times; count += 1) {
+      if (count > 0) clock.advance(seconds / (times - 1))
+      queue = open()
+      await queue.flush()
+    }
+    return queue
+  }
+
+  it('is stuck after 10 tries over a day, and still tried until it is through', async () => {
+    await open().enqueue('run', DID)
+    server.fail = () => UNREADABLE
+    const queue = await tryTimes(10, DAY)
+    expect(queue.list().waiting).toMatchObject([{ eventId: 'run', stuck: true }])
+    const reopened = open()
+    await reopened.flush()
+    expect(reopened.list().waiting).toMatchObject([{ eventId: 'run', stuck: true }])
+    expect(server.calls).toHaveLength(11)
+    server.fail = () => undefined
+    expect((await reopened.flush({ retryNow: true })).sent).toHaveLength(1)
+    expect(reopened.list().waiting).toEqual([])
+  })
+
+  it.each([
+    ['9 tries', 9, DAY],
+    ['less than a day', 10, DAY - 9],
+  ])('is not stuck after %s', async (_, times, seconds) => {
+    await open().enqueue('run', DID)
+    server.fail = () => UNREADABLE
+    const queue = await tryTimes(times, seconds)
+    expect(server.calls).toHaveLength(times)
+    expect(queue.list().waiting[0]!.stuck).toBeUndefined()
+  })
+
+  it('is tried once a round, and the others keep their place', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    await queue.enqueue('swim', DID)
+    server.fail = () => (server.calls.length < 9 ? UNREADABLE : undefined)
+    await queue.flush({ retryNow: true })
+    expect(sentEvents()).toEqual(['run', 'swim'])
+    expect(waitingEvents(queue)).toEqual(['run', 'swim'])
+  })
+
+  it('counts the day from the first answer after a clock far ahead was put right', async () => {
+    await open().enqueue('run', DID)
+    server.fail = () => UNREADABLE
+    clock.advance(2 * DAY)
+    await open().flush()
+    clock.advance(-2 * DAY)
+    const queue = await tryTimes(9, DAY)
+    expect(queue.list().waiting).toMatchObject([{ stuck: true }])
+  })
+
+  it('is not stuck for any other failure', async () => {
+    await open().enqueue('run', DID)
+    server.fail = () => SERVER_ERROR
+    const queue = await tryTimes(12, DAY)
+    expect(queue.list().waiting[0]!.stuck).toBeUndefined()
+  })
+})
+
+describe('what cannot be read', () => {
+  it('is dismissed without touching what waits or was refused', async () => {
+    const run = { eventId: 'run', checkIn: at(DID, '2027-01-05T17:00:00.000Z') }
+    leave({ waiting: [run], refused: [run], unreadable: ['broken'] })
+    const queue = open()
+    await settled()
+    await queue.dismissUnreadable()
+    const left = { loaded: true, waiting: [run], refused: [run], unreadable: [] }
+    expect(queue.list()).toEqual(left)
+    const reopened = open()
+    await settled()
+    expect(reopened.list()).toEqual(left)
+  })
+})
+
 describe("the server's rule for a repeat", () => {
   it('the same moment again writes nothing: a crash before the removal is harmless', async () => {
     const queue = open()
@@ -631,6 +1131,7 @@ describe('the app closed at any step', () => {
     }
     const queue = createCheckInQueue({
       account: 'person-1',
+      isCurrent: () => true,
       now: clock.now,
       store: {
         getItem: (key) => step(() => disk.store.getItem(key)),
@@ -708,6 +1209,36 @@ describe('clear', () => {
     expect(disk.entries.size).toBe(0)
   })
 
+  it('forgets refusals and what cannot be read, in memory too', async () => {
+    const run = { eventId: 'run', checkIn: at(DID, '2027-01-05T17:00:00.000Z') }
+    leave({ refused: [run], unreadable: ['broken'] })
+    const queue = open()
+    await settled()
+    expect(queue.list()).toMatchObject({ refused: [run], unreadable: ['broken'] })
+    await queue.clear()
+    expect(queue.list()).toEqual({ loaded: true, waiting: [], refused: [], unreadable: [] })
+  })
+
+  it.each<[string, ApiFailure | undefined]>([
+    ['a yes', undefined],
+    ['no network', OFFLINE],
+    ['a server error', SERVER_ERROR],
+    ['an answer it cannot read', { kind: 'unreadable', status: 200 }],
+  ])('writes nothing back when a request on its way ends in %s', async (_, failure) => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    server.fail = () => failure
+    const gate = createGate()
+    server.answerAfter = gate.opened
+    const flushed = queue.flush()
+    await settled()
+    await queue.clear()
+    gate.open()
+    await flushed
+    expect(queue.list().waiting).toEqual([])
+    expect(disk.entries.size).toBe(0)
+  })
+
   it('rejects when it could not, and still holds them', async () => {
     const queue = open()
     await queue.enqueue('run', DID)
@@ -737,6 +1268,7 @@ describe('stop', () => {
     const queue = open()
     const saving = queue.enqueue('run', DID)
     await queue.stop()
+    expect([...disk.entries.values()].join()).toContain('"run"')
     await saving
     const before = [...disk.entries]
     await expect(queue.enqueue('swim', DID)).rejects.toThrow('stopped')
@@ -798,7 +1330,12 @@ describe('subscribe', () => {
 })
 
 it('uses the clock of the phone by default', async () => {
-  const queue = createCheckInQueue({ store: disk.store, account: 'person-1', send: server.send })
+  const queue = createCheckInQueue({
+    store: disk.store,
+    account: 'person-1',
+    send: server.send,
+    isCurrent: () => true,
+  })
   await queue.enqueue('run', DID)
   const tapped = Date.parse(queue.list().waiting[0]!.checkIn.checkedInAt)
   expect(Math.abs(Date.now() - tapped)).toBeLessThan(5_000)

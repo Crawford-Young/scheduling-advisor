@@ -10,19 +10,30 @@ const VERSION = 1
 export interface WaitingCheckIn {
   readonly eventId: string
   readonly checkIn: SaveCheckInRequest
+  /** Answers to it that could not be read, and when the first came, in epoch ms. */
+  readonly unreadableAnswers?: { readonly count: number; readonly since: number } | undefined
+  /** Such answers have come for a day or more. It is still sent, but the person may be told. */
+  readonly stuck?: true | undefined
 }
 
-/** A check-in the server refused for good. It holds what the person entered. */
-export interface RefusedCheckIn extends WaitingCheckIn {
-  readonly code?: ErrorCode | undefined
+/**
+ * A check-in the server refused for good, or a session one it answered with `kept_newer`: it holds
+ * another check-in and did not keep this one. It holds what the person entered.
+ */
+export interface RefusedCheckIn extends Pick<WaitingCheckIn, 'eventId' | 'checkIn'> {
+  readonly code?: ErrorCode | 'kept_newer' | undefined
 }
 
 export interface StoredList {
   /** Oldest first. */
   readonly waiting: readonly WaitingCheckIn[]
   readonly refused: readonly RefusedCheckIn[]
-  /** What could not be read, as it was found: kept, and never sent. */
-  readonly unreadable: readonly unknown[]
+  /**
+   * What could not be read, never sent. Each is the text of a list: the whole one that was found,
+   * or one holding just the entry. Every start reads them again, so a later version of the app,
+   * which can read more, takes their entries back.
+   */
+  readonly unreadable: readonly string[]
 }
 
 const [dayAnswer, sessionAnswer] = checkInSchema.options
@@ -33,14 +44,20 @@ export const requestSchema = z.discriminatedUnion('kind', [
   sessionAnswer.omit({ answer: true }),
 ])
 
-const waitingSchema = z.object({ eventId: z.string(), checkIn: requestSchema })
-const refusedSchema = waitingSchema.extend({ code: errorSchema.shape.error.shape.code.optional() })
+const entrySchema = z.object({ eventId: z.string(), checkIn: requestSchema })
+const waitingSchema = entrySchema.extend({
+  unreadableAnswers: z.object({ count: z.number(), since: z.number() }).optional(),
+  stuck: z.literal(true).optional(),
+})
+const refusedSchema = entrySchema.extend({
+  code: errorSchema.shape.error.shape.code.or(z.literal('kept_newer')).optional(),
+})
 
 const listSchema = z.object({
   version: z.literal(VERSION),
   waiting: z.array(z.unknown()),
   refused: z.array(z.unknown()),
-  unreadable: z.array(z.unknown()),
+  unreadable: z.array(z.string()),
 })
 
 function parseList(text: string): z.output<typeof listSchema> | undefined {
@@ -51,26 +68,43 @@ function parseList(text: string): z.output<typeof listSchema> | undefined {
   }
 }
 
+const EMPTY = { waiting: [], refused: [], unreadable: [] }
+
+const listText = (list: Record<keyof StoredList, readonly unknown[]>): string =>
+  JSON.stringify({ version: VERSION, ...list })
+
 /** Never throws, and drops nothing: what it can't read is in `unreadable`. */
 export function readStoredList(text: string | null): StoredList {
-  if (text === null) return { waiting: [], refused: [], unreadable: [] }
+  if (text === null) return EMPTY
   const stored = parseList(text)
-  if (stored === undefined) return { waiting: [], refused: [], unreadable: [text] }
+  if (stored === undefined) return { ...EMPTY, unreadable: [text] }
 
-  const unreadable = [...stored.unreadable]
-  function readAll<T>(entries: readonly unknown[], schema: z.ZodType<T>): T[] {
+  // Set aside by an earlier start, so older than the rest.
+  const earlier = stored.unreadable.map(readStoredList)
+  const unreadable = earlier.flatMap((list) => list.unreadable)
+  function readAll<T>(
+    name: 'waiting' | 'refused',
+    schema: z.ZodType<T>,
+    entries: readonly unknown[],
+  ): T[] {
     return entries.flatMap((entry) => {
       const read = schema.safeParse(entry)
       if (read.success) return [read.data]
-      unreadable.push(entry)
+      unreadable.push(listText({ ...EMPTY, [name]: [entry] }))
       return []
     })
   }
-  const waiting = readAll(stored.waiting, waitingSchema)
-  const refused = readAll(stored.refused, refusedSchema)
+  const waiting = [
+    ...earlier.flatMap((list) => list.waiting),
+    ...readAll('waiting', waitingSchema, stored.waiting),
+  ]
+  const refused = [
+    ...earlier.flatMap((list) => list.refused),
+    ...readAll('refused', refusedSchema, stored.refused),
+  ]
   return { waiting, refused, unreadable }
 }
 
 export function storedListText({ waiting, refused, unreadable }: StoredList): string {
-  return JSON.stringify({ version: VERSION, waiting, refused, unreadable })
+  return listText({ waiting, refused, unreadable })
 }

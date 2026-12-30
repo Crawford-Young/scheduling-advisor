@@ -7,6 +7,7 @@
  */
 import type { SaveCheckInRequest, SaveCheckInResponse } from '@/api/contract'
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
+import type { CheckIn } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
 
 import {
@@ -29,6 +30,19 @@ export interface CheckInList extends StoredList {
   readonly loaded: boolean
 }
 
+/**
+ * `session_check_in_exists`, the server's own code: a session check-in of the event waits or is
+ * on its way, and a yes or no doesn't replace its results. The yes or no was not taken.
+ */
+export type EnqueueResult =
+  { readonly ok: true } | { readonly ok: false; readonly code: 'session_check_in_exists' }
+
+/**
+ * A check-in the server is done with; it isn't sent again. `kept_newer` means the person's answer
+ * was NOT kept: `checkIn` is the other, newer one the server holds. A session check-in answered so
+ * is in both places: here, to load its event again, and in `list().refused` with the code
+ * `kept_newer`, so its results are not lost. Only when the one kept says the same is it just here.
+ */
 export interface SentCheckIn extends SaveCheckInResponse {
   readonly eventId: string
 }
@@ -39,7 +53,8 @@ export interface FlushResult {
   readonly refused: readonly RefusedCheckIn[]
   /**
    * Why the round ended before its end, or null. `storage`: the list could not be read.
-   * `closed`: the queue was stopped.
+   * `unauthorized`: the server said so, or the account isn't the current one. `closed`: the queue
+   * was stopped.
    */
   readonly stopped: 'offline' | 'unauthorized' | 'rate_limited' | 'storage' | 'closed' | null
   /** When to flush again, in epoch ms. Null when no time helps: nothing waits, or sign in first. */
@@ -50,25 +65,29 @@ export interface FlushOptions {
   /**
    * Don't wait out the pause after no network or a server error: the network is back, the app came
    * to the front, the person asked or just checked in. A pause the server asked for (429) stays.
+   * Asked for during a request that then finds no network, it is tried once more in that round.
    */
   readonly retryNow?: boolean
 }
 
 export interface CheckInQueue {
-  /** Resolves once the check-in is on the phone's disk. Rejects when it was not saved. */
-  enqueue(eventId: string, tapped: TappedCheckIn): Promise<void>
-  /** Sends what waits. Never rejects. A call during a round joins it. */
+  /** Resolves once the check-in is on the phone's disk, or not taken. Rejects when not saved. */
+  enqueue(eventId: string, tapped: TappedCheckIn): Promise<EnqueueResult>
+  /** Sends what waits. No failing `send` or listener rejects it. A call during a round joins it. */
   flush(options?: FlushOptions): Promise<FlushResult>
   /** The same object until something changes. */
   readonly list: () => CheckInList
   readonly subscribe: (listener: () => void) => () => void
   /** The person has seen this refusal. Never rejects. */
   readonly dismiss: (refusal: RefusedCheckIn) => Promise<void>
+  /** Forgets everything in `list().unreadable`, and nothing else. Never rejects. */
+  readonly dismissUnreadable: () => Promise<void>
   /** Forgets everything of this account, unsent check-ins too: ask the person first. */
   clear(): Promise<void>
   /**
-   * Before another account's queue, or a new one for this account, is made: wait for it. The disk
-   * is then no longer touched, and an answer still on its way counts for nothing.
+   * Call it before another person's token can be used, so before their sign-in, and wait for it
+   * before another queue for this account is made. The disk is then no longer touched, and an
+   * answer still on its way counts for nothing.
    */
   stop(): Promise<void>
 }
@@ -77,19 +96,34 @@ export interface CheckInQueueOptions {
   readonly store: KeyValueStore
   /** Whose check-ins these are: the same text at every sign-in of a person, and nobody else's. */
   readonly account: string
+  /** Sends with the token of `account`, and no one else's. */
   readonly send: CybondSource['saveCheckIn']
+  /**
+   * Whether `account` is the one signed in, so the one whose token `send` uses. Asked right before
+   * each request and again at its answer: false drops nothing and ends the round.
+   */
+  readonly isCurrent: () => boolean
   readonly now?: () => Date
 }
 
 const MS_PER_SECOND = 1000
 const FIRST_PAUSE_MS = 5_000
 const LONGEST_PAUSE_MS = 300_000
+/** The bounds of a pause the server asks for. */
+const SHORTEST_ASKED_MS = 5_000
+const LONGEST_ASKED_MS = 900_000
+/** When a check-in whose answers can't be read is stuck: so many, over so long. */
+const STUCK_ANSWERS = 10
+const STUCK_AFTER_MS = 86_400_000
 /** How far ahead of its clock the server takes a tap as "now" (MAX_MINUTES_AHEAD there). */
 const MAX_AHEAD_MS = 300_000
 /** 400, 404 and 409 by contract. The other three are faults of the request: no repeat helps. */
 const FINAL_STATUSES: readonly (number | undefined)[] = [400, 404, 409, 405, 413, 415]
 
-const OFFLINE: ApiFailure = { kind: 'offline' }
+const failed = (kind: 'offline' | 'unauthorized'): ApiResult<never> => ({
+  ok: false,
+  error: { kind },
+})
 
 interface Pause {
   readonly failures: number
@@ -101,20 +135,43 @@ interface Pause {
 
 /**
  * The moment to send for a tap: its own, or 1 ms after an earlier waiting tap for the same event
- * when the clock gives it no later one, since the server keeps the later moment. A tap further
- * ahead than the server accepts came from a wrong clock and is not followed.
+ * when the clock gives it no later one, since the server keeps the later moment. That is only done
+ * while the result is no further ahead of the clock than the server accepts. Past that, the clock
+ * was set back a lot and the new tap keeps its own, earlier moment: it still replaces the waiting
+ * one here, but if that one had reached the server unnoticed, the server keeps it (`kept_newer`).
  */
 function momentFor(tappedAt: number, eventId: string, waiting: readonly WaitingCheckIn[]): string {
   const earlier = waiting
     .filter((entry) => entry.eventId === eventId)
     .map((entry) => Date.parse(entry.checkIn.checkedInAt))
   const latest = Math.max(...earlier)
-  const follows = latest >= tappedAt && latest - tappedAt <= MAX_AHEAD_MS
+  const follows = latest >= tappedAt && latest - tappedAt < MAX_AHEAD_MS
   return new Date(follows ? latest + 1 : tappedAt).toISOString()
 }
 
+/** Whether the server's check-in has the kind, the moment and the results of the one sent. */
+function saysTheSame(held: CheckIn, sent: SaveCheckInRequest): boolean {
+  // Read as a request, so both have their fields in one order.
+  const same = requestSchema.safeParse(held).data
+  return (
+    same?.kind === 'session' &&
+    sent.kind === 'session' &&
+    Date.parse(same.checkedInAt) === Date.parse(sent.checkedInAt) &&
+    JSON.stringify(same.results) === JSON.stringify(sent.results)
+  )
+}
+
+/** The entry after one more answer to it that could not be read. */
+function withUnreadableAnswer(entry: WaitingCheckIn, at: number): WaitingCheckIn {
+  if (entry.stuck) return entry
+  const before = entry.unreadableAnswers ?? { count: 0, since: at }
+  const answers = { count: before.count + 1, since: Math.min(before.since, at) }
+  const stuck = answers.count >= STUCK_ANSWERS && at - answers.since >= STUCK_AFTER_MS
+  return { ...entry, unreadableAnswers: answers, ...(stuck && { stuck }) }
+}
+
 export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
-  const { store, account, send, now = () => new Date() } = options
+  const { store, account, send, isCurrent, now = () => new Date() } = options
   const key = `cybond.check-ins.${account}`
   const listeners = new Set<() => void>()
   const clock = (): number => now().getTime()
@@ -124,6 +181,8 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
   let stopped = false
   let round: Promise<FlushResult> | undefined
   let retryNow = false
+  /** `retryNow` was asked for since the last request began. */
+  let askedAgain = false
   // In memory only: opening the app again tries at once.
   let roundPause: Pause | undefined
   const pauses = new WeakMap<WaitingCheckIn, Pause>()
@@ -138,20 +197,32 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
 
   function show(next: CheckInList): void {
     list = next
-    listeners.forEach((listener) => listener())
+    listeners.forEach((listener) => {
+      try {
+        listener()
+      } catch {
+        // A screen that can't draw must not stop the sending, nor the other listeners.
+      }
+    })
   }
 
-  const write = (next: CheckInList): Promise<void> => store.setItem(key, storedListText(next))
+  const write = async (next: CheckInList): Promise<void> => store.setItem(key, storedListText(next))
 
   /**
    * An event's newest check-in replaces the older ones that wait, whether or not an attempt to
-   * send them was made: the server lets the later moment win, so the person's last word does. Only
-   * the one on its way now stays until its answer, and the newer one is sent after it.
+   * send them was made: the server lets the later moment win, so the person's last word does. But
+   * a yes or no never replaces a session check-in, whose results would be lost. The one on its way
+   * now stays until its answer, and the newer one is sent after it.
    */
   function withoutReplaced(current: CheckInList): CheckInList {
-    const newest = new Map(current.waiting.map((entry) => [entry.eventId, entry]))
+    const kept = new Map<string, WaitingCheckIn>()
+    for (const entry of current.waiting) {
+      const before = kept.get(entry.eventId)
+      if (before?.checkIn.kind === 'session' && entry.checkIn.kind === 'day') continue
+      kept.set(entry.eventId, entry)
+    }
     const waiting = current.waiting.filter(
-      (entry) => entry === sending || entry === newest.get(entry.eventId),
+      (entry) => entry === sending || entry === kept.get(entry.eventId),
     )
     return waiting.length === current.waiting.length ? current : { ...current, waiting }
   }
@@ -164,12 +235,14 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
 
   /**
    * A change that holds even when it can't be written: the disk then has an older list until the
-   * next write, and at worst a check-in is sent, or a refusal told, once more.
+   * next write, and at worst a check-in is sent, or a refusal told, once more. Before the list was
+   * read there is nothing to change, and a write would replace what is there.
    */
   function change(next: (current: CheckInList) => CheckInList): Promise<void> {
     return alone(async () => {
+      if (stopped || !list.loaded) return
       const changed = next(list)
-      if (stopped || changed === list) return
+      if (changed === list) return
       show(changed)
       await write(changed).catch(() => undefined)
     })
@@ -188,7 +261,10 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
     const pause =
       failure.retryAfterSec === undefined
         ? Math.min(FIRST_PAUSE_MS * 2 ** (failures - 1), LONGEST_PAUSE_MS)
-        : failure.retryAfterSec * MS_PER_SECOND
+        : Math.min(
+            Math.max(failure.retryAfterSec * MS_PER_SECOND, SHORTEST_ASKED_MS),
+            LONGEST_ASKED_MS,
+          )
     return { failures, from, until: from + pause, firm: failure.kind === 'rate_limited' }
   }
 
@@ -207,8 +283,17 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
     return Math.max(first, endOf(roundPause))
   }
 
+  /** One request, with this account's token or not at all. */
+  async function request({ eventId, checkIn }: WaitingCheckIn): ReturnType<typeof send> {
+    askedAgain = false
+    if (!isCurrent()) return failed('unauthorized')
+    const answer = await send(eventId, checkIn)
+    return isCurrent() ? answer : failed('unauthorized')
+  }
+
   async function sendRound(): Promise<FlushResult> {
     const tried = new Set<WaitingCheckIn>()
+    let triedAgain = false
     const sent: SentCheckIn[] = []
     const refused: RefusedCheckIn[] = []
 
@@ -236,45 +321,70 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
       const entry = await alone(pick)
       if ('sent' in entry) return entry
       tried.add(entry)
-      const answer = await send(entry.eventId, entry.checkIn).catch((): ApiResult<never> => ({
-        ok: false,
-        error: OFFLINE,
-      }))
+      const answer = await request(entry).catch(() => failed('offline'))
       if (stopped) return end('closed')
 
-      const without = (current: CheckInList): CheckInList => ({
-        ...current,
-        waiting: current.waiting.filter((other) => other !== entry),
-      })
+      const { eventId, checkIn } = entry
+      /** The list once the entry is done. The same one when it was cleared in the meantime. */
+      const settleDone = (
+        refusedNow: (current: CheckInList) => CheckInList['refused'],
+      ): Promise<void> =>
+        settle((current) =>
+          current.waiting.includes(entry)
+            ? {
+                ...current,
+                waiting: current.waiting.filter((other) => other !== entry),
+                refused: refusedNow(current),
+              }
+            : current,
+        )
       if (answer.ok) {
         roundPause = undefined
-        sent.push({ eventId: entry.eventId, ...answer.data })
-        await settle(without)
+        const { outcome, checkIn: held } = answer.data
+        sent.push({ eventId, ...answer.data })
+        if (outcome === 'kept_newer') {
+          const lost = checkIn.kind === 'session' && !saysTheSame(held, checkIn)
+          await settleDone(({ refused: before }) =>
+            lost ? [...before, { eventId, checkIn, code: outcome }] : before,
+          )
+          continue
+        }
+        // A save makes the event's old refusals moot, but a yes or no holds no session's results.
+        const isMoot = (refusal: RefusedCheckIn): boolean =>
+          refusal.eventId === eventId &&
+          (checkIn.kind === 'session' || refusal.checkIn.kind === 'day')
+        await settleDone((current) => current.refused.filter((refusal) => !isMoot(refusal)))
         continue
       }
 
       const { error } = answer
       if (error.kind === 'refused' && FINAL_STATUSES.includes(error.status)) {
         roundPause = undefined
-        const refusal = { ...entry, ...(error.code !== undefined && { code: error.code }) }
+        const refusal = { eventId, checkIn, ...(error.code !== undefined && { code: error.code }) }
         refused.push(refusal)
-        // Not in the list any more: cleared while the answer was on its way.
-        await settle((current) =>
-          current.waiting.includes(entry)
-            ? { ...without(current), refused: [...current.refused, refusal] }
-            : current,
-        )
+        await settleDone((current) => [...current.refused, refusal])
         continue
       }
 
-      await settle(withoutReplaced)
+      const kept = error.kind === 'unreadable' ? withUnreadableAnswer(entry, clock()) : entry
+      await settle((current) => {
+        if (kept === entry || !current.waiting.includes(entry)) return withoutReplaced(current)
+        const waiting = current.waiting.map((other) => (other === entry ? kept : other))
+        return withoutReplaced({ ...current, waiting })
+      })
       if (error.kind === 'unauthorized') return end(error.kind)
+      if (error.kind === 'offline' && askedAgain && !triedAgain) {
+        triedAgain = true
+        tried.delete(entry)
+        continue
+      }
       if (error.kind === 'offline' || error.kind === 'rate_limited') {
         roundPause = pauseAfter(roundPause, error)
         return end(error.kind)
       }
       roundPause = undefined
-      pauses.set(entry, pauseAfter(pauses.get(entry), error))
+      tried.add(kept)
+      pauses.set(kept, pauseAfter(pauses.get(entry), error))
     }
   }
 
@@ -285,8 +395,14 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
     async enqueue(eventId, tapped) {
       if (stopped) throw new Error('The check-in queue is stopped')
       const tappedAt = clock()
-      await alone(async () => {
+      return alone(async () => {
         await load()
+        const sessionWaits = list.waiting.some(
+          (entry) => entry.eventId === eventId && entry.checkIn.kind === 'session',
+        )
+        if (tapped.kind === 'day' && sessionWaits) {
+          return { ok: false, code: 'session_check_in_exists' }
+        }
         const checkedInAt = momentFor(tappedAt, eventId, list.waiting)
         // Held to what a later start can read back.
         const checkIn = requestSchema.parse({ ...tapped, checkedInAt })
@@ -296,12 +412,22 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
         })
         await write(next)
         show(next)
+        return { ok: true }
       })
     },
 
     flush({ retryNow: atOnce = false } = {}) {
       retryNow = atOnce || (round !== undefined && retryNow)
-      round ??= sendRound()
+      askedAgain ||= atOnce
+      if (round === undefined) {
+        const begun = sendRound().finally(() => {
+          // Still set only after an error nothing here expects.
+          if (round !== begun) return
+          round = undefined
+          sending = undefined
+        })
+        round = begun
+      }
       return round
     },
 
@@ -318,6 +444,8 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
         refused: current.refused.filter((other) => other !== refusal),
       })),
 
+    dismissUnreadable: () => change((current) => ({ ...current, unreadable: [] })),
+
     async clear() {
       if (stopped) throw new Error('The check-in queue is stopped')
       await alone(async () => {
@@ -328,7 +456,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
 
     async stop() {
       stopped = true
-      await alone(async () => undefined)
+      await alone(() => Promise.resolve())
     },
   }
 }
