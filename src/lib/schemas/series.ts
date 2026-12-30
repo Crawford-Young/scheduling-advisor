@@ -11,7 +11,11 @@ import {
   MAX_LOCATION_LENGTH,
   MAX_TITLE_LENGTH,
 } from '@/lib/schemas/event'
-import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
+import {
+  detailBlocksSchema,
+  detailsBaseSchema,
+  sharedChangedSchema,
+} from '@/lib/schemas/detail-blocks'
 import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
@@ -297,11 +301,14 @@ export const updateSeriesSchema = seriesBaseShape
     expectedTime: seriesBaseShape.pick({ startMinutes: true, durationMin: true }).optional(),
     dayVariants: sentDayVariantsSchema.optional(),
     detailsSharedChanged: sharedChangedSchema.optional(),
+    detailsBase: detailsBaseSchema.optional(),
     dayVariantsSharedChanged: z
       .array(
         z.object({
           ...dayVariantSchema.pick({ weekday: true, slot: true }).shape,
           ids: sharedChangedSchema,
+          // As `detailsBase`, for this weekday's own list.
+          base: detailsBaseSchema.optional(),
         }),
       )
       .max(MAX_DAY_VARIANTS)

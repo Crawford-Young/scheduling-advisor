@@ -8,6 +8,7 @@ import {
   getTableColumns,
   gt,
   ne,
+  not,
   notExists,
   or,
   sql,
@@ -20,7 +21,8 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
+import { mergeSeriesDetails } from '@/lib/details-merge'
+import { DETAILS_FULL, NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
   MAX_DETAIL_BLOCKS,
@@ -74,8 +76,10 @@ import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import {
+  LIST_MERGE_RETRIES,
   WEEKDAYS,
   atWeekdaySlot,
+  mergedListMoved,
   mergeSentVariants,
   rebuildSeriesWeekday,
   ruleAsRead,
@@ -90,6 +94,7 @@ import {
   whileHeld,
 } from '@/server/core/series'
 import {
+  detailsStill,
   isOneOf,
   keptBlockIds,
   withBlocksUnshared,
@@ -689,6 +694,40 @@ function fixedAnsweredAlike(
     .where(and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId)))
 }
 
+/** The edited row is still there, with another list than `read`. */
+function editedListMoved(eventId: string, userId: string, read: unknown): SQL {
+  return exists(
+    db
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.id, eventId),
+          eq(events.userId, userId),
+          not(detailsStill(events.details, read)),
+        ),
+      ),
+  )
+}
+
+/**
+ * The commit point for the edited row's own list, which a merged save writes to
+ * every session: the batch fails (22012) once it is no longer `read`, and else
+ * holds the row's lock, so it stays that one until the commit. A row gone since
+ * passes.
+ */
+function editedListHeld(eventId: string, userId: string, read: unknown): BatchItem<'pg'> {
+  const locked = db
+    .select({ details: events.details })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .for('update')
+    .as('locked')
+  // Counted in a filter: a WHERE would reach inside and lock only the rows it picks.
+  const moved = sql`count(*) filter (where not ${detailsStill(locked.details, read)})`
+  return db.select({ held: sql<number>`1 / (${moved} = 0)::int` }).from(locked)
+}
+
 /** What "All in series" takes beside its input: never a key of it, and never whose data it writes. */
 export interface SeriesEditOptions extends WriteOptions {
   /**
@@ -793,6 +832,9 @@ async function goneAnswer(
  * nothing. Each statement of the batch reads afresh, so a row fixed or unfixed
  * between two of them can part their answers: `fixedAnsweredAlike` then fails
  * the batch, nothing is written, and a second try reads the row as it is now.
+ * A form's list is merged over the series' and the edited row's, so it is written
+ * only while both are the ones read: else nothing is written, and it is merged
+ * again over the new ones, `retries` times at most.
  * With `shownSeriesId`, a save the Undo of a merge got ahead of writes nothing
  * and answers `SERIES_EDIT_FAILED`: the event is back on one of the series that
  * were merged, and the person meant all of them. An event or a series that is
@@ -802,12 +844,13 @@ export async function updateSeriesOccurrencesFor(
   userId: string,
   input: unknown,
   options: SeriesEditOptions = {},
+  retries = LIST_MERGE_RETRIES,
 ): Promise<SeriesEditResult> {
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { eventId, startAt, endAt, allDay, allowFixed, wallClockSlot } = parsed.data
-  const { detailsSharedChanged, ...sent } = parsed.data.fields ?? {}
+  const { detailsSharedChanged: switched, detailsBase, ...sent } = parsed.data.fields ?? {}
   const [edited] = await db
     .select({
       seriesId: events.seriesId,
@@ -884,7 +927,20 @@ export async function updateSeriesOccurrencesFor(
   const ownsTimes = series.dayVariants.length > 0 || series.slots.length > 0
   const seriesSharing = { ...series, details: parseStoredDetails(series.details, 'series') }
   const editedSharing = { ...edited, details: parseStoredDetails(edited.details, 'event') }
-  const fields: SeriesOccurrenceFields = sent
+  // A form's list goes over the ones stored now (`mergeSeriesDetails`).
+  const typedOver =
+    sent.details === undefined || detailsBase === undefined
+      ? undefined
+      : mergeSeriesDetails(
+          sent.details,
+          editedSharing.details,
+          seriesSharing.details,
+          detailsBase,
+          switched,
+        )
+  if (typedOver === null) return { error: DETAILS_FULL }
+  const detailsSharedChanged = typedOver?.sharedChanged ?? switched
+  const fields: SeriesOccurrenceFields = typedOver ? { ...sent, details: typedOver.details } : sent
   const details = fields.details ?? []
   const keptIds = keptBlockIds(details, detailsSharedChanged)
   // `list` with the Shared of the blocks the save did not change as the series
@@ -1188,12 +1244,15 @@ export async function updateSeriesOccurrencesFor(
     series.dayVariants,
     unshared ?? (newVariants === series.dayVariants ? undefined : newVariants),
   )
-  // The rule as read, and the sharing where this save opens it: the rows below
-  // are compared with the series as read.
-  const seriesAsRead = whileHeld(
-    ruleAsRead(series, variantsOut.planDays),
-    sharingOpensAsRead(series, fields, detailsSharedChanged),
-  )
+  // The rule as read, the sharing where this save opens it, and the list a merged
+  // one was worked out over: the rows below are compared with the series as read.
+  const sharingHeld = sharingOpensAsRead(series, fields, detailsSharedChanged)
+  const merging = typedOver !== undefined
+  const seriesAsRead = whileHeld(ruleAsRead(series, variantsOut.planDays), [
+    ...sharingHeld,
+    ...(merging ? [detailsStill(eventSeries.details, series.details)] : []),
+  ])
+  const editedHeld = merging ? [editedListHeld(eventId, userId, edited.details)] : []
   const occurrenceValues = {
     ...occurrenceFill(
       fields,
@@ -1255,6 +1314,7 @@ export async function updateSeriesOccurrencesFor(
           .returning({ id: eventSeries.id }),
         // A row the fixed condition refused still holds the rule as read.
         ruleWriteHeld(seriesId, userId, guarded ? seriesAsRead : undefined),
+        ...editedHeld,
         ...titles.before,
         occurrences,
         // The cut reaches every other row too, past and completed ones included.
@@ -1276,7 +1336,7 @@ export async function updateSeriesOccurrencesFor(
         ...alike,
         ...marks,
       ])
-      updated = rest[titles.before.length] as { id: string }[]
+      updated = rest[editedHeld.length + titles.before.length] as { id: string }[]
       seriesGone = standing.length === 0
       // Past both commit points, only the fixed condition leaves the row as it was.
       refused = guarded && written.length === 0
@@ -1301,7 +1361,22 @@ export async function updateSeriesOccurrencesFor(
       }
     }
   } catch (err) {
-    logger.error({ userId, seriesId, ...seriesWriteFailure(err) }, 'All in series update failed')
+    const failure = seriesWriteFailure(err)
+    const again =
+      merging &&
+      retries > 0 &&
+      failure.ruleChanged &&
+      (await mergedListMoved(
+        userId,
+        seriesId,
+        [ruleAsRead(series, variantsOut.planDays), ...sharingHeld],
+        or(
+          not(detailsStill(eventSeries.details, series.details)),
+          editedListMoved(eventId, userId, edited.details),
+        )!,
+      ))
+    if (again) return updateSeriesOccurrencesFor(userId, input, options, retries - 1)
+    logger.error({ userId, seriesId, ...failure }, 'All in series update failed')
     return { error: SERIES_EDIT_FAILED }
   }
   // The series went after the read, and its events with it: deleted, or taken

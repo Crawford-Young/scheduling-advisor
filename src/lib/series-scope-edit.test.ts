@@ -113,7 +113,7 @@ describe('seriesScopeEdit', () => {
   it('carries details whenever the dialog emits them (it does only on a change)', () => {
     const details = [{ id: 'n1', kind: 'note' as const, text: 'Hydrate', shared: false }]
     expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, SEED)).toEqual({
-      fields: { details, detailsSharedChanged: [] },
+      fields: { details, detailsSharedChanged: [], detailsBase: { opened: [], edited: [] } },
     })
   })
 
@@ -123,7 +123,11 @@ describe('seriesScopeEdit', () => {
     const seed = { ...SEED, details: [block('n1', true), block('n2', true)] }
 
     expect(seriesScopeEdit({ ...UNTOUCHED, details }, ROW, seed)).toEqual({
-      fields: { details, detailsSharedChanged: ['n1'] },
+      fields: {
+        details,
+        detailsSharedChanged: ['n1'],
+        detailsBase: { opened: ['n1', 'n2'], edited: [] },
+      },
     })
   })
 

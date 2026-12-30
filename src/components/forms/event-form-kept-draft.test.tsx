@@ -201,3 +201,43 @@ describe('EventFormDialog: a kept edit draft over its stored event (#49)', () =>
     expect(payload).toHaveProperty('remindMinutesBefore', null)
   })
 })
+
+describe('EventFormDialog: telling a form kept open what Save would send', () => {
+  const STORED = {
+    title: 'Run',
+    startAt: STORED_START,
+    endAt: STORED_END,
+    location: 'Track',
+    details: STORED_DETAILS,
+  }
+  const props = (overrides: Partial<EventFormDialogProps>): EventFormDialogProps =>
+    keptProps(STORED, STORED, overrides)
+
+  it('tells it what was typed so far once asked, then each change', async () => {
+    const user = userEvent.setup()
+    const onFieldsChange = vi.fn<(values: EventFormValues) => void>()
+    const { rerender } = render(<EventFormDialog {...props({})} />)
+    await user.type(screen.getByRole('textbox', { name: 'Title' }), 's')
+    expect(onFieldsChange).not.toHaveBeenCalled()
+
+    rerender(<EventFormDialog {...props({ onFieldsChange })} />)
+    expect(onFieldsChange).toHaveBeenCalledTimes(1)
+    expect(onFieldsChange.mock.lastCall![0]).toMatchObject({ title: 'Runs', location: 'Track' })
+    expect(onFieldsChange.mock.lastCall![0]).not.toHaveProperty('details')
+
+    await user.type(screen.getByRole('textbox', { name: 'Location' }), 's')
+    expect(onFieldsChange).toHaveBeenCalledTimes(2)
+    expect(onFieldsChange.mock.lastCall![0].location).toBe('Tracks')
+
+    rerender(<EventFormDialog {...props({ onFieldsChange: (values) => onFieldsChange(values) })} />)
+    expect(onFieldsChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells it nothing while there is no date to send', () => {
+    const onFieldsChange = vi.fn()
+    render(
+      <EventFormDialog open onOpenChange={vi.fn()} onSubmit={vi.fn()} {...{ onFieldsChange }} />,
+    )
+    expect(onFieldsChange).not.toHaveBeenCalled()
+  })
+})

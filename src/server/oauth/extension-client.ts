@@ -7,8 +7,9 @@ import type { OAuthClient } from './store'
 // like every other, no secret.
 
 /**
- * The extension's public key: the manifest's `key`, which pins its id. The
- * private half is needed only for a store upload and is never in this repo.
+ * The extension's public key: the manifest's `key`, which pins its id. No
+ * private key is kept or needed: before the first store upload the store's own
+ * public key replaces this one (extension/README.md).
  */
 export const EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt9TY8lmETznAHqPSYVBObqI2XT83xoWfmAVSjmcekfu0vFbsGh3O08/boFRDfrFOssH9ksVOVV9zL25/s88Xlwa8yGchayCq0RmL+utTYfuGDwMT0Cn+EuJluBnbwmhuJn8+/8zGYcosB1EjvG6eR2w2FJFMqVA6pz3/y/oH/6PvFtNLh213TZcGFlzzRnu9EnMhXBxxUn4AFugx4i6U2SIGEbhT+6lxReK8B/IU8VRvTnF8KXtAstQnGt0uK97I9xg5924s261getI+mE3EEJrbCSGK8I6UZRAfS01eM6qnkNb5sYr8uuR9KsiWW1L6xMxvZ72AosY4g7ZCeaviTQIDAQAB'

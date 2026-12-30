@@ -34,7 +34,12 @@ import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
-import { GridSeed, useDrawnRows } from '@/components/calendar/drawn-rows'
+import {
+  GridSeed,
+  useDrawnRows,
+  useHeldReseed,
+  useReseedAfterPress,
+} from '@/components/calendar/drawn-rows'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
@@ -66,7 +71,9 @@ import {
   type TypedTime,
 } from '@/components/forms/event-form-submit'
 import {
+  saveMovesOnCurrentTime,
   saveOnCurrentTime,
+  type DraggedMove,
   saveOnSeenTime,
   timeRefusalOf,
   type CurrentTimeSave,
@@ -99,7 +106,7 @@ import {
   SERIES_VARIANT_SLOT_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { EVENT_DELETED_ELSEWHERE, NOT_FOUND, isFixedSessionInTheWay } from '@/lib/refusals'
+import { EVENT_GONE, NOT_FOUND, isFixedSessionInTheWay, movesGoneText } from '@/lib/refusals'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -108,7 +115,13 @@ import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
-import { timeRefusalText, type EventTime } from '@/lib/time-changed'
+import {
+  landedElsewhereText,
+  NOTHING_MOVED,
+  timeRefusalText,
+  type DroppedTime,
+  type EventTime,
+} from '@/lib/time-changed'
 import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
@@ -269,6 +282,8 @@ interface AllSeriesEdit extends KeepChoice {
 /** What "Every <Weekday>" takes beside its fields; it always names the time it saw. */
 interface SeriesDayEdit extends KeepChoice {
   readonly timed: TimedEdit & Required<Pick<CurrentTimeSave<object>, 'fits'>>
+  /** Where a drag dropped the chip; a form's save has none. */
+  readonly dropped?: DroppedTime
 }
 
 /**
@@ -278,7 +293,7 @@ interface SeriesDayEdit extends KeepChoice {
 type KeepDraft = (recorded?: boolean, refused?: TimeRefusal) => void
 
 /** The stored row's time, as the server names one. */
-function timeOf(row: AppCalendarEvent): EventTime {
+function timeOf(row: Pick<AppCalendarEvent, 'start' | 'end' | 'allDay'>): EventTime {
   return { startAt: row.start, endAt: row.end, allDay: row.allDay ?? false }
 }
 
@@ -571,12 +586,19 @@ const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
+
+// Why a drag moved nothing. A chip with no stored row yet (`opening`) was never
+// there to be deleted.
+function moveFailureText(error: unknown, moves: readonly DraggedMove[]): string {
+  if (error !== NOT_FOUND || moves.some(({ opening }) => opening === undefined)) return MOVE_FAILED
+  return movesGoneText(moves.length)
+}
 /** "Keep private" was recorded, the series write it came with was not. */
 const KEPT_ONLY = "Kept this session private, but your other changes weren't saved"
 
 /** What a refused series write says: `refusals` as they are, null for any other. */
 function namedRefusal(error: unknown, refusals: readonly string[]): string | null {
-  if (error === NOT_FOUND) return EVENT_DELETED_ELSEWHERE
+  if (error === NOT_FOUND) return EVENT_GONE
   return typeof error === 'string' && refusals.includes(error) ? error : null
 }
 
@@ -756,7 +778,14 @@ export function CalendarClient({
   // restore the view. Bumping the token forces a re-seed while preserving
   // in-calendar week navigation. confirmedRef keeps a confirmed delete's
   // onOpenChange(false) close from firing a second immediate bump.
+  // A re-seed a refresh brings waits for an open short form (`useHeldReseed`).
+  // Every bump waits for the release of a press on the grid (`useReseedAfterPress`).
   const [resyncToken, setResyncToken] = useState(0)
+  const reseedGrid = React.useCallback(() => setResyncToken((t) => t + 1), [])
+  const afterPress = useReseedAfterPress(reseedGrid)
+  const bumpResyncToken = afterPress.reseed
+  const heldReseed = useHeldReseed(bumpResyncToken)
+  const { ask: askReseed } = heldReseed
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   // Tracks the router.refresh transition so the token bump waits until the
@@ -831,17 +860,17 @@ export function CalendarClient({
   React.useEffect(() => {
     if (seenDrawnRef.current === drawn) return
     seenDrawnRef.current = drawn
-    if (!isPending && !holdsUnsaved && !refreshQueuedRef.current) setResyncToken((t) => t + 1)
-  }, [drawn, isPending, holdsUnsaved])
+    if (!isPending && !holdsUnsaved && !refreshQueuedRef.current) askReseed()
+  }, [drawn, isPending, holdsUnsaved, askReseed])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
   React.useEffect(() => {
     if (!isRefreshing && refreshQueuedRef.current) {
       refreshQueuedRef.current = false
-      setResyncToken((t) => t + 1)
+      askReseed()
     }
-  }, [isRefreshing])
+  }, [isRefreshing, askReseed])
 
   // Every server-mutating path (success OR error) ends here: refresh, then bump
   // the token once the new events prop has arrived.
@@ -856,7 +885,7 @@ export function CalendarClient({
   // cancel and a dropped recurrence edit, where the props already hold server
   // truth and only the library's own optimistic change needs reverting.
   function resyncNow(): void {
-    setResyncToken((t) => t + 1)
+    bumpResyncToken()
   }
 
   // Every save runs here: `settle` reads the result, then refreshAndResync().
@@ -924,6 +953,9 @@ export function CalendarClient({
       return
     }
     editSavedRef.current = false
+    // A re-seed held for this form: the sheet's close re-seeds, and the rows,
+    // not the grid's older copy, are what the event is now.
+    if (heldReseed.take()) drawnRows.seeded(events)
     const stored = events.find((e) => e.id === libEvent.id)
     const seed = openingSeed(stored)
     setEditSeed(seed)
@@ -981,6 +1013,15 @@ export function CalendarClient({
     toast.error(seriesRefusalText(kept, reason, reason))
     keepDraft?.(kept, refused)
     return true
+  }
+
+  // Says so when a saved drag put a chip somewhere other than the drop.
+  function sayIfLandedElsewhere(
+    dropped: readonly DroppedTime[],
+    written: readonly EventTime[],
+  ): void {
+    const text = landedElsewhereText(dropped, written, use24h)
+    if (text !== null) toast.info(text)
   }
 
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
@@ -1045,6 +1086,7 @@ export function CalendarClient({
   ): void {
     let kept = replaceEditedPlans !== undefined && edit.keepPrivate === true
     const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
+    let written: TypedTime = {}
     persist(
       () =>
         keptFirst(edit, input.eventId, () => {
@@ -1052,6 +1094,7 @@ export function CalendarClient({
           return saveOnCurrentTime({
             ...edit.timed,
             send: (typed, timeSeen) => {
+              written = typed
               // No allDay: the weekday's write keeps the timed row timed.
               const { startAt, endAt, wallClockSlot } = seriesScopeTime(typed) ?? {}
               const time = startAt === undefined ? {} : { startAt, endAt, wallClockSlot }
@@ -1061,7 +1104,16 @@ export function CalendarClient({
         }),
       (result) => {
         if (refusedForTime(result, kept, keepDraft)) return
-        if (!('error' in result)) return
+        if (!('error' in result)) {
+          const { startAt, endAt } = written
+          // A drag sends both ends, and moves no all-day row this way.
+          if (edit.dropped)
+            sayIfLandedElsewhere(
+              [edit.dropped],
+              [{ startAt: startAt!, endAt: endAt!, allDay: false }],
+            )
+          return
+        }
         const { error } = result
         const sessions = editedPlansOf(result)
         if (sessions === null) {
@@ -1264,7 +1316,7 @@ export function CalendarClient({
         if (!('error' in result)) return
         // Never saved, a chip has no stored row to have been deleted.
         const gone = result.error === NOT_FOUND && opening !== undefined
-        toast.error(gone ? EVENT_DELETED_ELSEWHERE : EDIT_FAILED)
+        toast.error(gone ? EVENT_GONE : EDIT_FAILED)
       },
       keepDraft,
     )
@@ -1328,37 +1380,48 @@ export function CalendarClient({
   const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
     const byId = new Map(moved.map((e) => [e.id, e]))
     const latest = [...byId.values()]
-    const moves = latest.map((e) => ({
-      id: e.id,
-      startAt: new Date(e.start).toISOString(),
-      endAt: new Date(e.end).toISOString(),
-    }))
     const anyFixed = latest.some((e) => e.locked === true)
     const allowFixed = anyFixed ? { allowFixed: true } : {}
-    // As the chips were before this drag, which is the time a series write names.
-    const [before] = moves.map(({ id, startAt, endAt }) => {
-      const row = events.find((e) => e.id === id)
-      const shown = row && drawnRows.shown(row)
-      if (shown) drawnRows.drew({ ...shown, start: startAt, end: endAt })
-      return shown
+    // Every drop ends in its own re-seed, after the save's refresh or a Cancel.
+    afterPress.drop()
+    // As each chip was at the press: the time the write names as seen, whatever
+    // rows have arrived since. A drop with no press reads the grid as it is.
+    const grabbed = drawnRows.takeGrabbed()
+    const drags = latest.map((e) => {
+      const startAt = new Date(e.start).toISOString()
+      const endAt = new Date(e.end).toISOString()
+      const row = events.find(({ id }) => id === e.id)
+      const before = grabbed.get(e.id) ?? (row && drawnRows.shown(row))
+      if (before) drawnRows.drew({ ...before, start: startAt, end: endAt })
+      return { id: e.id, startAt, endAt, before }
     })
-    const [only] = moves
-    const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
-    // One chip's drag goes over the time stored now, as a form's does.
-    const send = (time: TypedTime, timeSeen: EventTime): ReturnType<typeof moveEvents> =>
-      moveEvents({
-        moves: [{ id: only!.id, startAt: time.startAt, endAt: time.endAt, timeSeen }],
-        ...allowFixed,
-      })
+    const [only] = drags
+    const persisted = drags.length === 1 ? events.find((e) => e.id === only!.id) : undefined
     const saveMoves = (): void => {
+      const moves = drags.map(({ before, ...move }) => ({
+        ...move,
+        ...(before === undefined ? {} : { opening: timeOf(before) }),
+      }))
+      let written: readonly EventTime[] = []
       persist(
-        async () =>
-          persisted === undefined
-            ? await moveEvents({ moves, ...allowFixed })
-            : await saveOnCurrentTime({ values: only!, opening: timeOf(before!), send }),
+        () =>
+          saveMovesOnCurrentTime({
+            moves,
+            send: (sent) => {
+              written = sent.map(({ startAt, endAt, timeSeen }) => ({
+                startAt,
+                endAt,
+                allDay: timeSeen?.allDay === true,
+              }))
+              return moveEvents({ moves: sent, ...allowFixed })
+            },
+          }),
         (result) => {
-          if (refusedForTime(result, false)) return
-          if ('error' in result) toast.error(MOVE_FAILED)
+          // A group moves whole or not at all, so its refusal names no one time.
+          if (moves.length > 1 && timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
+          else if (refusedForTime(result, false)) return
+          else if ('error' in result) toast.error(moveFailureText(result.error, moves))
+          else sayIfLandedElsewhere(moves, written)
         },
       )
     }
@@ -1367,7 +1430,7 @@ export function CalendarClient({
       return
     }
     const { seriesId } = persisted
-    const row = before!
+    const row = withTime(persisted, timeOf(only!.before!))
     const weekday = scopeWeekday(row, (zone) =>
       dayTimeFits(zone, only!.startAt, row.start, row.allDay === true),
     )
@@ -1386,7 +1449,7 @@ export function CalendarClient({
           weekdayStillFits(zone, asked, current, time)
         saveSeriesDay(
           { eventId: only!.id, ...allowFixed },
-          { timed: { values: { startAt, endAt }, opening, fits } },
+          { timed: { values: { startAt, endAt }, opening, fits }, dropped: { startAt, endAt } },
           MOVE_FAILED,
         )
       } else {
@@ -1399,6 +1462,14 @@ export function CalendarClient({
       }
     })
   })
+
+  function handleGridPress(event: React.PointerEvent): void {
+    // A portal's press bubbles here too (the Fixed question, say); no drag starts there.
+    if (!event.currentTarget.contains(event.target as Node)) return
+    drawnRows.grabbed()
+    // Another button's release can be lost to the context menu.
+    if (event.button === 0) afterPress.press()
+  }
 
   // The chip's complete circle fires onEventToggleComplete with the TOGGLED
   // event (the library flips `completed` before calling back), so
@@ -1688,6 +1759,7 @@ export function CalendarClient({
       <div
         ref={guardShiftOnChips}
         onClickCapture={drawnRows.pressed}
+        onPointerDownCapture={handleGridPress}
         data-testid="week-calendar"
         data-picked-column={cell?.column}
         className={cn(isWeek && 'md:overflow-x-auto')}

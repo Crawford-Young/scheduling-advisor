@@ -11,8 +11,9 @@ import {
   editEventsSchema,
   moveEventsSchema,
   shownSeriesIdSchema,
+  type EventMove,
 } from '@/lib/schemas/event-bulk'
-import { timeChangedSince } from '@/lib/time-changed'
+import { TIME_CHANGED_ELSEWHERE, timeChangedSince, type MovesRetimed } from '@/lib/time-changed'
 import {
   updateSeriesDayFor,
   updateSeriesOccurrencesFor,
@@ -96,16 +97,36 @@ function writableRows(
   )
 }
 
+// Why these moves cannot be written, from the rows as they read now; null when
+// they can.
+async function moveRefusal(
+  userId: string,
+  moves: readonly EventMove[],
+  allowFixed: boolean | undefined,
+): Promise<Refused | MovesRetimed | null> {
+  const ids = moves.map((m) => m.id)
+  const rows = await ownedRows(userId, ids, allowFixed)
+  if ('error' in rows) return rows
+  const retimed = moves.flatMap(({ id, timeSeen }) => {
+    const changed = timeChangedSince(
+      timeSeen,
+      rows.find((row) => row.id === id)!,
+    )
+    return changed ? [{ id, current: changed.current }] : []
+  })
+  const [first] = retimed
+  return first ? { error: TIME_CHANGED_ELSEWHERE, current: first.current, retimed } : null
+}
+
 /**
  * Moves or resizes events (a drag, a group drag, the toolbar's Move to…) in
  * ONE statement (`moveEventRows`, #176): neon-http has no transactions, and a
  * single statement is all or nothing, so a statement that fails moves no event.
- * The statement checks ownership and `fixed` again (#247), so a row deleted or
- * fixed since the read moves nothing, and the call answers Not found. A move
- * that names the time it started from (`timeSeen`) moves nothing when the row
- * as read has another. The statement does not check the time again, so a change
- * between the read and the write is overwritten. A moved start re-arms the
- * reminder, as updateEvent does.
+ * A move that names the time it started from (`timeSeen`) moves nothing when
+ * the row has another, and the answer names every such row's time. The statement
+ * checks ownership, `fixed` and those times again (#247), so a change between
+ * the read and the write moves nothing either, and the rows are read once more
+ * to say why. A moved start re-arms the reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()
@@ -114,17 +135,8 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { moves, allowFixed } = parsed.data
-  const rows = await ownedRows(
-    userId,
-    moves.map((m) => m.id),
-    allowFixed,
-  )
-  if ('error' in rows) return rows
-  for (const row of rows) {
-    const { timeSeen } = moves.find((move) => move.id === row.id)!
-    const retimed = timeChangedSince(timeSeen, row)
-    if (retimed) return retimed
-  }
+  const refused = await moveRefusal(userId, moves, allowFixed)
+  if (refused) return refused
 
   const updated = await moveEventRows(db, {
     userId,
@@ -132,8 +144,10 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
     now: new Date(),
     allowFixed: allowFixed === true,
   })
-  // A row deleted or fixed since the read: the guarded statement moved none.
-  if (updated.length !== moves.length) return { error: NOT_FOUND }
+  // A row changed since the read: the guarded statement moved none.
+  if (updated.length !== moves.length) {
+    return (await moveRefusal(userId, moves, allowFixed)) ?? { error: NOT_FOUND }
+  }
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events moved')

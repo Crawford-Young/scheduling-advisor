@@ -45,6 +45,11 @@ lint:
 typecheck:
     pnpm tsc --noEmit
 
+# Build the browser extension into extension/dist: `live/` and its zip, for the live app.
+# For a local app, `node extension/build.mjs --origin=http://localhost:3000` builds `local/`.
+extension:
+    node extension/build.mjs
+
 # Full CI suite
 check: lint typecheck test e2e
 

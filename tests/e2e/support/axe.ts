@@ -6,7 +6,7 @@ const WCAG_AA_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
 // axe-core ships with jest-axe (a dev dependency already), resolved from there
 // because pnpm does not hoist it to the root.
 const fromJestAxe = createRequire(createRequire(import.meta.url).resolve('jest-axe'))
-const AXE_SOURCE = fromJestAxe.resolve('axe-core/axe.min.js')
+export const AXE_SOURCE = fromJestAxe.resolve('axe-core/axe.min.js')
 
 interface AxeViolation {
   readonly id: string

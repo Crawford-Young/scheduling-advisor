@@ -133,6 +133,35 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
+  # The browser extension as shipped. The zip is what gets loaded or handed to a
+  # store, so two builds of one commit must be the same file. Its unit tests run
+  # with the unit suite, and its browser test with the signed-in browser suite.
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - uses: extractions/setup-just@v4
+      - run: pnpm install --frozen-lockfile
+      - run: just extension
+      - name: Require a second build to give the same zip
+        run: |
+          sha256sum extension/dist/*.zip | tee /tmp/extension.sha256
+          just extension
+          sha256sum --check /tmp/extension.sha256
+          unzip -t extension/dist/*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cybond-site-blocker
+          path: extension/dist/*.zip
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
   # The MCP write statements against a real Postgres, through the Neon shim.
   # Its own job so no browser shard waits on it (it wipes its database).
   integration:
@@ -239,17 +268,17 @@ jobs:
 
   # Branch protection requires a check named exactly `e2e`. This job is that
   # check: it runs even when a job it needs failed, was cancelled or was
-  # skipped, and passes only when `check`, the integration job, the build job and
-  # every shard succeeded (`check` is here because nothing else waits on it, so a
+  # skipped, and passes only when `check`, the integration job, the build job, the
+  # extension job and every shard succeeded (`check` is here because nothing else waits on it, so a
   # red unit run still blocks the merge). Without `always()` it would be skipped,
   # and a skipped required check lets the merge through.
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [check, integration, build, e2e-shard]
+    needs: [check, integration, build, extension, e2e-shard]
     if: always()
     steps:
-      - name: Require check, the integration job, the build job and every e2e shard
+      - name: Require check, the integration job, the build job, the extension job and every e2e shard
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
