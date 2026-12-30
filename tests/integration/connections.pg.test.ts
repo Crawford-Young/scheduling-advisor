@@ -813,7 +813,9 @@ describe('two writes of one person’s Google calendar at once', () => {
     })
 
     async function expectBoth(held: { request: string }, write: () => Promise<unknown>) {
-      const { one, other, refused } = await sideBySide(held, write, () => deleteAccountRows(OWNER))
+      const { one, other, refused } = await sideBySide(held, write, () =>
+        deleteAccountRows(OWNER, null),
+      )
       expect(refused).toEqual([])
       expect(one.status).toBe('fulfilled')
       expect(other).toEqual(done(true))

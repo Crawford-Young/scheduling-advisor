@@ -33,7 +33,6 @@ interface MockChatSurfaceProps {
   readonly onEnsureConversation?: () => Promise<{ id: string }>
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
-  readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
   readonly awaitingReply?: boolean
   readonly showStarters?: boolean
 }
@@ -75,7 +74,6 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation,
     inlineDayPreview,
     onTitleGenerated,
-    signupDeal,
     awaitingReply,
     showStarters,
   }: MockChatSurfaceProps) => {
@@ -93,7 +91,6 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-token-balance">{initialTokenBalance}</span>
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
         <span data-testid="cs-inline-preview">{String(inlineDayPreview)}</span>
-        <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
         <span data-testid="cs-starters">{String(showStarters)}</span>
         <span data-testid="cs-awaiting-reply">{String(awaitingReply)}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
@@ -722,26 +719,6 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
 
       expect(screen.getByTestId('cs-inline-preview')).toHaveTextContent('true')
-    })
-
-    it('hands its ChatSurface the active signup deal for the top-up note', async () => {
-      getLatestConversationMock.mockResolvedValue(null)
-
-      render(<ChatPopup signupDeal={{ label: 'Launch week', tokens: 50 }} />)
-      openFab()
-      await screen.findByTestId('chat-surface')
-
-      expect(screen.getByTestId('cs-signup-deal')).toHaveTextContent('Launch week')
-    })
-
-    it('hands its ChatSurface no deal by default', async () => {
-      getLatestConversationMock.mockResolvedValue(null)
-
-      render(<ChatPopup />)
-      openFab()
-      await screen.findByTestId('chat-surface')
-
-      expect(screen.getByTestId('cs-signup-deal')).toHaveTextContent('none')
     })
 
     it('re-seeds the conversation after onEnsureConversation lazily creates one, so auto-title can fire', async () => {

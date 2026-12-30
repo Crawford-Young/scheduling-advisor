@@ -58,7 +58,6 @@ import { CHAT_STREAM_ERROR_MESSAGE, isConnectionLost } from '@/lib/chat/stream-e
 import { HTTP_CONFLICT } from '@/lib/chat/turn-in-flight'
 import { HTTP_UNAUTHORIZED } from '@/lib/login-callback'
 import { chatTurnIdSchema, MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
-import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { reportError } from '@/lib/report-error'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
@@ -191,8 +190,6 @@ export interface ChatSurfaceProps {
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
   readonly onTitleGenerated?: (title: string) => void
-  // The active signup deal (cybond-specs#21), named in the out-of-tokens note.
-  readonly signupDeal?: SignupDeal | null
   // The page loaded while the server was still generating the reply to the
   // newest user turn (cybond-specs#48). The host re-reads the page until the
   // reply lands, then drops this; the stored history replaces the messages.
@@ -217,7 +214,6 @@ export function ChatSurface({
   inlineDayPreview,
   showStarters = false,
   onTitleGenerated,
-  signupDeal,
   awaitingReply = false,
   walk,
 }: ChatSurfaceProps): React.JSX.Element {
@@ -999,11 +995,6 @@ export function ChatSurface({
         Cy plans your schedule, reschedules what slipped, and reflects on your day with you. Top up
         to keep going.
       </p>
-      {signupDeal && (
-        <p className="text-foreground max-w-sm text-sm font-medium">
-          {formatSignupDeal(signupDeal)}
-        </p>
-      )}
       <Link
         href="/tokens"
         className="bg-primary text-primary-foreground inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all hover:opacity-90 active:scale-[0.98]"

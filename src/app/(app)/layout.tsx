@@ -26,7 +26,6 @@ import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { env } from '@/env'
 import { SessionReminders } from '@/components/reminders/session-reminders'
 import { ensureDefaultUsername } from '@/server/default-username'
-import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import React from 'react'
@@ -53,11 +52,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     redirectToLoginAt((await headers()).get(PATHNAME_HEADER) ?? '')
   }
 
-  // The deal is named in the chat popup's out-of-tokens note (cybond-specs#21);
-  // getActiveSignupDeal never throws.
-  const [tokenBalance, signupDeal, storedTimeZone, prefs] = await Promise.all([
+  const [tokenBalance, storedTimeZone, prefs] = await Promise.all([
     getTokenBalance(session.user.id),
-    getActiveSignupDeal(),
     // Fails soft: without the stored zone the page renders and skips the capture.
     getStoredTimeZone(session.user.id).catch((error: unknown) => {
       reportError(error)
@@ -207,7 +203,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             }))}
           />
         </NavProgressProvider>
-        <ChatPopup signupDeal={signupDeal} />
+        <ChatPopup />
         {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
         <SharingSetupGate userId={session.user.id} />
