@@ -18,7 +18,8 @@ import { knownColor } from '@/components/templates/template-color'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
 import { useAddToSeries } from './add-to-series-context'
@@ -82,7 +83,8 @@ type ActionResult = ActionFailure | object
  * The track switch's state: flips at once (optimistic) while the save runs,
  * refreshes the page on success, and on a refusal toasts and falls back to
  * the server value (the optimistic state ends with the transition). A tab on
- * an older build shows the shared update notice and falls back the same way.
+ * an older build shows the shared update notice and falls back the same way,
+ * as does a request that got no answer, with the shared unconfirmed one.
  */
 function useTrackToggle(
   title: string,
@@ -91,12 +93,17 @@ function useTrackToggle(
 ): readonly [boolean, (next: boolean) => void] {
   const router = useRouter()
   const [optimisticTracked, setOptimisticTracked] = React.useOptimistic(tracked)
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
 
   function toggle(next: boolean): void {
     React.startTransition(async () => {
       setOptimisticTracked(next)
-      const result = await save(next).catch(noticeOrThrow)
+      const result = await save(next).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        catchUp()
+        return
+      }
       if ('error' in result) {
         toast.error(`Could not update tracking for ${title}`)
         return

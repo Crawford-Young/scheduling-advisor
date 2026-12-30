@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { GoalActions } from './goal-actions'
 
@@ -12,6 +12,14 @@ const pushMock = vi.hoisted(() => vi.fn())
 const archiveMock = vi.hoisted(() => vi.fn())
 const deleteMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
+
+const catchUpMock = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/use-refresh-when-reachable', () => ({
+  useRefreshWhenReachable: (refresh: () => void) => () => {
+    catchUpMock()
+    refresh()
+  },
+}))
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -120,6 +128,24 @@ describe('GoalActions', () => {
       expect(pushMock).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    ['Archive', archiveMock, 1],
+    ['Delete', deleteMock, 0],
+  ])('keeps the page and says so when %s gets no answer', async (button, mock, catchUps) => {
+    catchUpMock.mockReset()
+    mock.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: button }))
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: button }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(UNCONFIRMED_NOTICE))
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+    await waitFor(() => expect(screen.getByRole('button', { name: button })).toBeEnabled())
+    expect(catchUpMock).toHaveBeenCalledTimes(catchUps)
+    expect(pushMock).not.toHaveBeenCalled()
+  })
 
   it('does nothing when the dialog is cancelled', async () => {
     const user = userEvent.setup()

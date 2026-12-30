@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { archiveGoal, deleteGoal } from '@/server/actions/goals'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import {
@@ -76,11 +77,16 @@ interface GoalActionsProps {
 export function GoalActions({ goalId, title, archived }: GoalActionsProps): React.JSX.Element {
   const router = useRouter()
   const [pending, startTransition] = React.useTransition()
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
 
   function setArchived(next: boolean): void {
     startTransition(async () => {
-      const result = await archiveGoal({ id: goalId, archived: next }).catch(noticeOrThrow)
+      const result = await archiveGoal({ id: goalId, archived: next }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        catchUp()
+        return
+      }
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
         return
@@ -91,8 +97,9 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
 
   function remove(): void {
     startTransition(async () => {
-      const result = await deleteGoal({ id: goalId }).catch(noticeOrThrow)
-      if (result === NOTICED) return
+      const result = await deleteGoal({ id: goalId }).catch(noticeUnconfirmed)
+      // Nothing to catch up: if the goal is gone, a refresh would lose this page.
+      if (result === NOTICED || result === UNCONFIRMED) return
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not delete the goal. Try again.'))
         return

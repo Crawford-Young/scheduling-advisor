@@ -21,6 +21,7 @@ const NOTICE_HELPERS = new Set([
   'noticeOrThrow',
   'noticeStaleBuild',
   'noticeThen',
+  'noticeUnconfirmed',
 ])
 /**
  * Catches the scan reaches by a shared name that do not settle an action's

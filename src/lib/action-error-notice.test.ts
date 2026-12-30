@@ -5,6 +5,8 @@ import { UnrecognizedActionError } from 'next/dist/client/components/unrecognize
 
 const toastError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ui', () => ({ toast: { error: toastError } }))
+const reportBoundaryError = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/client-error', () => ({ reportBoundaryError, sendClientError: vi.fn() }))
 
 import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
@@ -17,10 +19,14 @@ import {
   noticeElse,
   noticeOrThrow,
   noticeThen,
+  noticeUnconfirmed,
   NOTICED,
   RELOAD_LABEL,
   STALE_BUILD_NOTICE,
   STALE_BUILD_TOAST_ID,
+  UNCONFIRMED,
+  UNCONFIRMED_NOTICE,
+  UNCONFIRMED_TOAST_ID,
 } from './action-error-notice'
 
 interface ToastOptions {
@@ -182,5 +188,40 @@ describe('noticeActionErrorEvent', () => {
     noticeActionErrorEvent({ reason: new Error('net') } as PromiseRejectionEvent)
     noticeActionErrorEvent({ error: new Error('boom') } as ErrorEvent)
     expect(toastError).not.toHaveBeenCalled()
+  })
+})
+
+describe('noticeUnconfirmed', () => {
+  beforeEach(() => reportBoundaryError.mockReset())
+
+  it('settles as UNCONFIRMED with one message that claims neither saved nor not saved', () => {
+    const error = new TypeError('Failed to fetch')
+    expect(noticeUnconfirmed(error)).toBe(UNCONFIRMED)
+    expect(toastError).toHaveBeenCalledOnce()
+    expect(toastError).toHaveBeenCalledWith(
+      UNCONFIRMED_NOTICE,
+      expect.objectContaining({ id: UNCONFIRMED_TOAST_ID }),
+    )
+    expect(UNCONFIRMED_NOTICE).not.toMatch(/not saved|failed/i)
+  })
+
+  it('still reports the error', () => {
+    const error = new Error('An unexpected response was received from the server.')
+    noticeUnconfirmed(error)
+    expect(reportBoundaryError).toHaveBeenCalledWith(
+      error,
+      window.location.pathname,
+      expect.anything(),
+    )
+  })
+
+  it.each([
+    ['an older build', staleBuild(), STALE_BUILD_NOTICE],
+    ['an ended session', new Error(SIGNED_OUT_ACTION_MESSAGE), SIGNED_OUT_NOTICE],
+  ])('leaves %s to its own notice', (_name, error, notice) => {
+    expect(noticeUnconfirmed(error)).toBe(NOTICED)
+    expect(toastError).toHaveBeenCalledOnce()
+    expect(toastError).toHaveBeenCalledWith(notice, expect.anything())
+    expect(reportBoundaryError).not.toHaveBeenCalled()
   })
 })

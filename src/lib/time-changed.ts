@@ -85,7 +85,7 @@ function clockWords(date: Date, use24h: boolean): string {
 }
 
 /** The stored time in words: "Thu, Jan 8, 10:00 AM - 11:00 AM". */
-function timeWords(time: EventTime, use24h: boolean): string {
+export function timeWords(time: EventTime, use24h: boolean): string {
   if (time.startAt === null || time.endAt === null) return 'no time'
   const start = new Date(time.startAt)
   const day = dayWords(start)

@@ -4,8 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { ALREADY_SAVED } from '@/lib/already-saved'
 import { CalendarClient } from './calendar-client'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
+import { EARLIER_TRY_REFUSED, NOT_SENT_AGAIN } from '@/components/forms/create-once'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   NOT_ON_SERIES_DAY,
@@ -269,6 +271,7 @@ interface WeekCalendarViewProps {
   readonly onEventMove?: (e: MockLibEvent) => void
   readonly onEventResize?: (e: MockLibEvent) => void
   readonly onEventDelete?: (e: MockLibEvent) => void
+  readonly onEventRestore?: (e: MockLibEvent) => void
   readonly onEventEdit?: (e: MockLibEvent) => void
   readonly onEventClick?: (piece: MockLibEvent, ctx: { readonly source: MockLibEvent }) => void
   readonly onEventDuplicate?: (e: MockLibEvent) => void
@@ -658,6 +661,9 @@ vi.mock('@/lib/ui', () => {
         </button>
         <button type="button" onClick={() => props.onEventDelete?.(STUB_EDIT_LIB_EVENT)}>
           trigger-delete
+        </button>
+        <button type="button" onClick={() => props.onEventRestore?.(STUB_EDIT_LIB_EVENT)}>
+          trigger-restore
         </button>
         <button type="button" onClick={() => props.onEventMove?.(STUB_EDIT_LIB_EVENT)}>
           trigger-move
@@ -1545,6 +1551,7 @@ describe('CalendarClient — create', () => {
     await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
     // Stored as the day's own local 00:00–23:59 (inlineCreateTimes).
     expect(createEventMock).toHaveBeenCalledWith({
+      id: expect.any(String),
       title: 'Drawn',
       startAt: new Date(2026, 0, 5, 0, 0).toISOString(),
       endAt: new Date(2026, 0, 5, 23, 59).toISOString(),
@@ -3094,6 +3101,7 @@ describe('CalendarClient — Add menu Event', () => {
 
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith({
+        id: expect.any(String),
         title: 'Edited title',
         startAt: '2026-01-06T09:30:00.000Z',
         endAt: '2026-01-06T10:30:00.000Z',
@@ -3128,6 +3136,7 @@ describe('CalendarClient — Add menu Event', () => {
 
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith({
+        id: expect.any(String),
         title: 'Minimal edit',
         startAt: null,
         endAt: null,
@@ -3257,6 +3266,7 @@ describe('CalendarClient — Add menu Event recurrence routing', () => {
 
     await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
     expect(createSeriesMock).toHaveBeenCalledWith({
+      id: expect.any(String),
       title: 'Standup',
       description: 'daily sync',
       location: 'Office',
@@ -4623,7 +4633,7 @@ describe('CalendarClient — the sharing an edit sends', () => {
     expect(sharingSent()).toEqual({ visibility: 'friends' })
   })
 
-  it('a kept draft is measured against its own opening, not another dialog opened since', async () => {
+  it('a kept draft waits for another dialog opened since, then is measured against its own opening', async () => {
     let refuse: (error: Error) => void = () => {}
     updateEventMock.mockReturnValueOnce(new Promise((_resolve, reject) => (refuse = reject)))
     report({ descriptionVisible: true })
@@ -4635,6 +4645,11 @@ describe('CalendarClient — the sharing an edit sends', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
     const other = await screen.findByRole('dialog', { name: 'event-form' })
     refuse(staleBuild())
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBe(other)
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
     await waitFor(() =>
       expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.initialVisibility).toBe(
         'public',
@@ -5591,7 +5606,7 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
     )
   })
 
-  it('leaves an edit opened since alone when an earlier save is refused', async () => {
+  it('leaves an edit opened since alone when an earlier save is refused, and opens that one after it', async () => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     const { user } = await open()
@@ -5609,6 +5624,11 @@ describe('CalendarClient — an edit over a row changed elsewhere', () => {
     const still = screen.getByRole('dialog', { name: 'event-form' })
     expect(still).toBe(newer)
     expect(still.dataset.initialTitle).toBe('Typed in the popover')
+
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    const refused = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(refused.dataset.initialTitle).toBe('Mine')
+    expect(refused.dataset.initialStart).toBe(at(6, 13))
   })
 })
 
@@ -7529,5 +7549,382 @@ describe('CalendarClient — a save from an older build', () => {
     await user.click(close)
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(add).toHaveFocus()
+  })
+})
+
+describe('CalendarClient — a save with no answer', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    resetMocks()
+    fetchMock.mockReset().mockResolvedValue(new Response('{}'))
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const noAnswer = (): Error => new TypeError('Failed to fetch')
+  /** What a notice of more than one short line is shown with. */
+  const LONG = { duration: 15_000, className: 'whitespace-pre-line' }
+
+  function expectUnconfirmed(): Promise<void> {
+    return waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything()),
+    )
+  }
+
+  async function openAddForm(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+  }
+
+  it('opens the new-event form again, and refreshes once the server answers', async () => {
+    let answer!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => (answer = resolve))
+    // The error report is a request of its own.
+    fetchMock.mockImplementation((url) =>
+      url === '/api/reminders/due' ? pending : Promise.resolve(new Response('{}')),
+    )
+    createEventMock.mockRejectedValueOnce(noAnswer())
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await expectUnconfirmed()
+    const dialog = await findKeptDraft('create')
+    expect(dialog.dataset.initialTitle).toBe(STUB_EDIT_VALUES.title)
+    expect(refreshMock).not.toHaveBeenCalled()
+    await act(async () => answer(new Response('{}')))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('opens the edit form again over what was typed', async () => {
+    updateEventMock.mockRejectedValueOnce(noAnswer())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await expectUnconfirmed()
+    const dialog = await findKeptDraft('edit')
+    expect(dialog.dataset.initialTitle).toBe(STUB_EDIT_VALUES.title)
+  })
+
+  it('opens the full form over a drag-create, and sends the same event on the next try', async () => {
+    createEventMock.mockRejectedValueOnce(noAnswer())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await expectUnconfirmed()
+    const dialog = await findKeptDraft('create')
+    const [first] = createEventMock.mock.calls[0]! as [{ id: string; title: string }]
+    expect(dialog.dataset.initialTitle).toBe(first.title)
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(2))
+    expect(createEventMock.mock.calls[1]![0]).toMatchObject({ id: first.id })
+    expect(first.id).toEqual(expect.any(String))
+  })
+
+  it('gives a form opened after a closed draft an event of its own', async () => {
+    createEventMock.mockRejectedValueOnce(noAnswer())
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await findKeptDraft('create')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await openAddForm(user)
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(2))
+    const [first, second] = createEventMock.mock.calls.map(([sent]) => (sent as { id: string }).id)
+    expect(second).not.toBe(first)
+  })
+
+  it('keeps a draft back while another new-event form is open', async () => {
+    let fail!: (error: Error) => void
+    createEventMock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    await openAddForm(user)
+    await act(async () => fail(noAnswer()))
+    await expectUnconfirmed()
+    const other = screen.getByRole('dialog', { name: 'event-form' })
+    expect(other.dataset.openedUnsaved).not.toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await findKeptDraft('create')
+  })
+
+  /** A save left hanging, to fail later. */
+  function hang(mock: typeof updateEventMock): () => Promise<void> {
+    let fail!: (error: Error) => void
+    mock.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    return () => act(async () => fail(noAnswer()))
+  }
+
+  const dialogNow = (): HTMLElement => screen.getByRole('dialog', { name: 'event-form' })
+  const press = (user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> =>
+    user.click(screen.getByRole('button', { name }))
+
+  it('opens every waiting draft, oldest first, as each form before it closes', async () => {
+    const failEdit = hang(updateEventMock)
+    const failCreate = hang(createEventMock)
+    const failFixed = hang(updateEventMock)
+    const user = userEvent.setup()
+    renderClient()
+    await press(user, 'trigger-edit')
+    await press(user, 'event-form-save-renamed')
+    await press(user, 'trigger-create')
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledOnce())
+    await press(user, 'trigger-edit-fixed')
+    await press(user, 'event-form-save')
+    await openAddForm(user)
+    const typing = dialogNow()
+    await failEdit()
+    await failCreate()
+    await failFixed()
+    expect(dialogNow()).toBe(typing)
+
+    const opened: string[] = []
+    for (let left = 3; left > 0; left -= 1) {
+      await press(user, 'event-form-close')
+      const { mode, openedUnsaved, initialTitle } = dialogNow().dataset
+      expect(openedUnsaved).toBe('true')
+      opened.push(`${mode}: ${initialTitle}`)
+    }
+    expect(opened).toEqual([
+      expect.stringMatching(/^edit: /),
+      expect.stringMatching(/^create: /),
+      `edit: ${STUB_EDIT_VALUES.title}`,
+    ])
+    await press(user, 'event-form-close')
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+  })
+
+  it('hands focus back to Add when a new-event draft that waited closes', async () => {
+    const failFirst = hang(createEventMock)
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await press(user, 'event-form-save')
+    await press(user, 'trigger-edit')
+    await failFirst()
+    await press(user, 'event-form-close')
+    await findKeptDraft('create')
+    const close = screen.getByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
+  })
+
+  it('sends one series id, and says an earlier try may be saved when the next is refused', async () => {
+    createSeriesMock
+      .mockRejectedValueOnce(noAnswer())
+      .mockResolvedValueOnce({ error: "Couldn't create this series. Try again." })
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
+    await findKeptDraft('create')
+    await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenLastCalledWith(EARLIER_TRY_REFUSED, LONG))
+    const [first, second] = createSeriesMock.mock.calls.map(([sent]) => (sent as { id: string }).id)
+    expect(first).toEqual(expect.any(String))
+    expect(second).toBe(first)
+    await findKeptDraft('create')
+  })
+
+  it('says what is stored when it differs, keeps the draft, and sends nothing more', async () => {
+    createEventMock.mockRejectedValueOnce(noAnswer()).mockImplementationOnce((sent: object) =>
+      Promise.resolve({
+        data: {
+          ...sent,
+          startAt: new Date(STUB_EDIT_VALUES.startAt!),
+          endAt: new Date(STUB_EDIT_VALUES.endAt!),
+          title: 'Dentist',
+        },
+      }),
+    )
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await press(user, 'event-form-save')
+    await findKeptDraft('create')
+    const told = `${ALREADY_SAVED}\nStored title: Dentist.`
+    // The second of these switches Repeat on: that is still the same form.
+    for (const [times, button] of ['event-form-save', 'event-form-save-recurring'].entries()) {
+      toastErrorMock.mockClear()
+      refreshMock.mockClear()
+      await press(user, button)
+      await waitFor(() => expect(toastErrorMock).toHaveBeenLastCalledWith(told, LONG))
+      const dialog = await findKeptDraft('create')
+      if (times === 0) expect(dialog.dataset.initialTitle).toBe(STUB_EDIT_VALUES.title)
+      // Closing the form shows the calendar as stored.
+      await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+      expect(createEventMock).toHaveBeenCalledTimes(2)
+    }
+    expect(createSeriesMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['event-form-save', createEventMock, () => Promise.reject(noAnswer())],
+    // Another kind is sent only after a try that stored nothing.
+    [
+      'event-form-save-recurring',
+      createSeriesMock,
+      () => Promise.resolve({ error: 'Too many requests' }),
+    ],
+  ])(
+    'names the source of a duplicate when its waiting draft is sent by %s',
+    async (button, mock, firstAnswer) => {
+      createEventMock.mockImplementationOnce(firstAnswer)
+      const user = userEvent.setup()
+      renderClient()
+      await press(user, 'trigger-duplicate')
+      await press(user, 'trigger-create')
+      await findKeptDraft('create')
+      await press(user, button)
+      await waitFor(() =>
+        expect(mock).toHaveBeenLastCalledWith(expect.objectContaining({ duplicateOf: 'evt-dup' })),
+      )
+    },
+  )
+
+  it.each([
+    ['repeat-on', 'repeat-on', STUB_REPEAT_ON_VALUES],
+    ['repeat-on', '', STUB_EDIT_VALUES],
+    ['', 'repeat-on', STUB_REPEAT_ON_VALUES],
+    ['', 'recurring', STUB_RECURRING_VALUES],
+    ['recurring', '', STUB_EDIT_VALUES],
+  ])(
+    'after "%s" with no answer, "%s" sends nothing, says so each time and keeps the draft',
+    async (firstSave, nextSave, typed) => {
+      const pressSave = (kind: string): Promise<void> =>
+        press(user, ['event-form-save', kind].filter(Boolean).join('-'))
+      const mocks = [createEventMock, createEventsMock, createSeriesMock]
+      for (const mock of mocks) mock.mockRejectedValue(noAnswer())
+      const user = userEvent.setup()
+      renderClient()
+      await openAddForm(user)
+      await pressSave(firstSave)
+      await expectUnconfirmed()
+      await findKeptDraft('create')
+      for (let times = 0; times < 2; times += 1) {
+        toastErrorMock.mockClear()
+        await pressSave(nextSave)
+        await waitFor(() => expect(toastErrorMock.mock.calls).toEqual([[NOT_SENT_AGAIN, LONG]]))
+        const dialog = await findKeptDraft('create')
+        expect(dialog.dataset.initialTitle).toBe(typed.title)
+      }
+      expect(mocks.flatMap((mock) => mock.mock.calls)).toHaveLength(1)
+    },
+  )
+
+  it('sends the same event again once the days are unticked', async () => {
+    createEventMock.mockRejectedValueOnce(noAnswer())
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    for (const button of ['event-form-save', 'event-form-save-repeat-on', 'event-form-save']) {
+      await press(user, button)
+      if (createEventMock.mock.calls.length === 1) await findKeptDraft('create')
+    }
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(2))
+    const [first, second] = createEventMock.mock.calls.map(([sent]) => (sent as { id: string }).id)
+    expect(second).toBe(first)
+    expect(createEventsMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an event', createEventMock, 'event-form-save', STUB_EDIT_VALUES.title],
+    ['several days', createEventsMock, 'event-form-save-repeat-on', STUB_REPEAT_ON_VALUES.title],
+    ['a series', createSeriesMock, 'event-form-save-recurring', STUB_RECURRING_VALUES.title],
+  ])('keeps the draft when the first save of %s is refused', async (_, mock, button, title) => {
+    mock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await press(user, button)
+    const dialog = await findKeptDraft('create')
+    expect(dialog.dataset).toMatchObject({ initialTitle: title, openedUnsaved: 'true' })
+    expect(toastErrorMock.mock.calls).toEqual([[expect.stringMatching(/^Could not create /)]])
+    // Nothing was stored, so any kind can be sent next.
+    await press(user, 'event-form-save-repeat-on')
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalled())
+  })
+
+  it('opens the full form over a drag-create that is refused', async () => {
+    createEventMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const user = userEvent.setup()
+    renderClient()
+    await press(user, 'trigger-create')
+    const dialog = await findKeptDraft('create')
+    const [sent] = createEventMock.mock.calls[0]! as [{ title: string }]
+    expect(dialog.dataset.initialTitle).toBe(sent.title)
+  })
+
+  it('waits for the server before a refresh while there is no connection', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    let answer!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'toolbar-changed' }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(refreshMock).not.toHaveBeenCalled()
+    await act(async () => answer(new Response('{}')))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it.each(['cancelled', 'refused'])(
+    'only draws the stored events again when the delete was %s',
+    async (how) => {
+      deleteEventMock.mockResolvedValue({ error: 'refused' })
+      const user = userEvent.setup()
+      renderClient()
+      await press(user, 'trigger-delete')
+      await press(user, how === 'cancelled' ? 'Cancel' : 'Delete')
+      if (how === 'refused') await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+      const token = (): number =>
+        Number(screen.getByTestId('week-calendar-view').dataset.resyncToken)
+      // The refresh after a refused delete, and a cancelled one, re-seed the grid once.
+      await waitFor(() => expect(token()).toBe(1))
+      await press(user, 'trigger-restore')
+      expect(token()).toBe(2)
+      expect(toastInfoMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps a draft back while a short form is open on the grid', async () => {
+    const failCreate = hang(createEventMock)
+    const user = userEvent.setup()
+    renderClient()
+    await press(user, 'trigger-create')
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledOnce())
+    const popover = document.createElement('div')
+    popover.setAttribute('data-radix-popper-content-wrapper', '')
+    popover.innerHTML = '<form></form>'
+    document.body.append(popover)
+    await failCreate()
+    await expectUnconfirmed()
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    popover.remove()
+    await findKeptDraft('create')
+  })
+
+  it('keeps the draft, and says nothing of an earlier try, when an older build is then refused', async () => {
+    createEventMock.mockRejectedValueOnce(staleBuild()).mockResolvedValueOnce({ error: 'refused' })
+    const user = userEvent.setup()
+    renderClient()
+    await openAddForm(user)
+    await press(user, 'event-form-save')
+    await findKeptDraft('create')
+    await press(user, 'event-form-save')
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenLastCalledWith('Could not create event — calendar restored'),
+    )
+    await findKeptDraft('create')
   })
 })
