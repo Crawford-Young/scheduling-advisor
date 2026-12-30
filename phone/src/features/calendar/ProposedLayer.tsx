@@ -8,7 +8,9 @@ import type { ScheduleEvent } from '@/pure/types'
 import type { GridSizes } from './sizes'
 import type { Proposed } from './types'
 
-const MAX_SCALE = 1.3
+const BORDER = 2
+/** Its time where the events beside it have no second line. */
+const SUB = { fontSize: 11.5, lineHeight: 15 }
 
 export interface ProposedLayerProps {
   readonly proposed: Proposed
@@ -36,27 +38,32 @@ export function ProposedLayer(props: ProposedLayerProps): ReactElement {
           <View
             key={date}
             testID="proposed-event"
-            className="absolute flex-row flex-wrap gap-x-2 overflow-hidden border-2 border-accent bg-accent-subtle px-1.5"
+            className="absolute flex-row flex-wrap gap-x-2 overflow-hidden border-2 border-accent bg-accent-subtle"
             style={{
               top: points(startMinute),
               left: `${(index / days.length) * 100}%`,
               width: `${100 / days.length}%`,
               height: points(Math.max(MIN_BLOCK_MINUTES, endMinute - startMinute)),
               borderRadius: sizes.radius,
+              paddingHorizontal: Math.max(0, sizes.padX - BORDER),
             }}
           >
             <Text
-              maxFontSizeMultiplier={MAX_SCALE}
-              className="font-sans-semibold text-xs text-accent-subtle-foreground"
+              maxFontSizeMultiplier={sizes.maxTextScale}
+              className="font-sans-semibold text-accent-subtle-foreground"
+              style={{ ...sizes.title, letterSpacing: sizes.letterSpacing }}
             >
               {title.trim() || 'New event'}
             </Text>
-            <Text
-              maxFontSizeMultiplier={MAX_SCALE}
-              className="font-sans text-xs text-accent-subtle-foreground"
-            >
-              {formatTimeRange(startAt, endAt, timeZone, use24h)}
-            </Text>
+            {sizes.tight ? null : (
+              <Text
+                maxFontSizeMultiplier={sizes.maxTextScale}
+                className="font-sans text-accent-subtle-foreground"
+                style={sizes.sub ?? SUB}
+              >
+                {formatTimeRange(startAt, endAt, timeZone, use24h)}
+              </Text>
+            )}
           </View>
         )),
       )}

@@ -26,12 +26,12 @@ export function CalendarHeader(props: CalendarHeaderProps): ReactElement {
   const { color } = useTheme()
 
   return (
-    <View className="flex-row flex-wrap items-center pb-1 pl-4 pr-2 pt-1">
+    <View className="flex-row flex-wrap items-center pb-1 pl-4 pr-1 pt-1">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${monthLabel(date)}, choose a date`}
         onPress={onPickDate}
-        className="flex-row items-center gap-1 pr-2 active:opacity-80"
+        className="flex-row items-center gap-1 pr-1 active:opacity-80"
         style={{ minHeight: MIN_TOUCH_TARGET }}
       >
         <Text className="font-sans-bold text-[22px] leading-[30px] tracking-[-0.44px] text-foreground">

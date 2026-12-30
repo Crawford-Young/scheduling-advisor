@@ -282,7 +282,7 @@ describe('a delete', () => {
     expect(remove.mock.calls[0]?.[1]).toMatchObject({ scope: 'series' })
   })
 
-  it('of a fixed series that keeps nothing says that', async () => {
+  it('of a fixed series that keeps nothing says only what goes', async () => {
     const data = { ...PREVIEW, fixed: true, keptSessions: 0, keptAddedEvents: 0 }
     jest.spyOn(source, 'getSeriesDeletePreview').mockResolvedValue({ ok: true, data })
     await show(IN_SERIES, null)
@@ -291,7 +291,7 @@ describe('a delete', () => {
     expect(
       screen.getByText('This series is fixed. Delete all in the series anyway?'),
     ).toBeOnTheScreen()
-    expect(screen.getByText('No session to come stays.')).toBeOnTheScreen()
+    expect(screen.queryByText(/to come stay/)).toBeNull()
     expect(screen.queryByText(/you added/)).toBeNull()
   })
 

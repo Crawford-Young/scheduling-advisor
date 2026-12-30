@@ -213,9 +213,11 @@ const counted = (count: number, one: string, more: string): string =>
 function keptLines({ keptSessions, keptAddedEvents }: SeriesDeletePreview): readonly string[] {
   return [
     'Its sessions to come are deleted. Those that are over stay.',
-    keptSessions === 0
-      ? 'No session to come stays.'
-      : `${counted(keptSessions, 'session to come stays', 'sessions to come stay')}, because of a check-in or because it is fixed on its own.`,
+    ...(keptSessions === 0
+      ? []
+      : [
+          `${counted(keptSessions, 'session to come stays', 'sessions to come stay')}, because of a check-in or because it is fixed on its own.`,
+        ]),
     ...(keptAddedEvents === 0
       ? []
       : [`${counted(keptAddedEvents, 'event', 'events')} you added to it will stay.`]),
