@@ -246,4 +246,26 @@ describe('a rule edit that opens the series and keeps its sessions as they are',
 
     expect(await daysBySharing(seriesId)).toEqual(before)
   })
+
+  it.each([
+    ['nothing else: they share as the series does', {}, AS_SERIES],
+    [
+      'a looser level: they share what the ones they stand for did',
+      { visibility: 'friends' },
+      'busy description',
+    ],
+  ])('a weekday with its own blocks changed for another, and %s', async (_name, more, expected) => {
+    const [left, stays, comes] = [weekdayOf(HAND), weekdayOf(HAND + 3), weekdayOf(HAND + 1)]
+    const seriesId = await seedSeries({ series: SERIES })
+    await save(seriesId, { ...SERIES, freq: 'weekly', weekdays: [left, stays] })
+    await save(seriesId, {
+      ...SERIES,
+      dayVariants: [{ weekday: left, details: [note('n1', false), note('n2', false)] }],
+    })
+    expect((await daysBySharing(seriesId))['busy description']).toContain(HAND)
+
+    await save(seriesId, { ...SERIES, weekdays: [comes, stays], ...more })
+
+    expect(shares(await sessionOn(seriesId, HAND + 1))).toBe(expected)
+  })
 })

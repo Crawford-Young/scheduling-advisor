@@ -3065,17 +3065,15 @@ export async function updateSeriesFor(
   // changes no plan would read as one that does; and while a new time still has
   // the number it was sent with, so each list is compared with its own.
   const sentPlans = markedPlans(fields, current)
-  const times = mergedTimes(
-    current,
-    await numberedTimes(userId, current, {
-      slots: fields.slots,
-      dayVariants: sentPlans.dayVariants,
-    }),
-    ruleDaysOf(
-      fields.freq ?? current.freq,
-      fields.weekdays ?? (freqChanging ? null : current.weekdays) ?? [],
-    ),
+  const days = ruleDaysOf(
+    fields.freq ?? current.freq,
+    fields.weekdays ?? (freqChanging ? null : current.weekdays) ?? [],
   )
+  const numbered = await numberedTimes(userId, current, {
+    slots: fields.slots,
+    dayVariants: sentPlans.dayVariants,
+  })
+  const times = mergedTimes(current, numbered, days)
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
@@ -3231,15 +3229,21 @@ export async function updateSeriesFor(
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))
   const saved = { ...merged, details: merged.details ?? current.details }
   const opening = seriesOpening(current, saved, current.slots)
-  const shares = upcomingSharing === 'share'
+  // Own blocks that go with their weekday or their time open nothing by
+  // themselves: only what the save shares more on the times that stay is kept
+  // from the upcoming sessions.
+  const { dayVariants: staying } = mergedTimes(current, { slots: times.slots }, days)
+  const keepsSharing =
+    upcomingSharing !== 'share' &&
+    seriesOpening({ ...current, dayVariants: staying }, saved, current.slots) !== null
   const fills: SaveFills = {
     days: dayFills,
     base: baseFills(current, merged),
     daysFillCheckedIn: false,
     replaceEditedPlans,
     cut: seriesCut(current, saved, current.slots),
-    opening: shares ? opening : null,
-    keepsSharing: opening !== null && !shares,
+    opening: keepsSharing ? null : opening,
+    keepsSharing,
   }
   const scope = Object.keys(changedFill).length > 0 ? undefined : rebuildScope(current, rule, moved)
   let updated: SeriesRow
