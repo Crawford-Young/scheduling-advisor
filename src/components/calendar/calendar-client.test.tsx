@@ -1552,12 +1552,11 @@ describe('CalendarClient — create', () => {
       color: 'violet',
       location: 'Gym',
       description: 'leg day',
-      visibility: 'busy',
     })
     expect(refreshMock).toHaveBeenCalled()
   })
 
-  it('stamps the account default visibility on a drag-created event (F-10)', async () => {
+  it('names no level on a drag-created event, so the server applies the stored default', async () => {
     const user = userEvent.setup()
     render(
       <CalendarClient
@@ -1573,11 +1572,9 @@ describe('CalendarClient — create', () => {
 
     await user.click(screen.getByRole('button', { name: 'trigger-create-min' }))
 
-    await waitFor(() =>
-      expect(createEventMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'y', visibility: 'friends' }),
-      ),
-    )
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    expect(createEventMock.mock.calls[0]![0]).toHaveProperty('title', 'y')
+    expect(createEventMock.mock.calls[0]![0]).not.toHaveProperty('visibility')
   })
 
   it('maps missing optional create fields to null / allDay:false', async () => {
@@ -1624,7 +1621,6 @@ describe('CalendarClient — create', () => {
       color: null,
       location: null,
       description: null,
-      visibility: 'busy',
       // Mon–Wed, 09:00 local for an hour, from Monday's start to Wednesday's end of day.
       weekdays: [1, 2, 3],
       startMinutes: 540,
@@ -1694,7 +1690,6 @@ describe('CalendarClient — create', () => {
       color: null,
       location: null,
       description: null,
-      visibility: 'busy',
     }
     expect(createEventsMock).toHaveBeenCalledWith({
       events: (
@@ -3456,9 +3451,9 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
     return createEventMock.mock.calls[nth - 1]![0] as Record<string, unknown>
   }
 
-  /** Today's defaults: the account level, both switches left to the server. */
+  /** A plain create: the level and both switches are left to the server. */
   function expectDefaults(input: Record<string, unknown>): void {
-    expect(input.visibility).toBe('busy')
+    expect(input).not.toHaveProperty('visibility')
     expect(input.locationVisible).toBeUndefined()
     expect(input.descriptionVisible).toBeUndefined()
     expect(input).not.toHaveProperty('duplicateOf')
