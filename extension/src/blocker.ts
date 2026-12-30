@@ -1,8 +1,9 @@
+import type { BlockedSites } from '@/lib/site-blocking'
 import { siteAccess, staleAccess } from './access'
 import type { ChromeApi } from './chrome-api'
 import { CYBOND_ACCESS, PAUSE_MS, REDIRECT_PATH, TOKEN_MARGIN_MS } from './config'
 import type { Problem, SignInResult, SignOutResult, Snapshot } from './messages'
-import { blockedPagePath, siteRules } from './rules'
+import { blockedPagePath, PAUSE_RULE, PAUSE_RULE_ID, siteRules } from './rules'
 import { blockingRule, nextEdge, pauseActive, siteStatus } from './schedule'
 import { createServer, signInRequest } from './server'
 import { clearState, loadState, saveState, type Session, type State } from './state'
@@ -36,11 +37,14 @@ export interface Env {
 }
 
 export interface Blocker {
-  /** Rebuilds the browser's rules and the edge alarm from what is stored. */
+  /**
+   * Rebuilds the browser's rules and the edge alarm from what is stored, then
+   * sends the open tabs that show a blocked site to the blocked page.
+   */
   apply(): Promise<void>
   /** Asks Cybond for the list, when signed in, then applies it. */
   check(): Promise<void>
-  /** Opens every site for 15 minutes, when the last check brought no list. */
+  /** Opens every site for 15 minutes, when the last check brought no list or it cannot be read. */
   pause(): Promise<Snapshot>
   signIn(): Promise<SignInResult>
   signOut(): Promise<SignOutResult>
@@ -113,10 +117,32 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
 
   async function rebuild(): Promise<void> {
     const state = await loadState(area)
-    // Signed in without a list: the first read is still to come, or what was
-    // kept is damaged. The browser's rules stand until the next check.
-    if (state.list === null && state.session !== null) return
-    const list = state.list ?? { rules: [], windows: [] }
+    if (state.list === null && state.session !== null) await holdRules(state)
+    else await replaceRules(state, state.list ?? { rules: [], windows: [] })
+    const when = nextChange(state, now())
+    if (when === null) await chrome.alarms.clear(EDGE_ALARM)
+    else await chrome.alarms.create(EDGE_ALARM, { when })
+  }
+
+  /**
+   * Signed in without a list: the first read is still to come, or what was kept
+   * is damaged. The browser's rules stand until the next check. A pause goes on
+   * top of them, since nothing could make them again after it.
+   */
+  async function holdRules(state: State): Promise<void> {
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: [PAUSE_RULE_ID],
+      addRules: runningPause(state, now()) === null ? [] : [PAUSE_RULE],
+    })
+  }
+
+  /** Whether the rules of a list that cannot be read still stand. */
+  async function holdsRules({ session, list }: State): Promise<boolean> {
+    if (list !== null || session === null) return false
+    return (await chrome.declarativeNetRequest.getDynamicRules()).length > 0
+  }
+
+  async function replaceRules(state: State, list: BlockedSites): Promise<void> {
     const domains = list.rules.map(({ domain }) => domain)
     await dropStaleAccess(domains)
     const old = await chrome.declarativeNetRequest.getDynamicRules()
@@ -124,12 +150,31 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
       removeRuleIds: old.map(({ id }) => id),
       addRules: siteRules(list, blockedNow(state), await allowedSites(domains)),
     })
-    const when = nextChange(state, now())
-    if (when === null) await chrome.alarms.clear(EDGE_ALARM)
-    else await chrome.alarms.create(EDGE_ALARM, { when })
   }
 
-  const apply = (): Promise<void> => locks.request(RULES_LOCK, rebuild)
+  /** Sends a tab showing a site that `state` blocks to the blocked page. */
+  async function guard(state: State, tabId: number, url: string): Promise<void> {
+    if (state.list === null) return
+    const site = blockingRule(state.list, new URL(url).hostname)
+    if (site === undefined || !blockedNow(state).includes(site.domain)) return
+    await chrome.tabs.update(tabId, { url: chrome.runtime.getURL(blockedPagePath(site.domain)) })
+  }
+
+  async function guardOpenTabs(): Promise<void> {
+    const state = await loadState(area)
+    const tabs = await chrome.tabs.query({})
+    // Settled, not all: a tab may close meanwhile, and the others still move.
+    await Promise.allSettled(
+      tabs.map(async ({ id, url }) => {
+        if (id !== undefined && url !== undefined) await guard(state, id, url)
+      }),
+    )
+  }
+
+  async function apply(): Promise<void> {
+    await locks.request(RULES_LOCK, rebuild)
+    await guardOpenTabs()
+  }
 
   async function snapshot(): Promise<Snapshot> {
     const state = await loadState(area)
@@ -148,6 +193,7 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
       problem: problemOf(state),
       pausedUntil: runningPause(state, time),
       changesAt: nextChange(state, time),
+      held: await holdsRules(state),
     }
   }
 
@@ -220,7 +266,8 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
     pause: async () => {
       await locks.request(STATE_LOCK, async () => {
         const state = await loadState(area)
-        if (state.list !== null && problemOf(state) !== null) {
+        const outdated = state.list !== null && problemOf(state) !== null
+        if (outdated || (await holdsRules(state))) {
           await saveState(area, { pausedUntil: now() + PAUSE_MS })
         }
       })
@@ -243,12 +290,6 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
       if (session === null) return 'done'
       return (await server.revoke(session.refreshToken)) ? 'done' : 'unconfirmed'
     },
-    guardTab: async (tabId, url) => {
-      const state = await loadState(area)
-      if (state.list === null) return
-      const site = blockingRule(state.list, new URL(url).hostname)
-      if (site === undefined || !blockedNow(state).includes(site.domain)) return
-      await chrome.tabs.update(tabId, { url: chrome.runtime.getURL(blockedPagePath(site.domain)) })
-    },
+    guardTab: async (tabId, url) => guard(await loadState(area), tabId, url),
   }
 }

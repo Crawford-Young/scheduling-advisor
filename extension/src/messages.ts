@@ -43,6 +43,8 @@ export interface Snapshot {
   readonly pausedUntil: number | null
   /** The next moment this answer goes out of date; null when none is ahead. */
   readonly changesAt: number | null
+  /** Whether the browser's last rules stand while the stored list cannot be read. */
+  readonly held: boolean
 }
 
 export type SignInResult = 'done' | 'unfinished' | Problem

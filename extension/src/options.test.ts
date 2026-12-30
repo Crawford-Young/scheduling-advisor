@@ -163,6 +163,18 @@ describe('the list of sites', () => {
     expect(rows()).toHaveLength(1)
   })
 
+  it('pauses when the stored list cannot be read', async () => {
+    await openSignedIn()
+    on.chrome.area.items.list = { rules: 'none' }
+    await open('options')
+    await said('problem', /^The stored list cannot be read/)
+    expect(shown('sites')).toBeNull()
+    expect(shown('checked')).toBeNull()
+    byId('pause').click()
+    await said('paused', `All blocking is paused until ${time('10:15')}`)
+    expect(shown('pause')).toBeNull()
+  })
+
   it('says why a check brought none, and pauses', async () => {
     await openSignedIn()
     expect(shown('pause')).toBeNull()

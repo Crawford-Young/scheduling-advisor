@@ -28,6 +28,16 @@ const PAGE_REQUESTS = [
   'other',
 ]
 const PRIORITY = 1
+/** Far above the ids of the rules for sites, which count up from 1. */
+export const PAUSE_RULE_ID = 1_000_000
+
+/** Lets every request through, over whatever else blocks it. */
+export const PAUSE_RULE: Rule = {
+  id: PAUSE_RULE_ID,
+  priority: PRIORITY + 1,
+  action: { type: 'allow' },
+  condition: { resourceTypes: [...PAGE, ...PAGE_REQUESTS] },
+}
 
 /** The blocked page for a site. It carries the listed name, never the address asked for. */
 export function blockedPagePath(domain: string): string {

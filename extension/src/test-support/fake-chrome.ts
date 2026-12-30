@@ -8,6 +8,7 @@ import type {
   Rule,
   RuleUpdate,
   StorageArea,
+  Tab,
   TabChange,
 } from '../chrome-api'
 
@@ -15,6 +16,7 @@ import type {
 // (storage, rules, alarms, granted sites) in plain fields, and every event
 // fired by hand. What outlives the service worker outlives a new Blocker too.
 
+const MINUTE_MS = 60_000
 export const EXTENSION_ID = 'mpddbpppkbajogekgolakhdlnmbkkmjo'
 
 export interface FakeStorage extends StorageArea {
@@ -62,7 +64,11 @@ export class FakeEvent<Args extends readonly unknown[]> implements ChromeEvent<
 export interface FakeChrome extends ChromeApi {
   readonly area: FakeStorage
   readonly alarmTimes: Map<string, AlarmTiming>
+  /** When each alarm fires next. */
+  readonly alarmDue: Map<string, number>
   readonly origins: Set<string>
+  /** The tabs that are open, with the addresses the extension may know. */
+  shownTabs: readonly Tab[]
   readonly openedTabs: { tabId: number; url: string }[]
   rules: readonly Rule[]
   optionsOpened: number
@@ -72,7 +78,7 @@ export interface FakeChrome extends ChromeApi {
   grantRequests: boolean
   readonly events: {
     readonly clicked: FakeEvent<[]>
-    readonly alarm: FakeEvent<[Alarm]>
+    readonly alarm: FakeEvent<[Pick<Alarm, 'name'>]>
     readonly added: FakeEvent<[]>
     readonly removed: FakeEvent<[]>
     readonly installed: FakeEvent<[{ readonly reason: string }]>
@@ -99,12 +105,15 @@ export function fakeChrome(): FakeChrome {
     tab: new FakeEvent(),
   }
   const alarmTimes = new Map<string, AlarmTiming>()
+  const alarmDue = new Map<string, number>()
   const origins = new Set<string>(['https://cybond.crawfordyoung.dev/*'])
   const fake: FakeChrome = {
     area,
     events,
     alarmTimes,
+    alarmDue,
     origins,
+    shownTabs: [],
     openedTabs: [],
     rules: [],
     optionsOpened: 0,
@@ -117,9 +126,17 @@ export function fakeChrome(): FakeChrome {
       }),
     action: { onClicked: events.clicked },
     alarms: {
-      create: async (name, timing) => void alarmTimes.set(name, timing),
+      create: async (name, timing) => {
+        alarmTimes.set(name, timing)
+        alarmDue.set(name, timing.when ?? Date.now() + timing.periodInMinutes! * MINUTE_MS)
+      },
       clear: async (name) => alarmTimes.delete(name),
-      get: async (name) => (alarmTimes.has(name) ? { name } : undefined),
+      get: async (name) => {
+        const scheduledTime = alarmDue.get(name)
+        return scheduledTime === undefined || !alarmTimes.has(name)
+          ? undefined
+          : { name, scheduledTime }
+      },
       onAlarm: events.alarm,
     },
     declarativeNetRequest: {
@@ -160,6 +177,7 @@ export function fakeChrome(): FakeChrome {
     },
     storage: { local: area, onChanged: events.stored },
     tabs: {
+      query: async () => fake.shownTabs,
       update: async (tabId, { url }) => fake.openedTabs.push({ tabId, url }),
       onUpdated: events.tab,
     },

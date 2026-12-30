@@ -36,6 +36,9 @@ export function onClick(button: HTMLElement, act: () => Promise<void>): void {
   })
 }
 
+/** The longest wait a timer takes; asked for more, it fires at once. */
+const MAX_DELAY_MS = 2_147_483_647
+
 /**
  * Draws now, and whenever a snapshot goes out of date: something was stored,
  * a window or a pause began or ended, or the tab is shown again.
@@ -45,7 +48,9 @@ export function follow(chrome: ChromeApi, draw: (snapshot: Snapshot) => void): (
   const redraw = async (): Promise<void> => {
     const snapshot = await ask(chrome, 'snapshot')
     clearTimeout(timer)
-    if (snapshot.changesAt !== null) timer = setTimeout(redraw, snapshot.changesAt - Date.now())
+    if (snapshot.changesAt !== null) {
+      timer = setTimeout(redraw, Math.min(snapshot.changesAt - Date.now(), MAX_DELAY_MS))
+    }
     draw(snapshot)
   }
   chrome.storage.onChanged.addListener(redraw)

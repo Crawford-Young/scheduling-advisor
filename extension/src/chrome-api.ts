@@ -15,6 +15,8 @@ export interface StorageArea {
 
 export interface Alarm {
   readonly name: string
+  /** When it fires next, in milliseconds. */
+  readonly scheduledTime: number
 }
 
 export interface AlarmTiming {
@@ -35,7 +37,7 @@ export interface RuleCondition {
 }
 
 export interface RuleAction {
-  readonly type: 'block' | 'redirect'
+  readonly type: 'allow' | 'block' | 'redirect'
   readonly redirect?: { readonly extensionPath: string }
 }
 
@@ -61,6 +63,12 @@ export type MessageListener = (
   sendResponse: (reply: unknown) => void,
 ) => boolean
 
+export interface Tab {
+  readonly id?: number
+  /** Told only for a site the extension has access to. */
+  readonly url?: string
+}
+
 export interface TabChange {
   readonly url?: string
 }
@@ -71,7 +79,7 @@ export interface ChromeApi {
     create(name: string, timing: AlarmTiming): Promise<void>
     clear(name: string): Promise<boolean>
     get(name: string): Promise<Alarm | undefined>
-    readonly onAlarm: ChromeEvent<(alarm: Alarm) => void>
+    readonly onAlarm: ChromeEvent<(alarm: Pick<Alarm, 'name'>) => void>
   }
   readonly declarativeNetRequest: {
     getDynamicRules(): Promise<readonly { readonly id: number }[]>
@@ -106,6 +114,7 @@ export interface ChromeApi {
     readonly onChanged: ChromeEvent<() => void>
   }
   readonly tabs: {
+    query(filter: Readonly<Record<string, never>>): Promise<readonly Tab[]>
     update(tabId: number, properties: { readonly url: string }): Promise<unknown>
     readonly onUpdated: ChromeEvent<(tabId: number, change: TabChange) => void>
   }

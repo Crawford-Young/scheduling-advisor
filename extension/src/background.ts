@@ -1,7 +1,7 @@
 import './zod-jitless'
 import { createBlocker, EDGE_ALARM } from './blocker'
 import type { ChromeApi } from './chrome-api'
-import { CHECK_EVERY_MINUTES } from './config'
+import { CHECK_EVERY_MINUTES, MINUTE_MS } from './config'
 import type { Replies, Request } from './messages'
 
 // The service worker: which browser event leads to which act of the blocker.
@@ -66,8 +66,10 @@ chrome.runtime.onMessage.addListener((message, { id }, sendResponse) => {
 
 async function start(): Promise<void> {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
-  // The browser can lose an alarm; one that is there keeps its own time.
-  if ((await chrome.alarms.get(CHECK_ALARM)) === undefined) {
+  // The browser can lose an alarm, and one set before the clock went back is far
+  // ahead. Any other keeps its own time.
+  const next = (await chrome.alarms.get(CHECK_ALARM))?.scheduledTime ?? Infinity
+  if (next - Date.now() > CHECK_EVERY_MINUTES * MINUTE_MS) {
     await chrome.alarms.create(CHECK_ALARM, { periodInMinutes: CHECK_EVERY_MINUTES })
   }
   await blocker.apply()

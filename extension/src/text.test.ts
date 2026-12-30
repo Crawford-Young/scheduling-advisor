@@ -6,7 +6,7 @@ import {
   checkedText,
   createClock,
   pauseText,
-  problemText,
+  noticeText,
   siteStateText,
   signInText,
   titlesText,
@@ -29,6 +29,7 @@ const snapshot = (view: SiteView, more: Partial<Snapshot> = {}): Snapshot => ({
   problem: null,
   pausedUntil: null,
   changesAt: null,
+  held: false,
   ...more,
 })
 const waiting = (opensAt: number) => site({ kind: 'waiting', opensAt, title: 'Puzzles' })
@@ -40,6 +41,19 @@ describe('the clock', () => {
     expect(clock.when(at('14:05'), NOW)).toBe('14:05')
     expect(clock.when(at('09:00') + DAY_MS, NOW)).toBe('tomorrow at 09:00')
     expect(clock.when(at('09:00') - DAY_MS, NOW)).toBe('Mon 9 Mar, 09:00')
+  })
+
+  it.each([
+    // The clocks go forward on the 8th: that day has 23 hours.
+    ['2026-03-07T23:30:00-05:00', '2026-03-08T12:00:00-04:00', 'tomorrow at 12:00'],
+    ['2026-03-07T23:30:00-05:00', '2026-03-09T00:15:00-04:00', 'Mon 9 Mar, 00:15'],
+    // And back on 1 November: 25 hours.
+    ['2026-11-01T00:30:00-04:00', '2026-11-02T08:00:00-05:00', 'tomorrow at 08:00'],
+    ['2026-11-01T00:30:00-04:00', '2026-11-01T23:45:00-05:00', '23:45'],
+    ['2026-12-31T20:00:00-05:00', '2027-01-01T09:00:00-05:00', 'tomorrow at 09:00'],
+  ])('goes by the calendar day across a clock change (%s, %s)', (now, moment, words) => {
+    const local = createClock('en-GB', 'America/New_York')
+    expect(local.when(Date.parse(moment), Date.parse(now))).toBe(words)
   })
 
   it("follows the reader's own locale and time zone", () => {
@@ -129,8 +143,10 @@ describe('the options page', () => {
 
 describe('how old the list is', () => {
   it('says when it was last read', () => {
-    expect(checkedText(at('09:55'), NOW, clock)).toBe('Last checked 09:55')
-    expect(checkedText(null, NOW, clock)).toBe('Not checked yet')
+    expect(checkedText({ checkedAt: at('09:55'), held: false }, NOW, clock)).toBe(
+      'Last checked 09:55',
+    )
+    expect(checkedText({ checkedAt: null, held: false }, NOW, clock)).toBe('Not checked yet')
   })
 
   it.each([
@@ -141,11 +157,13 @@ describe('how old the list is', () => {
     ['offline', /reached/],
     ['access', /site access/],
   ] as const)('says why it is not newer (%s)', (problem: Problem, words) => {
-    expect(problemText(problem)).toMatch(words)
+    expect(noticeText({ problem, held: false })).toMatch(words)
+    expect(noticeText({ problem, held: true })).toMatch(words)
   })
 
   it('has nothing to explain when there is no problem', () => {
-    expect(problemText(null)).toBe('')
+    expect(noticeText({ problem: null, held: false })).toBe('')
+    expect(noticeText({ problem: null, held: true })).toMatch(/cannot be read/)
     expect(pauseText(null, NOW, clock)).toBe('')
     expect(pauseText(at('10:15'), NOW, clock)).toBe('All blocking is paused until 10:15')
   })

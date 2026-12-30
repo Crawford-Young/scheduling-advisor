@@ -18,11 +18,22 @@ export function createClock(locale?: string, timeZone?: string): Clock {
     month: 'short',
     timeZone,
   })
+  const numbers = new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    timeZone,
+  })
+  /** Counts calendar days, which a clock change makes shorter or longer than 24 hours. */
+  const dayNumber = (moment: number): number => {
+    const [month, date, year] = numbers.format(moment).split('/').map(Number)
+    return Date.UTC(year!, month! - 1, date) / DAY_MS
+  }
   return {
     when: (moment, now) => {
-      if (day.format(moment) === day.format(now)) return time.format(moment)
-      if (day.format(moment) === day.format(now + DAY_MS))
-        return `tomorrow at ${time.format(moment)}`
+      const days = dayNumber(moment) - dayNumber(now)
+      if (days === 0) return time.format(moment)
+      if (days === 1) return `tomorrow at ${time.format(moment)}`
       return `${day.format(moment).replace(',', '')}, ${time.format(moment)}`
     },
   }
@@ -49,8 +60,9 @@ const PROBLEMS: Readonly<Record<Problem, string>> = {
 }
 
 /** Why the list is not newer; empty when it is up to date. */
-export function problemText(problem: Problem | null): string {
-  return problem === null ? '' : PROBLEMS[problem]
+export function noticeText({ problem, held }: Pick<Snapshot, 'problem' | 'held'>): string {
+  if (problem !== null) return PROBLEMS[problem]
+  return held ? 'The stored list cannot be read. The next check brings a new one.' : ''
 }
 
 const FAULT = 'Cybond had a fault, so the sign-in did not finish. Try again later.'
@@ -70,7 +82,12 @@ export function signInText(result: SignInResult): string {
   return SIGN_IN[result]
 }
 
-export function checkedText(checkedAt: number | null, now: number, clock: Clock): string {
+export function checkedText(
+  { checkedAt, held }: Pick<Snapshot, 'checkedAt' | 'held'>,
+  now: number,
+  clock: Clock,
+): string {
+  if (held) return ''
   return checkedAt === null ? 'Not checked yet' : `Last checked ${clock.when(checkedAt, now)}`
 }
 
@@ -107,13 +124,27 @@ function blockedState(site: SiteView, problem: Problem | null, now: number, cloc
   return `${known} It opens during: ${site.titles.join(', ')}`
 }
 
+/** What the blocked page says while the browser's last rules stand without a list. */
+function heldText(paused: string): BlockedText {
+  if (paused !== '')
+    return { title: 'Blocking is paused', state: paused, open: false, pause: false }
+  return {
+    title: 'This site is blocked',
+    state: 'What was blocked at the last check stays blocked.',
+    open: false,
+    pause: true,
+  }
+}
+
 /** What the blocked page says about `domain`, the site it was opened for. */
 export function blockedText(
-  { sites, problem, pausedUntil }: Snapshot,
+  { sites, problem, pausedUntil, held }: Snapshot,
   domain: string,
   now: number,
   clock: Clock,
 ): BlockedText {
+  const paused = pauseText(pausedUntil, now, clock)
+  if (held) return heldText(paused)
   const site = sites.find((listed) => listed.domain === domain)
   if (site === undefined) {
     return {
@@ -123,7 +154,6 @@ export function blockedText(
       pause: false,
     }
   }
-  const paused = pauseText(pausedUntil, now, clock)
   const open = paused !== '' || site.status.kind === 'open'
   return {
     title: `${domain} is ${open ? 'open' : 'blocked'}`,

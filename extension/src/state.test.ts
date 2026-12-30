@@ -52,10 +52,18 @@ describe('the stored state', () => {
 })
 
 describe('readBlockedSites', () => {
-  it('takes an answer of the shared shape and nothing else', () => {
+  it('takes an answer of the shared shape, and leaves out what it does not know', () => {
     const { rules, windows } = LIST
     expect(readBlockedSites({ rules, windows })).toEqual({ rules, windows })
-    expect(readBlockedSites({ rules, windows, more: 1 })).toBeNull()
+    const more = { later: 1 }
+    const wider = {
+      rules: rules.map((rule) => ({ ...rule, ...more })),
+      windows: windows.map((window) => ({ ...window, ...more })),
+      ...more,
+    }
+    expect(readBlockedSites(wider)).toEqual({ rules, windows })
+    expect(readBlockedSites({ rules })).toBeNull()
+    expect(readBlockedSites({ rules: [{ domain: 7, titles: [] }], windows })).toBeNull()
     expect(readBlockedSites(undefined)).toBeNull()
   })
 

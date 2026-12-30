@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 29, 2026'
+const EFFECTIVE_DATE = 'December 30, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -272,8 +272,8 @@ export default function PrivacyPage(): React.JSX.Element {
               reads the sites you chose to block, with the event titles that open each, and the
               start, end and title of your events in the next 24 hours whose titles match. No other
               events, and no other details of an event, are sent to it. It cannot change anything in
-              Cybond. It asks about every 5 minutes, when your browser starts, when one of those
-              events starts or ends, and when you ask it to.
+              Cybond. It asks about every 5 minutes, and at times in between, such as when your
+              browser starts, when one of those events starts or ends, or when you ask it to.
             </li>
             <li>
               <strong className="text-foreground">What it stores on your device.</strong> The
@@ -286,10 +286,11 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">What it never does.</strong> The sites you open
               are checked against your list on your device. If you allow the extension access to a
               site on your list, your browser tells it the address of each page you open there. It
-              uses that only to move a blocked page to its own, and does not keep it. It never sends
-              the pages you visit, your browsing history, or whether a site was blocked to Cybond or
-              to anyone else. What it reads is not sold, used for advertising, or shared with
-              anyone.
+              uses that only to move a blocked page to its own, and does not keep it. It needs
+              access to Cybond to read your list, so your browser tells it the addresses of Cybond
+              pages too; it ignores them. It never sends the pages you visit, your browsing history,
+              or whether a site was blocked to Cybond or to anyone else. What it reads is not sold,
+              used for advertising, or shared with anyone.
             </li>
             <li>
               <strong className="text-foreground">What Cybond records.</strong> Cybond keeps when

@@ -6,8 +6,8 @@ import { ask, byId, follow, onClick, say } from './page'
 import {
   checkedText,
   createClock,
+  noticeText,
   pauseText,
-  problemText,
   signInText,
   siteStateText,
   titlesText,
@@ -108,15 +108,15 @@ function draw(snapshot: Snapshot): void {
   const now = Date.now()
   const signedOut = snapshot.account === 'signedOut'
   say(account, ACCOUNT[snapshot.account])
-  say(problem, problemText(snapshot.problem))
-  say(checked, signedOut ? '' : checkedText(snapshot.checkedAt, now, clock))
+  say(problem, noticeText(snapshot))
+  say(checked, signedOut ? '' : checkedText(snapshot, now, clock))
   say(paused, pauseText(snapshot.pausedUntil, now, clock))
   signIn.hidden = snapshot.account === 'signedIn'
   signIn.textContent = signedOut ? 'Sign in to Cybond' : 'Sign in again'
   signOut.hidden = signedOut
   check.hidden = snapshot.account !== 'signedIn'
-  pause.hidden =
-    snapshot.problem === null || snapshot.pausedUntil !== null || snapshot.sites.length === 0
+  const outdated = snapshot.problem !== null && snapshot.sites.length > 0
+  pause.hidden = snapshot.pausedUntil !== null || !(snapshot.held || outdated)
   // Without a first answer nothing is known of the list, not even that it is empty.
   sites.hidden = snapshot.checkedAt === null
   drawSites(snapshot.sites, now)

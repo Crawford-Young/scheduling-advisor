@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { blockedSitesSchema, siteDomainSchema, type BlockedSites } from '@/lib/site-blocking'
+import {
+  readableBlockedSitesSchema,
+  siteDomainSchema,
+  type BlockedSites,
+} from '@/lib/site-blocking'
 import type { StorageArea } from './chrome-api'
 import type { Problem } from './messages'
 
@@ -49,7 +53,7 @@ const isSite = (domain: string): boolean =>
   siteDomainSchema.safeParse(domain).success && new URL(`https://${domain}`).hostname === domain
 
 /** The list as answered, each name taken exactly as sent. */
-const listShape = blockedSitesSchema.transform(({ rules, windows }) => ({
+const listShape = readableBlockedSitesSchema.transform(({ rules, windows }) => ({
   rules: rules.filter(({ domain }) => isSite(domain)),
   windows,
 }))
@@ -69,11 +73,9 @@ export function readBlockedSites(body: unknown): BlockedSites | null {
 }
 
 function readStoredList(value: unknown): StoredList | null {
-  const read = fetchedAtSchema.loose().safeParse(value).data
-  if (read === undefined) return null
-  const { fetchedAt, ...answer } = read
-  const list = readBlockedSites(answer)
-  return list && { ...list, fetchedAt }
+  const list = readBlockedSites(value)
+  const read = fetchedAtSchema.safeParse(value).data
+  return list && read ? { ...list, ...read } : null
 }
 
 export async function loadState(area: StorageArea): Promise<State> {

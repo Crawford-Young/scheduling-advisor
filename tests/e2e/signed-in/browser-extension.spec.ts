@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import type { BrowserContext, Page } from '@playwright/test'
+import type { BlockedSites } from '@/lib/site-blocking'
 import { AXE_SOURCE, axeViolations } from '../support/axe'
 import {
   createSession,
@@ -32,6 +33,7 @@ const TEST_TIMEOUT_MS = 240_000
 // /oauth/consent may compile cold on the dev server.
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
 // Chrome holds an alarm to at least half a minute from when it was set.
 const TO_EDGE_MS = 45_000
 const EDGE_TIMEOUT_MS = 90_000
@@ -150,6 +152,31 @@ async function stopWorker(context: BrowserContext, page: Page): Promise<void> {
   await devtools.detach()
 }
 
+interface ExtensionPage {
+  readonly chrome: {
+    readonly storage: {
+      readonly local: {
+        get(key: string): Promise<Record<string, unknown>>
+        set(items: object): Promise<void>
+      }
+    }
+  }
+}
+
+/** Writes over what the extension keeps. */
+async function store(options: Page, items: object): Promise<void> {
+  await options.evaluate(async (parts) => {
+    await (globalThis as unknown as ExtensionPage).chrome.storage.local.set(parts)
+  }, items)
+}
+
+async function storedList(options: Page): Promise<BlockedSites> {
+  const { list } = await options.evaluate(() =>
+    (globalThis as unknown as ExtensionPage).chrome.storage.local.get('list'),
+  )
+  return list as BlockedSites
+}
+
 test('blocks the listed sites, opens one for its event and closes it at the end', async ({
   extension: { context, network, userId, options, errors },
   baseURL,
@@ -212,14 +239,7 @@ test('stays blocked without Cybond, with a pause that ends on its own', async ({
 
   // The last of the 15 minutes: only the stored end is brought nearer.
   const end = Date.now() + TO_EDGE_MS
-  await options.evaluate(async (pausedUntil) => {
-    const { storage } = (
-      globalThis as unknown as {
-        chrome: { storage: { local: { set(items: object): Promise<void> } } }
-      }
-    ).chrome
-    await storage.local.set({ pausedUntil })
-  }, end)
+  await store(options, { pausedUntil: end })
   await options.reload()
   await expect(options.getByText(/^All blocking is paused until/)).toBeVisible()
   await expect
@@ -227,6 +247,39 @@ test('stays blocked without Cybond, with a pause that ends on its own', async ({
     .toBe(BLOCKED_PAGE)
   expect(Date.now()).toBeGreaterThanOrEqual(end)
   await expect(tab.getByRole('button', { name: 'Pause for 15 minutes' })).toBeVisible()
+})
+
+test('acts on what is stored without Cybond: a tab left open, and a list it cannot read', async ({
+  extension: { context, network, userId, options },
+}) => {
+  const tab = await context.newPage()
+  const start = new Date(Date.now() - 2 * MINUTE_MS)
+  await seedTimedEvent(userId, TITLE, start, new Date(Date.now() + HOUR_MS))
+  await refresh(options, /^Open until/)
+  expect(await visit(tab, `http://${SITE}/`)).toBe(`http://${SITE}/`)
+
+  // The window ended while no worker ran, so the browser's rules still let the site load.
+  network.setApp('down')
+  const list = await storedList(options)
+  await stopWorker(context, options)
+  const end = new Date(Date.now() - MINUTE_MS).toISOString()
+  await store(options, { list: { ...list, windows: list.windows.map((w) => ({ ...w, end })) } })
+  await expect.poll(() => tab.url()).toBe(BLOCKED_PAGE)
+
+  await store(options, { list: { rules: 'none' } })
+  await expect(options.getByText(/^The stored list cannot be read/)).toBeVisible()
+  expect(await visit(tab, `http://${SITE}/`)).toBe(BLOCKED_PAGE)
+  await expectRefused(context, `http://${PLAIN_SITE}/`)
+  await expect(tab.getByRole('heading', { name: 'This site is blocked' })).toBeVisible()
+  await tab.getByRole('button', { name: 'Pause for 15 minutes' }).click()
+  await expect(tab.getByRole('heading', { name: 'Blocking is paused' })).toBeVisible()
+  expect(await visit(tab, `http://${SITE}/`)).toBe(`http://${SITE}/`)
+  expect(await visit(tab, `http://${PLAIN_SITE}/`)).toBe(`http://${PLAIN_SITE}/`)
+
+  await store(options, { pausedUntil: Date.now() })
+  await expect(options.getByRole('button', { name: 'Pause for 15 minutes' })).toBeVisible()
+  expect(await visit(tab, `http://${SITE}/`)).toBe(BLOCKED_PAGE)
+  await expectRefused(context, `http://${PLAIN_SITE}/`)
 })
 
 test('keeps the list and offers the pause whatever Cybond answers, until signed out', async ({

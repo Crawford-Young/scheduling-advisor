@@ -22,7 +22,7 @@ export const CONNECTIONS_URL = `${ORIGIN}/settings#connected-apps`
 /** The host permission the manifest asks for. */
 export const CYBOND_ACCESS = `${ORIGIN}/*`
 
-const MINUTE_MS = 60_000
+export const MINUTE_MS = 60_000
 export const CHECK_EVERY_MINUTES = 5
 const PAUSE_MINUTES = 15
 export const PAUSE_MS = PAUSE_MINUTES * MINUTE_MS

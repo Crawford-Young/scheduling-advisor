@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBlocker, type Blocker } from './blocker'
 import { FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
 import { FakeCybond } from './test-support/fake-cybond'
@@ -68,6 +68,7 @@ describe('before a sign-in', () => {
       problem: null,
       pausedUntil: null,
       changesAt: null,
+      held: false,
     })
   })
 })
@@ -92,6 +93,7 @@ describe('signing in', () => {
       problem: null,
       pausedUntil: null,
       changesAt: at('12:00'),
+      held: false,
     })
   })
 
@@ -420,6 +422,74 @@ describe('signed in', () => {
   })
 
   describe('damaged storage', () => {
+    const damageList = () => {
+      chrome.area.items.list = { rules: 'none' }
+    }
+    /** Whether the browser lets every request through, over the rules it keeps. */
+    const allOpen = () => {
+      const top = Math.max(...chrome.rules.map(({ priority }) => priority))
+      return chrome.rules.some(
+        ({ priority, action, condition: { resourceTypes, ...only } }) =>
+          action.type === 'allow' &&
+          priority === top &&
+          resourceTypes.includes('main_frame') &&
+          resourceTypes.includes('xmlhttprequest') &&
+          Object.keys(only).length === 0,
+      )
+    }
+
+    it.each([
+      ['before a check', () => Promise.resolve(), null],
+      [
+        'after one that brought no list',
+        async () => {
+          goOffline()
+          await blocker.check()
+        },
+        'offline',
+      ],
+    ] as const)(
+      'pauses without a readable list, then blocks again (%s)',
+      async (_, act, problem) => {
+        damageList()
+        await act()
+        expect(await blocker.snapshot()).toMatchObject({ held: true, problem, checkedAt: null })
+        expect(allOpen()).toBe(false)
+        expect(await blocker.pause()).toMatchObject({
+          held: true,
+          pausedUntil: at('10:15'),
+          changesAt: at('10:15'),
+        })
+        expect(allOpen()).toBe(true)
+        expect(chrome.alarmTimes.get('edge')).toEqual({ when: at('10:15') })
+        // Asked again, it does not add a second one.
+        await wake().apply()
+        expect(allOpen()).toBe(true)
+        now = at('10:15')
+        await wake().apply()
+        expect(allOpen()).toBe(false)
+        expect(blocked()).toEqual([SITE, ALWAYS])
+        expect(chrome.alarmTimes.has('edge')).toBe(false)
+      },
+    )
+
+    it('takes the next list over a pause as over any other', async () => {
+      damageList()
+      await blocker.pause()
+      await blocker.check()
+      expect(await blocker.snapshot()).toMatchObject({ held: false, pausedUntil: at('10:15') })
+      expect(chrome.rules).toEqual([])
+      now = at('10:15')
+      await blocker.apply()
+      expect(blocked()).toEqual([SITE, ALWAYS])
+    })
+
+    it('has nothing to pause when nothing was blocked', async () => {
+      chrome.rules = []
+      damageList()
+      expect(await blocker.pause()).toMatchObject({ held: false, pausedUntil: null })
+    })
+
     it('keeps the browser rules in place until the list is read again', async () => {
       chrome.area.items.list = { rules: 'none' }
       await wake().apply()
@@ -454,6 +524,31 @@ describe('signed in', () => {
     ])('leaves %s alone', async (_, url) => {
       await blocker.guardTab(7, url)
       expect(chrome.openedTabs).toEqual([])
+    })
+
+    it('goes there when its window ends, and every other tab stays', async () => {
+      now = at('12:30')
+      await blocker.apply()
+      chrome.shownTabs = [
+        { id: 1, url: 'https://cybond.crawfordyoung.dev/calendar' },
+        { id: 2, url: `https://${SITE}/` },
+        // A site without access: the browser does not say what the tab shows.
+        { id: 3 },
+        { url: `https://${SITE}/` },
+        { id: 4, url: `https://www.${SITE}/watch` },
+      ]
+      await blocker.apply()
+      expect(chrome.openedTabs).toEqual([])
+      // One closed meanwhile keeps no other from moving.
+      const update = chrome.tabs.update
+      vi.spyOn(chrome.tabs, 'update').mockImplementation((tabId, properties) =>
+        tabId === 2 ? Promise.reject(new Error('No tab with id: 2.')) : update(tabId, properties),
+      )
+      now = at('13:00')
+      await blocker.apply()
+      expect(chrome.openedTabs).toEqual([
+        { tabId: 4, url: `chrome-extension://${chrome.runtime.id}/blocked.html?site=${SITE}` },
+      ])
     })
 
     it('leaves every site alone once signed out', async () => {

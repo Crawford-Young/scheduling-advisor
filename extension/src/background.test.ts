@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { config } from 'zod'
 import { FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
 import { FakeCybond } from './test-support/fake-cybond'
 import { at, listOf, windowOf } from './test-support/lists'
@@ -59,6 +60,40 @@ describe('the service worker, each time it starts', () => {
     await start()
     await vi.waitFor(() => expect(create).toHaveBeenCalled())
     expect(create.mock.calls.map(([name]) => name)).not.toContain('check')
+  })
+
+  it('sets the check anew when a clock set back left it far ahead', async () => {
+    await start()
+    await vi.waitFor(() => expect(chrome.alarmDue.get('check')).toBe(at('10:05')))
+    vi.setSystemTime(at('08:00'))
+    await start()
+    await vi.waitFor(() => expect(chrome.alarmDue.get('check')).toBe(at('08:05')))
+  })
+
+  it('moves a tab the browser brought back to the blocked page, with Cybond out of reach', async () => {
+    cybond.overrides.set(LIST_PATH, () => Promise.reject(new TypeError('Failed to fetch')))
+    chrome.origins.add(`*://*.${SITE}/*`)
+    vi.setSystemTime(at('12:30'))
+    await start()
+    await vi.waitFor(() => expect(chrome.alarmTimes.get('edge')).toEqual({ when: at('13:00') }))
+    expect(blocksSite()).toBe(false)
+
+    // Closed inside the window and opened after its end: the tab loads before the worker runs.
+    chrome.shownTabs = [{ id: 7, url: `https://${SITE}/` }]
+    vi.setSystemTime(at('13:30'))
+    await start()
+    await vi.waitFor(() =>
+      expect(chrome.openedTabs).toEqual([
+        { tabId: 7, url: chrome.runtime.getURL(`/blocked.html?site=${SITE}`) },
+      ]),
+    )
+  })
+
+  it('compiles no code, which the extension pages refuse', async () => {
+    config({ jitless: false })
+    await start()
+    await vi.waitFor(() => expect(blocksSite()).toBe(true))
+    expect(config().jitless).toBe(true)
   })
 })
 

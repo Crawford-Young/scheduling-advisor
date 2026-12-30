@@ -6,6 +6,8 @@ import { blockingState } from './test-support/stored'
 import { createClock } from './text'
 
 const SITE = 'video.example'
+const HOUR_MS = 3_600_000
+const THIRTY_DAYS_MS = 720 * HOUR_MS
 const LIST_PATH = '/api/site-blocking'
 const clock = createClock()
 
@@ -50,6 +52,44 @@ describe('the blocked page', () => {
     await said('open', 'Open video.example')
     expect(byId('open').getAttribute('href')).toBe('https://video.example/')
     expect(shown('title')).toBe('video.example is open')
+  })
+
+  it('waits quietly for a change that is weeks away', async () => {
+    const start = at('10:00') + THIRTY_DAYS_MS
+    on.cybond.list = listOf(on.cybond.list.rules, [
+      {
+        start: new Date(start).toISOString(),
+        end: new Date(start + HOUR_MS).toISOString(),
+        title: 'Puzzles',
+      },
+    ])
+    Object.assign(on.chrome.area.items, blockingState(on.cybond, at('10:00')))
+    await openFor()
+    await said('title', 'video.example is blocked')
+    const asked = vi.spyOn(on.chrome.runtime, 'sendMessage')
+    await vi.advanceTimersByTimeAsync(HOUR_MS)
+    expect(asked).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(THIRTY_DAYS_MS - HOUR_MS)
+    await said('open', 'Open video.example')
+  })
+
+  it('pauses when the stored list cannot be read, and offers no way to a site it cannot name', async () => {
+    // The worker made its rules before the list was damaged.
+    await openFor()
+    await said('title', 'video.example is blocked')
+    on.chrome.area.items.list = { rules: 'none' }
+    await openFor()
+    await said('state', 'What was blocked at the last check stays blocked.')
+    expect(shown('title')).toBe('This site is blocked')
+    expect(shown('problem')).toMatch(/^The stored list cannot be read/)
+    expect(shown('checked')).toBeNull()
+    byId('pause').focus()
+    byId('pause').click()
+    await said('state', `All blocking is paused until ${sayTime('10:15')}`)
+    expect(shown('title')).toBe('Blocking is paused')
+    expect(shown('open')).toBeNull()
+    expect(shown('pause')).toBeNull()
+    await vi.waitFor(() => expect(document.activeElement).toBe(byId('check')))
   })
 
   it('checks again when asked, and shows a site that opened meanwhile', async () => {

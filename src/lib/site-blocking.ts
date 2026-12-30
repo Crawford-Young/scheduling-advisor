@@ -208,12 +208,20 @@ export interface BlockedSites {
   readonly windows: readonly UnblockWindow[]
 }
 
-/** `BlockedSites`, strict, so no other field can be added to it. */
+const blockedSiteShape = { domain: z.string(), titles: z.array(z.string()).readonly() }
+const windowShape = { start: z.iso.datetime(), end: z.iso.datetime(), title: z.string() }
+
+/** `BlockedSites` as sent: strict, so no other field can be added to it. */
 export const blockedSitesSchema = z.strictObject({
-  rules: z
-    .array(z.strictObject({ domain: z.string(), titles: z.array(z.string()).readonly() }))
-    .readonly(),
-  windows: z
-    .array(z.strictObject({ start: z.iso.datetime(), end: z.iso.datetime(), title: z.string() }))
-    .readonly(),
+  rules: z.array(z.strictObject(blockedSiteShape)).readonly(),
+  windows: z.array(z.strictObject(windowShape)).readonly(),
+})
+
+/**
+ * `BlockedSites` as the extension reads it: a field it does not know is left
+ * out, so an installed copy still reads the answer once a field is added.
+ */
+export const readableBlockedSitesSchema = z.object({
+  rules: z.array(z.object(blockedSiteShape)).readonly(),
+  windows: z.array(z.object(windowShape)).readonly(),
 })

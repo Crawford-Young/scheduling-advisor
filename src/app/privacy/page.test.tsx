@@ -114,7 +114,7 @@ describe('PrivacyPage', () => {
       expect(text).toContain('No other events, and no other details of an event')
       expect(text).toContain('It cannot change anything in Cybond')
       expect(text).toContain(
-        'about every 5 minutes, when your browser starts, when one of those events starts or ends, and when you ask it to',
+        'It asks about every 5 minutes, and at times in between, such as when your browser starts, when one of those events starts or ends, or when you ask it to',
       )
     })
 
@@ -131,6 +131,9 @@ describe('PrivacyPage', () => {
       expect(text).toContain('checked against your list on your device')
       expect(text).toContain(
         'your browser tells it the address of each page you open there. It uses that only to move a blocked page to its own, and does not keep it',
+      )
+      expect(text).toContain(
+        'It needs access to Cybond to read your list, so your browser tells it the addresses of Cybond pages too; it ignores them',
       )
       expect(text).toContain(
         'It never sends the pages you visit, your browsing history, or whether a site was blocked',
@@ -489,9 +492,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 29, 2026', () => {
+  it('is effective December 30, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 29, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 30, 2026/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
