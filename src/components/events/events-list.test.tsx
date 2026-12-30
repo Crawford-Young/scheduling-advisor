@@ -1073,10 +1073,14 @@ describe('EventsList — marking an event complete', () => {
   const haircut = row('evt-2', 'Haircut')
   const done = row('evt-1', 'Dentist', 'completed')
 
-  async function complete(label: string, shown: EventsListProps): Promise<typeof rerenderWith> {
+  async function complete(
+    label: string,
+    shown: EventsListProps,
+    press: (button: HTMLElement) => unknown = userEvent.setup().click,
+  ): Promise<typeof rerenderWith> {
     vi.mocked(updateEvent).mockResolvedValue({ data: { id: 'evt-1' } } as never)
     const view = render(<EventsList {...shown} />)
-    await userEvent.setup().click(screen.getByRole('button', { name: label }))
+    await press(screen.getByRole('button', { name: label }))
     await waitFor(() => expect(router.refresh).toHaveBeenCalled())
     function rerenderWith(next: EventsListProps): void {
       view.rerender(<EventsList {...next} />)
@@ -1121,7 +1125,7 @@ describe('EventsList — marking an event complete', () => {
     expect(screen.getByRole('button', { name: 'Mark complete: Dentist' })).toHaveFocus()
   })
 
-  it('follows the event into Past when Past shows it', async () => {
+  it('stays in its place in the list when Past shows the event', async () => {
     const shown = props({}, { past: true })
     const rerender = await complete('Mark complete: Dentist', shown)
 
@@ -1132,7 +1136,18 @@ describe('EventsList — marking an event complete', () => {
       ),
     )
 
-    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+  })
+
+  it('moves no focus after a tap that gave the button none', async () => {
+    const rerender = await complete('Mark complete: Dentist', props(), (button) => {
+      fireEvent.click(button)
+    })
+    expect(announced()).toContain('Marked Dentist complete.')
+
+    rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
+
+    expect(document.body).toHaveFocus()
   })
 
   it('moves focus to a group heading when its group empties', async () => {

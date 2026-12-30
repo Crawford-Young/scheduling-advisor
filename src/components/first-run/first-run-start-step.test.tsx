@@ -325,6 +325,25 @@ describe('FirstRunStartStep: ask Cy', () => {
   })
 })
 
+describe('FirstRunStartStep: while a first action runs', () => {
+  it.each([/Connect Google Calendar/, /Ask Cy to plan my week/])(
+    'keeps focus on %s and takes no second press',
+    async (name) => {
+      let settle: (done: boolean) => void = () => undefined
+      finishMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+      const { user } = renderStep()
+      const button = screen.getByRole('button', { name })
+      await user.click(button)
+      await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+      await user.keyboard('{Enter}')
+      expect(button).toHaveFocus()
+      expect(finishMock).toHaveBeenCalledTimes(1)
+      settle(false)
+      await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+    },
+  )
+})
+
 // A new user starts with no tokens, and Cy needs them: without any, the third
 // option is adding a first event, which works on its own.
 describe('FirstRunStartStep: no tokens', () => {

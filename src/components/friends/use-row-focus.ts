@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { useAnnouncement } from '@/components/common/use-announcement'
 import { focusFell } from '@/components/events/focus-fell'
 
 // Set on the first control of each row: where focus goes when a neighbor leaves.
@@ -13,7 +14,7 @@ interface LeavingRow {
 interface RowFocus {
   readonly listRef: React.RefObject<HTMLDivElement | null>
   /** For the list's live region, which must be mounted before this has text. */
-  readonly announcement: string
+  readonly announcement: React.JSX.Element | null
   /** Call when a row's action has succeeded, so the row is about to go. */
   readonly leaving: (id: string, announcement: string) => void
 }
@@ -26,7 +27,7 @@ interface RowFocus {
 export function useRowFocus(ids: readonly string[], onEmptied?: () => void): RowFocus {
   const listRef = React.useRef<HTMLDivElement>(null)
   const leavingRef = React.useRef<LeavingRow | null>(null)
-  const [announcement, setAnnouncement] = React.useState('')
+  const { announcement, announce } = useAnnouncement()
 
   React.useEffect(() => {
     const gone = leavingRef.current
@@ -40,7 +41,7 @@ export function useRowFocus(ids: readonly string[], onEmptied?: () => void): Row
 
   function leaving(id: string, message: string): void {
     leavingRef.current = { id, index: ids.indexOf(id) }
-    setAnnouncement(message)
+    announce(message)
   }
 
   return { listRef, announcement, leaving }

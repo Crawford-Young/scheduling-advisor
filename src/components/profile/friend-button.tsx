@@ -16,6 +16,7 @@ import {
 } from '@/components/friends/use-friend-action'
 import { RemoveFriendDialog } from '@/components/friends/remove-friend-dialog'
 import { HeldButton } from '@/components/common/held-button'
+import { useAnnouncement } from '@/components/common/use-announcement'
 import { focusFell } from '@/components/events/focus-fell'
 import type { FriendshipView } from '@/lib/friendship-view'
 
@@ -37,7 +38,7 @@ export function FriendButton({
   friendshipId,
 }: FriendButtonProps): React.JSX.Element {
   const { isPending, hasError, run } = useFriendRequestAction()
-  const [announcement, setAnnouncement] = React.useState('')
+  const { announcement, announce } = useAnnouncement()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
   const controlsRef = React.useRef<HTMLDivElement>(null)
@@ -57,7 +58,7 @@ export function FriendButton({
   function perform(action: () => Promise<FriendActionResult>, message: string): void {
     run(action, () => {
       pressedViewRef.current = view
-      setAnnouncement(message)
+      announce(message)
     })
   }
 
