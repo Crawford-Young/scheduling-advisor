@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -88,7 +88,7 @@ async function changeWake(user: UserEvent): Promise<void> {
   await user.type(screen.getByLabelText("I'm usually up"), '06:30')
 }
 
-/** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
+/** From step 1 to step 3, changing nothing. */
 async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Next' }))
   await screen.findByRole('heading', { level: 2, name: 'Your day' })
@@ -669,5 +669,30 @@ describe('FirstRun initial for a name that starts with an emoji', () => {
   it('draws the whole emoji', () => {
     renderFirstRun({ profile: { ...PROPS.profile, name: '👍🏽 Sam', image: null } })
     expect(screen.getByText('👍🏽')).toBeInTheDocument()
+  })
+})
+
+describe('FirstRun: buttons while saving', () => {
+  it('keeps focus on a refused Next and ignores a repeat press', async () => {
+    let settle: (result: unknown) => void = () => undefined
+    setUsernameMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    const next = screen.getByRole('button', { name: 'Next' })
+
+    await user.click(next)
+    await waitFor(() => expect(next).toHaveAttribute('aria-disabled', 'true'))
+    expect(screen.getByRole('button', { name: 'Skip setup' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    await user.keyboard('{Enter}')
+    expect(next).toBeEnabled()
+    expect(next).toHaveFocus()
+    expect(setUsernameMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => settle({ error: 'username_taken' }))
+    await waitFor(() => expect(next).not.toHaveAttribute('aria-disabled'))
+    expect(next).toHaveFocus()
   })
 })

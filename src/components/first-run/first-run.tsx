@@ -7,12 +7,12 @@ import {
   Avatar,
   AvatarFallback,
   AvatarImage,
-  Button,
   FEEDBACK_WIDGET_ATTR,
   Input,
   Label,
   TimeInput,
 } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { setUsername, saveProfile } from '@/server/actions/profile'
 import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
@@ -350,55 +350,55 @@ export function FirstRun({
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           {step < 2 ? (
-            <Button
+            <HeldButton
               type="button"
               variant="ghost"
               className="min-h-11"
               onClick={skip}
-              disabled={isPending}
+              busy={isPending}
             >
               Skip setup
-            </Button>
+            </HeldButton>
           ) : (
             <span />
           )}
           <div className="flex gap-2">
             {step > 0 && (
-              <Button
+              <HeldButton
                 type="button"
                 variant="outline"
                 className="min-h-11"
                 onClick={() => goTo(step - 1)}
-                disabled={isPending}
+                busy={isPending}
               >
                 Back
-              </Button>
+              </HeldButton>
             )}
             {step === 0 && (
-              <Button
+              <HeldButton
                 type="button"
                 className="min-h-11"
                 onClick={saveIdentity}
-                disabled={isPending}
+                busy={isPending}
               >
                 Next
-              </Button>
+              </HeldButton>
             )}
             {step === 1 && (
-              <Button type="button" className="min-h-11" onClick={saveHours} disabled={isPending}>
+              <HeldButton type="button" className="min-h-11" onClick={saveHours} busy={isPending}>
                 Next
-              </Button>
+              </HeldButton>
             )}
             {step === 2 && (
-              <Button
+              <HeldButton
                 type="button"
                 variant="ghost"
                 className="min-h-11"
                 onClick={skip}
-                disabled={isPending}
+                busy={isPending}
               >
                 Skip
-              </Button>
+              </HeldButton>
             )}
           </div>
         </div>

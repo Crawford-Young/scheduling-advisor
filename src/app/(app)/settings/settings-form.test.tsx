@@ -338,6 +338,27 @@ describe('the save bar', () => {
     scroll.mockRestore()
   })
 
+  it('names the container it falls back to', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    expect(screen.getByRole('group', { name: 'Settings' })).toHaveFocus()
+  })
+
+  it.each(['Save', 'Discard'])(
+    'returns a keyboard press of %s to the field last changed',
+    async (name) => {
+      const user = userEvent.setup()
+      renderForm()
+      await user.type(screen.getByLabelText('Name'), '!')
+      act(() => screen.getByRole('button', { name }).focus())
+      await user.keyboard('{Enter}')
+      expect(bar()).toBeNull()
+      expect(screen.getByLabelText('Name')).toHaveFocus()
+    },
+  )
+
   it('does not take focus on first render', () => {
     renderForm()
     expect(document.body).toHaveFocus()
@@ -375,7 +396,12 @@ describe('the save bar', () => {
     )
     await user.type(screen.getByLabelText('Name'), '!')
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    const saving = screen.getByRole('button', { name: 'Saving…' })
+    // Not `disabled`, which would drop the focus of whoever pressed it.
+    expect(saving).toHaveAttribute('aria-disabled', 'true')
+    expect(saving).toBeEnabled()
+    expect(saving).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Discard' })).toHaveAttribute('aria-disabled', 'true')
     await act(async () => finish())
     expect(bar()).toBeNull()
   })
