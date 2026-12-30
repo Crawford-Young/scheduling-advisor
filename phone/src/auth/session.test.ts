@@ -104,6 +104,11 @@ describe('signing in', () => {
     const setItem = items.setItem
     items.setItem = (key, value) =>
       key === TOKENS_KEY ? Promise.reject(new Error('full')) : setItem(key, value)
+    const removeItem = items.removeItem
+    items.removeItem = async (key) => {
+      if (key === TOKENS_KEY) await nextTick()
+      await removeItem(key)
+    }
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'storage' })
     expect(await start().session.restore()).toBe('signed_out')
     expect(await session.restore()).toBe('signed_out')
@@ -316,6 +321,18 @@ describe('a sign-in that is over before its code is exchanged', () => {
     await nextTick()
     expect(server.liveSignIns()).toBe(1)
     expect(server.accepts((await tokens.getAccessToken())!)).toBe(true)
+  })
+
+  it('leaves the next one shared between two taps when it ends', async () => {
+    const { session, browser, pages, release, signIn, clearCaches } = await exchanging()
+    await session.signOut({ confirm: [], clearCaches })
+    browser.open = () => new Promise(() => undefined)
+    void session.signIn({ clearCaches })
+    release()
+    expect(await signIn).toEqual({ kind: 'cancelled' })
+    void session.signIn({ clearCaches })
+    await nextTick()
+    expect(pages).toHaveLength(2)
   })
 
   /** Two at once: the browser said "closed", its link came late, and a second one was started. */
