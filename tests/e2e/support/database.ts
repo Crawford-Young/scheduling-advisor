@@ -2573,6 +2573,24 @@ export async function seedConnectedApp(userId: string): Promise<SeededConnection
   return { clientId, clientName }
 }
 
+/** A site on the person's blocking list, open during events with one of these titles. */
+export async function seedBlockedSite(
+  userId: string,
+  domain: string,
+  unblockTitles: readonly string[] = [],
+): Promise<void> {
+  await db.insert(schema.siteBlockRules).values({ userId, domain, unblockTitles })
+}
+
+/** Ends every app connection of the person, as Disconnect does for one. */
+export async function endConnectionsOf(userId: string): Promise<void> {
+  await db.delete(schema.oauthGrants).where(eq(schema.oauthGrants.userId, userId))
+}
+
+export async function setAccountPlan(userId: string, plan: OAuthUserPlan): Promise<void> {
+  await db.update(schema.users).set({ plan }).where(eq(schema.users.id, userId))
+}
+
 /** Deletes an OAuth client; its grants, codes and tokens cascade. */
 export async function deleteOAuthClient(clientId: string): Promise<void> {
   await db.delete(schema.oauthClients).where(eq(schema.oauthClients.id, clientId))

@@ -49,6 +49,7 @@ just e2e          # playwright
 just lint         # eslint + prettier
 just typecheck    # tsc --noEmit
 just check        # full CI suite: lint, typecheck, test, e2e
+just extension    # build the site blocking browser extension (extension/README.md)
 ```
 
 Copy `.env.example` to `.env.local` and fill in all values except `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, which is optional: unset means action ids change every build, and production should set it. `t3-env` validates at startup. `TOKEN_ENC_KEY` is the OAuth-token encryption key: 32 random bytes, base64-encoded (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). Rotating it invalidates every stored calendar connection (users are asked to reconnect).

@@ -23,6 +23,9 @@
 # production
 /build
 
+# browser extension, built by `just extension`
+/extension/dist/
+
 # misc
 .DS_Store
 *.pem

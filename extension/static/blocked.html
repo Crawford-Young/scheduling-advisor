@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Blocked by Cybond Site Blocker</title>
+    <link rel="icon" href="icons/32.png" />
+    <link rel="stylesheet" href="page.css" />
+  </head>
+  <body class="centered">
+    <main class="card">
+      <img src="icons/48.png" alt="" width="48" height="48" />
+      <h1 id="title">This site is blocked</h1>
+      <div role="status">
+        <p id="state" class="lead"></p>
+        <p id="problem" class="problem" hidden></p>
+        <p id="checked" class="muted"></p>
+      </div>
+      <div class="actions">
+        <a id="open" class="button primary" rel="noreferrer" hidden></a>
+        <button id="pause" class="button" type="button" hidden>Pause for 15 minutes</button>
+        <button id="check" class="button" type="button">Check again</button>
+      </div>
+      <p class="links"><a href="options.html">Extension options</a></p>
+    </main>
+    <script src="blocked.js"></script>
+  </body>
+</html>

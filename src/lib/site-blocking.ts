@@ -56,7 +56,10 @@ export type RemoveSiteRuleResult = SiteRuleRemoved | SiteRuleFailure
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
 const WEB_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:'])
 const WWW = 'www.'
-/** Endings shaped like `co.uk`, under which others hold their own domains. No full suffix list here. */
+/**
+ * Endings under which others hold their own domains: these seven plus a two-letter
+ * country, `co.uk` for one. Others (`me.uk`, `or.jp`) are not recognised: no suffix list here.
+ */
 const SHARED_ENDING = /^(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/
 /** Two labels or more, each 1 to 63 letters, digits and inner hyphens; the last not all digits. */
 const DOMAIN =

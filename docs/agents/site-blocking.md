@@ -6,7 +6,7 @@ A person lists sites to block and, per site, the event titles that open it. Cybo
 
 - **The table** is `site_block_rules` (migration 0068, `docs/agents/database-and-migrations.md`): one row per person and domain, with the titles in `unblock_titles`. A rule with no title is always blocked.
 - **`src/server/site-blocking/store.ts` is its only reader and writer.** A plain server-only module: every function takes the caller's `userId` (from `auth()` in the settings page and the actions, from the verified token in the endpoint) and binds it in SQL. `tests/unit/site-blocking-privacy.test.ts` holds who may load it. Rules are owner-only: no profile, friend, search, Cy or MCP reader.
-- **What a site may be** is decided once, by `siteDomainSchema` in `src/lib/site-blocking.ts` (pure, so the extension can share it). A typed host or a pasted http(s) URL becomes a bare host: lower case, punycode, no `www.` (kept where only an ending such as `co.uk` would be left), port, path or query. Refused: IP addresses in any spelling, single labels, names with underscores, a URL with a user name, and Cybond's own host, any name under it and any domain that holds it (subdomains are blocked too). A public suffix such as `co.uk` is accepted as typed, and blocks every site under it: telling them apart needs a suffix list this repo does not carry.
+- **What a site may be** is decided once, by `siteDomainSchema` in `src/lib/site-blocking.ts` (pure, so the extension can share it). A typed host or a pasted http(s) URL becomes a bare host: lower case, punycode, no `www.` (kept where only `ac`, `co`, `com`, `edu`, `gov`, `net` or `org` plus a two-letter country would be left, as in `www.co.uk`; other shared endings, `me.uk` or `or.jp`, are not recognised and lose it), port, path or query. Refused: IP addresses in any spelling, single labels, names with underscores, a URL with a user name, and Cybond's own host, any name under it and any domain that holds it (subdomains are blocked too). A public suffix such as `co.uk` is accepted as typed, and blocks every site under it: telling them apart needs a suffix list this repo does not carry.
 - **Limits:** 100 sites (`MAX_SITE_RULES`, in the insert itself), 20 titles per site, a title as long as an event's.
 - **A stored row is checked on the way out too.** The table takes any lower-case text as a domain and any list as titles, so `listSiteRules` leaves out a row the settings could not have written (`storedSiteRule`): one such row never fails the page or the endpoint. Tighten the write rules and rows written before drop out of both, so migrate them first.
 - **Titles match whole**, with case and the spaces around them aside: `titleKey` (trim, NFC, lower case). Compare titles with it and nothing else, in the extension too.
@@ -64,6 +64,35 @@ The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`)
 - **MCP discovery documents do not list `blocker:read`.** The extension is built with its endpoints and needs no discovery.
 - The grant shows in Settings → Connected apps, and Disconnect ends it like any other.
 
+## The extension
+
+`extension/` holds it: Manifest V3, for Chrome and Edge from version 120, plain TypeScript with no framework. `extension/README.md` says how to build and load it.
+
+| File                              | What it holds                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------------- |
+| `src/blocker.ts`                  | what it does: check, apply, pause, sign in, sign out                                |
+| `src/server.ts`                   | the three requests to Cybond and the sign-in's PKCE request                         |
+| `src/state.ts`                    | all that is stored, each part checked with Zod as it is read                        |
+| `src/schedule.ts`, `src/rules.ts` | pure: what is open at a moment, and the browser rules for it                        |
+| `src/background.ts`               | the service worker: which browser event leads to which act                          |
+| `src/blocked.ts`, `options.ts`    | the two pages. They ask the worker and draw its snapshot; every sentence: `text.ts` |
+| `build/`, `build.mjs`             | the build: esbuild, not minified, and a zip that is the same bytes every time       |
+
+- **The worker keeps nothing in memory.** The browser stops it when idle. Every act reads the state from `chrome.storage.local` (trusted contexts only), does its work and writes it back, under `navigator.locks`: one exchange with Cybond at a time, so a refresh token is never sent twice, and the new pair is stored before it is used.
+- **When it asks Cybond:** every 5 minutes, at each edge, at install, at browser start, after a sign-in and when asked. An **edge** is the next moment a window starts or ends or a pause ends. It has its own alarm, and the rules move from what is stored before Cybond is asked. Chrome holds an alarm to at least half a minute from when it is set, so an event that ends sooner than that after a check closes a little late.
+- **Site access decides the rule.** The only required host is Cybond's. A `redirect` rule does nothing at all without access to the site, so:
+  - without access, a blocked site gets a `block` rule and shows the browser's own error page. A second rule blocks what its pages ask for, because a site with its own service worker can answer a page load that no rule sees;
+  - with access (`optional_host_permissions`, asked for by a click on the options page, one site or all), it gets the redirect to `blocked.html`.
+  - Access to a site that leaves the list, and all of it at sign out, is given back.
+- **The most specific listed name decides.** With `example.com` and `docs.example.com` both listed, `docs.example.com` follows its own titles. Names are used exactly as the endpoint sends them.
+- **Tabs already open** when a site closes: with access, the page stays as it is until its next navigation, which is blocked, in-page ones included. Without access, it stays on screen but can load nothing more.
+- **The blocked page** gets the listed name and nothing else: the address asked for is not passed on or kept. It opens a site only by its listed name, at `https://<name>/`. It is web accessible under a changing address (`use_dynamic_url`), which a redirect from another site needs.
+- **Without a new list it stays blocked.** The last windows still open and close their sites; once they run out, everything listed is blocked. Whatever the reason (offline, 429, 5xx, a lapsed plan, a sign-in Cybond ended, Cybond's host access withheld), both pages say it, with when the list was last read, and offer **Pause for 15 minutes**: it opens every site, is stored, and ends on its own. The options page has it too, because a site without access never shows the blocked page. There is no pause while checks work.
+- **Signed out by choice, or never signed in: nothing is blocked.** Sign out clears the state and the rules, then revokes the refresh token. A 401 tries one refresh; a refused refresh drops the tokens, keeps the list and offers "Sign in again". That also follows when a refresh's answer is lost on the way, since its token is spent.
+- **Zod runs `jitless`** (`src/zod-jitless.ts`, the worker's first import), because the pages' policy allows no `eval`.
+
+**Tests.** Unit tests sit beside the files and count in the coverage gate; `src/test-support/fake-chrome.ts` stands in for the browser and `fake-cybond.ts` for the server. `tests/e2e/signed-in/browser-extension.spec.ts` loads the built extension into a real Chromium with the real sign-in window (`tests/e2e/support/extension.ts`). All its traffic goes through a small proxy, which serves the `.example` sites and can cut Cybond off. The browser's permission prompt cannot be pressed from a test: the profile is marked as having granted the site before, so the click on "Allow access" is real and the prompt is not shown. CI's `extension` job builds the zip twice, compares the two and keeps it as the artifact `cybond-site-blocker`.
+
 ## What the privacy page promises
 
-`/privacy#browser-extension` is written for a store listing to link to. It says the extension reads the blocked sites and open times, keeps its token and the last answer on the device, checks every 5 minutes and at the edges of a window, and sends nothing about the sites visited. Change the extension or this endpoint and that section together, with its date.
+`/privacy#browser-extension` is written for a store listing to link to. It says the extension reads the blocked sites and open times, keeps its token, the last answer and a pause on the device, when it asks Cybond, what site access is used for, and that it sends nothing about the sites visited. Change the extension or this endpoint and that section together, with its date.

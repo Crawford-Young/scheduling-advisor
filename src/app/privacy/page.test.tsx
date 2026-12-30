@@ -113,18 +113,25 @@ describe('PrivacyPage', () => {
       )
       expect(text).toContain('No other events, and no other details of an event')
       expect(text).toContain('It cannot change anything in Cybond')
-      expect(text).toContain('about every 5 minutes, and when one of those events starts or ends')
+      expect(text).toContain(
+        'about every 5 minutes, when your browser starts, when one of those events starts or ends, and when you ask it to',
+      )
     })
 
     it('says what it keeps on the device', () => {
       const text = extensionText()
-      expect(text).toContain('your sign-in to Cybond, your blocked sites and the last event times')
+      expect(text).toContain(
+        'your sign-in to Cybond, your blocked sites, the last event times and titles it read, when it last checked and any pause you started',
+      )
       expect(text).toContain('stay in the browser')
     })
 
     it('says that no browsing leaves the device', () => {
       const text = extensionText()
       expect(text).toContain('checked against your list on your device')
+      expect(text).toContain(
+        'your browser tells it the address of each page you open there. It uses that only to move a blocked page to its own, and does not keep it',
+      )
       expect(text).toContain(
         'It never sends the pages you visit, your browsing history, or whether a site was blocked',
       )
