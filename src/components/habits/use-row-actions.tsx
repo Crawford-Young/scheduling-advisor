@@ -14,6 +14,7 @@ import {
   Label,
   RadioGroup,
   RadioGroupItem,
+  buttonVariants,
   toast,
 } from '@/lib/ui'
 import {
@@ -28,11 +29,17 @@ import { typedOverSeries, type TypedSeries } from './series-draft'
 import { useEventTemplates } from '@/components/events/event-templates-context'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import { cn } from '@/lib/utils'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { rememberSavedRule, withSavedRule } from '@/components/habits/saved-rules'
 import { useAddedCount } from '@/components/habits/use-added-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
-import { addedCountLine, addedKeptLine, type AddedAtDeleteCount } from '@/lib/series-added'
+import {
+  addedCountLine,
+  addedKeptLine,
+  NONE_ADDED,
+  type AddedAtDeleteCount,
+} from '@/lib/series-added'
 import { changedText } from '@/lib/changed-text'
 import { changedDetails, changedSharing, sharedChanges, sharingSeed } from '@/lib/changed-sharing'
 import { detailsBase } from '@/lib/details-merge'
@@ -607,6 +614,8 @@ export interface UseSeriesActionsResult {
   readonly isPending: boolean
   readonly openEdit: () => void
   readonly openDelete: () => void
+  /** Delete was pressed and its question is still waiting for the count of added events. */
+  readonly isCheckingDelete: boolean
   readonly dialogs: React.ReactNode
 }
 
@@ -835,8 +844,9 @@ interface ConfirmDeleteSeriesDialogProps {
  * dialog is also the say-so a FIXED series needs: it adds one line saying so,
  * inside the description so a screen reader hears it, and asks nothing more.
  * When the series has upcoming occurrences fixed on their own it also says how
- * many are kept (#285), true of either choice: the count lands after the
- * dialog opens, so the line sits in a status region that is mounted empty.
+ * many are kept (#285), true of either choice. It opens once the added-event
+ * count is in, so the lines are part of the description it is read out with; a
+ * kept count still on its way fills the status region in.
  * With events added to the series it asks about those apart, and its two
  * buttons then say they are about the series' own.
  */
@@ -889,7 +899,12 @@ function ConfirmDeleteSeriesDialog({
         )}
         <AlertDialogFooter className="max-sm:gap-2">
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={onKeep}>
+          {/* One red button: the one that deletes the events too. */}
+          {/* The action's own red text stays unless a text color replaces it. */}
+          <AlertDialogAction
+            className={cn(buttonVariants({ variant: 'outline' }), 'text-foreground')}
+            onClick={onKeep}
+          >
             {hasAdded ? 'Keep its events' : 'Keep events'}
           </AlertDialogAction>
           <AlertDialogAction onClick={onDeleteFuture}>
@@ -969,6 +984,7 @@ export function useSeriesActions({
     deleteOpen ? 'delete' : 'edit',
   )
   // The events added to it: told and asked about, and kept unless chosen.
+  // The question opens once it is counted, so nothing in it moves.
   const added = useAddedCount(series.id, deleteOpen)
   const [addedChoice, setAddedChoice] = useState<AddedAtDelete>('keep')
 
@@ -1230,13 +1246,13 @@ export function useSeriesActions({
       )}
       {editedPlans.dialog}
       <ConfirmDeleteSeriesDialog
-        open={deleteOpen}
+        open={deleteOpen && added !== null}
         onOpenChange={setDeleteOpen}
         onKeep={() => handleConfirmDelete('keep')}
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
         fixed={series.fixed}
         keptFixedCount={keptFixedCount}
-        added={added}
+        added={added ?? NONE_ADDED}
         addedChoice={addedChoice}
         onAddedChoice={setAddedChoice}
         onCloseAutoFocus={returnFocus.onCloseAutoFocus}
@@ -1246,7 +1262,10 @@ export function useSeriesActions({
 
   return {
     isPending,
+    isCheckingDelete: deleteOpen && added === null,
     openEdit: () => {
+      // A delete question still waiting is dropped: it must not open over the editor.
+      setDeleteOpen(false)
       returnFocus.remember()
       openOn(withSavedRule(series))
       // A save answered after its dialog closed leaves these set.

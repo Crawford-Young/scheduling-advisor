@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -66,11 +66,14 @@ const SERIES: SeriesActionsRow = {
 }
 
 function Harness(): React.JSX.Element {
-  const { openDelete, dialogs } = useSeriesActions({ series: SERIES })
+  const { openEdit, openDelete, isCheckingDelete, dialogs } = useSeriesActions({ series: SERIES })
   return (
     <main>
-      <button type="button" onClick={openDelete}>
+      <button type="button" onClick={openDelete} aria-busy={isCheckingDelete}>
         delete-series
+      </button>
+      <button type="button" onClick={openEdit}>
+        edit-series
       </button>
       {dialogs}
     </main>
@@ -186,34 +189,71 @@ describe('deleting a series with events added to it', () => {
     expect(within(dialog).queryByRole('radio')).toBeNull()
   })
 
-  it('reads as for none when the count is refused, and reports one that throws', async () => {
+  // sa#1173: the question opens with the count in it, so nothing in it moves.
+  it('opens only once the count is in, busy until then, deleting nothing', async () => {
+    let land: (value: unknown) => void = () => undefined
+    countAddedMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+    const user = userEvent.setup()
+    render(<Harness />)
+    const button = screen.getByRole('button', { name: 'delete-series' })
+    expect(button).toHaveAttribute('aria-busy', 'false')
+    await user.click(button)
+    await user.click(button)
+
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(button).toHaveFocus()
+    expect(countAddedMock).toHaveBeenCalledOnce()
+    land({ data: { count: 2, deletable: 2, kept: [] } })
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this series?' })
+    expect(within(dialog).getAllByRole('radio')).toHaveLength(2)
+    expect(button).toHaveAttribute('aria-busy', 'false')
+    expect(deleteSeriesMock).not.toHaveBeenCalled()
+  })
+
+  it('opens without the choice when the count is refused or throws, keeping them', async () => {
     countAddedMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
     render(<Harness />)
     let dialog = await openDelete(user)
-    await waitFor(() => expect(countAddedMock).toHaveBeenCalledOnce())
     expect(within(dialog).queryByRole('radio')).toBeNull()
     expect(sendClientErrorMock).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
 
     countAddedMock.mockRejectedValueOnce(new Error('offline'))
     dialog = await openDelete(user)
-    await waitFor(() => expect(sendClientErrorMock).toHaveBeenCalledOnce())
+    expect(sendClientErrorMock).toHaveBeenCalledOnce()
     expect(within(dialog).queryByRole('radio')).toBeNull()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete future events too' }))
+    expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({
+      id: SERIES_ID,
+      mode: 'deleteFuture',
+    })
   })
 
-  it('drops an answer that lands after the question closed', async () => {
+  it('drops the question once the editor opens while it waits', async () => {
     let land: (value: unknown) => void = () => undefined
     countAddedMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
-    counted({ count: 0, deletable: 0, kept: [] })
     const user = userEvent.setup()
     render(<Harness />)
-    let dialog = await openDelete(user)
-    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    dialog = await openDelete(user)
-    land({ data: { count: 4, deletable: 4, kept: [] } })
-    await waitFor(() => expect(countAddedMock).toHaveBeenCalledTimes(2))
-    expect(within(dialog).queryByText(/You added/)).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'delete-series' }))
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await act(async () => land({ data: { count: 4, deletable: 4, kept: [] } }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('has one red button', async () => {
+    counted({ count: 2, deletable: 2, kept: [] })
+    const user = userEvent.setup()
+    render(<Harness />)
+    const dialog = await openDelete(user)
+    const red = within(dialog)
+      .getAllByRole('button')
+      .filter((button) => button.classList.contains('bg-destructive'))
+    expect(red.map((button) => button.textContent)).toEqual(['Delete its future events'])
+    // Red's light text would not read on the plain button beside it.
+    const keep = within(dialog).getByRole('button', { name: 'Keep its events' })
+    expect(keep).not.toHaveClass('text-destructive-foreground')
   })
 
   it('has no accessibility violations in either theme', async () => {

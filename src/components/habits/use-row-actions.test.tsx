@@ -274,6 +274,7 @@ const SERIES_SUBMIT_ALL_DAY_NORMAL: MockEventValues = {
 }
 
 vi.mock('@/lib/ui', () => ({
+  buttonVariants: () => '',
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>

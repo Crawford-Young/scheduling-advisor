@@ -45,11 +45,16 @@ const ONE_OFF = eventsTableOneOffTitle(1)
 const SERIES = EVENTS_TABLE_TITLES.mobility
 const CLOSERS = ['Cancel', 'Escape'] as const
 
-/** Presses `opener` until the alert dialog shows: a press before hydration does nothing. */
+/**
+ * Presses `opener` until the alert dialog shows: a press before hydration does nothing.
+ * A series' question opens once its count is in, so a dialog that is up is not pressed
+ * past, and a press it lands over gives up and looks again.
+ */
 async function openDialog(page: Page, opener: Locator): Promise<void> {
   await expect(async () => {
-    await opener.click()
-    await expect(page.getByRole('alertdialog')).toBeVisible({ timeout: 2_000 })
+    const dialog = page.getByRole('alertdialog')
+    if (!(await dialog.isVisible())) await opener.click({ timeout: 2_000 })
+    await expect(dialog).toBeVisible({ timeout: 2_000 })
   }).toPass()
 }
 

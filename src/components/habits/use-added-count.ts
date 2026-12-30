@@ -15,39 +15,38 @@ interface Settled {
   readonly added: AddedAtDeleteCount
 }
 
-/** A count call that throws is reported, never shown: the events are kept unless chosen. */
-function reportCountFailure(error: unknown): void {
-  reportBoundaryError(error, window.location.pathname, sendClientError)
-  noticeActionError(error)
-}
-
 /**
  * The events added to a series (cybond-specs#46), asked once each time its
- * delete question opens. None while closed, while the answer is on its way and
- * when the call fails or is refused: the question then reads as for a series
- * without any, and the delete keeps them. An answer belongs to the opening it
- * was asked for.
+ * delete question is asked for. Null until the answer lands, so the question
+ * can open with it in place. A call that fails or is refused answers none: the
+ * question then reads as for a series without any, and the delete keeps them.
+ * An answer belongs to the asking it was made for.
  */
-export function useAddedCount(seriesId: string, open: boolean): AddedAtDeleteCount {
+export function useAddedCount(seriesId: string, asked: boolean): AddedAtDeleteCount | null {
   const request = React.useMemo<CountRequest | null>(
-    () => (open ? { id: seriesId } : null),
-    [seriesId, open],
+    () => (asked ? { id: seriesId } : null),
+    [seriesId, asked],
   )
   const [settled, setSettled] = React.useState<Settled | null>(null)
 
   React.useEffect(() => {
     if (request === null) return
     let active = true
+    const settle = (added: AddedAtDeleteCount): void => {
+      if (active) setSettled({ request, added })
+    }
     countAddedEvents(request.id)
-      .then((result) => {
-        if ('error' in result) return
-        if (active) setSettled({ request, added: result.data })
+      .then((result) => settle('error' in result ? NONE_ADDED : result.data))
+      .catch((error: unknown) => {
+        // Reported, never shown in the question: the events are kept unless chosen.
+        reportBoundaryError(error, window.location.pathname, sendClientError)
+        noticeActionError(error)
+        settle(NONE_ADDED)
       })
-      .catch(reportCountFailure)
     return () => {
       active = false
     }
   }, [request])
 
-  return settled?.request === request ? settled.added : NONE_ADDED
+  return request !== null && settled?.request === request ? settled.added : null
 }
