@@ -83,12 +83,12 @@ function renderFirstRun(props: Partial<FirstRunProps> = {}) {
   return { user, ...utils }
 }
 
-/** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
 async function changeWake(user: UserEvent): Promise<void> {
   await user.clear(await screen.findByLabelText("I'm usually up"))
   await user.type(screen.getByLabelText("I'm usually up"), '06:30')
 }
 
+/** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
 async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Next' }))
   await screen.findByRole('heading', { level: 2, name: 'Your day' })
@@ -310,6 +310,23 @@ describe('FirstRun step 2: awake hours', () => {
     await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
+  })
+
+  it('sends the hours put back after a save with no answer, as that save may be stored', async () => {
+    saveCalendarPrefsMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await changeWake(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your hours. Try again.')
+    await user.clear(screen.getByLabelText("I'm usually up"))
+    await user.type(screen.getByLabelText("I'm usually up"), '07:00')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 3 of 3')
+    expect(saveCalendarPrefsMock).toHaveBeenLastCalledWith({
+      workingHoursStart: 420,
+      workingHoursEnd: 1380,
+    })
   })
 
   it('reads a thrown hours save as the same error', async () => {

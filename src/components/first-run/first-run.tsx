@@ -15,13 +15,13 @@ import {
 import { setUsername, saveProfile } from '@/server/actions/profile'
 import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
+import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
 import {
-  FIRST_RUN_STEP_COUNT,
-  isAwakeWindowValid,
+  minutesToTimeString,
+  timeStringToMinutes,
   windDownMinutes,
   windDownTime,
-} from '@/lib/first-run'
-import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+} from '@/lib/time-of-day'
 import {
   isUsernameFieldError,
   mapUsernameError,
@@ -122,8 +122,12 @@ export function FirstRun({
   const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
   const [sleep, setSleep] = useState(windDownTime(sleepMinutes))
   // The hours as last read or saved here: Next sends them only when changed, since
-  // another tab may have saved others since.
-  const [savedHours, setSavedHours] = useState({ wake, sleep })
+  // another tab may have saved others since. Null after a save with no answer: it may
+  // be stored, so the next Next sends whatever stands here.
+  const [savedHours, setSavedHours] = useState<{ wake: string; sleep: string } | null>({
+    wake,
+    sleep,
+  })
   const [error, setError] = useState<StepError | null>(null)
   const [isPending, startTransition] = useTransition()
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -200,7 +204,7 @@ export function FirstRun({
       fail(HOURS_ORDER_ERROR, 'hours')
       return
     }
-    if (wake === savedHours.wake && sleep === savedHours.sleep) {
+    if (wake === savedHours?.wake && sleep === savedHours.sleep) {
       goTo(2)
       return
     }
@@ -209,6 +213,7 @@ export function FirstRun({
         noticeElse(null),
       )
       if (result === NOTICED) return
+      if (result === null) setSavedHours(null)
       if (result === null || 'error' in result) return fail(HOURS_ERROR)
       setSavedHours({ wake, sleep })
       goTo(2)

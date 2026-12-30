@@ -14,9 +14,13 @@ import { Row } from '@/components/ui-shims/row'
 import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
 import type { CalendarDayOverrides, UpdateWakeSleep } from '@/lib/schemas/calendar-prefs'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
-import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import {
+  minutesToTimeString,
+  timeStringToMinutes,
+  windDownMinutes,
+  windDownTime,
+} from '@/lib/time-of-day'
 import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
 import { changedValues, settleFields } from './field-changes'
 import { SettingsSection } from './settings-section'
@@ -76,11 +80,7 @@ export function buildCalendarDraft(initial: CalendarInitial): CalendarDraft {
   const dayOverrides: Record<string, DayHours | null> = {}
   WEEKDAYS.forEach((_, index) => {
     const key = String(index)
-    const override = initial.initialDayOverrides[key as keyof CalendarDayOverrides] ?? null
-    // TimeInput has no 24:00; migrated 1440-minute rows clamp to 23:59.
-    dayOverrides[key] = override
-      ? { wake: override.wake, sleep: Math.min(override.sleep, MAX_DISPLAY_MINUTES) }
-      : null
+    dayOverrides[key] = initial.initialDayOverrides[key as keyof CalendarDayOverrides] ?? null
   })
   return {
     wake: initial.initialWakeMinutes,
@@ -195,9 +195,9 @@ export function CalendarSection({
               startLabel="Wake"
               endLabel="Sleep"
               start={minutesToTimeString(draft.wake)}
-              end={minutesToTimeString(draft.sleep)}
+              end={windDownTime(draft.sleep)}
               onStartChange={(next) => update({ wake: timeStringToMinutes(next) })}
-              onEndChange={(next) => update({ sleep: timeStringToMinutes(next) })}
+              onEndChange={(next) => update({ sleep: windDownMinutes(next) })}
               use24h={draft.use24h}
             />
           }
