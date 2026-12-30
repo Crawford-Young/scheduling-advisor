@@ -6,6 +6,7 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
+import { allDaySpanHere } from '@/lib/all-day-span'
 import { useIsClient } from '@/hooks/use-is-client'
 import { browserTimeZone, profileHourWindow } from '@/lib/profile-hour-window'
 import { SharedDetailsView } from './shared-details-view'
@@ -34,12 +35,16 @@ function toLibraryEvent(event: ProfileWeekEvent): CalendarEvent {
       completable: false,
     }
   }
+  // All-day times are the owner's own midnight, which is not always the viewer's.
+  const { start, end } = event.allDay
+    ? allDaySpanHere(event.startAt, event.endAt)
+    : { start: event.startAt, end: event.endAt }
   const color = event.color ? (event.color as CalendarEvent['color']) : 'default'
   return {
     id: event.id,
     title: event.title,
-    start: event.startAt.toISOString(),
-    end: event.endAt.toISOString(),
+    start: start.toISOString(),
+    end: end.toISOString(),
     color,
     allDay: event.allDay,
     location: event.location ?? undefined,

@@ -359,6 +359,23 @@ describe('ProfileWeekView', () => {
     ])
   })
 
+  it('draws an all-day event made one zone away on its one day', () => {
+    const birthday: ProfileWeekEvent = {
+      ...PUBLIC_EVENT,
+      allDay: true,
+      startAt: new Date(2026, 6, 20, 1, 0),
+      endAt: new Date(2026, 6, 21, 0, 59),
+    }
+    render(<ProfileWeekView events={[birthday]} weekStart="2026-07-19" timeZone="UTC" />)
+
+    const [drawn] = JSON.parse(screen.getByTestId('week-calendar-view').dataset.events ?? '[]')
+    expect(drawn).toMatchObject({
+      allDay: true,
+      start: new Date(2026, 6, 20, 0, 0).toISOString(),
+      end: new Date(2026, 6, 20, 23, 59).toISOString(),
+    })
+  })
+
   it('falls back to the default color swatch when a public event has no color', () => {
     render(
       <ProfileWeekView
