@@ -1,6 +1,6 @@
-/** What only the made-up week needs beyond src/pure/days.ts. */
+/** From a date and a wall-clock time in a named zone to the instant: the way back of days.ts. */
 
-import { zonedTime } from '@/pure/days'
+import { zonedTime } from './days'
 
 const MINUTE_MS = 60_000
 const MINUTES_PER_HOUR = 60

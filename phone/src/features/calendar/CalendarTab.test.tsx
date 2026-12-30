@@ -62,6 +62,10 @@ const source: CybondSource = {
     }),
   getEvent: async (id) => good(detailOf(id === SWIM.id ? SWIM : READ)),
   saveCheckIn: jest.fn(),
+  createEvent: jest.fn(),
+  editEvent: jest.fn(),
+  deleteEvent: jest.fn(),
+  getSeriesDeletePreview: jest.fn(),
 }
 
 let store: KeyValueStore

@@ -65,7 +65,7 @@ describe.each([
   ['across a clock change', new Date('2027-03-14T18:00:00.000Z'), ZONE],
   ['far ahead of UTC', NOW, 'Pacific/Kiritimati'],
 ])('every answer passes the schema: %s', (_, now, zone) => {
-  it('for all five calls', async () => {
+  it('for every read and a check-in', async () => {
     const source = demo(now, zone)
     const habits = data(await source.getHabits())
     const range = { from: habits.weekStart, to: habits.weekEnd }

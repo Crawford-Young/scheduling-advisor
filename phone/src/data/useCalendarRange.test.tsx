@@ -86,6 +86,10 @@ function makeCalls() {
     getSchedule: jest.fn(async (query: ScheduleQuery) => answerTo(query)),
     getEvent: jest.fn(),
     saveCheckIn: jest.fn(),
+    createEvent: jest.fn(),
+    editEvent: jest.fn(),
+    deleteEvent: jest.fn(),
+    getSeriesDeletePreview: jest.fn(),
   }
 }
 

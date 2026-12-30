@@ -85,6 +85,10 @@ function makeCalls() {
     ),
     getEvent: jest.fn(),
     saveCheckIn: jest.fn(),
+    createEvent: jest.fn(),
+    editEvent: jest.fn(),
+    deleteEvent: jest.fn(),
+    getSeriesDeletePreview: jest.fn(),
   }
 }
 

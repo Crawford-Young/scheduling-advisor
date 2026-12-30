@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 
-import type { CheckIn, ItemResult } from '@/pure/types'
+import type { CheckIn, EventDetail, ItemResult } from '@/pure/types'
 
 const instant = z.iso.datetime()
 const localDate = z.iso.date()
@@ -220,6 +220,23 @@ export const saveCheckInResponseSchema = z.object({
   checkIn: checkInSchema,
 })
 
+export const createEventResponseSchema = z.object({ event: eventDetailSchema })
+
+export const editEventResponseSchema = z.object({
+  outcome: z.enum(['saved', 'unchanged']),
+  event: eventDetailSchema,
+})
+
+export const deleteEventResponseSchema = z.object({ outcome: z.literal('deleted') })
+
+export const seriesDeletePreviewSchema = z.object({
+  seriesId: z.string(),
+  title: z.string(),
+  fixed: z.boolean(),
+  keptSessions: z.number(),
+  keptAddedEvents: z.number(),
+})
+
 export const errorSchema = z.object({
   error: z.object({
     code: z.enum([
@@ -235,9 +252,21 @@ export const errorSchema = z.object({
       'unsupported_media_type',
       'too_many_requests',
       'server_error',
+      'already_exists',
+      'not_saved',
+      'event_changed',
+      'event_fixed',
+      'not_in_series',
+      'series_has_fixed',
+      'series_merged',
+      'series_repeats_by_date',
+      'series_days_differ',
+      'series_past_midnight',
     ]),
     message: z.string(),
   }),
+  // The event as stored now. The code counts for more: one that can't be read is left out.
+  event: eventDetailSchema.optional().catch(undefined),
 })
 
 export type ErrorCode = z.output<typeof errorSchema>['error']['code']
@@ -260,4 +289,17 @@ export type SaveCheckInRequest =
 export interface SaveCheckInResponse {
   readonly outcome: 'saved' | 'unchanged' | 'kept_newer'
   readonly checkIn: CheckIn
+}
+
+export interface CreateEventResponse {
+  readonly event: EventDetail
+}
+
+export interface EditEventResponse {
+  readonly outcome: 'saved' | 'unchanged'
+  readonly event: EventDetail
+}
+
+export interface DeleteEventResponse {
+  readonly outcome: 'deleted'
 }
