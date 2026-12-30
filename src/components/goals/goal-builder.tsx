@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
@@ -282,6 +283,8 @@ export function GoalBuilder({
   const addsHabit = (habit: HabitSuggestion): boolean =>
     habitChoices.get(habit.title) ?? !needsGear(habit)
 
+  const formRef = React.useRef<HTMLFormElement>(null)
+
   /** Shows what stops a save, or clears the last save's errors; true when something does. */
   function refused(found: DraftErrors | null): boolean {
     if (found === null && dateError === undefined) {
@@ -289,8 +292,11 @@ export function GoalBuilder({
       setFormError(null)
       return false
     }
-    setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
-    setFormError('Check the highlighted fields.')
+    flushSync(() => {
+      setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
+      setFormError('Check the highlighted fields.')
+    })
+    formRef.current!.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return true
   }
 
@@ -369,7 +375,7 @@ export function GoalBuilder({
 
   const shownDateError = dateError ?? errors.targetDate
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-6">
+    <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-6">
       {edit === undefined && (
         <TemplatePicker
           selected={templateKeys}

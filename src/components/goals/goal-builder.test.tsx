@@ -76,6 +76,8 @@ describe('GoalBuilder', () => {
     render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     await user.click(screen.getByRole('button', { name: 'Create goal' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
+    // Focus goes to the first field at fault, not left on the button.
+    expect(document.activeElement).toBe(document.querySelector('[aria-invalid="true"]'))
     const title = screen.getByLabelText('Title')
     expect(title).toHaveAttribute('aria-invalid', 'true')
     expect(title).toHaveAccessibleDescription('Enter a title')
