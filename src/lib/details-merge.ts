@@ -68,6 +68,14 @@ export interface SeriesDetailsMerge {
   readonly seriesOnly?: DetailBlock[]
 }
 
+/** `extras`, while they fit in one list with `list`, or none of them. */
+export function keptBeside(
+  list: readonly DetailBlock[],
+  extras: readonly DetailBlock[],
+): DetailBlock[] {
+  return detailBlocksSchema.safeParse([...list, ...extras]).success ? [...extras] : []
+}
+
 /**
  * `mergeDetails` for a save that writes every session: over the edited session's
  * list, plus the series' own blocks the form showed that only that session has
@@ -93,8 +101,10 @@ export function mergeSeriesDetails(
     merged.filter(({ id }) => !listed.has(id) && !open.has(id)).map(({ id }) => id),
   )
   const known = new Set([...base.opened, ...listed, ...merged.map(({ id }) => id)])
-  const seriesOnly = series.filter(({ id, kind }) => kind !== 'exercise' && !known.has(id))
-  if (!detailBlocksSchema.safeParse([...merged, ...seriesOnly]).success) return null
+  const seriesOnly = keptBeside(
+    merged,
+    series.filter(({ id, kind }) => kind !== 'exercise' && !known.has(id)),
+  )
   return {
     details: merged.map((block) => (unseen.has(block.id) ? { ...block, shared: false } : block)),
     sharedChanged: [...sharedChanged, ...unseen],

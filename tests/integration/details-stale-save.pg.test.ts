@@ -399,7 +399,7 @@ describe('a block only the series has', () => {
     }
   })
 
-  it('is not shared by a save that shows the series to more people', async () => {
+  it('stays unshared under a looser visibility sent', async () => {
     const seriesId = await editAllAfterSeriesAdded({ visibility: 'friends' })
 
     expect((await seriesRow(seriesId)).details).toEqual([...RETYPED, { ...LATER, shared: false }])
@@ -419,5 +419,52 @@ describe('a block only the series has', () => {
       }),
     ).not.toHaveProperty('error')
     expect((await seriesRow(seriesId)).details).toEqual(OPENED)
+  })
+
+  // A series whose own list is `stored`, its edited session's list replaced by one
+  // note, then retyped for "All in series".
+  async function editAllOverOneNote(stored: DetailBlock[]): Promise<string> {
+    const seriesId = await weekly(stored)
+    const [first] = await sessions(seriesId)
+    const mine = [note('mine', 'one')]
+    await save(first!.id, form(mine, stored))
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, {
+        eventId: first!.id,
+        fields: form([note('mine', 'two')], mine),
+      }),
+    ).not.toHaveProperty('error')
+    return seriesId
+  }
+
+  const numbered = (count: number): DetailBlock[] =>
+    Array.from({ length: count }, (_, at) => note(`n${String(at)}`, 'kept'))
+
+  const PLAN: DetailBlock = {
+    id: 'ex',
+    kind: 'exercise',
+    shared: false,
+    plan: {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [{ id: 'a', name: 'A', dose: { kind: 'hold', holds: 3, holdSec: 10 }, cues: [] }],
+        },
+      ],
+    },
+  }
+
+  it('is left out when the list would not fit with it', async () => {
+    const seriesId = await editAllOverOneNote(numbered(20))
+
+    expect((await seriesRow(seriesId)).details).toEqual([note('mine', 'two')])
+  })
+
+  it('is left out of a write that would not fit beside the plan', async () => {
+    const seriesId = await editAllOverOneNote([PLAN, ...numbered(19)])
+
+    expect((await seriesRow(seriesId)).details).toEqual([note('mine', 'two'), PLAN])
   })
 })

@@ -21,7 +21,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { FIXED_EVENT_ERROR, SERIES_FIXED } from '@/lib/fixed-refusals'
-import { mergeSeriesDetails } from '@/lib/details-merge'
+import { keptBeside, mergeSeriesDetails } from '@/lib/details-merge'
 import { DETAILS_FULL, NOT_FOUND, NO_TIME, SERIES_MERGED } from '@/lib/refusals'
 import { logger } from '@/lib/logger'
 import {
@@ -294,10 +294,16 @@ const sharedOff = (): SQL => sql`'{"shared": false}'::jsonb`
 // silent: a value that is no list has no block, never an error. A block whose id
 // another sent block has takes a new one, and a row whose plan would not fit
 // beside the sent blocks keeps the list it has, less the shares switched off:
-// either merged list would read as invalid, so as empty, plan included. The
+// either merged list would read as invalid, so as empty, plan included;
+// `fallback` is what such a row takes in place of that. The
 // length test counts bytes of Postgres's spaced-out text, never less than the
 // characters the schema's cap counts, and every Shared at its longest, off.
-function withOwnPlan(column: Column, sent: readonly DetailBlock[], offIds: readonly string[]): SQL {
+function withOwnPlan(
+  column: Column,
+  sent: readonly DetailBlock[],
+  offIds: readonly string[],
+  fallback?: SQL,
+): SQL {
   const others = sent.filter((block) => block.kind !== 'exercise')
   const planAt = sent.findIndex((block) => block.kind === 'exercise')
   const place = planAt === -1 ? others.length : planAt
@@ -313,7 +319,9 @@ function withOwnPlan(column: Column, sent: readonly DetailBlock[], offIds: reado
       : sql`CASE WHEN own -> 'id' = ${jsonbSql(sentPlan.id)} THEN own || ${jsonbSql({ shared: sentPlan.shared })} ELSE ${
           offIds.includes(sentPlan.id) ? sql`own || ${sharedOff()}` : sql`own`
         } END`
-  const whole = offIds.length === 0 ? column : orEmpty(withBlocksUnshared(column, isOneOf(offIds)))
+  const whole =
+    fallback ??
+    (offIds.length === 0 ? column : orEmpty(withBlocksUnshared(column, isOneOf(offIds))))
   // One line: the tests read a statement's SQL up to its next column.
   return sql`(SELECT CASE WHEN octet_length((plan || ${sharedOff()})::text) > ${room}::int THEN ${whole} ELSE ${jsonbSql(others.slice(0, place))} || CASE WHEN plan IS NULL THEN '[]'::jsonb ELSE jsonb_build_array(plan) END || ${jsonbSql(others.slice(place))} END FROM (SELECT CASE WHEN ${jsonbSql(others.map((block) => block.id))} @> (own -> 'id') THEN jsonb_set(own, '{id}', ${jsonbSql(randomUUID())}) ELSE own END AS plan FROM (SELECT ${shared} AS own FROM (SELECT jsonb_path_query_first(${column}, 'strict $[*] ? (@.kind == "exercise")', '{}', true) AS own) AS stored) AS flagged) AS kept)`
 }
@@ -356,14 +364,21 @@ function sentLists(
     return {
       edited: sql`CASE WHEN ${asRead} THEN ${jsonbSql(markEdited(sent, stored))} ELSE ${others} END`,
       others,
-      series: withOwnPlan(eventSeries.details, [...sent, ...seriesOnly], offIds),
+      series: withOwnPlan(
+        eventSeries.details,
+        [...sent, ...seriesOnly],
+        offIds,
+        // The series' own blocks are left out of a row they would not fit.
+        withOwnPlan(eventSeries.details, sent, offIds),
+      ),
     }
   }
   const plain = dropMarks(sent)
+  const marked = markEdited(sent, parseStoredDetails(seriesDetails, 'series'))
   return {
     edited: plain,
     others: plain,
-    series: [...markEdited(sent, parseStoredDetails(seriesDetails, 'series')), ...seriesOnly],
+    series: [...marked, ...keptBeside(marked, seriesOnly)],
   }
 }
 
@@ -1212,12 +1227,12 @@ export async function updateSeriesOccurrencesFor(
   const offIds = details
     .filter(({ id, shared }) => !shared && !keptIds.includes(id))
     .map(({ id }) => id)
-  // The series' own blocks the form never showed stay on its row alone, and are
-  // not shared by a save that shows the series to more people.
-  const opening =
+  // The series' own blocks the form never showed stay on its row alone. They are
+  // stored with Shared off when the sent visibility is less strict than the row's.
+  const sharedCleared =
     fields.visibility !== undefined && isStricter(series.visibility, fields.visibility)
   const seriesOnly = (typedOver?.seriesOnly ?? []).map((block) =>
-    opening ? { ...block, shared: false } : block,
+    sharedCleared ? { ...block, shared: false } : block,
   )
   const sentAs = sentLists(
     eventId,

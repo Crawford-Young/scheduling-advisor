@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { detailsBase, mergeDetails, mergeSeriesDetails } from '@/lib/details-merge'
+import { detailsBase, keptBeside, mergeDetails, mergeSeriesDetails } from '@/lib/details-merge'
 import { MAX_DETAIL_BLOCKS, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const note = (id: string, text: string, shared = false): DetailBlock => ({
@@ -128,15 +128,32 @@ describe('mergeSeriesDetails', () => {
     })
   })
 
-  it('answers null when a series’ own block no longer fits', () => {
+  it('leaves out the series’ own blocks when they would not fit beside the list', () => {
     const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`m${at}`, 'mine'))
 
-    expect(run(full, [], [note('later', 'added to the series')])).toBeNull()
+    expect(run(full, [], [note('later', 'added to the series')])).toEqual({
+      details: full,
+      sharedChanged: [],
+    })
   })
 
   it('answers null when the lists do not fit together', () => {
     const theirs = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`t${at}`, 'theirs'))
 
     expect(run([...OPENED, note('mine', 'mine')], theirs, [])).toBeNull()
+  })
+})
+
+describe('keptBeside', () => {
+  const later = note('later', 'added to the series')
+
+  it('answers the extra blocks while they fit beside the list', () => {
+    expect(keptBeside(OPENED, [later])).toEqual([later])
+  })
+
+  it('answers none once both together are over a limit', () => {
+    const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, at) => note(`m${at}`, 'mine'))
+
+    expect(keptBeside(full, [later])).toEqual([])
   })
 })
