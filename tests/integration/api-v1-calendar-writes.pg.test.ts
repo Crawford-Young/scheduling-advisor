@@ -29,7 +29,7 @@ vi.mock('@/lib/redis', async (importOriginal) => {
 })
 
 import { randomUUID } from 'node:crypto'
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, inArray } from 'drizzle-orm'
 import { DELETE, GET, PATCH } from '@/app/api/v1/events/[eventId]/route'
 import { GET as GET_PREVIEW } from '@/app/api/v1/events/[eventId]/series-delete-preview/route'
 import { POST } from '@/app/api/v1/events/route'
@@ -578,6 +578,24 @@ describe('changing all in series', () => {
     const confirmed = await patch(second, { ...secondMove, allowFixed: true })
     expect(await edited(second, confirmed)).toBe('saved')
     expect(await startsOf([first])).toEqual([LATER.startAt])
+  })
+
+  it('moves the series from a confirmed fixed session, and leaves another fixed one', async () => {
+    const { id, first, second } = await seedSeries()
+    await db
+      .update(events)
+      .set({ fixed: true })
+      .where(inArray(events.id, [first, second]))
+    const before = await rowOf(second)
+    const confirmed = await patch(first, inSeries(id, { ...MOVE, allowFixed: true }))
+    expect(await edited(first, confirmed)).toBe('saved')
+    expect(await startsOf([first])).toEqual([LATER.startAt])
+    expect(await seriesOf(id)).toMatchObject({ startMinutes: NINE + 60 })
+    expect(await rowOf(second)).toMatchObject({
+      startAt: before.startAt,
+      endAt: before.endAt,
+      fixed: true,
+    })
   })
 
   it('stops at another fixed session when `fixed: false` is what this event already is', async () => {
