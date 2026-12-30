@@ -158,7 +158,7 @@ describe('a row fixed between the read and the write (#247)', () => {
     const result = await deleteEvents({ ids: [run, read] })
 
     expect(raced()).toBe(true)
-    expect(result).toEqual(NOT_FOUND)
+    expect(result).toEqual({ error: 'This event is fixed' })
     expect(await stored()).toEqual(untouched('Read', 'Run'))
   })
 
@@ -170,7 +170,7 @@ describe('a row fixed between the read and the write (#247)', () => {
     const result = await editEvents({ ids: [run, read], patch: { color: 'blue' } })
 
     expect(raced()).toBe(true)
-    expect(result).toEqual(NOT_FOUND)
+    expect(result).toEqual({ error: 'This event is fixed' })
     expect(await stored()).toEqual(untouched('Read', 'Run'))
   })
 
