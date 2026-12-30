@@ -9,6 +9,7 @@ import { Geist_500Medium } from '@expo-google-fonts/geist/500Medium'
 import { Geist_600SemiBold } from '@expo-google-fonts/geist/600SemiBold'
 import { Geist_700Bold } from '@expo-google-fonts/geist/700Bold'
 import { GeistMono_500Medium } from '@expo-google-fonts/geist-mono/500Medium'
+import { useSession } from '@/data/session-store'
 import { useTheme } from '@/theme/useTheme'
 
 void SplashScreen.preventAutoHideAsync()
@@ -22,8 +23,11 @@ export default function RootLayout(): ReactElement | null {
     GeistMono_500Medium,
   })
   const { scheme, color } = useTheme()
+  const { mode, restore } = useSession()
   // A font that will not load must not hold the app shut: the system font stands in.
-  const ready = loaded || error !== null
+  const ready = (loaded || error !== null) && mode !== 'starting'
+
+  useEffect(() => void restore(), [restore])
 
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync()
@@ -47,7 +51,14 @@ export default function RootLayout(): ReactElement | null {
         },
       }}
     >
-      <Stack screenOptions={{ headerShown: false }} />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Protected guard={mode !== 'signed-out'}>
+          <Stack.Screen name="(app)" />
+        </Stack.Protected>
+        <Stack.Protected guard={mode === 'signed-out'}>
+          <Stack.Screen name="sign-in" />
+        </Stack.Protected>
+      </Stack>
       <StatusBar style="auto" />
     </ThemeProvider>
   )

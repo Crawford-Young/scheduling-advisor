@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react-native'
+import { render, screen, userEvent } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { useSession } from '@/data/session-store'
 import { MeScreen } from './MeScreen'
 
 const mockConstants: { expoConfig: { version: string } | null } = { expoConfig: null }
@@ -39,5 +40,14 @@ describe('MeScreen', () => {
     await renderMe()
 
     expect(screen.queryByText(/^Version/)).toBeNull()
+  })
+  it('says that this is the demo, and leaves it', async () => {
+    useSession.setState({ mode: 'demo' })
+    await renderMe()
+    expect(screen.getByText(/^This is the demo\./)).toBeOnTheScreen()
+
+    await userEvent.press(screen.getByRole('button', { name: 'Leave demo' }))
+
+    expect(useSession.getState().mode).toBe('signed-out')
   })
 })

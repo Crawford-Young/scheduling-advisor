@@ -36,6 +36,13 @@ it('reads back what was saved, with the time of saving', async () => {
   expect(await cache.read()).toEqual({ ...week, savedAt: NOW.toISOString() })
 })
 
+it('keeps a week whose profile and habits did not load', async () => {
+  const cache = createWeekCache(createMemoryStore(), 'live', now)
+  const week = { ...(await loaded()), profile: null, habits: null }
+  await cache.save(week)
+  expect(await cache.read()).toEqual({ ...week, savedAt: NOW.toISOString() })
+})
+
 it('uses the clock of the phone by default', async () => {
   const cache = createWeekCache(createMemoryStore(), 'live')
   await cache.save(await loaded())
