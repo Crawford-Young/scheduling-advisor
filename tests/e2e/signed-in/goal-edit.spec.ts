@@ -21,7 +21,7 @@ import {
 import { settle } from '../support/settle'
 
 // cybond-specs#39 slice 3 against the real database: a stored goal edited at
-// /goals/[goalId]/edit. The save is `updateGoal`, which keeps each target's
+// /goals/[goalId]/edit. The save is `saveGoalChanges`, which keeps each target's
 // row; the page is owner-only and not found for an archived goal. Each test
 // signs in as its OWN fresh user (seedGoalsUser), so no shared row changes.
 const test = base.extend<{ readonly owner: { readonly id: string } }>({

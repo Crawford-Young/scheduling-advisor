@@ -473,3 +473,21 @@ describe('typed amounts', () => {
     })
   })
 })
+
+describe('a counted target switched to each entry', () => {
+  it('is typed and sent in the measure’s unit, since it reads the latest', () => {
+    const counted: GoalTargetDraft = {
+      ...newTargetDraft('t1', RUNS.id),
+      kind: 'above',
+      window: 'week',
+      aggregation: 'count',
+      value: '3',
+    }
+    const each: GoalTargetDraft = { ...counted, window: 'entry' }
+    expect(draftUnit(counted, [RUNS], IMPERIAL)).toBe('')
+    expect(draftUnit(each, [RUNS], IMPERIAL)).toBe('mi')
+    expect(buildGoalInput('Run', [each], [RUNS], IMPERIAL, newId)).toMatchObject({
+      input: { targets: [{ aggregation: 'latest', value: 3 * KM_PER_MILE }] },
+    })
+  })
+})

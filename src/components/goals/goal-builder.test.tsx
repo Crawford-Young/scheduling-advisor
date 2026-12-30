@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { GOAL_SAVE_FAILED } from '@/lib/schemas/goals'
 import { KG_PER_LB, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import type { ExistingMeasure } from '@/lib/goals/builder'
 import { GoalBuilder } from './goal-builder'
@@ -149,6 +151,41 @@ describe('GoalBuilder', () => {
     )
     expect(pushMock).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled())
+  })
+
+  it('lets a new goal be sent again when the server answers that it failed', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockResolvedValueOnce({ error: GOAL_SAVE_FAILED })
+    render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Again')
+    await user.selectOptions(target(1).getByLabelText('Measure'), RUNS.id)
+    await user.type(target(1).getByLabelText('Value (mi)'), '3')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(GOAL_SAVE_FAILED)
+    expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Create goal' }))
+    await waitFor(() => expect(createGoalMock).toHaveBeenCalledTimes(2))
+  })
+
+  it('makes no second goal: sends nothing more when no answer came', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
+    const title = screen.getByLabelText('Title')
+    await user.type(title, 'Again')
+    await user.selectOptions(target(1).getByLabelText('Measure'), RUNS.id)
+    await user.type(target(1).getByLabelText('Value (mi)'), '3')
+    const create = screen.getByRole('button', { name: 'Create goal' })
+    await user.click(create)
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    await waitFor(() => expect(create).toBeEnabled())
+    expect(create).toHaveAttribute('aria-disabled', 'true')
+    await user.click(create)
+    await user.type(title, '{Enter}')
+    expect(createGoalMock).toHaveBeenCalledOnce()
+    expect(title).toHaveValue('Again')
+    expect(pushMock).not.toHaveBeenCalled()
   })
 
   it('keeps the draft and shows only the update notice when an older build saves', async () => {
