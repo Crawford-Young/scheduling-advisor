@@ -78,6 +78,8 @@ export interface CheckInQueue {
   /** The same object until something changes. */
   readonly list: () => CheckInList
   readonly subscribe: (listener: () => void) => () => void
+  /** Told of each round once, when it begins, whoever began it. */
+  readonly onRound: (listener: (round: Promise<FlushResult>) => void) => () => void
   /** The person has seen this refusal. Never rejects. */
   readonly dismiss: (refusal: RefusedCheckIn) => Promise<void>
   /** Forgets everything in `list().unreadable`, and nothing else. Never rejects. */
@@ -178,10 +180,35 @@ function withUnreadableAnswer(entry: WaitingCheckIn, at: number): WaitingCheckIn
 /** Where an account's list is kept. */
 export const checkInsKey = (account: string): string => `cybond.check-ins.${account}`
 
+interface Listeners<T extends readonly unknown[]> {
+  readonly add: (listener: (...news: T) => void) => () => void
+  readonly tell: (...news: T) => void
+}
+
+function createListeners<T extends readonly unknown[]>(): Listeners<T> {
+  const listeners = new Set<(...news: T) => void>()
+  return {
+    add(listener) {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    tell(...news) {
+      listeners.forEach((listener) => {
+        try {
+          listener(...news)
+        } catch {
+          // A screen that can't draw must not stop the sending, nor the other listeners.
+        }
+      })
+    },
+  }
+}
+
 export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
   const { store, account, send, isCurrent, now = () => new Date() } = options
   const key = checkInsKey(account)
-  const listeners = new Set<() => void>()
+  const changes = createListeners<[]>()
+  const rounds = createListeners<[Promise<FlushResult>]>()
   const clock = (): number => now().getTime()
 
   let list: CheckInList = { loaded: false, waiting: [], refused: [], unreadable: [] }
@@ -205,13 +232,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
 
   function show(next: CheckInList): void {
     list = next
-    listeners.forEach((listener) => {
-      try {
-        listener()
-      } catch {
-        // A screen that can't draw must not stop the sending, nor the other listeners.
-      }
-    })
+    changes.tell()
   }
 
   const write = async (next: CheckInList): Promise<void> => store.setItem(key, storedListText(next))
@@ -435,16 +456,16 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
           sending = undefined
         })
         round = begun
+        rounds.tell(begun)
       }
       return round
     },
 
     list: () => list,
 
-    subscribe(listener) {
-      listeners.add(listener)
-      return () => void listeners.delete(listener)
-    },
+    subscribe: changes.add,
+
+    onRound: rounds.add,
 
     dismiss: (refusal) =>
       change((current) => ({

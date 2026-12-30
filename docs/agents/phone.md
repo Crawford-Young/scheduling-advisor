@@ -78,18 +78,28 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   queue; the next sign-in does the move.
 - `openData().earlier` is for the unknown ones, which are never sent before the person says so:
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
-- `src/data/check-in-sync.ts` is the only place that calls `flush()`: when the app starts, comes
+  Today asks, in `EarlierCheckIns`.
+- Screens get the queue from `useData().checkIns` or, with `earlier`, from `useSignedInData()` (both
+  null in the demo), never from `openData()`.
+- `src/data/check-in-sync.ts` decides when the queue is flushed: when the app starts, comes
   back to the front or gets its network back, on pull to refresh, on a save, at `retryAt` while the
   app is in front, and when check-ins join the list without a tap. `DataProvider` makes it
-  (`useData().checkIns`, null in the demo).
+  (`useData().checkIns`). Only a sign-out calls `flush()` besides it. `queue.onRound` tells the sync of
+  every round, whoever began it, and that is the one way answers get into the loaded data: another
+  caller of `flush()` has nothing to do about them.
 - What waits is laid over the loaded week, habits and event when they are read
-  (`useWaitingCheckIns.ts`), never written into them, so a reload can't lose it. After a flush the
+  (`useWaitingCheckIns.ts`), never written into them, so a reload can't lose it. After a round the
   answered ones are written in and their events loaded again (`check-in-changes.ts`).
 - A refused one comes up over whatever screen is open (`RefusedCheckIns`), one at a time; closing it
   drops it. Today and the event say "Waiting to be sent". Today also says when one is stuck, and that
-  some can't be read, with no way to delete those: a later version may read them.
-- A sign-out doesn't ask about what waits: it stays on the phone and is asked about at the next
-  sign-in.
+  some can't be read. Only a sign-out offers to delete those: a later version may read them.
+- A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits, a
+  session check-in was refused, or something can't be read, it asks: try again, sign out and delete
+  them, or stay signed in. A refused yes or no is dropped without a question. The question is
+  `signOutQuestion` in `useSession`, and `SignOutDialog` draws it over every screen. It closes by
+  itself when everything got sent (the sign-out goes on) or when that sign-in is over (no sign-out).
+- An iPhone shows one `Modal` at a time, so `RefusedCheckIns` stays away while a sign-out runs and
+  comes up after it if the person stays signed in.
 
 ## Commands
 

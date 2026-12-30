@@ -1,6 +1,6 @@
 /**
- * The one place that decides when the queue of check-ins is flushed, and what happens with the
- * answers. A check-in that waits is laid over whatever is loaded, so no reload hides it.
+ * Decides when the queue of check-ins is flushed, and puts the answers into the loaded data, also
+ * those of a round that something else began, such as a sign-out. A check-in that waits is laid over whatever is loaded, so no reload hides it.
  */
 import { focusManager, onlineManager, type QueryClient } from '@tanstack/react-query'
 
@@ -61,8 +61,8 @@ export function createCheckInSync(queue: CheckInQueue, client: QueryClient): Che
   let isOn = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let laid: readonly Laid[] = []
-  let latest: { readonly round: Promise<FlushResult>; readonly done: Promise<FlushResult> } | null =
-    null
+  /** The latest round, done once its answers are in the loaded data. Null when it broke. */
+  let latest: Promise<FlushResult | null> = Promise.resolve(null)
   /** Rounds whose answers are not in the loaded data yet. */
   let openRounds = 0
 
@@ -90,25 +90,25 @@ export function createCheckInSync(queue: CheckInQueue, client: QueryClient): Che
     }, ms)
   }
 
-  async function handle(round: Promise<FlushResult>): Promise<FlushResult> {
+  /** Each round comes by here once, from `onRound`. */
+  async function handle(round: Promise<FlushResult>): Promise<FlushResult | null> {
+    clearTimeout(timer)
     openRounds += 1
-    const result = await round
-    if (isOn && result.sent.length + result.refused.length > 0) {
+    const result = await round.catch(() => null)
+    // Before anything else is waited for: the next round clears it.
+    if (isOn && result !== null && result.retryAt !== null) flushIn(result.retryAt - Date.now())
+    if (isOn && result !== null && result.sent.length + result.refused.length > 0) {
       await showAnswered(client, 'live', result.sent)
     }
     openRounds -= 1
     lay()
-    const isLast = latest?.round === round
-    if (isOn && isLast && result.retryAt !== null) flushIn(result.retryAt - Date.now())
     return result
   }
 
-  function flush(options?: FlushOptions): Promise<FlushResult> {
-    clearTimeout(timer)
-    const round = queue.flush(options)
-    // Asked for during a round, it is the same one.
-    if (latest?.round !== round) latest = { round, done: handle(round) }
-    return latest.done
+  function flush(options?: FlushOptions): Promise<FlushResult | null> {
+    // Its own failure is `handle`'s: a round that begins here is `latest` before this returns.
+    queue.flush(options).catch(() => undefined)
+    return latest
   }
   const flushNow = (): void => void flush({ retryNow: true })
 
@@ -126,6 +126,9 @@ export function createCheckInSync(queue: CheckInQueue, client: QueryClient): Che
       isOn = true
       const stops = [
         queue.subscribe(changed),
+        queue.onRound((round) => {
+          latest = handle(round)
+        }),
         focusManager.subscribe((isFocused) => {
           if (isFocused) flushNow()
         }),

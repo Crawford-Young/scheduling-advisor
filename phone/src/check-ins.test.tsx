@@ -401,6 +401,72 @@ it('leaves alone what the person opened after leaving a form that was still savi
   expect(arrived.map(({ eventId }) => eventId)).toEqual(['Run'])
 })
 
+describe('a sign-out that sends what waits', () => {
+  const ASKED = 'Some check-ins are only on this phone'
+  const refusal = reply(404, { error: { code: 'not_found', message: 'No' } })
+
+  async function signOut(): Promise<void> {
+    jest.spyOn(Alert, 'alert').mockImplementationOnce((_title, _message, buttons) => {
+      buttons?.find(({ text }) => text === 'Sign out')?.onPress?.()
+    })
+    await press(/^Me, tab/)
+    await press('Sign out')
+  }
+
+  /** Both are tried again only after a pause, so it is the sign-out that sends them. */
+  async function signOutWithBothWaiting(run?: FetchResponse): Promise<void> {
+    takesNone = true
+    await checkIn('Run')
+    await press('Back to Today')
+    await checkIn('Swim')
+    await press('Back to Today')
+    takesNone = false
+    arrived = []
+    const keep = phone.onSave!
+    phone.onSave = (path, token, body) => {
+      if (path.includes('/Swim/')) return reply(503)
+      return run ?? keep(path, token, body)
+    }
+    await signOut()
+    expect(has(ASKED)).toBe(true)
+  }
+
+  it('has the sent one on Today when the person stays after all', async () => {
+    await signOutWithBothWaiting()
+    expect(arrived.map(({ eventId }) => eventId)).toEqual(['Run'])
+    await press('Stay signed in')
+    await press(/^Today, tab/)
+
+    expect(count('Run', '1 of 3')).toBe(true)
+    expect(step('Run').queryByText(TOLD)).toBeNull()
+    expect(step('Swim').getByText(TOLD)).toBeOnTheScreen()
+  })
+
+  it('shows a refusal only after its question, when the person stays', async () => {
+    await signOutWithBothWaiting(refusal)
+    expect(has(REFUSED)).toBe(false)
+
+    await press('Stay signed in')
+    expect(has(ASKED)).toBe(false)
+    expect(has(REFUSED)).toBe(true)
+  })
+
+  it('drops a refused yes or no without a word', async () => {
+    takesNone = true
+    await checkIn('Run')
+    await press('Back to Today')
+    takesNone = false
+    answers = [refusal]
+    await signOut()
+    expect(answers).toEqual([])
+    expect(has(REFUSED)).toBe(false)
+
+    await press('Sign in with Cybond')
+    expect(count('Run', '0 of 3')).toBe(true)
+    expect(has(REFUSED)).toBe(false)
+  })
+})
+
 it('says when the phone could not keep it, and keeps the form', async () => {
   await press('Check in, Run')
   await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))

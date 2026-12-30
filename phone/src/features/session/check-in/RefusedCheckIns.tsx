@@ -3,6 +3,7 @@ import { useState, type ReactElement } from 'react'
 import { Modal } from 'react-native'
 import { loadedEvent } from '@/data/check-in-changes'
 import { useData } from '@/data/DataProvider'
+import { useSession } from '@/data/session-store'
 import { useEvent } from '@/data/useEvent'
 import type { RefusedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { useCheckInQueue } from '@/features/check-in-queue/useCheckInQueue'
@@ -39,12 +40,16 @@ function Refused({ refusal, onClose }: RefusedProps): ReactElement {
   )
 }
 
-/** Over whatever screen the person is on: the check-ins the server didn't take, one at a time. */
+/**
+ * Over whatever screen the person is on: the check-ins the server didn't take, one at a time. Not
+ * during a sign-out, whose question is a `Modal` too: an iPhone shows only one.
+ */
 export function RefusedCheckIns(): ReactElement | null {
   const { checkIns, ready } = useData()
   const { refused, dismiss } = useCheckInQueue(checkIns?.queue ?? null)
+  const signingOut = useSession((session) => session.signingOut)
   const [refusal] = refused
-  if (refusal === undefined || !ready) return null
+  if (refusal === undefined || !ready || signingOut) return null
   const close = (): void => void dismiss(refusal)
 
   return (

@@ -28,6 +28,8 @@ interface OnThisPhone {
   readonly waiting?: ReadonlySet<string>
   /** What is wrong with some of them, in words. */
   readonly problems?: readonly string[]
+  /** Above the day, and scrolled with it: a question about some of them. */
+  readonly first?: ReactNode
 }
 
 interface TitleProps {
@@ -86,13 +88,14 @@ const NOT_LOADED = {
   failed: 'Your day did not load.',
 } as const
 
-interface LoadFailedProps extends Marked {
+interface LoadFailedProps extends Marked, Pick<OnThisPhone, 'first'> {
   readonly week: Extract<WeekState, { readonly status: 'error' }>
 }
 
-function LoadFailed({ week: { reason, retry }, demo }: LoadFailedProps): ReactElement {
+function LoadFailed({ week: { reason, retry }, demo, first }: LoadFailedProps): ReactElement {
   return (
     <ScrollView>
+      {first}
       <Title text="Today" demo={demo} />
       <View className="items-start gap-4 px-4">
         <Announced text={NOT_LOADED[reason]} className="font-sans text-base text-foreground" />
@@ -107,11 +110,11 @@ function lineOf({ path, rest, line }: Day, isToday: boolean): string {
   return isToday ? 'Nothing planned today.' : 'Nothing planned on this day.'
 }
 
-interface LoadedProps extends Marked {
+interface LoadedProps extends Marked, OnThisPhone {
   readonly week: Extract<WeekState, { readonly status: 'ready' }>
 }
 
-function Loaded({ week, demo, waiting, problems = [] }: LoadedProps & OnThisPhone): ReactElement {
+function Loaded({ week, demo, waiting, problems = [], first }: LoadedProps): ReactElement {
   const { color } = useTheme()
   const { events, habits, today, nowMs, timeZone, use24h, refreshing, refresh } = week
   // A choice counts on the day it was made: at midnight the screen moves on to the new today.
@@ -133,6 +136,7 @@ function Loaded({ week, demo, waiting, problems = [] }: LoadedProps & OnThisPhon
         />
       }
     >
+      {first}
       <Title text={formatDayTitle(date)} spoken={formatDayLabel(date)} demo={demo} />
       <DayStrip
         today={today}
@@ -158,7 +162,7 @@ function content(week: WeekState, demo: boolean, onPhone: OnThisPhone): ReactNod
     case 'loading':
       return <Loading demo={demo} />
     case 'error':
-      return <LoadFailed week={week} demo={demo} />
+      return <LoadFailed week={week} demo={demo} first={onPhone.first} />
     case 'ready':
       return <Loaded week={week} demo={demo} {...onPhone} />
   }

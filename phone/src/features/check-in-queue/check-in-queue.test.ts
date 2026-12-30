@@ -2,7 +2,12 @@ import type { SaveCheckInRequest } from '@/api/contract'
 import type { ApiFailure } from '@/data/source'
 import type { CheckIn, ItemResult } from '@/pure/types'
 
-import { createCheckInQueue, type CheckInQueue, type TappedCheckIn } from './check-in-queue'
+import {
+  createCheckInQueue,
+  type CheckInQueue,
+  type FlushResult,
+  type TappedCheckIn,
+} from './check-in-queue'
 import { storedListText, type StoredList } from './stored-list'
 import {
   createClock,
@@ -741,6 +746,28 @@ describe("another person's token", () => {
   })
 })
 
+describe('onRound', () => {
+  it('tells of each round once when it begins, whoever joins it, until it is stopped', async () => {
+    const queue = open()
+    const rounds: Promise<FlushResult>[] = []
+    const stop = queue.onRound((round) => void rounds.push(round))
+    await queue.enqueue('run', DID)
+    expect(rounds).toEqual([])
+
+    const first = queue.flush()
+    const joined = queue.flush({ retryNow: true })
+    expect(rounds).toHaveLength(1)
+    await Promise.all([first, joined])
+    expect((await rounds[0])?.sent).toMatchObject([{ eventId: 'run' }])
+
+    await queue.flush()
+    expect(rounds).toHaveLength(2)
+    stop()
+    await queue.flush()
+    expect(rounds).toHaveLength(2)
+  })
+})
+
 describe('an error thrown in a round', () => {
   it('by a send that throws at once counts as no network, and jams nothing', async () => {
     let broken = true
@@ -768,8 +795,14 @@ describe('an error thrown in a round', () => {
       throw new Error('listener')
     })
     queue.subscribe(changed)
+    const told = jest.fn()
+    queue.onRound(() => {
+      throw new Error('listener')
+    })
+    queue.onRound(told)
     expect(await queue.enqueue('run', DID)).toEqual({ ok: true })
     expect((await queue.flush()).sent).toHaveLength(1)
+    expect(told).toHaveBeenCalledTimes(1)
     expect(changed).toHaveBeenCalledTimes(2)
     expect(queue.list().waiting).toEqual([])
   })

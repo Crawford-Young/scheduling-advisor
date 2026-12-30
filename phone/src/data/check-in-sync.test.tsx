@@ -25,6 +25,7 @@ let send: jest.SpyInstance<
   Parameters<CybondSource['saveCheckIn']>
 >
 let planned: ScheduleEvent
+let clockFails: boolean
 
 const wait = (ms = 1_500): Promise<void> => act(() => jest.advanceTimersByTimeAsync(ms))
 const fails = (error: ApiFailure): void => void send.mockResolvedValue({ ok: false, error })
@@ -48,6 +49,10 @@ function makeQueue(): CheckInQueue {
     account: 'signed-in',
     send: (eventId, checkIn) => source.saveCheckIn(eventId, checkIn),
     isCurrent: () => true,
+    now: () => {
+      if (clockFails) throw new Error('clock')
+      return new Date()
+    },
   })
 }
 
@@ -79,6 +84,7 @@ async function open() {
 
 beforeEach(async () => {
   jest.useFakeTimers()
+  clockFails = false
   // A Tuesday.
   jest.setSystemTime(new Date(2027, 0, 5, 17, 0))
   source = createDemoSource()
@@ -161,6 +167,43 @@ it('sends what joins the list without a tap, such as what an earlier sign-in lef
   await act(() => queue.take({ waiting, refused: [], unreadable: [] }))
   await wait(100)
   expect(send).toHaveBeenCalledTimes(1)
+})
+
+it('takes in once the answers of a round it did not begin, but joined', async () => {
+  const app = await open()
+  const other = app.week().events.find(({ id, checkIn }) => id !== planned.id && checkIn === null)!
+  const loads = jest.spyOn(source, 'getHabits')
+  let goOn = (): void => undefined
+  const held = new Promise<void>((resolve) => (goOn = resolve))
+  send.mockImplementationOnce(async (...asked) => {
+    await held
+    return source.saveCheckIn(...asked)
+  })
+  await act(async () => {
+    await queue.enqueue(other.id, yes())
+    void queue.flush()
+  })
+  const saving = app.save(yes())
+  goOn()
+  expect(await saving).toEqual({ ok: true, delivery: 'sent' })
+
+  const answered = app.week().events.filter(({ id }) => id === planned.id || id === other.id)
+  expect(answered.map(({ status }) => status)).toEqual(['completed', 'completed'])
+  expect(loads).toHaveBeenCalledTimes(1)
+})
+
+it('goes on after a round that broke', async () => {
+  const app = await open()
+  send.mockImplementationOnce(async () => {
+    clockFails = true
+    return { ok: false, error: { kind: 'offline' } }
+  })
+  expect(await app.save(yes())).toEqual({ ok: true, delivery: 'waiting' })
+  clockFails = false
+  expect(await app.save(yes('Again'))).toEqual({ ok: true, delivery: 'sent' })
+  expect(app.week().events.find(({ id }) => id === planned.id)?.checkIn).toMatchObject({
+    note: 'Again',
+  })
 })
 
 it('waits for the app to come back when the pause ends behind another app', async () => {
