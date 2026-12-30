@@ -2,8 +2,9 @@
 import { z } from 'zod'
 
 import type { Dose, Plan } from '@/pure/types'
+import { keepRun } from '@/storage/kept-runs'
 import type { KeyValueStore } from '@/storage/key-value'
-import type { RunState } from './run-state'
+import { carriedOver, type RunState } from './run-state'
 
 /** Raise when the stored shape changes: an older run then starts fresh. */
 const VERSION = 1
@@ -56,7 +57,7 @@ export async function readRun(
     const { savedAtMs, plan: signature, state } = read.data
     // Both ways: the phone's clock may have been set back since.
     const fits = Math.abs(nowMs - savedAtMs) <= MAX_AGE_MS && signature === planSignature(plan)
-    return fits ? state : null
+    return fits ? carriedOver(state, savedAtMs, nowMs) : null
   } catch {
     return null
   }
@@ -68,20 +69,9 @@ export type RunSaver = (state: RunState, nowMs: number) => Promise<void>
 /** Writes in the order of the changes, so an older one never ends up last. */
 export function createRunSaver(store: KeyValueStore, key: string, plan: Plan): RunSaver {
   const signature = planSignature(plan)
-  let last = Promise.resolve()
 
   return (state, savedAtMs) => {
     const text = JSON.stringify({ version: VERSION, savedAtMs, plan: signature, state })
-    last = last.then(() => store.setItem(key, text)).catch(() => undefined)
-    return last
-  }
-}
-
-/** For when the check-in is safely saved. Never rejects: an old run is dropped after a day. */
-export async function clearRun(store: KeyValueStore, key: string): Promise<void> {
-  try {
-    await store.removeItem(key)
-  } catch {
-    // Read as too old tomorrow.
+    return keepRun(store, key, text)
   }
 }

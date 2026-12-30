@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactElement } from 'react'
+import { useReducedMotion } from 'react-native-reanimated'
 import { Button } from '@/components/Button'
 import {
   applyWholeStatus,
@@ -114,7 +115,9 @@ export function SessionCheckIn({
   const [entries, setEntries] = useState(initial)
   const [problems, setProblems] = useState(NO_PROBLEMS)
   const { saving, failure, save } = useSaveOnce(onSave)
-  const goBack = useGuardedBack(JSON.stringify(entries) !== JSON.stringify(initial), onBack)
+  const hasEntries = JSON.stringify(entries) !== JSON.stringify(initial)
+  const goBack = useGuardedBack({ hasEntries, saving, onBack })
+  const isMotionReduced = useReducedMotion()
   const scroll = useRef<Scroller>(null)
   const tops = useRef<Record<string, number>>({})
 
@@ -143,7 +146,7 @@ export function SessionCheckIn({
     announce(first === undefined ? built.whole! : built.items[first.id]!)
     scroll.current?.scrollTo({
       y: first === undefined ? 0 : (tops.current[first.id] ?? 0),
-      animated: true,
+      animated: !isMotionReduced,
     })
   }
 

@@ -1,13 +1,18 @@
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { freshRun, reduceRun } from './run-state'
-import { clearRun, createRunSaver, planSignature, readRun } from './run-store'
+import { createRunSaver, planSignature, readRun } from './run-store'
 import { calfRaise, planOf, twoRoutes, wallSit } from './testing'
 
 const KEY = 'run.demo.event-1'
 const NOW = 1_800_000_000_000
 const DAY = 24 * 60 * 60 * 1000
 const plan = planOf(calfRaise, wallSit)
-const state = reduceRun(plan, freshRun(plan), { type: 'setDone', nowMs: NOW })
+const state = reduceRun(plan, freshRun(plan), {
+  type: 'setDone',
+  itemId: 'calf-raise',
+  setsDone: 0,
+  nowMs: NOW,
+})
 
 async function saved(store: KeyValueStore = createMemoryStore()): Promise<KeyValueStore> {
   await createRunSaver(store, KEY, plan)(state, NOW)
@@ -17,6 +22,11 @@ async function saved(store: KeyValueStore = createMemoryStore()): Promise<KeyVal
 describe('readRun', () => {
   it('gives back what was saved', async () => {
     expect(await readRun(await saved(), KEY, plan, NOW + DAY)).toEqual(state)
+  })
+
+  it('goes on from the moment it was saved when the clock was set back since', async () => {
+    const back = await readRun(await saved(), KEY, plan, NOW - DAY / 2)
+    expect(back?.progress['calf-raise']?.clock?.startedAtMs).toBe(NOW - DAY / 2)
   })
 
   it('is null when nothing is saved', async () => {
@@ -77,6 +87,7 @@ describe('createRunSaver', () => {
     const slow: KeyValueStore = {
       ...store,
       setItem: async (key, value) => {
+        if (key !== KEY) return
         await new Promise<void>((resolve) => waiting.push(resolve))
         await store.setItem(key, value)
       },
@@ -84,12 +95,12 @@ describe('createRunSaver', () => {
     const save = createRunSaver(slow, KEY, plan)
     const first = save(freshRun(plan), NOW)
     const second = save(state, NOW)
-    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
     expect(waiting).toHaveLength(1)
 
     waiting[0]?.()
     await first
-    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
     waiting[1]?.()
     await second
 
@@ -104,16 +115,5 @@ describe('createRunSaver', () => {
     await save(state, NOW)
 
     expect(await readRun(store, KEY, plan, NOW)).toEqual(state)
-  })
-})
-
-describe('clearRun', () => {
-  it('forgets the run, and never fails', async () => {
-    const store = await saved()
-    await clearRun(store, KEY)
-    expect(await store.getItem(KEY)).toBeNull()
-
-    const locked = { ...store, removeItem: () => Promise.reject(new Error('locked')) }
-    await expect(clearRun(locked, KEY)).resolves.toBeUndefined()
   })
 })

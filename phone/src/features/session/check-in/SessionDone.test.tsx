@@ -1,7 +1,9 @@
-import { screen, userEvent } from '@testing-library/react-native'
+import type { ReactElement } from 'react'
+import { render, screen, userEvent } from '@testing-library/react-native'
+import { AccessibilityInfo } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import { SessionDone, type SessionDoneProps } from './SessionDone'
-import { renderScreen } from './testing'
+import { inScreen } from './testing'
 
 // Its native half is missing in Jest.
 jest.mock('react-native-reanimated', () => ({
@@ -13,8 +15,8 @@ jest.mock('react-native-reanimated', () => ({
 const WAITING = "Saved on this phone. It will be sent when you're online."
 const onClose = jest.fn()
 
-async function show(props: Partial<SessionDoneProps> = {}): Promise<void> {
-  await renderScreen(
+function done(props: Partial<SessionDoneProps>): ReactElement {
+  return inScreen(
     <SessionDone
       answer="did"
       progress={{ text: '2 of 3 this week', segments: 3, filled: 2 }}
@@ -25,6 +27,10 @@ async function show(props: Partial<SessionDoneProps> = {}): Promise<void> {
       {...props}
     />,
   )
+}
+
+async function show(props: Partial<SessionDoneProps> = {}): Promise<void> {
+  await render(done(props))
 }
 
 function confetti(): number {
@@ -87,6 +93,18 @@ describe('SessionDone', () => {
 
     await show({ keptNewer: true })
     expect(screen.getByText(/^This event already had a newer check-in/)).toBeOnTheScreen()
+  })
+
+  it('says aloud on an iPhone, too, that a waiting check-in was sent', async () => {
+    const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    announce.mockImplementation(() => undefined)
+    await show({ delivery: 'waiting' })
+    expect(announce).toHaveBeenLastCalledWith(WAITING)
+
+    await screen.rerender(done({ delivery: 'sent' }))
+
+    expect(announce).toHaveBeenLastCalledWith('Your check-in is saved.')
+    expect(announce).toHaveBeenCalledTimes(2)
   })
 
   it('has a little confetti, hidden from the screen reader and from touches', async () => {

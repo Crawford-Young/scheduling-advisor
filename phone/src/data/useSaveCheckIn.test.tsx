@@ -251,6 +251,58 @@ describe('a check-in that was not saved', () => {
     expect(load).not.toHaveBeenCalled()
   })
 
+  describe('and is saved again', () => {
+    const MINUTE = 60_000
+    /** Saves a new tap, and gives the moment that was sent. */
+    async function tap(seen: { readonly current: Seen }, answer?: 'did' | 'didnt') {
+      const sent = jest.mocked(source.saveCheckIn)
+      await act(() => jest.advanceTimersByTimeAsync(MINUTE))
+      const now = new Date().toISOString()
+      await save(seen, answer)
+      return { sent: sent.mock.calls.at(-1)![1].checkedInAt, now }
+    }
+    const failing = (kind: ApiFailure['kind']): jest.SpyInstance =>
+      jest.spyOn(source, 'saveCheckIn').mockResolvedValue({ ok: false, error: { kind } })
+
+    it.each(['offline', 'server', 'unreadable', 'rate_limited', 'unauthorized'] as const)(
+      'unchanged after %s, it goes out with the moment of the first tap',
+      async (kind) => {
+        const seen = await open()
+        failing(kind)
+        const first = await tap(seen)
+        expect(first.sent).toBe(first.now)
+        expect((await tap(seen)).sent).toBe(first.now)
+        expect((await tap(seen)).sent).toBe(first.now)
+      },
+    )
+
+    it('changed, it gets a new moment, and so does changing it back', async () => {
+      const seen = await open()
+      failing('offline')
+      await tap(seen, 'did')
+      const other = await tap(seen, 'didnt')
+      expect(other.sent).toBe(other.now)
+      const back = await tap(seen, 'did')
+      expect(back.sent).toBe(back.now)
+    })
+
+    it('after an answer, the same check-in is a new one', async () => {
+      const seen = await open()
+      const sent = jest.spyOn(source, 'saveCheckIn')
+      await tap(seen)
+      const saved = await tap(seen)
+      expect(saved.sent).toBe(saved.now)
+
+      sent.mockResolvedValueOnce({
+        ok: false,
+        error: { kind: 'refused', status: 400, code: 'clock_ahead' },
+      })
+      await tap(seen)
+      const afterRefusal = await tap(seen)
+      expect(afterRefusal.sent).toBe(afterRefusal.now)
+    })
+  })
+
   it('loads the event again when it was refused for good', async () => {
     failWith({ kind: 'refused', status: 409, code: 'plan_mismatch' })
     const seen = await open()

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { Image, ScrollView, Text, View } from 'react-native'
 import { Check } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
 import { StepGlyph } from '@/components/StepGlyph'
 import type { NextOfHabit, NextUp } from '@/pure/after-check-in'
@@ -176,12 +177,10 @@ export function SessionDone({
         className="gap-3 px-4"
         style={{ paddingTop: FOOTER_PADDING, paddingBottom: insets.bottom + FOOTER_PADDING }}
       >
-        <Text
-          accessibilityLiveRegion="polite"
+        <Announced
+          text={keptNewer ? KEPT_NEWER : DELIVERY[delivery]}
           className="text-center font-sans text-[13px] leading-[18px] text-muted-foreground"
-        >
-          {keptNewer ? KEPT_NEWER : DELIVERY[delivery]}
-        </Text>
+        />
         <Button size="large" label="Back to Today" onPress={onClose} />
       </View>
     </View>

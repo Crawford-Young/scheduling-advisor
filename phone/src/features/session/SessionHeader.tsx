@@ -43,6 +43,7 @@ export function SessionHeader(props: SessionHeaderProps): ReactElement {
           className="mx-4 h-1 overflow-hidden rounded-full bg-surface-raised"
         >
           <View
+            testID="session-bar"
             className="h-1 rounded-full bg-accent-text"
             style={{ width: `${(progress.done / progress.total) * FULL_PERCENT}%` }}
           />

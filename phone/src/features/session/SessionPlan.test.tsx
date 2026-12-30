@@ -1,3 +1,4 @@
+import { cloneElement } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
 import { AccessibilityInfo, AppState, type AppStateStatus } from 'react-native'
@@ -6,6 +7,7 @@ import * as KeepAwake from 'expo-keep-awake'
 import type { EventDetail, Plan } from '@/pure/types'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { SessionPlan } from './SessionPlan'
+import type { SessionProps } from './types'
 import {
   armCircles,
   calfRaise,
@@ -43,7 +45,7 @@ let announced: jest.SpyInstance
 let store: KeyValueStore
 let appListeners: Set<(state: AppStateStatus) => void>
 
-function screenFor(event: EventDetail): React.ReactElement {
+function screenFor(event: EventDetail): React.ReactElement<SessionProps> {
   return (
     <SessionPlan
       event={event}
@@ -64,7 +66,16 @@ async function show(plan: Plan | null, fields: Partial<EventDetail> = {}): Promi
 const button = (name: string | RegExp): ReturnType<typeof screen.getByRole> =>
   screen.getByRole('button', { name })
 
-const press = (name: string | RegExp): Promise<void> => fireEvent.press(button(name))
+/** Half a second after the tap before it: closer ones are taken for one tap. */
+async function press(name: string | RegExp): Promise<void> {
+  jest.setSystemTime(Date.now() + SECOND / 2)
+  await fireEvent.press(button(name))
+}
+
+const widthOf = (testID: string): unknown =>
+  ReactNative.StyleSheet.flatten(
+    screen.getByTestId(testID, { includeHiddenElements: true }).props.style as object,
+  )
 
 const pass = (seconds: number): Promise<void> =>
   act(() => jest.advanceTimersByTimeAsync(seconds * SECOND))
@@ -128,6 +139,15 @@ describe('the header', () => {
     await press('All sets done')
 
     expect(bar).toHaveAccessibilityValue({ min: 0, max: 2, now: 1, text: '1 of 2' })
+  })
+})
+
+describe('the bar', () => {
+  it('is as wide as the part that is done', async () => {
+    await show(planOf(calfRaise, wallSit, armCircles, deadBug))
+    expect(widthOf('session-bar')).toEqual({ width: '0%' })
+    await press('All sets done')
+    expect(widthOf('session-bar')).toEqual({ width: '25%' })
   })
 })
 
@@ -222,13 +242,9 @@ describe('a timer', () => {
   it('moves at least four times a second', async () => {
     await show(planOf(armCircles))
     await press('Start')
-    const width = (): unknown =>
-      ReactNative.StyleSheet.flatten(
-        screen.getByTestId('timer-bar', { includeHiddenElements: true }).props.style as object,
-      )
-    const before = width()
+    const before = widthOf('timer-bar')
     await pass(0.25)
-    expect(width()).not.toEqual(before)
+    expect(widthOf('timer-bar')).not.toEqual(before)
   })
 
   it('buzzes once per change and says each one once', async () => {
@@ -315,6 +331,40 @@ describe('a timer', () => {
   })
 })
 
+describe('a timed exercise started by accident', () => {
+  it('can be marked done in one tap', async () => {
+    await show(planOf(wallSit, armCircles))
+    await press('Start')
+    await press('Mark done')
+    expect(button(/^Wall sit.*, done$/)).toBeOnTheScreen()
+  })
+
+  it('can be started over in one tap', async () => {
+    await show(planOf(wallSit, armCircles))
+    expect(screen.queryByRole('button', { name: 'Start over' })).toBeNull()
+    await press('Start')
+    await pass(20)
+    await press('Start over')
+    expect(screen.getByRole('timer', { name: 'Get ready, 5 s left' })).toBeOnTheScreen()
+  })
+
+  it('has neither during a rest between sets', async () => {
+    await show(planOf(calfRaise))
+    await press('Set done')
+    expect(screen.queryByRole('button', { name: /Start over|Mark done/ })).toBeNull()
+  })
+})
+
+describe('Finish', () => {
+  it('runs once', async () => {
+    await show(planOf(calfRaise))
+    const finish = button('Finish and check in')
+    await fireEvent.press(finish)
+    await fireEvent.press(finish)
+    expect(onFinish).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the list', () => {
   it('opens any exercise, and goes to the next open one when one is done', async () => {
     await show(planOf(calfRaise, wallSit, armCircles))
@@ -337,6 +387,14 @@ describe('the list', () => {
     await press('Mark not done')
 
     expect(screen.getByText('Set 1 of 2')).toBeOnTheScreen()
+  })
+
+  it('shows no clock on a done one', async () => {
+    await show(planOf(wallSit, armCircles))
+    expect(screen.getByRole('timer')).toBeOnTheScreen()
+    await press('Mark done')
+    await press(/^Wall sit.*, done$/)
+    expect(screen.queryByRole('timer')).toBeNull()
   })
 
   it('says when all are done', async () => {
@@ -476,6 +534,15 @@ describe('a restart', () => {
     await screen.rerender(screenFor(eventWith(planOf(deadBug, calfRaise))))
     expect(screen.getByText('Set 1 of 2')).toBeOnTheScreen()
     expect(button(/^Calf raise.*, not done$/)).toBeOnTheScreen()
+  })
+
+  it('starts fresh for a run kept under another key', async () => {
+    const event = eventWith(planOf(calfRaise, wallSit))
+    await show(event.plan)
+    await press('All sets done')
+
+    await screen.rerender(cloneElement(screenFor(event), { runKey: 'run.demo.event-2' }))
+    expect(screen.getByText('Set 1 of 3')).toBeOnTheScreen()
   })
 
   it('stops the clock when the check-in opens', async () => {

@@ -1,5 +1,5 @@
 import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useRef } from 'react'
 
 import type { SaveCheckInRequest } from '@/api/contract'
 import { localDateOf } from '@/pure/days'
@@ -68,14 +68,25 @@ function apply(client: QueryClient, mode: CacheMode, eventId: string, checkIn: C
   }))
 }
 
+const saysTheSame = (one: SaveCheckInRequest, other: SaveCheckInRequest): boolean =>
+  JSON.stringify({ ...one, checkedInAt: '' }) === JSON.stringify({ ...other, checkedInAt: '' })
+
 /** The one way a check-in leaves a screen. */
 export function useSaveCheckIn(): SaveCheckIn {
   const { mode, source } = useData()
   const client = useQueryClient()
+  // The last one sent for each event that the server has not answered for good.
+  const open = useRef(new Map<string, SaveCheckInRequest>())
 
   return useCallback(
-    async (eventId, request) => {
+    async (eventId, tapped) => {
+      // It may have arrived all the same. With the moment of the first tap the server can tell.
+      const before = open.current.get(eventId)
+      const request = before !== undefined && saysTheSame(before, tapped) ? before : tapped
+      open.current.set(eventId, request)
       const answer = await source.saveCheckIn(eventId, request)
+      const isFinal = answer.ok || answer.error.kind === 'refused'
+      if (isFinal && open.current.get(eventId) === request) open.current.delete(eventId)
       if (!answer.ok && answer.error.kind !== 'refused') return { ok: false, ...answer.error }
 
       const touched = {

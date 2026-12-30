@@ -10,6 +10,18 @@ import { createRunSaver, readRun } from './run-store'
 
 /** Often enough that a second never shows late. */
 const TICK_MS = 200
+/**
+ * A tap that comes sooner after another is the second half of a double tap: by then another button
+ * can be in the same place, as "Skip" is after "Set done".
+ */
+const DOUBLE_TAP_MS = 400
+const ONCE_PER_TAP: ReadonlySet<RunAction['type']> = new Set([
+  'start',
+  'startOver',
+  'setDone',
+  'markDone',
+  'skip',
+])
 const KEEP_AWAKE_TAG = 'session-timer'
 
 type WithoutNow<Action> = Action extends unknown ? Omit<Action, 'nowMs'> : never
@@ -39,6 +51,7 @@ export function useSessionRun(plan: Plan, store: KeyValueStore, runKey: string):
   const [moment, setMoment] = useState<RunMoment | null>(null)
   // What the next step starts from: a tick and a tap can come before the screen is drawn again.
   const latest = useRef<RunMoment | null>(null)
+  const lastTapMs = useRef(-Infinity)
   const [save] = useState(() => createRunSaver(store, runKey, plan))
 
   const step = useCallback(
@@ -47,8 +60,13 @@ export function useSessionRun(plan: Plan, store: KeyValueStore, runKey: string):
       if (before === null) return null
       const nowMs = Date.now()
       const action = intent === null ? null : ({ ...intent, nowMs } as RunAction)
-      const { state, reading, ...feedback } = stepRun(plan, before, action, nowMs)
-      const after: RunMoment = { state, reading }
+      if (action !== null && ONCE_PER_TAP.has(action.type)) {
+        const sinceMs = nowMs - lastTapMs.current
+        if (sinceMs >= 0 && sinceMs < DOUBLE_TAP_MS) return before
+        lastTapMs.current = nowMs
+      }
+      const { state, reading, atMs, ...feedback } = stepRun(plan, before, action, nowMs)
+      const after: RunMoment = { state, reading, atMs }
       if (feedback.buzz !== null) buzz(feedback.buzz)
       if (feedback.say !== null) say(feedback.say)
       if (state !== before.state) void save(state, nowMs)

@@ -120,6 +120,7 @@ function Running({ session, plan }: RunningProps): ReactElement {
   const { store, runKey, onFinish } = session
   const { bottom } = useSafeAreaInsets()
   const { moment, act } = useSessionRun(plan, store, runKey)
+  const isFinished = useRef(false)
   const route = moment === null ? null : chosenRoute(plan, moment.state)
 
   if (moment === null) {
@@ -144,6 +145,9 @@ function Running({ session, plan }: RunningProps): ReactElement {
 
   const { state } = moment
   const finish = (): void => {
+    // Two taps can come before the check-in is drawn.
+    if (isFinished.current) return
+    isFinished.current = true
     // Nothing goes on behind the check-in, and coming back finds the timer where it was.
     const { state: last } = act({ type: 'pause' }) ?? moment
     onFinish({ routeId: route.id, doneItemIds: doneInOrder(plan, last) })

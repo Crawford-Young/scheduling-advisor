@@ -43,6 +43,8 @@ async function openApp(initialUrl = '/'): Promise<void> {
 }
 
 async function press(name: string | RegExp): Promise<void> {
+  // Closer to the tap before it, it would be taken for the same tap.
+  await wait(500)
   await userEvent.press(screen.getByRole('button', { name }))
   await wait()
 }
@@ -130,7 +132,7 @@ describe('a session with a plan', () => {
     const { checkedInAt } = save.mock.calls[0]![1]
     expect(Date.parse(checkedInAt) - Date.parse(tap)).toBeLessThan(1_000)
     expect(screen.getByRole('header', { name: "That's 2 of 3" })).toBeOnTheScreen()
-    expect(screen.getByText('The next one is on Thursday at 5:30 PM.')).toBeOnTheScreen()
+    expect(screen.getByText('One more fits on Thursday at 5:30 PM.')).toBeOnTheScreen()
     expect(screen.getByLabelText(`Next, ${READ}, 9:00 PM`)).toBeOnTheScreen()
     await wait(2_000)
     expect(screen.getByRole('header', { name: "That's 2 of 3" })).toBeOnTheScreen()
@@ -140,6 +142,18 @@ describe('a session with a plan', () => {
     expect(has('button', `Open session, ${STRENGTH}`)).toBe(false)
     const kept = await AsyncStorage.getAllKeys()
     expect(kept.filter((key) => key.includes('run'))).toEqual([])
+  })
+
+  it('keeps the count on the last screen when only the habits fail to load again', async () => {
+    await openForm()
+    const load = jest
+      .spyOn(source, 'getHabits')
+      .mockResolvedValue({ ok: false, error: { kind: 'server', status: 500 } })
+    await choose('Done')
+    await press('Save')
+    await wait(10_000)
+    expect(load).toHaveBeenCalled()
+    expect(has('header', "That's 2 of 3")).toBe(true)
   })
 
   it('goes on where it was when the app was closed in the middle', async () => {
@@ -307,11 +321,15 @@ describe('a check-in that is not saved', () => {
     expect(screen.getByText(words)).toBeOnTheScreen()
     expect(screen.getByLabelText('Squat, set 1, reps')).toHaveDisplayValue(typed)
     const kept = await AsyncStorage.getAllKeys()
-    expect(kept.filter((key) => key.includes('run'))).toHaveLength(1)
+    expect(kept.filter((key) => key.startsWith('cybond.run.demo.2027-01-05.'))).toHaveLength(1)
 
+    const [, first] = failing.mock.calls[0] as readonly unknown[]
     failing.mockRestore()
+    const again = jest.spyOn(source, 'saveCheckIn')
     await press('Save')
     expect(has('header', "That's 2 of 3")).toBe(true)
+    // The same moment, so the server can tell that it is the same check-in.
+    expect(again.mock.calls[0]?.[1]).toEqual(first)
   })
 
   it('shows one that was refused for good, and loads the event again', async () => {

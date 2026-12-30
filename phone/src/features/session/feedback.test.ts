@@ -43,4 +43,23 @@ describe('say', () => {
     say('Rest 60 s')
     expect(announce).toHaveBeenCalledWith('Rest 60 s', { queue: true })
   })
+
+  it('speaks without a queue where there is none, as in a browser, or not at all', () => {
+    const plain = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    plain.mockImplementation(() => undefined)
+    const { announceForAccessibilityWithOptions, announceForAccessibility } = AccessibilityInfo
+    try {
+      Object.assign(AccessibilityInfo, { announceForAccessibilityWithOptions: undefined })
+      say('Rest 60 s')
+      expect(plain).toHaveBeenCalledWith('Rest 60 s')
+
+      Object.assign(AccessibilityInfo, { announceForAccessibility: undefined })
+      expect(() => say('Rest 60 s')).not.toThrow()
+    } finally {
+      Object.assign(AccessibilityInfo, {
+        announceForAccessibilityWithOptions,
+        announceForAccessibility,
+      })
+    }
+  })
 })

@@ -1,3 +1,4 @@
+import type { Plan } from '@/pure/types'
 import { reduceRun, freshRun, type RunAction, type RunState } from './run-state'
 import { restored, stepRun, type RunMoment } from './run-step'
 import { armCircles, calfRaise, deadBug, planOf, twoRoutes, wallSit } from './testing'
@@ -12,13 +13,17 @@ function at(seconds: number): number {
   return NOW + seconds * SECOND
 }
 
+const fresh = (plan: Plan): RunMoment => ({ state: freshRun(plan), reading: null, atMs: NOW })
+
+const setDone = (itemId: string): RunAction => ({
+  type: 'setDone',
+  itemId,
+  setsDone: 0,
+  nowMs: NOW,
+})
+
 function started(): RunMoment {
-  return stepRun(
-    holds,
-    { state: freshRun(holds), reading: null },
-    { type: 'start', nowMs: NOW },
-    NOW,
-  )
+  return stepRun(holds, fresh(holds), { type: 'start', nowMs: NOW }, NOW)
 }
 
 function openRow(itemId: string, nowMs = NOW): RunAction {
@@ -71,8 +76,7 @@ describe('stepRun', () => {
   })
 
   it('counts a set, rests and says which set comes next', () => {
-    const fresh = { state: freshRun(sets), reading: null }
-    const resting = stepRun(sets, fresh, { type: 'setDone', nowMs: NOW }, NOW)
+    const resting = stepRun(sets, fresh(sets), setDone('calf-raise'), NOW)
     expect(resting).toMatchObject({
       reading: { remainingSeconds: 60 },
       buzz: null,
@@ -85,14 +89,12 @@ describe('stepRun', () => {
 
   it('says the next set when there is no rest', () => {
     const plan = planOf(deadBug)
-    const fresh = { state: freshRun(plan), reading: null }
-    expect(stepRun(plan, fresh, { type: 'setDone', nowMs: NOW }, NOW).say).toBe('Set 2 of 2')
+    expect(stepRun(plan, fresh(plan), setDone('dead-bug'), NOW).say).toBe('Set 2 of 2')
   })
 
   it('says when everything is done', () => {
     const plan = planOf(armCircles)
-    const fresh = { state: freshRun(plan), reading: null }
-    expect(stepRun(plan, fresh, { type: 'markDone' }, NOW).say).toBe(
+    expect(stepRun(plan, fresh(plan), { type: 'markDone', itemId: 'arm-circles' }, NOW).say).toBe(
       'Arm circles done. All exercises done.',
     )
   })
@@ -104,19 +106,47 @@ describe('stepRun', () => {
     expect(back).toMatchObject({ reading: { status: 'paused' }, buzz: null, say: 'Wall sit' })
   })
 
+  it("does not buzz when another exercise's timer comes up further along", () => {
+    const holding = stepRun(holds, started(), null, at(60))
+    expect(holding.reading?.passed).toBe(3)
+    const other = stepRun(holds, holding, openRow('arm-circles', at(60)), at(60))
+    const running = stepRun(holds, other, { type: 'start', nowMs: at(60) }, at(60))
+    expect(running.reading?.passed).toBe(0)
+
+    const back = stepRun(holds, running, openRow('wall-sit', at(61)), at(61))
+    expect(back).toMatchObject({ reading: { passed: 3 }, buzz: null })
+  })
+
+  it('goes on from where it was when the clock is set back', () => {
+    const holding = stepRun(holds, started(), null, at(15))
+    expect(holding.reading).toMatchObject({ segmentIndex: 1, remainingSeconds: 20 })
+
+    const setBack = stepRun(holds, holding, null, at(-3600))
+    expect(setBack).toMatchObject({ reading: holding.reading, buzz: null, say: null })
+    const later = stepRun(holds, setBack, null, at(-3600 + 4))
+    expect(later.reading).toMatchObject({ segmentIndex: 1, remainingSeconds: 16 })
+    const paused = stepRun(holds, later, { type: 'pause', nowMs: at(-7200) }, at(-7200))
+    expect(paused.reading).toMatchObject({ status: 'paused', remainingSeconds: 16 })
+  })
+
   it('has nothing to say about going back to the choice of routes', () => {
     const picked: RunState = reduceRun(twoRoutes, freshRun(twoRoutes), {
       type: 'pickRoute',
       routeId: 'quick',
     })
-    const back = stepRun(twoRoutes, { state: picked, reading: null }, { type: 'changeRoute' }, NOW)
+    const back = stepRun(
+      twoRoutes,
+      { ...fresh(twoRoutes), state: picked },
+      { type: 'changeRoute' },
+      NOW,
+    )
     expect(back.say).toBeNull()
   })
 })
 
 describe('restored', () => {
   it('starts fresh without a saved run', () => {
-    expect(restored(holds, null, NOW)).toEqual({ state: freshRun(holds), reading: null })
+    expect(restored(holds, null, NOW)).toEqual(fresh(holds))
   })
 
   it('finds a timer where the clock on the wall says it is', () => {

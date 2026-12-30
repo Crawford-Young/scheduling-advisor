@@ -14,6 +14,13 @@ export function buzz(kind: Buzz): void {
   feel().catch(() => undefined)
 }
 
+/** The types name both everywhere, but a browser has no queue. */
+const speaker: Partial<typeof AccessibilityInfo> = AccessibilityInfo
+
 export function say(text: string): void {
-  AccessibilityInfo.announceForAccessibilityWithOptions(text, { queue: true })
+  if (speaker.announceForAccessibilityWithOptions !== undefined) {
+    speaker.announceForAccessibilityWithOptions(text, { queue: true })
+  } else {
+    speaker.announceForAccessibility?.(text)
+  }
 }

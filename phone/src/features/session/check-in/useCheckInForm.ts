@@ -26,6 +26,13 @@ export function useSaveOnce<Request>(
 ): SaveOnce<Request> {
   // A ref, since two taps can come before the button is drawn as disabled.
   const locked = useRef(false)
+  const isShown = useRef(false)
+  useEffect(() => {
+    isShown.current = true
+    return () => {
+      isShown.current = false
+    }
+  }, [])
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
@@ -41,16 +48,37 @@ export function useSaveOnce<Request>(
       locked.current = false
       setSaving(false)
       setFailure(reason)
-      announce(reason)
+      // Left while it was on its way: there is nothing here to try again.
+      if (isShown.current) announce(reason)
     }
   }
 
   return { saving, failure, save: (request) => void run(request) }
 }
 
+export interface GuardedBackOptions {
+  readonly hasEntries: boolean
+  /** A save is on its way. */
+  readonly saving: boolean
+  readonly onBack: () => void
+}
+
 /** Goes back, asking first when that would lose something; the same for Android's back button. */
-export function useGuardedBack(hasEntries: boolean, onBack: () => void): () => void {
+export function useGuardedBack({ hasEntries, saving, onBack }: GuardedBackOptions): () => void {
+  // What "Leave" does by the time it is pressed: the save may have ended under the question.
+  const leave = useRef<(() => void) | null>(null)
   const goBack = useCallback((): void => {
+    if (saving) {
+      Alert.alert(
+        'Still saving',
+        "Your check-in is on its way. If you leave now, you won't see whether it was saved.",
+        [
+          { text: 'Wait', style: 'cancel' },
+          { text: 'Leave', style: 'destructive', onPress: () => leave.current?.() },
+        ],
+      )
+      return
+    }
     if (!hasEntries) {
       onBack()
       return
@@ -59,7 +87,14 @@ export function useGuardedBack(hasEntries: boolean, onBack: () => void): () => v
       { text: 'Keep editing', style: 'cancel' },
       { text: 'Leave', style: 'destructive', onPress: onBack },
     ])
-  }, [hasEntries, onBack])
+  }, [hasEntries, saving, onBack])
+
+  useEffect(() => {
+    leave.current = saving ? onBack : goBack
+    return () => {
+      leave.current = null
+    }
+  }, [goBack, onBack, saving])
 
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined

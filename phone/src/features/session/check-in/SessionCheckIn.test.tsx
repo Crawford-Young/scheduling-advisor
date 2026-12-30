@@ -2,9 +2,13 @@ import { useState, type ReactElement } from 'react'
 import { act, fireEvent, screen, userEvent, within } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
 import { AccessibilityInfo, Alert, BackHandler, ScrollView } from 'react-native'
+import { useReducedMotion } from 'react-native-reanimated'
 import type { PlanItem, SessionCheckIn as StoredCheckIn } from '@/pure/types'
 import { SessionCheckIn, type SessionCheckInProps } from './SessionCheckIn'
 import { PLANK, renderScreen, SQUAT, STEPS, TAP, TAP_MS, WALK } from './testing'
+
+// Its native half is missing in Jest.
+jest.mock('react-native-reanimated', () => ({ useReducedMotion: jest.fn() }))
 
 const LEAVE_TITLE = 'Leave without saving?'
 
@@ -53,6 +57,7 @@ function stored(results: StoredCheckIn['results'], routeId = 'full'): StoredChec
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(useReducedMotion).mockReturnValue(false)
   onSave.mockResolvedValue(undefined)
   announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {})
   alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {})
@@ -302,6 +307,14 @@ describe('a problem', () => {
     expect(screen.getByText(TOO_LARGE)).toBeOnTheScreen()
   })
 
+  it('is brought into view without moving for reduced motion', async () => {
+    jest.mocked(useReducedMotion).mockReturnValue(true)
+    const scrollTo = jest.spyOn(ScrollView.prototype, 'scrollTo').mockImplementation(() => {})
+    await show()
+    await save()
+    expect(scrollTo).toHaveBeenCalledWith({ y: 0, animated: false })
+  })
+
   it('is an exercise without a choice after Partly', async () => {
     await show()
     await choose('Partly')
@@ -416,6 +429,47 @@ describe('Back', () => {
     await back()
 
     expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  describe('while a save is on its way', () => {
+    const press = (at: number): void => {
+      alert.mock.calls.at(-1)?.[2]?.[at]?.onPress?.()
+    }
+    let fail: (reason: Error) => void
+
+    beforeEach(async () => {
+      onSave.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+      await show({ doneItemIds: ['squat', 'walk'] })
+      await type('Squat, set 1, reps', '7')
+      await save()
+      await back()
+    })
+
+    it('says that it is, and not that the entries will be lost', () => {
+      const [title, text, buttons] = alert.mock.calls[0]!
+      expect(title).toBe('Still saving')
+      expect(text).not.toMatch(/lost/)
+      expect(buttons?.map((button) => button.text)).toEqual(['Wait', 'Leave'])
+      expect(onBack).not.toHaveBeenCalled()
+      press(1)
+      expect(onBack).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks about the entries after all when the save failed under the question', async () => {
+      await act(async () => fail(new Error('disk full')))
+      press(1)
+      expect(onBack).not.toHaveBeenCalled()
+      expect(alert.mock.calls.at(-1)?.[0]).toBe(LEAVE_TITLE)
+    })
+
+    it('does nothing once the form is gone, also not read out a failure', async () => {
+      await screen.unmount()
+      announce.mockClear()
+      await act(async () => fail(new Error('disk full')))
+      press(1)
+      expect(onBack).not.toHaveBeenCalled()
+      expect(announce).not.toHaveBeenCalled()
+    })
   })
 
   it('does the same for the back button of an Android phone', async () => {

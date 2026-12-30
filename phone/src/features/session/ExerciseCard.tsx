@@ -1,5 +1,5 @@
 import { memo, type ReactElement } from 'react'
-import { Text, useWindowDimensions, View } from 'react-native'
+import { Pressable, Text, useWindowDimensions, View } from 'react-native'
 import { Check, Pause, Play, SkipForward } from 'lucide-react-native'
 import { Button } from '@/components/Button'
 import { ExerciseDiagram } from '@/components/ExerciseDiagram'
@@ -116,7 +116,7 @@ function Parts({ parts, currentId }: PartsProps): ReactElement {
   )
 }
 
-function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElement {
+function Buttons({ item, isDone, setsDone, reading, act }: ExerciseCardProps): ReactElement {
   const { fontScale } = useWindowDimensions()
   const isStacked = fontScale > STACKED_BUTTONS_SCALE
   const share = isStacked ? '' : 'flex-1'
@@ -153,7 +153,14 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
             look="solid"
             icon={skipText === 'Skip' ? SkipForward : Check}
             className={share}
-            onPress={() => act({ type: 'skip' })}
+            onPress={() =>
+              act({
+                type: 'skip',
+                itemId: item.id,
+                setsDone,
+                segmentIndex: reading.segmentIndex,
+              })
+            }
           />
         </>
       )
@@ -166,7 +173,7 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
           label={isCounted ? 'All sets done' : 'Mark done'}
           look="outline"
           className={share}
-          onPress={() => act({ type: 'markDone' })}
+          onPress={() => act({ type: 'markDone', itemId: item.id })}
         />
         <Button
           size="large"
@@ -174,7 +181,9 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
           look="solid"
           icon={isCounted ? Check : Play}
           className={share}
-          onPress={() => act({ type: isCounted ? 'setDone' : 'start' })}
+          onPress={() =>
+            act(isCounted ? { type: 'setDone', itemId: item.id, setsDone } : { type: 'start' })
+          }
         />
       </>
     )
@@ -187,6 +196,34 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
       style={{ flexDirection: isStacked ? 'column' : 'row' }}
     >
       {pair()}
+    </View>
+  )
+}
+
+interface WayOutProps extends Pick<ExerciseCardProps, 'act'> {
+  readonly itemId: string
+}
+
+/** For a timer started by accident, or an exercise done without it. */
+function WayOut({ itemId, act }: WayOutProps): ReactElement {
+  return (
+    <View className="flex-row flex-wrap justify-around gap-x-3">
+      {(
+        [
+          ['Start over', 'startOver'],
+          ['Mark done', 'markDone'],
+        ] as const
+      ).map(([label, type]) => (
+        <Pressable
+          key={type}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          onPress={() => act({ type, itemId })}
+          className="min-h-11 justify-center px-3 active:opacity-60"
+        >
+          <Text className="font-sans-medium text-sm leading-5 text-accent-text">{label}</Text>
+        </Pressable>
+      ))}
     </View>
   )
 }
@@ -249,6 +286,7 @@ export function ExerciseCard(props: ExerciseCardProps): ReactElement {
         />
       ) : null}
       <Buttons {...props} />
+      {isCounted || isDone || reading === null ? null : <WayOut itemId={item.id} act={props.act} />}
       {parts.length === 0 ? null : <Parts parts={parts} currentId={partId} />}
       {otherCues.length === 0 ? null : (
         <View className="gap-1">

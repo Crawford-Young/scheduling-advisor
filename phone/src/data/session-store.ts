@@ -1,6 +1,7 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
+import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 const KEY = 'cybond.session'
@@ -40,6 +41,7 @@ export function createSessionStore(store: KeyValueStore): UseBoundStore<StoreApi
       set({ mode: 'signed-out' })
       await quietly(store.removeItem(KEY))
       await createWeekCache(store, 'demo').clear()
+      await clearRuns(store, 'demo')
     },
   }))
 }

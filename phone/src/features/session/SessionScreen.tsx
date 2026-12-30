@@ -7,7 +7,9 @@ import { useEvent } from '@/data/useEvent'
 import { useSaveCheckIn, type SaveResult } from '@/data/useSaveCheckIn'
 import { useWeek } from '@/data/useWeek'
 import { afterCheckIn } from '@/pure/after-check-in'
-import type { EventDetail, PlanItem } from '@/pure/types'
+import { localDateOf } from '@/pure/days'
+import type { EventDetail, Habits, PlanItem } from '@/pure/types'
+import { clearRun, runKeyOf } from '@/storage/kept-runs'
 import { CheckInRefused } from './check-in/CheckInRefused'
 import { DayCheckIn } from './check-in/DayCheckIn'
 import { SessionCheckIn } from './check-in/SessionCheckIn'
@@ -15,8 +17,6 @@ import { SessionDone } from './check-in/SessionDone'
 import { NotSaved } from './check-in/useCheckInForm'
 import { EventNotShown } from './EventNotShown'
 import { whyNotSaved } from './not-saved'
-import { runKeyOf } from './run-key'
-import { clearRun } from './run-store'
 import { SessionPlan } from './SessionPlan'
 import type { FinishedRun } from './types'
 
@@ -92,7 +92,13 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
     event.plan === null ? { name: 'form', event, run: null } : { name: 'run' },
   )
   const use24h = week.status === 'ready' ? week.use24h : phoneUses24h()
-  const runKey = runKeyOf(mode, event.id)
+  const date = event.startAt === null ? null : localDateOf(event.startAt, timeZone)
+  const runKey = runKeyOf(mode, event.id, date)
+
+  // What is loaded stays: the week drops its habits when they alone fail to load again.
+  const [counts, setCounts] = useState<Habits | null>(null)
+  const loadedCounts = week.status === 'ready' ? week.habits : null
+  if (loadedCounts !== null && loadedCounts !== counts) setCounts(loadedCounts)
 
   const save = async (opened: EventDetail, request: SaveCheckInRequest): Promise<void> => {
     const result = await saveCheckIn(opened.id, request)
@@ -143,8 +149,8 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
       }
       case 'done': {
         const { delivery, keptNewer } = phase.result
-        const { events, habits } = week.status === 'ready' ? week : { events: [], habits: null }
-        const input = { event: phase.event, events, habits, nowMs, timeZone, use24h }
+        const events = week.status === 'ready' ? week.events : []
+        const input = { event: phase.event, events, habits: counts, nowMs, timeZone, use24h }
         return (
           <SessionDone
             {...afterCheckIn(input)}

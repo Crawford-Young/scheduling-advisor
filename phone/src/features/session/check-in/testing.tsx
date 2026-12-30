@@ -9,8 +9,12 @@ const METRICS = {
   insets: { top: 47, left: 0, right: 0, bottom: 34 },
 }
 
+export function inScreen(screen: ReactElement): ReactElement {
+  return <SafeAreaProvider initialMetrics={METRICS}>{screen}</SafeAreaProvider>
+}
+
 export async function renderScreen(screen: ReactElement): Promise<void> {
-  await render(<SafeAreaProvider initialMetrics={METRICS}>{screen}</SafeAreaProvider>)
+  await render(inScreen(screen))
 }
 
 export const TAP_MS = Date.UTC(2027, 0, 5, 18, 30, 0, 7)

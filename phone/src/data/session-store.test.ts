@@ -1,4 +1,5 @@
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 import { createSessionStore } from './session-store'
@@ -51,6 +52,21 @@ it('clears the week kept for the demo when leaving, and no other', async () => {
 
   expect(await createWeekCache(store, 'demo').read()).toBeNull()
   expect(await createWeekCache(store, 'live').read()).not.toBeNull()
+})
+
+it('removes the runs the demo kept when leaving, and no other', async () => {
+  const store = createMemoryStore()
+  const demo = runKeyOf('demo', 'event-1', '2027-01-05')
+  const live = runKeyOf('live', 'event-1', '2027-01-05')
+  await keepRun(store, demo, 'a run')
+  await keepRun(store, live, 'a run')
+  const session = createSessionStore(store)
+  await session.getState().startDemo()
+
+  await session.getState().leave()
+
+  expect(await store.getItem(demo)).toBeNull()
+  expect(await store.getItem(live)).toBe('a run')
 })
 
 it('does not undo a choice made while it was still reading', async () => {

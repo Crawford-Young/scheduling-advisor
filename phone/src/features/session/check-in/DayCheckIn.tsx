@@ -35,7 +35,8 @@ export function DayCheckIn({ title, saved, nowMs, onSave, onBack }: DayCheckInPr
   const [note, setNote] = useState(initial.note)
   const [asked, setAsked] = useState(false)
   const { saving, failure, save } = useSaveOnce(onSave)
-  const goBack = useGuardedBack(answer !== initial.answer || note !== initial.note, onBack)
+  const hasEntries = answer !== initial.answer || note !== initial.note
+  const goBack = useGuardedBack({ hasEntries, saving, onBack })
 
   const submit = (): void => {
     const checkedInAt = new Date(nowMs()).toISOString()

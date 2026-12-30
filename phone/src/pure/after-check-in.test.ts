@@ -80,14 +80,24 @@ describe('the next one of the habit', () => {
     ['on Thursday at 5:30 PM', at('17:30', '2027-01-07'), 'Thu'],
   ])('is %s', (text, startAt, day) => {
     expect(after({ events: [row, inSeries('b', startAt)] }).again).toEqual({
-      text: `The next one is ${text}.`,
+      text: `One more fits ${text}.`,
       day,
     })
   })
 
+  it('is "one more" only when that one makes the week full', () => {
+    const events = [row, inSeries('b', at('17:30', '2027-01-07'))]
+    const textFor = (over: Parameters<typeof habits>[0]): string | undefined =>
+      after({ events, habits: habits(over) }).again?.text
+    const plain = 'The next one is on Thursday at 5:30 PM.'
+    expect(textFor({ completedThisWeek: 1 })).toBe(plain)
+    expect(textFor({ completedThisWeek: 3 })).toBe(plain)
+    expect(textFor({ weeklyTarget: null })).toBe(plain)
+  })
+
   it('has no time when it takes the whole day', () => {
     const allDay = inSeries('b', at('00:00', '2027-01-07'), { allDay: true })
-    expect(after({ events: [row, allDay] }).again?.text).toBe('The next one is on Thursday.')
+    expect(after({ events: [row, allDay] }).again?.text).toBe('One more fits on Thursday.')
   })
 
   it('skips the answered, the past, the one just checked in early, and other habits', () => {

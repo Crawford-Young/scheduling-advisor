@@ -9,6 +9,7 @@ import {
 } from '@/pure/session-timer'
 import type { Plan } from '@/pure/types'
 import {
+  carriedOver,
   currentTimer,
   freshRun,
   openItem,
@@ -23,6 +24,8 @@ export interface RunMoment {
   readonly state: RunState
   /** Of the open exercise's timer; null when none is started. */
   readonly reading: TimerReading | null
+  /** When this was, by the phone's clock. */
+  readonly atMs: number
 }
 
 /** A softer buzz as one step follows another, and a clear one when the timer is over. */
@@ -42,8 +45,8 @@ function readingOf(plan: Plan, state: RunState, nowMs: number): TimerReading | n
 /** Ends a timer that has run out. */
 function settled(plan: Plan, state: RunState, nowMs: number): RunMoment {
   const reading = readingOf(plan, state, nowMs)
-  if (reading?.status !== 'done') return { state, reading }
-  return { state: reduceRun(plan, state, { type: 'timerEnded' }), reading: null }
+  if (reading?.status !== 'done') return { state, reading, atMs: nowMs }
+  return { state: reduceRun(plan, state, { type: 'timerEnded' }), reading: null, atMs: nowMs }
 }
 
 /** However many changes were passed, one buzz: the phone may have been away for all of them. */
@@ -83,10 +86,11 @@ function sayFor(plan: Plan, before: RunMoment, after: RunMoment): string | null 
 
 export function stepRun(
   plan: Plan,
-  before: RunMoment,
+  last: RunMoment,
   action: RunAction | null,
   nowMs: number,
 ): RunStep {
+  const before = { ...last, state: carriedOver(last.state, last.atMs, nowMs) }
   const state = action === null ? before.state : reduceRun(plan, before.state, action)
   const after = settled(plan, state, nowMs)
   return {

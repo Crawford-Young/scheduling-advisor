@@ -17,7 +17,7 @@ export interface NextUp {
 }
 
 export interface NextOfHabit {
-  /** "The next one is on Thursday at 5:30 PM." */
+  /** "One more fits on Thursday at 5:30 PM." when that fills the week, else "The next one is …". */
   readonly text: string
   /** "Thu", when it falls in the week that is counted. */
   readonly day: string | null
@@ -75,9 +75,11 @@ function againOf(input: AfterCheckInInput): NextOfHabit | null {
 
   const date = dateOf(startAt)
   const time = inWeek?.allDay ? '' : ` at ${formatTime(startAt, timeZone, use24h)}`
+  const isInWeek = date <= habits.weekEnd
+  const isLastOne = isInWeek && habit.weeklyTarget === habit.completedThisWeek + 1
   return {
-    text: `The next one is ${dayText(date, todayIn(nowMs, timeZone))}${time}.`,
-    day: date <= habits.weekEnd ? formatDayTitle(date).slice(0, SHORT_NAME_LENGTH) : null,
+    text: `${isLastOne ? 'One more fits' : 'The next one is'} ${dayText(date, todayIn(nowMs, timeZone))}${time}.`,
+    day: isInWeek ? formatDayTitle(date).slice(0, SHORT_NAME_LENGTH) : null,
   }
 }
 

@@ -2,7 +2,9 @@
 // exercise. Instants only, so it can be saved and is right after a restart.
 
 import {
+  carryOver,
   pauseTimer,
+  readTimer,
   resumeTimer,
   skipSegment,
   startTimer,
@@ -29,14 +31,29 @@ export interface RunState {
   readonly progress: Readonly<Record<string, ItemProgress>>
 }
 
+/** What a button was on when it was tapped. A tap that comes after that has changed is ignored. */
+interface TappedOn {
+  readonly itemId: string
+  readonly setsDone: number
+}
+
 export type RunAction =
   | { readonly type: 'pickRoute'; readonly routeId: string }
   | { readonly type: 'open'; readonly itemId: string; readonly nowMs: number }
   | {
-      readonly type: 'start' | 'pause' | 'resume' | 'skip' | 'setDone'
+      readonly type: 'start' | 'pause' | 'resume'
       readonly nowMs: number
     }
-  | { readonly type: 'changeRoute' | 'timerEnded' | 'markDone' | 'markNotDone' }
+  | (TappedOn & { readonly type: 'setDone'; readonly nowMs: number })
+  | (TappedOn & {
+      readonly type: 'skip'
+      /** The step of the timer that is skipped. */
+      readonly segmentIndex: number
+      readonly nowMs: number
+    })
+  | { readonly type: 'startOver'; readonly itemId: string; readonly nowMs: number }
+  | { readonly type: 'markDone'; readonly itemId: string }
+  | { readonly type: 'changeRoute' | 'timerEnded' | 'markNotDone' }
 
 const NO_PROGRESS: ItemProgress = { setsDone: 0, clock: null }
 
@@ -100,6 +117,14 @@ function withProgress(state: RunState, itemId: string, change: Partial<ItemProgr
   return { ...state, progress: { ...state.progress, [itemId]: progress } }
 }
 
+/** The run for a clock that was set back since `lastMs`; the same object when nothing changes. */
+export function carriedOver(state: RunState, lastMs: number, nowMs: number): RunState {
+  return Object.entries(state.progress).reduce((carried, [itemId, { clock }]) => {
+    const moved = clock === null ? null : carryOver(clock, lastMs, nowMs)
+    return moved === clock ? carried : withProgress(carried, itemId, { clock: moved })
+  }, state)
+}
+
 function withoutProgress(state: RunState, itemId: string): RunState {
   const { [itemId]: _gone, ...progress } = state.progress
   return { ...state, progress }
@@ -149,6 +174,10 @@ function reduceClock(
   }
 }
 
+function isStillOn(state: RunState, { itemId, setsDone }: TappedOn): boolean {
+  return state.openId === itemId && setsDoneOf(state, itemId) === setsDone
+}
+
 /** The run after an action; the same object when nothing changed. */
 export function reduceRun(plan: Plan, state: RunState, action: RunAction): RunState {
   const item = openItem(plan, state)
@@ -171,14 +200,27 @@ export function reduceRun(plan: Plan, state: RunState, action: RunAction): RunSt
       if (currentTimer(plan, state) !== null) return state
       return withProgress(state, item.id, { clock: startTimer(action.nowMs) })
     }
-    case 'pause':
-    case 'resume':
+    case 'startOver': {
+      if (item === null || item.id !== action.itemId || item.dose.kind === 'sets') return state
+      if (currentTimer(plan, state) === null) return state
+      return withProgress(state, item.id, { clock: startTimer(action.nowMs) })
+    }
     case 'skip': {
+      const timer = currentTimer(plan, state)
+      if (timer === null || !isStillOn(state, action)) return state
+      const { segmentIndex } = readTimer(timer.clock, timer.segments, action.nowMs)
+      if (segmentIndex !== action.segmentIndex) return state
+      return reduceClock(state, timer, action.type, action.nowMs)
+    }
+    case 'pause':
+    case 'resume': {
       const timer = currentTimer(plan, state)
       return timer === null ? state : reduceClock(state, timer, action.type, action.nowMs)
     }
     case 'setDone':
-      return item === null || isDone ? state : countSet(plan, state, item, action.nowMs)
+      return item === null || isDone || !isStillOn(state, action)
+        ? state
+        : countSet(plan, state, item, action.nowMs)
     case 'timerEnded': {
       if (item === null || currentTimer(plan, state) === null) return state
       return item.dose.kind === 'sets'
@@ -186,7 +228,9 @@ export function reduceRun(plan: Plan, state: RunState, action: RunAction): RunSt
         : finished(plan, state, item.id)
     }
     case 'markDone':
-      return item === null || isDone ? state : finished(plan, state, item.id)
+      return item === null || isDone || item.id !== action.itemId
+        ? state
+        : finished(plan, state, item.id)
     case 'markNotDone':
       if (item === null || !isDone) return state
       return { ...state, doneIds: state.doneIds.filter((id) => id !== item.id) }
