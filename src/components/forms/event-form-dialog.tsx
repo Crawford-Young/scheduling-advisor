@@ -225,6 +225,12 @@ export interface EventFormDialogProps {
    */
   readonly openedUnsaved?: boolean
   /**
+   * A new value says `initialValues` and `baselineValues` changed under the open
+   * form. It takes each field that now means something else than what it shows,
+   * and leaves the rest, focus and caret included, exactly as they are.
+   */
+  readonly rebaseKey?: string
+  /**
    * Told what Save would send, blank list items kept: once when first given,
    * then each time a field changes. Nothing while there is no date. A form
    * opened again over a later row keeps what was typed by it.
@@ -573,6 +579,16 @@ function sortedKey(days: readonly number[]): string {
   return [...days].sort((x, y) => x - y).join()
 }
 
+/** `typed` while it reads as `next` once trimmed, else `next`. */
+function sameText(typed: string, next: string | null | undefined): string {
+  return typed.trim() === (next ?? '').trim() ? typed : (next ?? '')
+}
+
+/** `typed` while it holds what `next` does, else `next`. */
+function sameJson<Value>(typed: Value, next: Value): Value {
+  return JSON.stringify(typed) === JSON.stringify(next) ? typed : next
+}
+
 function sameTime(a: SeededTime, b: SeededTime): boolean {
   return (
     sameDate(a.taskDate, b.taskDate) &&
@@ -832,6 +848,7 @@ export function EventFormDialog({
   initialValues,
   baselineValues,
   openedUnsaved = false,
+  rebaseKey,
   onFieldsChange,
   isPending = false,
   use24h = false,
@@ -860,7 +877,7 @@ export function EventFormDialog({
   // Captured once: callers conditional-mount the dialog per open. `seeded` is
   // the stored time (restored by Fixed, compared for "untouched"); `shown` is
   // what the fields open on.
-  const [seeded] = React.useState(() => seedTime(baseline))
+  const [seeded, setSeeded] = React.useState(() => seedTime(baseline))
   const [shown] = React.useState(() => seedTime(initialValues))
   // One per open dialog: the create dialogs mount per open (#646).
   const [newSeriesId] = React.useState(() => crypto.randomUUID())
@@ -947,9 +964,11 @@ export function EventFormDialog({
   )
   // Captured once, like `seeded`: a refresh behind the open form (a check-in moving the
   // plan on) would otherwise read as an edit and send the list the form opened with.
-  const [storedDetails] = React.useState<readonly DetailBlock[]>(() => baseline?.details ?? [])
+  const [storedDetails, setStoredDetails] = React.useState<readonly DetailBlock[]>(
+    () => baseline?.details ?? [],
+  )
   // The sharing the form opened with. Read by a series edit alone, which opens on the stored row.
-  const [openedSharing] = React.useState(() => ({
+  const [openedSharing, setOpenedSharing] = React.useState(() => ({
     visibility,
     locationVisible,
     descriptionVisible,
@@ -1009,6 +1028,59 @@ export function EventFormDialog({
     changed: openedUnsaved || draftKey !== openedDraftKey,
     onClose: () => onOpenChange(false),
   })
+
+  // The row changed under the open form (`rebaseKey`): set during render, so no
+  // frame shows the old row. Text that differs by outer spaces alone is the same,
+  // as a save trims it.
+  const [rebasedKey, setRebasedKey] = React.useState(rebaseKey)
+  if (rebaseKey !== rebasedKey) {
+    setRebasedKey(rebaseKey)
+    rebase(initialValues ?? {})
+  }
+
+  function rebase(next: Partial<EventFormValues>): void {
+    const time = seedTime(next)
+    setSeeded(seedTime(baseline))
+    setStoredDetails(baseline?.details ?? [])
+    setOpenedSharing({
+      visibility: baseline?.visibility ?? defaultVisibility ?? DEFAULT_VISIBILITY,
+      locationVisible: baseline?.locationVisible ?? shareDetailsByDefault,
+      descriptionVisible: baseline?.descriptionVisible ?? shareDetailsByDefault,
+      details: baseline?.details ?? [],
+    })
+    setTitle(next.title ?? '')
+    setLocation((typed) => sameText(typed, next.location))
+    setDescription((typed) => sameText(typed, next.description))
+    setTaskDate((typed) => (sameDate(typed, time.taskDate) ? typed : time.taskDate))
+    setStartTime(time.startTime)
+    setEndTime(time.endTime)
+    setAllDay(time.allDay)
+    setFreq(time.freq)
+    setWeekdays((typed) =>
+      sortedKey(typed) === sortedKey(time.weekdays) ? typed : [...time.weekdays],
+    )
+    setMonthlyMode(time.monthlyMode)
+    setNthOrdinal(time.nthOrdinal)
+    setNthWeekday(time.nthWeekday)
+    setUntilDate((typed) => (sameDate(typed, time.untilDate) ? typed : time.untilDate))
+    setColor((next.color as CalendarEventColor | null | undefined) ?? DEFAULT_COLOR)
+    setVisibility((shownNow) => next.visibility ?? shownNow)
+    setLocationVisible((shownNow) => next.locationVisible ?? shownNow)
+    setDescriptionVisible((shownNow) => next.descriptionVisible ?? shownNow)
+    setFixed(next.fixed ?? false)
+    setTracked((shownNow) => next.tracked ?? shownNow)
+    // No target of the row's own: the field goes back to following the rule.
+    if (next.weeklyTarget != null) {
+      if (next.weeklyTarget !== weeklyTarget) handleTargetChange(next.weeklyTarget)
+    } else if (typedTarget !== undefined) {
+      setTargetTyped(false)
+    }
+    setUsesGear((shownNow) => next.usesGear ?? shownNow)
+    setDayVariants((typed) => sameJson(typed, next.dayVariants ?? []))
+    setSlots((typed) => sameJson(typed, next.slots ?? []))
+    setDetails((typed) => (sameDetails(typed, next.details ?? []) ? typed : (next.details ?? [])))
+    setRemindMinutesBefore(next.remindMinutesBefore ?? null)
+  }
 
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)

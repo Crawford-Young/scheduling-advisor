@@ -510,6 +510,30 @@ describe('useSeriesActions: a save refused as changed', () => {
     expect(clock('Start time hour').value).toBe('10')
   })
 
+  it('leaves focus, caret and the text as typed when the latest row lands', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, () => typeText(user, 'Title', 'Mine'))
+    await user.click(textBox('Location'))
+    await user.keyboard('Room ')
+    const location = textBox('Location')
+    rerender(latest({ startMinutes: 600, description: 'Laps' }))
+
+    expect(textBox('Location')).toBe(location)
+    expect(location).toHaveFocus()
+    expect(location.value).toBe('Room ')
+    expect(location.selectionStart).toBe(5)
+    expect(textBox('Description').value).toBe('Laps')
+    expect(clock('Start time hour').value).toBe('10')
+    await user.keyboard('12')
+    expect(location.value).toBe('Room 12')
+    expect(textBox('Title').value).toBe('Mine')
+
+    await pressSave(user)
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    expect(sentSeries(1)).toEqual({ id: 'ser-1', title: 'Mine', location: 'Room 12' })
+  })
+
   it('returns focus from the next dialog after one closed before the latest row', async () => {
     const user = userEvent.setup()
     function Reopenable({ series }: { readonly series: SeriesActionsRow }): React.JSX.Element {
