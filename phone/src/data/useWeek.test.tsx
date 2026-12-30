@@ -172,7 +172,7 @@ describe('a first load', () => {
       status: 'ready',
       events: [LATE, LUNCH],
       habits: HABITS,
-      habitsAreOlder: false,
+      olderHabits: null,
       today: '2027-01-05',
       nowMs: NOW,
       timeZone: ZONE,
@@ -326,7 +326,7 @@ describe('the week kept on the phone', () => {
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
       habits: HABITS,
-      habitsAreOlder: true,
+      olderHabits: { loadedAtMs: NOW - 10 * MINUTE, failed: true },
       stale: null,
     })
     expect(await keptCopy()).toMatchObject({
@@ -339,7 +339,10 @@ describe('the week kept on the phone', () => {
     await keep(10)
     calls.getHabits.mockReturnValue(new Promise(() => undefined))
     const { result } = await openAndSettle()
-    expect(ready(result.current)).toMatchObject({ habits: HABITS, habitsAreOlder: false })
+    expect(ready(result.current)).toMatchObject({
+      habits: HABITS,
+      olderHabits: { loadedAtMs: NOW - 10 * MINUTE, failed: false },
+    })
     expect(await keptCopy()).toMatchObject({
       habits: { data: HABITS, loadedAtMs: NOW - 10 * MINUTE },
     })
@@ -351,14 +354,17 @@ describe('the week kept on the phone', () => {
     calls.getHabits.mockResolvedValue(bad('offline'))
     await act(() => ready(first.result.current).refresh())
     await pass(2_000)
-    expect(ready(first.result.current)).toMatchObject({ habits: HABITS, habitsAreOlder: true })
+    expect(ready(first.result.current)).toMatchObject({
+      habits: HABITS,
+      olderHabits: { loadedAtMs: NOW, failed: false },
+    })
 
     calls.getSchedule.mockResolvedValue(bad('offline'))
     await pass(2 * MINUTE)
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
       habits: HABITS,
-      habitsAreOlder: true,
+      olderHabits: { loadedAtMs: NOW, failed: false },
       stale: 'offline',
     })
   })
@@ -376,8 +382,19 @@ describe('the week kept on the phone', () => {
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
       habits: HABITS,
-      habitsAreOlder: true,
+      olderHabits: { loadedAtMs: NOW, failed: false },
       stale: 'kept',
+    })
+  })
+
+  it('marks older habits of the copy also when they are fresh enough to need no load', async () => {
+    await keep(0.25)
+    await createWeekCache(store, 'live').save('habits', HABITS, NOW - MINUTE / 2)
+    const { result } = await openAndSettle()
+    expect(calls.getHabits).not.toHaveBeenCalled()
+    expect(ready(result.current)).toMatchObject({
+      olderHabits: { loadedAtMs: NOW - MINUTE / 2, failed: false },
+      stale: null,
     })
   })
 
@@ -387,7 +404,7 @@ describe('the week kept on the phone', () => {
     calls.getHabits.mockResolvedValue(bad('offline'))
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
-      habitsAreOlder: false,
+      olderHabits: null,
     })
   })
 
@@ -409,7 +426,7 @@ describe('the week kept on the phone', () => {
   it('keeps the counts after a restart, though the week took a second try', async () => {
     calls.getSchedule.mockResolvedValueOnce(bad('server'))
     const first = await openAndSettle()
-    expect(ready(first.result.current)).toMatchObject({ stale: null, habitsAreOlder: false })
+    expect(ready(first.result.current)).toMatchObject({ stale: null, olderHabits: null })
     await first.unmount()
 
     calls.getSchedule.mockResolvedValue(bad('offline'))
@@ -418,7 +435,7 @@ describe('the week kept on the phone', () => {
     const { result } = await openAndSettle()
     expect(ready(result.current)).toMatchObject({
       habits: HABITS,
-      habitsAreOlder: false,
+      olderHabits: null,
       stale: 'offline',
     })
   })
@@ -430,7 +447,10 @@ describe('the week kept on the phone', () => {
     calls.getHabits.mockResolvedValue(bad('refused'))
     await act(() => ready(result.current).refresh())
     await pass(2_000)
-    expect(ready(result.current)).toMatchObject({ stale: null, habitsAreOlder: true })
+    expect(ready(result.current)).toMatchObject({
+      stale: null,
+      olderHabits: { loadedAtMs: NOW, failed: true },
+    })
   })
 
   const OLD: Habits = { ...HABITS, weekStart: '2026-12-27', weekEnd: '2027-01-02' }

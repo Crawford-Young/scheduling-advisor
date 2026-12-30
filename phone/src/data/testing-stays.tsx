@@ -42,10 +42,12 @@ export async function networkGoes(isConnected: boolean | null): Promise<void> {
   })
 }
 
-/** What every call to the source comes to. */
+/** What the calls to the source come to. */
 interface Trouble {
   readonly name: string
   readonly answer: () => Promise<ApiResult<never>>
+  /** The week and the profile load, and only the habits come to this. */
+  readonly onlyHabits?: boolean
   readonly offersToTryAgain: boolean
   /** A call that never ends is waited for, not made twice, unless a person asks. */
   readonly endsItsCalls: boolean
@@ -70,7 +72,35 @@ const TROUBLES: readonly Trouble[] = [
     offersToTryAgain: false,
     endsItsCalls: true,
   },
+  {
+    name: 'only the habits fail',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    onlyHabits: true,
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
 ]
+
+/** A source that answers with the saved data again, without the habits. */
+function answersWith({
+  week,
+  profile,
+}: StaysOptions['saved']): Pick<CybondSource, 'getSchedule' | 'getProfile'> {
+  return {
+    getSchedule: ({ from, to, timeZone = 'UTC' }) => {
+      const events = (week?.events ?? []).filter(
+        ({ localDate }) => localDate >= from && localDate <= to,
+      )
+      return Promise.resolve({ ok: true, data: { timeZone, from, to, events, truncated: false } })
+    },
+    getProfile: () =>
+      Promise.resolve(
+        profile === undefined
+          ? { ok: false, error: { kind: 'server' } }
+          : { ok: true, data: profile },
+      ),
+  }
+}
 
 export interface StaysOptions {
   /** What the tests are called after, such as "Habits". */
@@ -110,7 +140,7 @@ function wrongNow(stays: StaysOptions['stays']): readonly string[] {
     ...screen.queryAllByRole('progressbar'),
   ]
   if (shapes.length > 0) wrong.push('a loading shape')
-  if (screen.queryAllByText(/Loaded (at|on) /).length === 0) wrong.push('no line with its age')
+  if (screen.queryAllByText(/loaded (at|on) /i).length === 0) wrong.push('no line with its age')
   return wrong
 }
 
@@ -130,7 +160,8 @@ export function describeStays(options: StaysOptions): void {
       jest.useRealTimers()
     })
 
-    it.each(TROUBLES)('when $name', async ({ answer, offersToTryAgain, endsItsCalls }) => {
+    it.each(TROUBLES)('when $name', async (trouble) => {
+      const { answer, onlyHabits = false, offersToTryAgain, endsItsCalls } = trouble
       const ask = jest.fn(answer)
       const source: CybondSource = {
         getSchedule: ask,
@@ -138,6 +169,7 @@ export function describeStays(options: StaysOptions): void {
         getHabits: ask,
         getEvent: ask,
         saveCheckIn: ask,
+        ...(onlyHabits ? answersWith(saved) : {}),
       }
       const store = createMemoryStore()
       const cache = createWeekCache(store, 'live')

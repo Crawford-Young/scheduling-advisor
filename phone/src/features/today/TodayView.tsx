@@ -104,9 +104,7 @@ interface LoadedProps extends Marked {
 
 function Loaded({ week, demo }: LoadedProps): ReactElement {
   const { color } = useTheme()
-  const { events, today, nowMs, timeZone, use24h, refreshing, refresh } = week
-  // Counts of an earlier load are left out; `buildDay` leaves out those of an earlier week.
-  const habits = week.habitsAreOlder ? null : week.habits
+  const { events, habits, today, nowMs, timeZone, use24h, refreshing, refresh } = week
   // A choice counts on the day it was made: at midnight the screen moves on to the new today.
   const [choice, setChoice] = useState({ madeOn: today, date: today })
   const date = choice.madeOn === today ? choice.date : today
@@ -133,7 +131,7 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
         busy={datesWithEvents(events, timeZone)}
         onSelect={(chosen) => setChoice({ madeOn: today, date: chosen })}
       />
-      <Notices week={week} />
+      <Notices week={week} showsCounts={day.path.some(({ progress }) => progress !== null)} />
       <CyLine line={lineOf(day, date === today)} />
       {day.path.length > 0 ? <HabitPath steps={day.path} /> : null}
       {day.rest.length > 0 ? <RestOfDay rows={day.rest} /> : null}

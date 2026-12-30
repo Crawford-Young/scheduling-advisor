@@ -60,7 +60,7 @@ export function makeWeek(over: Partial<ReadyWeek> = {}): ReadyWeek {
     status: 'ready',
     events: [],
     habits: null,
-    habitsAreOlder: false,
+    olderHabits: null,
     today: TODAY,
     nowMs: Date.parse(at('16:52')),
     timeZone: 'UTC',
