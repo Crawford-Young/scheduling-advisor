@@ -1,8 +1,11 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionRoute } from '@/lib/schemas/session-plan'
+import type { CheckInResults, SessionRoute } from '@/lib/schemas/session-plan'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { CHECK_IN_SAVE_FAILED, MEASURES_SAVE_FAILED } from '@/lib/refusals'
 import { initialItemDraft, type ItemDraft } from '@/lib/check-in-draft'
-import { saveCheckIn } from '@/server/actions/check-ins'
+import { saveCheckInChanges } from '@/server/actions/check-ins'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 import {
   BLANK_MEASURE_DRAFT,
@@ -12,7 +15,7 @@ import {
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { useCheckInSave } from './use-check-in-save'
 
-vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckInChanges: vi.fn() }))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -54,65 +57,77 @@ const CHOSEN: readonly ItemDraft[] = [
   { ...UNSET[0]!, status: 'done' },
   { ...UNSET[1]!, status: 'skipped' },
 ]
+/** What the server answers with: another page's note is in it. */
+const STORED: CheckInResults = [
+  { itemId: 'goblet', status: 'done', actual: { kind: 'sets', reps: [8, 8] }, note: 'Easy' },
+  { itemId: 'walk', status: 'skipped' },
+]
 const HALF: readonly ItemDraft[] = [CHOSEN[0]!, UNSET[1]!]
+
+const STORED_NOW = { routeId: 'main', results: STORED, updatedAt: SAVED_AT }
 
 interface Props {
   readonly drafts: readonly ItemDraft[]
   readonly editCount: number
+  readonly routeChanged?: boolean
   readonly routeClean?: boolean
   readonly measureDrafts?: MeasureDrafts
   readonly savedMeasures?: MeasureDrafts
 }
 
+const CHANGED = [{ itemId: 'goblet', fields: ['status'] }]
+
 function setup(initial: Props) {
-  const onSaved = vi.fn()
+  const onStored = vi.fn()
+  const onSend = vi.fn(() => onStored)
   const onItemProblem = vi.fn()
   const onMeasuresSaved = vi.fn()
   const hook = renderHook(
-    ({ drafts, editCount, routeClean, measureDrafts, savedMeasures }: Props) =>
+    ({ drafts, editCount, routeChanged, routeClean, measureDrafts, savedMeasures }: Props) =>
       useCheckInSave({
         eventId: EVENT_ID,
         route: ROUTE,
+        routeChanged: routeChanged ?? false,
         drafts,
+        changed: CHANGED,
         editCount,
         routeClean: routeClean ?? false,
         measures: { fields: FIELDS, drafts: measureDrafts ?? {}, saved: savedMeasures ?? {} },
-        onSaved,
+        onSend,
         onItemProblem,
         onMeasuresSaved,
       }),
     { initialProps: initial },
   )
-  return { ...hook, onSaved, onItemProblem, onMeasuresSaved }
+  return { ...hook, onSend, onStored, onItemProblem, onMeasuresSaved }
 }
 
 function deferred<T>() {
   let resolve: (value: T) => void = () => {}
-  let reject: (reason: unknown) => void = () => {}
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<T>((res) => {
     resolve = res
-    reject = rej
   })
-  return { promise, resolve, reject }
+  return { promise, resolve }
 }
 
-type SaveResult = Awaited<ReturnType<typeof saveCheckIn>>
+type SaveResult = Awaited<ReturnType<typeof saveCheckInChanges>>
 
 beforeEach(() => {
-  vi.mocked(saveCheckIn).mockReset()
-  vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+  vi.mocked(saveCheckInChanges).mockReset()
+  vi.mocked(saveCheckInChanges).mockResolvedValue({ data: { savedAt: SAVED_AT, results: STORED } })
   vi.mocked(logCheckInMeasures).mockReset()
   vi.mocked(logCheckInMeasures).mockResolvedValue({ data: { saved: 1 } })
 })
 
 describe('useCheckInSave', () => {
-  it('saves the built results on the route, with no AI call, and reports the edit it saved at', async () => {
-    const { result, onSaved } = setup({ drafts: CHOSEN, editCount: 4 })
+  it('saves the built results on the route with what changed, and reports what is stored', async () => {
+    const { result, onStored } = setup({ drafts: CHOSEN, editCount: 4 })
     act(() => result.current.save())
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(4))
-    expect(saveCheckIn).toHaveBeenCalledWith({
+    await waitFor(() => expect(onStored).toHaveBeenCalledWith(STORED_NOW))
+    expect(saveCheckInChanges).toHaveBeenCalledWith({
       eventId: EVENT_ID,
       routeId: 'main',
+      routeChanged: false,
       results: [
         {
           itemId: 'goblet',
@@ -121,16 +136,63 @@ describe('useCheckInSave', () => {
         },
         { itemId: 'walk', status: 'skipped' },
       ],
+      changed: CHANGED,
     })
     expect(result.current.error).toBeNull()
     expect(result.current.pending).toBe(false)
     expect(logCheckInMeasures).not.toHaveBeenCalled()
   })
 
+  it('says when the route was chosen here', async () => {
+    const { result } = setup({ drafts: CHOSEN, editCount: 0, routeChanged: true })
+    await act(async () => result.current.save())
+    expect(saveCheckInChanges).toHaveBeenCalledWith(expect.objectContaining({ routeChanged: true }))
+  })
+
+  it.each([
+    ['a refusal', () => Promise.resolve({ error: 'Not found' })],
+    ['a refusal by field', () => Promise.resolve({ error: { eventId: ['Invalid'] } })],
+    ['signed out', () => Promise.reject(new Error(SIGNED_OUT_ACTION_MESSAGE))],
+    [
+      'a page from an older build',
+      () => Promise.reject(new UnrecognizedActionError('Server Action not found')),
+    ],
+  ])('can send again after %s', async (_label, answer) => {
+    vi.mocked(saveCheckInChanges).mockImplementationOnce(answer as () => Promise<SaveResult>)
+    const { result, onSend, onStored } = setup({ drafts: CHOSEN, editCount: 0 })
+    await act(async () => result.current.save())
+    expect(result.current).toMatchObject({ unsure: false, pending: false })
+    expect(result.current.error).not.toBeNull()
+    expect(onStored).not.toHaveBeenCalled()
+    await act(async () => result.current.save())
+    expect(onSend).toHaveBeenCalledTimes(2)
+    expect(onStored.mock.calls).toEqual([[STORED_NOW]])
+  })
+
+  it.each([
+    ['the call throws', () => Promise.reject(new Error('network'))],
+    ['a step failed', () => Promise.resolve({ error: CHECK_IN_SAVE_FAILED })],
+  ])('sends nothing more once the check-in may be stored: %s', async (_label, answer) => {
+    vi.mocked(saveCheckInChanges).mockImplementationOnce(answer)
+    const { result, onSend, onStored } = setup({
+      drafts: CHOSEN,
+      editCount: 0,
+      measureDrafts: EIGHT_KM,
+    })
+    await act(async () => result.current.save())
+    expect(result.current).toMatchObject({ unsure: true, pending: false, error: null })
+    act(() => result.current.clear())
+    await act(async () => result.current.save())
+    expect(result.current.unsure).toBe(true)
+    expect(onSend).toHaveBeenCalledOnce()
+    expect(onStored).not.toHaveBeenCalled()
+    expect(logCheckInMeasures).not.toHaveBeenCalled()
+  })
+
   it('stops at a draft problem, names its item, and sends nothing', () => {
     const { result, onItemProblem } = setup({ drafts: HALF, editCount: 1 })
     act(() => result.current.save())
-    expect(saveCheckIn).not.toHaveBeenCalled()
+    expect(saveCheckInChanges).not.toHaveBeenCalled()
     expect(result.current.error).toMatchObject({
       text: 'Choose Done, Partly or Skipped for Walk.',
       itemId: 'walk',
@@ -147,7 +209,7 @@ describe('useCheckInSave', () => {
       itemId: null,
     })
     expect(onItemProblem).not.toHaveBeenCalled()
-    expect(saveCheckIn).not.toHaveBeenCalled()
+    expect(saveCheckInChanges).not.toHaveBeenCalled()
   })
 
   it('hides a problem on the next edit, and gives a repeat a new id', () => {
@@ -160,68 +222,51 @@ describe('useCheckInSave', () => {
     expect(result.current.error).toBeNull()
   })
 
-  it("shows the server's own message, a general one for a non-string or thrown failure", async () => {
+  it("shows the server's own message, a general one for a non-string one", async () => {
     const { result } = setup({ drafts: CHOSEN, editCount: 0 })
-    vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: 'This session has no time' })
+    vi.mocked(saveCheckInChanges).mockResolvedValueOnce({ error: 'This session has no time' })
     act(() => result.current.save())
     await waitFor(() => expect(result.current.error?.text).toBe('This session has no time'))
     expect(result.current.error?.itemId).toBeNull()
 
-    vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: { fieldErrors: {} } })
+    vi.mocked(saveCheckInChanges).mockResolvedValueOnce({ error: { fieldErrors: {} } })
     await waitFor(() => expect(result.current.pending).toBe(false))
     act(() => result.current.save())
     await waitFor(() => expect(result.current.error?.text).toBe(GENERAL))
-
-    vi.mocked(saveCheckIn).mockRejectedValueOnce(new Error('offline'))
-    const before = result.current.error!.id
-    await waitFor(() => expect(result.current.pending).toBe(false))
-    act(() => result.current.save())
-    await waitFor(() => expect(result.current.error?.id).not.toBe(before))
-    expect(result.current.error?.text).toBe(GENERAL)
   })
 
   it('keeps a server error raised after an in-flight edit until the next edit', async () => {
     const answer = deferred<SaveResult>()
-    vi.mocked(saveCheckIn).mockReturnValueOnce(answer.promise)
-    const { result, rerender, onSaved } = setup({ drafts: CHOSEN, editCount: 0 })
+    vi.mocked(saveCheckInChanges).mockReturnValueOnce(answer.promise)
+    const { result, rerender, onStored } = setup({ drafts: CHOSEN, editCount: 0 })
     act(() => result.current.save())
     rerender({ drafts: CHOSEN, editCount: 1 })
     await act(async () => answer.resolve({ error: 'Event not found' }))
     expect(result.current.error?.text).toBe('Event not found')
-    expect(onSaved).not.toHaveBeenCalled()
+    expect(onStored).not.toHaveBeenCalled()
     rerender({ drafts: CHOSEN, editCount: 2 })
     expect(result.current.error).toBeNull()
   })
 
-  it('keeps a thrown failure raised after an in-flight edit', async () => {
-    const answer = deferred<SaveResult>()
-    vi.mocked(saveCheckIn).mockReturnValueOnce(answer.promise)
-    const { result, rerender } = setup({ drafts: CHOSEN, editCount: 0 })
-    act(() => result.current.save())
-    rerender({ drafts: CHOSEN, editCount: 1 })
-    await act(async () => answer.reject(new Error('offline')))
-    expect(result.current.error?.text).toBe(GENERAL)
-  })
-
   it('reports a save made before an in-flight edit with its own edit count', async () => {
     const answer = deferred<SaveResult>()
-    vi.mocked(saveCheckIn).mockReturnValueOnce(answer.promise)
-    const { result, rerender, onSaved } = setup({ drafts: CHOSEN, editCount: 3 })
+    vi.mocked(saveCheckInChanges).mockReturnValueOnce(answer.promise)
+    const { result, rerender, onStored } = setup({ drafts: CHOSEN, editCount: 3 })
     act(() => result.current.save())
     rerender({ drafts: CHOSEN, editCount: 4 })
-    await act(async () => answer.resolve({ data: { savedAt: SAVED_AT } }))
-    expect(onSaved).toHaveBeenCalledWith(3)
+    await act(async () => answer.resolve({ data: { savedAt: SAVED_AT, results: STORED } }))
+    expect(onStored).toHaveBeenCalledWith(STORED_NOW)
   })
 
   it('ignores a second save while one is in flight', async () => {
     const answer = deferred<SaveResult>()
-    vi.mocked(saveCheckIn).mockReturnValueOnce(answer.promise)
+    vi.mocked(saveCheckInChanges).mockReturnValueOnce(answer.promise)
     const { result } = setup({ drafts: CHOSEN, editCount: 0 })
     act(() => result.current.save())
     expect(result.current.pending).toBe(true)
     act(() => result.current.save())
-    expect(saveCheckIn).toHaveBeenCalledTimes(1)
-    await act(async () => answer.resolve({ data: { savedAt: SAVED_AT } }))
+    expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
+    await act(async () => answer.resolve({ data: { savedAt: SAVED_AT, results: STORED } }))
     expect(result.current.pending).toBe(false)
   })
 
@@ -235,27 +280,27 @@ describe('useCheckInSave', () => {
 
   describe('with goal values', () => {
     it('saves the check-in, then the changed values, and reports the drafts it sent', async () => {
-      const { result, onSaved, onMeasuresSaved } = setup({
+      const { result, onStored, onMeasuresSaved } = setup({
         drafts: CHOSEN,
         editCount: 2,
         measureDrafts: EIGHT_KM,
       })
       act(() => result.current.save())
       await waitFor(() => expect(onMeasuresSaved).toHaveBeenCalledWith(EIGHT_KM))
-      expect(onSaved).toHaveBeenCalledWith(2)
-      expect(saveCheckIn).toHaveBeenCalledTimes(1)
+      expect(onStored).toHaveBeenCalledWith(STORED_NOW)
+      expect(saveCheckInChanges).toHaveBeenCalledTimes(1)
       expect(logCheckInMeasures).toHaveBeenCalledWith({
         eventId: EVENT_ID,
         entries: [{ measureId: DISTANCE_ID, value: 8, unit: 'km' }],
       })
-      expect(vi.mocked(saveCheckIn).mock.invocationCallOrder[0]).toBeLessThan(
+      expect(vi.mocked(saveCheckInChanges).mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(logCheckInMeasures).mock.invocationCallOrder[0]!,
       )
       expect(result.current.error).toBeNull()
     })
 
     it('sends only the values when the check-in is already saved as it is', async () => {
-      const { result, onSaved, onMeasuresSaved } = setup({
+      const { result, onStored, onMeasuresSaved } = setup({
         drafts: CHOSEN,
         editCount: 0,
         routeClean: true,
@@ -263,12 +308,12 @@ describe('useCheckInSave', () => {
       })
       act(() => result.current.save())
       await waitFor(() => expect(onMeasuresSaved).toHaveBeenCalledWith(EIGHT_KM))
-      expect(saveCheckIn).not.toHaveBeenCalled()
-      expect(onSaved).not.toHaveBeenCalled()
+      expect(saveCheckInChanges).not.toHaveBeenCalled()
+      expect(onStored).not.toHaveBeenCalled()
     })
 
     it('re-saves a clean check-in when no value changed, as before', async () => {
-      const { result, onSaved } = setup({
+      const { result, onStored } = setup({
         drafts: CHOSEN,
         editCount: 0,
         routeClean: true,
@@ -276,12 +321,12 @@ describe('useCheckInSave', () => {
         savedMeasures: EIGHT_KM,
       })
       act(() => result.current.save())
-      await waitFor(() => expect(onSaved).toHaveBeenCalledWith(0))
+      await waitFor(() => expect(onStored).toHaveBeenCalledWith(STORED_NOW))
       expect(logCheckInMeasures).not.toHaveBeenCalled()
     })
 
     it('refuses a negative value, names its measure, and sends nothing', () => {
-      const { result, onSaved } = setup({
+      const { result, onStored } = setup({
         drafts: CHOSEN,
         editCount: 1,
         measureDrafts: { [DISTANCE_ID]: { ...BLANK_MEASURE_DRAFT, amount: '-3' } },
@@ -292,13 +337,13 @@ describe('useCheckInSave', () => {
         itemId: null,
         measureId: DISTANCE_ID,
       })
-      expect(saveCheckIn).not.toHaveBeenCalled()
+      expect(saveCheckInChanges).not.toHaveBeenCalled()
       expect(logCheckInMeasures).not.toHaveBeenCalled()
-      expect(onSaved).not.toHaveBeenCalled()
+      expect(onStored).not.toHaveBeenCalled()
     })
 
     it('sends no values when the check-in itself fails', async () => {
-      vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: 'Event not found' })
+      vi.mocked(saveCheckInChanges).mockResolvedValueOnce({ error: 'Event not found' })
       const { result } = setup({ drafts: CHOSEN, editCount: 0, measureDrafts: EIGHT_KM })
       act(() => result.current.save())
       await waitFor(() => expect(result.current.error?.text).toBe('Event not found'))
@@ -309,7 +354,7 @@ describe('useCheckInSave', () => {
       vi.mocked(logCheckInMeasures).mockResolvedValueOnce({
         error: 'You can only log today or an earlier day',
       })
-      const { result, onSaved, onMeasuresSaved } = setup({
+      const { result, onStored, onMeasuresSaved } = setup({
         drafts: CHOSEN,
         editCount: 5,
         measureDrafts: EIGHT_KM,
@@ -319,7 +364,7 @@ describe('useCheckInSave', () => {
         expect(result.current.error?.text).toBe('You can only log today or an earlier day'),
       )
       expect(result.current.error?.measureId).toBeNull()
-      expect(onSaved).toHaveBeenCalledWith(5)
+      expect(onStored).toHaveBeenCalledWith(STORED_NOW)
       expect(onMeasuresSaved).not.toHaveBeenCalled()
     })
 
@@ -338,18 +383,36 @@ describe('useCheckInSave', () => {
       )
     })
 
-    it('shows a general values message for a non-string or thrown failure', async () => {
+    it('shows a general values message for a non-string failure, and can send again', async () => {
       vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: { fieldErrors: {} } })
-      const { result } = setup({ drafts: CHOSEN, editCount: 0, measureDrafts: EIGHT_KM })
-      act(() => result.current.save())
-      await waitFor(() => expect(result.current.error?.text).toBe(MEASURES_FAILED))
-
-      vi.mocked(logCheckInMeasures).mockRejectedValueOnce(new Error('offline'))
-      const before = result.current.error!.id
-      await waitFor(() => expect(result.current.pending).toBe(false))
-      act(() => result.current.save())
-      await waitFor(() => expect(result.current.error?.id).not.toBe(before))
+      const { result, onMeasuresSaved } = setup({
+        drafts: CHOSEN,
+        editCount: 0,
+        measureDrafts: EIGHT_KM,
+      })
+      await act(async () => result.current.save())
       expect(result.current.error?.text).toBe(MEASURES_FAILED)
+      await act(async () => result.current.save())
+      expect(onMeasuresSaved).toHaveBeenCalledWith(EIGHT_KM)
+    })
+
+    it.each([
+      ['the call throws', () => Promise.reject(new Error('network'))],
+      ['the write failed', () => Promise.resolve({ error: MEASURES_SAVE_FAILED })],
+    ])('sends nothing more once a value may be stored: %s', async (_label, answer) => {
+      vi.mocked(logCheckInMeasures).mockImplementationOnce(answer)
+      const { result, onStored, onMeasuresSaved } = setup({
+        drafts: CHOSEN,
+        editCount: 0,
+        measureDrafts: EIGHT_KM,
+      })
+      await act(async () => result.current.save())
+      expect(result.current).toMatchObject({ unsure: true, error: null })
+      expect(onStored).toHaveBeenCalledWith(STORED_NOW)
+      await act(async () => result.current.save())
+      expect(saveCheckInChanges).toHaveBeenCalledOnce()
+      expect(logCheckInMeasures).toHaveBeenCalledOnce()
+      expect(onMeasuresSaved).not.toHaveBeenCalled()
     })
   })
 })

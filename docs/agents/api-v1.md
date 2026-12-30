@@ -85,7 +85,7 @@ A tap that would write is refused with 409 `no_start_time` on an event with no s
 - **The moment is `check_ins.updated_at`.** This save stores the tap there; every other save of a check-in stores the time it ran. A new one must keep setting `updated_at`, or a late tap could write over it.
 - **The rule is in the write.** neon-http has no interactive transaction, so `writeCheckIn` puts it in the `ON CONFLICT … DO UPDATE … WHERE`: the row is still the one that was read, and older than the tap. The start and the series come from the event's row in that statement, so an event moved since the read is checked in where it is now, and one deleted or left without a time writes nothing. The same statement sets the event's status from the row it wrote, so neither changes without the other. When it writes nothing, the save reads and decides again, at most 3 times. The locks before it follow the order in `src/server/check-in-writes.ts`.
 - **Upcoming sessions move once.** `progressUpcomingSessions` runs only after a session save that wrote, so a resend never runs it. The same results tapped again later run it as the web does, as a check-in saved over itself, which moves nothing a second time.
-- **Rules shared with the web.** `src/lib/session-results.ts` holds what results fit a plan and what status they give; `saveCheckIn` uses the same functions.
+- **Rules shared with the web.** `src/lib/session-results.ts` holds what results fit a plan and what status they give; `saveCheckInChanges` uses the same functions.
 
 ## Known limits
 

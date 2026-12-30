@@ -22,7 +22,6 @@ import {
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
-import { saveCheckIn } from '@/server/actions/check-ins'
 import { createEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -33,6 +32,7 @@ import { getProfileWeekEvents } from '@/server/queries/profile'
 import { connectTo } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
 import { restoreFetch } from './support/race'
+import { saveWholeCheckIn } from './support/session-check-in'
 
 const OWNER = '65000000-0000-4000-8000-000000000065'
 const FRIEND = '66000000-0000-4000-8000-000000000066'
@@ -256,7 +256,7 @@ describe('a row that holds `ownPlan`', () => {
     const { seriesId, own, other } = await addSessionWithOwnPlan()
 
     for (const { id } of [own, other]) {
-      const checked = await saveCheckIn({
+      const checked = await saveWholeCheckIn({
         eventId: id,
         routeId: 'main',
         results: [

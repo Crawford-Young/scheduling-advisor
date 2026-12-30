@@ -43,13 +43,13 @@ import {
 } from '@/lib/api-v1/contract'
 import { logger } from '@/lib/logger'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { saveCheckIn } from '@/server/actions/check-ins'
 import { updateEvent } from '@/server/actions/events'
 import { mintAccessToken } from '@/server/oauth/crypto'
 import { revokeConnection } from '@/server/oauth/store'
 import { resetDatabase } from '../e2e/support/database'
 import { NOT_THE_APPS, seedTokenClients, tokenFor } from './support/app-token'
 import { holdAfter, justBefore, recordSql, restoreFetch } from './support/race'
+import { saveWholeCheckIn } from './support/session-check-in'
 
 const OWNER = '67a00000-0000-4000-8000-00000000067a'
 const OTHER = '67b00000-0000-4000-8000-00000000067b'
@@ -304,7 +304,7 @@ describe('the same content tapped again later', () => {
 describe('against another check-in', () => {
   it('a late tap changes nothing after a newer web check-in, and answers the stored one', async () => {
     const { routeId, results } = session(tap(0), EARNED_HOLD_SEC)
-    expect(await saveCheckIn({ eventId, routeId, results })).toHaveProperty('data')
+    expect(await saveWholeCheckIn({ eventId, routeId, results })).toHaveProperty('data')
     const before = await rowsOf()
     const hold = await nextHold()
     for (const late of [session(tap(1)), day(tap(1), 'didnt')]) {
@@ -327,7 +327,7 @@ describe('against another check-in', () => {
   it('a web check-in that lands between the read and the write stays', async () => {
     const { routeId, results } = session(tap(0), EARNED_HOLD_SEC)
     const ran = justBefore('select "id" from "event_series"', () =>
-      saveCheckIn({ eventId, routeId, results }),
+      saveWholeCheckIn({ eventId, routeId, results }),
     )
     expect(await saved(day(tap(1), 'didnt'))).toMatchObject({
       outcome: 'kept_newer',
@@ -387,7 +387,7 @@ describe('against another check-in', () => {
   it('a web save under way when the tap arrives stays', async () => {
     const { routeId, results } = session(tap(0), EARNED_HOLD_SEC)
     const held = holdAfter(WEB_WRITE, (sql) => sql.startsWith(WEB_WRITE))
-    const web = saveCheckIn({ eventId, routeId, results })
+    const web = saveWholeCheckIn({ eventId, routeId, results })
     await vi.waitFor(() => {
       expect(held.sent()).toBe(true)
     })

@@ -28,6 +28,15 @@ export const DETAILS_FULL =
 export const PLAN_CHANGED =
   'This plan changed while you were editing. Reload the page to see the latest version.'
 /**
+ * The stored check-in is not the one the page shows: a note for a day answer that
+ * is gone, or session results for another route than the stored one.
+ */
+export const CHECK_IN_GONE_ERROR = 'This check-in changed since the page loaded. Reload the page.'
+/** A step of the session check-in's save failed, so it may be stored or not. */
+export const CHECK_IN_SAVE_FAILED = 'Failed to save check-in'
+/** The same for the goal values a check-in logs. */
+export const MEASURES_SAVE_FAILED = 'Failed to save measures'
+/**
  * The series was merged into another (cybond-specs#57): it keeps its past
  * events, but every change goes to the series it was merged into.
  */

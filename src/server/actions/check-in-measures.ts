@@ -10,6 +10,7 @@ import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
+import { MEASURES_SAVE_FAILED } from '@/lib/refusals'
 import {
   canonicalEntryValue,
   entryDateError,
@@ -56,7 +57,7 @@ const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const NO_CHECK_IN = { error: 'Save the check-in first' } as const
 const NOT_ASKED = { error: 'This check-in does not ask for that measure' } as const
-const SAVE_FAILED = { error: 'Failed to save measures' } as const
+const SAVE_FAILED = { error: MEASURES_SAVE_FAILED } as const
 
 async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()

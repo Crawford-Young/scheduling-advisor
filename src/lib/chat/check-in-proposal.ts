@@ -29,8 +29,8 @@ import { boxText } from '@/lib/typed-number'
 
 // Cy's check-in proposal (cybond-specs#5, "Walk me through it"). A pure module:
 // it reads and writes nothing, so the tool and the card share it. The only
-// write is the card's, on the person's tap, through the same `saveCheckIn` the
-// session page uses. The session is the one the chat was opened for: the model
+// write is the card's, on the person's tap, through the same `saveCheckInChanges`
+// the session page uses. The session is the one the chat was opened for: the model
 // names items by the refs in its context block and never an event.
 
 export const CHECK_IN_PROPOSAL_TOOL_NAME = 'proposeCheckIn'
