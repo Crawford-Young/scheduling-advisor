@@ -6,6 +6,7 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { LayoutTemplate } from 'lucide-react'
 import { SettingsForm } from './settings-form'
+import { calendarInitial } from './calendar-initial'
 import { IntegrationsSection } from './integrations-section'
 import { GoogleImportSection } from './google-import-section'
 import { ConnectedAppsSection } from './connected-apps-section'
@@ -30,11 +31,6 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { listSeriesTitles, listSiteRules } from '@/server/site-blocking/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
-import {
-  DEFAULT_WAKE_MINUTES,
-  DEFAULT_SLEEP_MINUTES,
-  MAX_DISPLAY_MINUTES,
-} from '@/lib/calendar-windows'
 
 /**
  * Seconds this page's server actions may run (Next takes their `maxDuration`
@@ -108,17 +104,7 @@ export default async function SettingsPage({
           initialBirthYear={user?.birthYear ?? null}
           initialMassUnit={user?.massUnit ?? DEFAULT_UNIT_PREFS.massUnit}
           initialDistanceUnit={user?.distanceUnit ?? DEFAULT_UNIT_PREFS.distanceUnit}
-          initialWakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
-          // TimeInput has no 24:00 representation; migrated hour-24 (1440) rows clamp to 23:59.
-          initialSleepMinutes={Math.min(
-            prefs?.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES,
-            MAX_DISPLAY_MINUTES,
-          )}
-          initialUse24h={prefs?.use24h ?? false}
-          initialDayOverrides={prefs?.dayOverrides ?? {}}
-          initialTtlDays={prefs?.ttlDays ?? null}
-          initialDefaultVisibility={prefs?.defaultVisibility ?? 'private'}
-          initialShareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
+          {...calendarInitial(prefs)}
           initialTimeZone={storedTimeZone}
           timeZoneOptions={timeZoneOptions(storedTimeZone)}
         >

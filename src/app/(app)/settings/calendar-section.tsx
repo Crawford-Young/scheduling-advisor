@@ -18,6 +18,7 @@ import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
 import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
+import { changedValues, settleFields } from './field-changes'
 import { SettingsSection } from './settings-section'
 
 export const WEEKDAYS = [
@@ -93,8 +94,8 @@ export function buildCalendarDraft(initial: CalendarInitial): CalendarDraft {
   }
 }
 
-/** The `setCalendarWindow` input a draft saves as; also what dirtiness compares. */
-export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
+/** Every field a draft holds, as `saveCalendarPrefs` takes them. */
+function toCalendarPayload(draft: CalendarDraft): Required<UpdateWakeSleep> {
   const dayOverrides: CalendarDayOverrides = {}
   WEEKDAYS.forEach((_, index) => {
     const key = String(index) as keyof CalendarDayOverrides
@@ -110,6 +111,34 @@ export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
     defaultVisibility: draft.defaultVisibility,
     shareDetailsByDefault: draft.shareDetailsByDefault,
   }
+}
+
+/**
+ * The `saveCalendarPrefs` input for the settings that differ between two
+ * drafts, empty when none do. Default hours are one setting: wake and sleep go
+ * together.
+ */
+export function changedCalendarPrefs(from: CalendarDraft, to: CalendarDraft): UpdateWakeSleep {
+  const payload = toCalendarPayload(to)
+  const changed = changedValues(toCalendarPayload(from), payload)
+  if (changed.workingHoursStart === undefined && changed.workingHoursEnd === undefined) {
+    return changed
+  }
+  const { workingHoursStart, workingHoursEnd } = payload
+  return { ...changed, workingHoursStart, workingHoursEnd }
+}
+
+/** `settleFields` for the calendar draft: auto-delete's switch and days are one setting. */
+export function settleCalendarDraft(
+  current: CalendarDraft,
+  sent: CalendarDraft,
+  stored: CalendarDraft,
+): CalendarDraft {
+  const settled = settleFields(current, sent, stored)
+  const { ttlEnabled, ttlDays } = current
+  return ttlEnabled === sent.ttlEnabled && ttlDays === sent.ttlDays
+    ? settled
+    : { ...settled, ttlEnabled, ttlDays }
 }
 
 interface CalendarSectionProps {

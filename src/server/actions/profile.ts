@@ -102,20 +102,30 @@ export async function setUsername(raw: string): Promise<SetUsernameResult> {
   return { data: { username } }
 }
 
-export async function updateProfile(raw: UpdateProfileInput): Promise<void> {
+type SavedProfile = Pick<typeof users.$inferSelect, 'name' | 'bio' | 'massUnit' | 'distanceUnit'>
+
+/**
+ * Saves the profile fields in `raw`, leaves the others as they are, and answers
+ * with all four as stored. As with `saveCalendarPrefs`, a change to what a call
+ * means takes a new exported name.
+ */
+export async function saveProfile(raw: UpdateProfileInput): Promise<SavedProfile> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
-  const { name, bio, massUnit, distanceUnit } = updateProfileSchema.parse(raw)
-  await db
+  const fields = updateProfileSchema.parse(raw)
+  const [stored] = await db
     .update(users)
-    .set({
-      name,
-      bio,
-      ...(massUnit && { massUnit }),
-      ...(distanceUnit && { distanceUnit }),
-    })
+    .set(fields)
     .where(eq(users.id, session.user.id))
+    .returning({
+      name: users.name,
+      bio: users.bio,
+      massUnit: users.massUnit,
+      distanceUnit: users.distanceUnit,
+    })
+  if (!stored) throw new Error('Unauthorized')
   revalidatePath('/settings')
   // Goal pages format every value in these units.
-  if (massUnit || distanceUnit) revalidatePath('/goals', 'layout')
+  if (fields.massUnit || fields.distanceUnit) revalidatePath('/goals', 'layout')
+  return stored
 }
