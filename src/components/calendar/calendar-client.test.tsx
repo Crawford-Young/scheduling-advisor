@@ -1321,11 +1321,11 @@ const DONE_EVENT_TIME = { ...TEST_EVENT_TIME, allDay: false }
 /** evt-1 as another tab left it: timed where it was all-day. */
 const OPENED_TIMED = DONE_EVENT_TIME
 
-function renderClient(): void {
+function renderClient(events: typeof EVENTS = EVENTS): void {
   render(
     <CalendarClient
       date={WEEK_START}
-      events={EVENTS}
+      events={events}
       wakeHour={9}
       sleepHour={17}
       dayWindows={DAY_WINDOWS}
@@ -1450,7 +1450,10 @@ describe('CalendarClient — empty calendar cue', () => {
       />,
     )
     expect(screen.queryByTestId('calendar-empty-cue')).not.toBeInTheDocument()
-    expect(container.firstElementChild).toBe(screen.getByTestId('navigator'))
+    // Only the hidden saved line comes before the navigator.
+    const line = container.querySelector('[data-saved-announcer]')!
+    expect(container.firstElementChild).toBe(line)
+    expect(line.nextElementSibling).toBe(screen.getByTestId('navigator'))
   })
 })
 
@@ -3180,6 +3183,43 @@ describe('CalendarClient — Add menu Event', () => {
       expect(toastErrorMock).toHaveBeenCalledWith('Could not create event — calendar restored'),
     )
     expect(refreshMock).toHaveBeenCalled()
+    expect(screen.queryByText('Event saved.')).not.toBeInTheDocument()
+  })
+
+  it('announces a saved event in a region that was already there', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const region = document.querySelector('[data-saved-announcer]')!
+    expect(region).toHaveAttribute('aria-live', 'polite')
+    expect(region).toHaveTextContent('')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(region).toHaveTextContent('Event saved.'))
+
+    // A second save: a new node, so it is read out again.
+    const first = region.firstChild
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(region.firstChild).not.toBe(first))
+    expect(region).toHaveTextContent(/^Event saved\.$/)
+  })
+
+  // The page's column spaces every child but the last: a hidden line placed
+  // last would push the calendar taller.
+  it('puts the hidden saved line first, before anything that shows', () => {
+    renderClient()
+    const region = document.querySelector('[data-saved-announcer]')!
+    expect(region).toHaveClass('sr-only')
+    expect(region.parentElement!.firstElementChild).toBe(region)
+  })
+
+  it('says deleting one day of a repeating event leaves the other days', async () => {
+    const user = userEvent.setup()
+    renderClient(EVENTS.map((e) => ({ ...e, seriesId: 'series-1' })))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-delete' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      'This removes only this day. The other days stay.',
+    )
   })
 
   it('closing the dialog clears it without creating anything', async () => {
@@ -7669,6 +7709,18 @@ describe('CalendarClient — a save with no answer', () => {
     expect(refreshMock).not.toHaveBeenCalled()
     await act(async () => answer(new Response('{}')))
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
+    ['no answer', noAnswer],
+    ['an older build', staleBuild],
+  ])('never says a create with %s was saved', async (_case, failure) => {
+    createEventMock.mockRejectedValueOnce(failure())
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await findKeptDraft('create')
+    expect(document.querySelector('[data-saved-announcer]')).toBeEmptyDOMElement()
   })
 
   it('opens the edit form again over what was typed', async () => {

@@ -140,6 +140,9 @@ import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
+import { useAnnouncement } from '@/components/common/use-announcement'
+
+const SAVED_NOTE = 'Event saved.'
 
 /** "All in series" refusals toasted as they are, instead of the generic failure. */
 const SERIES_REFUSALS: readonly string[] = [
@@ -817,6 +820,7 @@ export function CalendarClient({
   // dismiss-without-submit fires onCreateRequestDismiss, submit flows through
   // onEventCreate.
   const [duplicate, setDuplicate] = useState<Duplicate | null>(null)
+  const { announcement: savedNote, announce: announceSaved } = useAnnouncement()
   // resyncToken re-seeds WeekCalendarView from the events prop WITHOUT
   // remounting: the library applies move/resize/edit/delete optimistically and
   // never re-derives from props on its own, so router.refresh() alone cannot
@@ -991,7 +995,10 @@ export function CalendarClient({
     persist(
       () => sendTry(form, kind, save),
       (result) => {
-        if (!('error' in result)) return
+        if (!('error' in result)) {
+          announceSaved(SAVED_NOTE)
+          return
+        }
         noticeNotCreated(result, form, failure, use24h)
         keepDraft()
       },
@@ -1666,6 +1673,7 @@ export function CalendarClient({
           }),
         (result) => {
           if ('error' in result) toast.error('Could not create events — calendar restored')
+          else announceSaved(SAVED_NOTE)
         },
       )
       return
@@ -2064,6 +2072,11 @@ export function CalendarClient({
 
   return (
     <>
+      {/* First: the page's column spaces every child but the last, so a hidden
+          line placed last would push the calendar taller. */}
+      <p aria-live="polite" data-saved-announcer="" className="sr-only">
+        {savedNote}
+      </p>
       {/* The first-run cue: a row of its own, 16px over the header (which
           holds every control, #803), only while the calendar is empty. It
           reads the persisted `events` prop, so an optimistic drag-create
@@ -2173,7 +2186,11 @@ export function CalendarClient({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete event</AlertDialogTitle>
             <AlertDialogDescription>
-              {`Delete "${deleteTarget?.title ?? ''}"? This removes the event.`}
+              {`Delete "${deleteTarget?.title ?? ''}"? ${
+                events.find((e) => e.id === deleteTarget?.id)?.seriesId == null
+                  ? 'This removes the event.'
+                  : 'This removes only this day. The other days stay.'
+              }`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

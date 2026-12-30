@@ -1530,6 +1530,9 @@ export function EventFormDialog({
           <Input
             id={titleId}
             aria-label="Title"
+            aria-required
+            aria-invalid={title.trim() === '' || undefined}
+            aria-describedby={title.trim() === '' ? blockedReasonId : undefined}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Event title"

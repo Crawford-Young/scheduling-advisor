@@ -2292,6 +2292,13 @@ describe('labels + validation feedback', () => {
     expect(save).toBeDisabled()
     expect(save).toHaveAccessibleDescription('Add a title to save.')
     expect(screen.getByText('Add a title to save.')).toBeVisible()
+    const title = screen.getByRole('textbox', { name: 'Title' })
+    expect(title).toBeRequired()
+    expect(title).toHaveAttribute('aria-invalid', 'true')
+    expect(title).toHaveAccessibleDescription('Add a title to save.')
+    fireEvent.change(title, { target: { value: 'Swim' } })
+    expect(title).not.toHaveAttribute('aria-invalid')
+    expect(title).not.toHaveAttribute('aria-describedby')
   })
 
   it('explains a disabled Save when the date is missing', () => {
