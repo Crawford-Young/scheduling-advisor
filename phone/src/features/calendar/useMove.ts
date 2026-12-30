@@ -20,7 +20,8 @@ const NEWS = 'There is something to read about the move of an event. Close this 
 
 /**
  * A request can still land after its answer was given up, so one look at the old time is not enough.
- * The phone gives up after 15 s and the server after 30, so by the second look it is over.
+ * The phone gives up after 15 s and the server after 30, so after a full wait the
+ * second look comes when it is over. After a quick failure the server may still have some seconds left.
  */
 const SECOND_LOOK_MS = 16_000
 
