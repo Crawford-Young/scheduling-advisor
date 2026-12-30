@@ -5,7 +5,7 @@ import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest'
 // "One weekday's rebuild"): what must hold after every save, whatever came before.
 // Each walk then ends in one save that makes the whole series' sharing stricter in some
 // parts. Its level, location and description are checked on every session, its plan on
-// the sessions whose weekday has no list of its own at their time.
+// every session but those whose weekday's own list still shares it at their time.
 // Every walk is told by its seed, so a failing one repeats.
 
 vi.mock('server-only', () => ({}))
@@ -340,23 +340,23 @@ async function check(
 /**
  * The parts of its sharing in which a session is looser than its series: the level, the
  * location and the description of any session, and the plan of one whose weekday (the one
- * it stands on, or was moved from) has no list of its own at its time.
+ * it stands on, or was moved from) has no list of its own that still shares it at its time.
  */
 function looserParts(row: Row, series: Series): string[] {
-  const hasOwnList = (at: Date): boolean =>
+  const listShares = (at: Date): boolean =>
     series.dayVariants.some(
       ({ weekday, slot = 0, details }) =>
-        details !== undefined &&
+        details?.some(({ shared }) => shared) === true &&
         slot === row.seriesSlot &&
         weekday === local(series.timeZone!, at).weekday,
     )
-  const ownList = hasOwnList(row.startAt!) && hasOwnList(row.movedFromAt ?? row.startAt!)
+  const stillShared = listShares(row.startAt!) && listShares(row.movedFromAt ?? row.startAt!)
   const shares = ({ details }: Row | Series): boolean => details.some(({ shared }) => shared)
   return [
     ...(LEVELS.indexOf(row.visibility) < LEVELS.indexOf(series.visibility) ? ['level'] : []),
     ...(row.locationVisible && !series.locationVisible ? ['location'] : []),
     ...(row.descriptionVisible && !series.descriptionVisible ? ['description'] : []),
-    ...(!ownList && shares(row) && !shares(series) ? ['plan'] : []),
+    ...(!stillShared && shares(row) && !shares(series) ? ['plan'] : []),
   ]
 }
 
@@ -479,7 +479,7 @@ afterEach(() => {
 
 describe('"Every <Weekday>" after any order of moves, deletions, check-ins and saves', () => {
   it(
-    'leaves every other weekday as it was, and its own with one session a time; then a stricter save reaches its sessions, plans only where the weekday has no list of its own',
+    'leaves every other weekday as it was, and its own with one session a time; then a stricter save reaches its sessions, plans wherever the weekday’s own list does not still share them',
     async () => {
       const walks: Walked[] = []
       for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed += 1) walks.push(await walk(seed))

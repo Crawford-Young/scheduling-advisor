@@ -169,6 +169,43 @@ describe('a block switched off reaches the rows that weekday’s sessions are ma
     })
   })
 
+  it.each([
+    ['has no such block', []],
+    ['has it unshared', [note('n1', false)]],
+  ])(
+    'the series’ own block reaches a session given it where the weekday’s list %s',
+    async (_, details) => {
+      const id = await seed({
+        details: [note('n1', true)],
+        dayVariants: [{ weekday: MONDAY, details }],
+        rowDetails: { 'past Monday, done': [note('n2', true)] },
+      })
+
+      await save(id, { details: [note('n1', false)] })
+
+      expect(await blocksOf(id)).toEqual({
+        'past Sunday': ['n1', 'written'],
+        'past Monday, done': ['n2 shared', 'not written'],
+        'next Sunday': ['n1', 'written'],
+        'next Monday': ['n1', 'written'],
+      })
+    },
+  )
+
+  it('the series’ own block switched on opens no session where the weekday’s list has none', async () => {
+    const id = await seed({
+      details: [note('n1', false)],
+      dayVariants: [{ weekday: MONDAY, details: [] }],
+    })
+
+    await save(id, { details: [note('n1', true)] })
+
+    expect(await blocksOf(id)).toMatchObject({
+      'next Sunday': ['n1 shared', 'written'],
+      'next Monday': ['n1', 'not written'],
+    })
+  })
+
   it('a weekday given its own blocks, one of them no longer shared', async () => {
     const id = await seed({ details: [note('n1', true)] })
 
