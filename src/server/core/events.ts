@@ -24,7 +24,12 @@ import {
   deleteEventSchema,
 } from '@/lib/schemas/event'
 import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
-import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
+import {
+  blocksSql,
+  detailsStill,
+  keptBlockIds,
+  withStoredShared,
+} from '@/server/core/shared-blocks'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 
@@ -119,12 +124,6 @@ function updatableEvent(userId: string, id: string, options: UpdateEventOptions)
   const writable = writableEvent(userId, id, options)
   if (options.ifDetails === undefined) return writable
   return and(writable, sql`${events.details} = ${JSON.stringify(options.ifDetails)}::jsonb`)
-}
-
-/** The row's details are still `read`, a value as stored or SQL NULL. */
-function detailsStill(read: unknown): SQL {
-  const stored = read === null ? null : JSON.stringify(read)
-  return sql`${events.details} is not distinct from ${stored}::jsonb`
 }
 
 /** Whether the caller's row is still there with other details than `read`. */
@@ -400,7 +399,7 @@ export async function updateEventFor(
       ids: [id],
       set: updateValues,
       where: typedOver
-        ? and(updatableEvent(userId, id, options), detailsStill(current.details))
+        ? and(updatableEvent(userId, id, options), detailsStill(events.details, current.details))
         : updatableEvent(userId, id, options),
       sent: current.seriesId === null ? null : fields,
     },

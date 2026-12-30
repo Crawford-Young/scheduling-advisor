@@ -2018,7 +2018,12 @@ describe('CalendarClient — move and resize', () => {
   })
 
   it('sends a group drag once more over a time changed elsewhere, all moves in one call', async () => {
-    const current = { ...DONE_EVENT_TIME, endAt: '2026-01-06T11:00:00.000Z' }
+    // Moved an hour earlier elsewhere: the move still sets both clocks.
+    const current = {
+      ...DONE_EVENT_TIME,
+      startAt: '2026-01-06T08:00:00.000Z',
+      endAt: '2026-01-06T09:00:00.000Z',
+    }
     moveEventsMock.mockResolvedValueOnce(refusedAs('evt-done', current))
     const user = userEvent.setup()
     renderClient()
@@ -2140,6 +2145,22 @@ describe('CalendarClient — move and resize', () => {
       ),
     )
     expect(moveEventsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('says what the time is now when it changed again while the drag was resent', async () => {
+    moveEventsMock.mockResolvedValue(refusedAs('evt-1', TEST_EVENT_TIME))
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(
+        timeRefusalText(TEST_EVENT_TIME, 'changed-again', false),
+      ),
+    )
+    expect(moveEventsMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
   })
 
   it('allows a stored-fixed event the person already confirmed', async () => {

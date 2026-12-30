@@ -105,6 +105,10 @@ function sentMove({ id, startAt, endAt, opening }: DraggedMove): SentMove {
   return { id, startAt, endAt, ...(opening === undefined ? {} : { timeSeen: opening }) }
 }
 
+function lengthOf(startAt: string, endAt: string): number {
+  return Date.parse(endAt) - Date.parse(startAt)
+}
+
 // The move over the time stored now: the parts the drag changed, else why not.
 function rebasedMove(move: DraggedMove, current: EventTime): SentMove | TimeRefusal {
   const { id, startAt, endAt, opening } = move
@@ -117,15 +121,24 @@ function rebasedMove(move: DraggedMove, current: EventTime): SentMove | TimeRefu
   if (current.allDay !== opening!.allDay) return refused('all-day-changed')
   const time = rebaseTime({ startAt, endAt, allDay: current.allDay }, opening!, current)
   if (time === null) return refused('ends-before-start')
-  return { id, startAt: time.startAt!, endAt: time.endAt!, timeSeen: current }
+  // A move changes where an event is, not how long it is, so the length stored
+  // now stands. All-day lengths are days, which `rebaseTime` already keeps.
+  const moved =
+    !current.allDay && lengthOf(startAt, endAt) === lengthOf(opening!.startAt!, opening!.endAt!)
+  const end = moved
+    ? new Date(Date.parse(time.startAt!) + lengthOf(current.startAt!, current.endAt!)).toISOString()
+    : time.endAt!
+  return { id, startAt: time.startAt!, endAt: end, timeSeen: current }
 }
 
 /**
  * Sends a drag's moves, each with the time its chip showed. When any time was
  * changed elsewhere since, the server moves nothing and names those events: the
  * parts the drag changed go over each (`rebaseTime`), so a resize keeps the
- * other edge as stored, and all are sent once more. One that no longer goes
- * with the drag, or whose All day changed, refuses the whole move.
+ * other edge as stored and a move keeps the stored length, and all are sent once
+ * more. One that no longer goes
+ * with the drag, or whose All day changed, refuses the whole move, and so does
+ * a time changed once more while they were resent: there is no third try.
  */
 export async function saveMovesOnCurrentTime<T extends object>({
   moves,
@@ -141,7 +154,10 @@ export async function saveMovesOnCurrentTime<T extends object>({
     if ('reason' in next) return next
     again.push(next)
   }
-  return send(again)
+  const second = await send(again)
+  const [twice] = retimedOf(second)
+  if (twice === undefined) return second
+  return { refusedTime: twice.current, shownTime: twice.current, reason: 'changed-again' }
 }
 
 /** The refusal in a save's answer; null for any other answer. */

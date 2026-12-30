@@ -34,7 +34,12 @@ import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
-import { GridSeed, useDrawnRows, useHeldReseed } from '@/components/calendar/drawn-rows'
+import {
+  GridSeed,
+  useDrawnRows,
+  useHeldReseed,
+  useReseedAfterPress,
+} from '@/components/calendar/drawn-rows'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
@@ -288,7 +293,7 @@ interface SeriesDayEdit extends KeepChoice {
 type KeepDraft = (recorded?: boolean, refused?: TimeRefusal) => void
 
 /** The stored row's time, as the server names one. */
-function timeOf(row: AppCalendarEvent): EventTime {
+function timeOf(row: Pick<AppCalendarEvent, 'start' | 'end' | 'allDay'>): EventTime {
   return { startAt: row.start, endAt: row.end, allDay: row.allDay ?? false }
 }
 
@@ -774,8 +779,11 @@ export function CalendarClient({
   // in-calendar week navigation. confirmedRef keeps a confirmed delete's
   // onOpenChange(false) close from firing a second immediate bump.
   // A re-seed a refresh brings waits for an open short form (`useHeldReseed`).
+  // Every bump waits for the release of a press on the grid (`useReseedAfterPress`).
   const [resyncToken, setResyncToken] = useState(0)
-  const bumpResyncToken = React.useCallback(() => setResyncToken((t) => t + 1), [])
+  const reseedGrid = React.useCallback(() => setResyncToken((t) => t + 1), [])
+  const afterPress = useReseedAfterPress(reseedGrid)
+  const bumpResyncToken = afterPress.reseed
   const heldReseed = useHeldReseed(bumpResyncToken)
   const { ask: askReseed } = heldReseed
   const router = useRouter()
@@ -1374,12 +1382,16 @@ export function CalendarClient({
     const latest = [...byId.values()]
     const anyFixed = latest.some((e) => e.locked === true)
     const allowFixed = anyFixed ? { allowFixed: true } : {}
-    // As each chip was before this drag: the time the write names as seen.
+    // Every drop ends in its own re-seed, after the save's refresh or a Cancel.
+    afterPress.drop()
+    // As each chip was at the press: the time the write names as seen, whatever
+    // rows have arrived since. A drop with no press reads the grid as it is.
+    const grabbed = drawnRows.takeGrabbed()
     const drags = latest.map((e) => {
       const startAt = new Date(e.start).toISOString()
       const endAt = new Date(e.end).toISOString()
       const row = events.find(({ id }) => id === e.id)
-      const before = row && drawnRows.shown(row)
+      const before = grabbed.get(e.id) ?? (row && drawnRows.shown(row))
       if (before) drawnRows.drew({ ...before, start: startAt, end: endAt })
       return { id: e.id, startAt, endAt, before }
     })
@@ -1418,7 +1430,7 @@ export function CalendarClient({
       return
     }
     const { seriesId } = persisted
-    const row = only!.before!
+    const row = withTime(persisted, timeOf(only!.before!))
     const weekday = scopeWeekday(row, (zone) =>
       dayTimeFits(zone, only!.startAt, row.start, row.allDay === true),
     )
@@ -1450,6 +1462,14 @@ export function CalendarClient({
       }
     })
   })
+
+  function handleGridPress(event: React.PointerEvent): void {
+    // A portal's press bubbles here too (the Fixed question, say); no drag starts there.
+    if (!event.currentTarget.contains(event.target as Node)) return
+    drawnRows.grabbed()
+    // Another button's release can be lost to the context menu.
+    if (event.button === 0) afterPress.press()
+  }
 
   // The chip's complete circle fires onEventToggleComplete with the TOGGLED
   // event (the library flips `completed` before calling back), so
@@ -1739,6 +1759,7 @@ export function CalendarClient({
       <div
         ref={guardShiftOnChips}
         onClickCapture={drawnRows.pressed}
+        onPointerDownCapture={handleGridPress}
         data-testid="week-calendar"
         data-picked-column={cell?.column}
         className={cn(isWeek && 'md:overflow-x-auto')}

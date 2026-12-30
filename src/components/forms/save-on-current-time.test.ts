@@ -216,6 +216,20 @@ describe('saveMovesOnCurrentTime', () => {
   })
 
   it.each([
+    ['its end changed', time(7, 9, 12), time(7, 10, 13)],
+    ['its start changed', time(7, 8, 10), time(7, 10, 12)],
+    ['both edges changed', time(7, 7, 12), time(7, 10, 15)],
+  ])(
+    'keeps the length stored now for a move to another clock, when %s',
+    async (_name, stored, to) => {
+      const send = answering(retimed('a', stored), SAVED)
+
+      await saveMovesOnCurrentTime({ moves: [dragged('a', time(7, 10, 11))], send })
+      expect(send).toHaveBeenLastCalledWith([sent('a', to, stored)])
+    },
+  )
+
+  it.each([
     ['became all-day', time(7, 9, 10), { ...time(7, 0, 23), allDay: true }],
     ['stopped being all-day', { ...time(7, 0, 23), allDay: true }, time(7, 9, 10)],
   ])('moves nothing when an event %s', async (_label, opening, current) => {
@@ -259,12 +273,24 @@ describe('saveMovesOnCurrentTime', () => {
     expect(timeRefusalOf(result)).toMatchObject({ reason: 'ends-before-start' })
   })
 
-  it('hands a second change back as the failed save it is, without a third try', async () => {
-    const again = retimed('a', time(7, 8, 11))
-    const send = answering(retimed('a', time(7, 8, 10)), again)
+  it('refuses a move whose time changed again while it was resent, without a third try', async () => {
+    const latest = time(7, 8, 11)
+    const send = answering(retimed('a', time(7, 8, 10)), retimed('a', latest))
 
     const result = await saveMovesOnCurrentTime({ moves: [dragged('a', time(8, 9, 10))], send })
     expect(send).toHaveBeenCalledTimes(2)
-    expect(result).toBe(again)
+    expect(timeRefusalOf(result)).toEqual({
+      refusedTime: latest,
+      shownTime: latest,
+      reason: 'changed-again',
+    })
+  })
+
+  it('hands another failure of the resend back as it is', async () => {
+    const failed = { error: 'Not found' }
+    const send = answering(retimed('a', time(7, 8, 10)), failed)
+
+    const result = await saveMovesOnCurrentTime({ moves: [dragged('a', time(8, 9, 10))], send })
+    expect(result).toBe(failed)
   })
 })

@@ -1,7 +1,13 @@
-import { render, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, waitFor } from '@testing-library/react'
 import type * as React from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { GridSeed, useDrawnRows, useHeldReseed, type DrawnRow } from './drawn-rows'
+import {
+  GridSeed,
+  useDrawnRows,
+  useHeldReseed,
+  useReseedAfterPress,
+  type DrawnRow,
+} from './drawn-rows'
 
 const ROW: DrawnRow = {
   id: 'evt-1',
@@ -64,6 +70,74 @@ describe('useDrawnRows', () => {
       result.current.drew(MOVED)
       expect(result.current.openedWith(ROW)).toEqual(MOVED)
     })
+  })
+})
+
+describe('the rows a drag holds', () => {
+  it('are those drawn at the press, whatever the grid drew since, and are read once', () => {
+    const { result } = renderHook(useDrawnRows)
+    result.current.seeded([ROW])
+    result.current.grabbed()
+    result.current.seeded([MOVED])
+
+    expect(result.current.takeGrabbed().get(ROW.id)).toEqual(ROW)
+    expect(result.current.takeGrabbed().size).toBe(0)
+  })
+})
+
+describe('useReseedAfterPress', () => {
+  const released = (type = 'pointerup'): Promise<void> =>
+    act(async () => {
+      window.dispatchEvent(new Event(type))
+    })
+
+  it('re-seeds at once with no press under way', () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useReseedAfterPress(reseed))
+    result.current.reseed()
+    expect(reseed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['pointerup', 'pointercancel'])(
+    're-seeds once after %s, when what the release starts has run',
+    async (type) => {
+      const reseed = vi.fn()
+      const { result } = renderHook(() => useReseedAfterPress(reseed))
+      result.current.press()
+      result.current.reseed()
+      result.current.reseed()
+
+      window.dispatchEvent(new Event(type))
+      expect(reseed).not.toHaveBeenCalled()
+      await act(async () => undefined)
+      expect(reseed).toHaveBeenCalledTimes(1)
+
+      await released(type)
+      expect(reseed).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('re-seeds nothing at the release when nothing was asked, or what was asked is dropped', async () => {
+    const reseed = vi.fn()
+    const { result } = renderHook(() => useReseedAfterPress(reseed))
+    result.current.press()
+    await released()
+    result.current.press()
+    result.current.reseed()
+    result.current.drop()
+    await released()
+    expect(reseed).not.toHaveBeenCalled()
+  })
+
+  it('stops listening once unmounted', async () => {
+    const reseed = vi.fn()
+    const { result, unmount } = renderHook(() => useReseedAfterPress(reseed))
+    result.current.press()
+    result.current.reseed()
+    unmount()
+    await released()
+    await released('pointercancel')
+    expect(reseed).not.toHaveBeenCalled()
   })
 })
 

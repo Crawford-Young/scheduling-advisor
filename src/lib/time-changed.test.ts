@@ -116,8 +116,8 @@ describe('timeRefusalText', () => {
     ).toContain('now no time.')
   })
 
-  it('says nothing moved when All day changed under a drag', () => {
-    expect(timeRefusalText({ ...current, allDay: true }, 'all-day-changed', false)).toBe(
+  it.each(['all-day-changed', 'changed-again'] as const)('says nothing moved for %s', (reason) => {
+    expect(timeRefusalText({ ...current, allDay: true }, reason, false)).toBe(
       'The event is now Thu, Jan 8, all day. Nothing was moved.',
     )
   })

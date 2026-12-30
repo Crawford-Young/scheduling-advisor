@@ -97,7 +97,7 @@ function timeWords(time: EventTime, use24h: boolean): string {
 
 /** Why a time edit was not saved over the time stored now. */
 export type TimeRefusalReason =
-  'ends-before-start' | 'other-weekday' | 'series-shift' | 'all-day-changed'
+  'ends-before-start' | 'other-weekday' | 'series-shift' | 'all-day-changed' | 'changed-again'
 
 /** What the person reads then: the time as stored now, and what is wrong with their change. */
 export function timeRefusalText(
@@ -114,6 +114,7 @@ export function timeRefusalText(
     case 'series-shift':
       return `The time is now ${now}, so the series was not changed. Check the time and save again.`
     case 'all-day-changed':
+    case 'changed-again':
       return `The event is now ${now}. Nothing was moved.`
   }
 }

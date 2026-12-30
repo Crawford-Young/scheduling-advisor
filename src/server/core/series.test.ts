@@ -861,6 +861,60 @@ describe('updateSeriesFor over lists changed since the form opened', () => {
   })
 })
 
+describe('updateSeriesFor when its list moves before the write', () => {
+  const block = { id: 'a', kind: 'note', text: 'typed here', shared: false }
+  const save = {
+    id: SERIES_ID,
+    details: [block],
+    detailsBase: { opened: ['a'], edited: ['a'] },
+  }
+  const commitPoint = new DrizzleQueryError(
+    'select 1',
+    [],
+    Object.assign(new Error('division by zero'), { name: 'NeonDbError', code: '22012' }),
+  )
+  const read = (): void => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+  }
+  /** The read that finds the list moved, the rule and sharing as they were. */
+  const listMoved = (): void => {
+    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+  }
+
+  it('merges again over the new list and writes', async () => {
+    const updated = seriesRow({ details: [block] })
+    mockUpdateReturning.mockResolvedValue([updated])
+    read()
+    listMoved()
+    read()
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ data: updated })
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the refusal after the last try', async () => {
+    read()
+    listMoved()
+    read()
+    listMoved()
+    read()
+    mockBatch.mockRejectedValue(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ error: SERIES_CHANGED })
+    expect(mockBatch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not try again when something else refused the write', async () => {
+    read()
+    mockSelectLimit.mockResolvedValueOnce([])
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ error: SERIES_CHANGED })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('updateSeriesFor', () => {
   it('reads and writes only the given user’s series', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])

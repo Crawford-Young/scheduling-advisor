@@ -505,7 +505,9 @@ export function useEventActions({
     openEdit: () => {
       returnFocus.remember()
       setOpened(event)
+      // A save answered after its dialog closed leaves these set.
       setDraft(null)
+      reopeningRef.current = false
       setEditOpen(true)
     },
     openDelete,
@@ -751,6 +753,11 @@ interface RefusedSeriesSave {
   readonly allDay: boolean
 }
 
+interface SeriesSave {
+  readonly input: Readonly<Record<string, unknown>>
+  readonly refusal: RefusedSeriesSave
+}
+
 interface AddedEventsChoiceProps {
   readonly added: AddedAtDeleteCount
   readonly choice: AddedAtDelete
@@ -938,10 +945,6 @@ export function useSeriesActions({
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpenState] = useState(initialEditOpen ?? false)
-  function setEditOpen(open: boolean): void {
-    setEditOpenState(open)
-    if (!open) onEditClosed?.()
-  }
   // The time and Repeat the dialog is seeded with, taken when it opens: its
   // fields hold them from then on, so a save is compared with them, never with
   // a seed built on a later day (#436) or from a row refreshed since (#927).
@@ -968,6 +971,16 @@ export function useSeriesActions({
   // The events added to it: told and asked about, and kept unless chosen.
   const added = useAddedCount(series.id, deleteOpen)
   const [addedChoice, setAddedChoice] = useState<AddedAtDelete>('keep')
+
+  // Closing drops what a refused save left, so none of it reaches a later open.
+  function setEditOpen(open: boolean): void {
+    setEditOpenState(open)
+    if (open) return
+    setRefused(null)
+    setDraft(null)
+    reopeningRef.current = false
+    onEditClosed?.()
+  }
 
   /** Starts the dialog's comparisons from `row`. */
   function openOn(row: SeriesActionsRow): void {
@@ -1004,6 +1017,22 @@ export function useSeriesActions({
       toast.error(SERIES_REQUIRES_RECURRENCE_MESSAGE)
       return
     }
+    const { input, refusal } = seriesSaveOf(values, recurrence)
+    editedPlans.remember()
+    saveSeries(input, refusal)
+  }
+
+  // Told by the form while a refused save waits for the latest row: what is
+  // typed meanwhile is put over that row too.
+  function handleRefusedFields(values: EventFormValues): void {
+    setRefused(seriesSaveOf(values, values.recurrence ?? seed.recurrence).refusal)
+  }
+
+  /** What saving `values` sends, and the same changes to put over a later row. */
+  function seriesSaveOf(
+    values: EventFormValues,
+    recurrence: NonNullable<EventFormValues['recurrence']>,
+  ): SeriesSave {
     // The dialog blocks submit without a date, so `startAt` is always set here.
     const start = new Date(values.startAt!)
     const end = values.endAt ? new Date(values.endAt) : start
@@ -1096,9 +1125,8 @@ export function useSeriesActions({
       dayVariants: values.dayVariants,
     }
 
-    editedPlans.remember()
-    saveSeries(
-      {
+    return {
+      input: {
         id: series.id,
         ...fields,
         ...rule,
@@ -1109,11 +1137,11 @@ export function useSeriesActions({
         ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: opened.slots } : {}),
         ...variantsSharedChanged(dayVariants, opened.dayVariants, opened.details),
       },
-      {
+      refusal: {
         onto: (latest) => typedOverSeries({ seeded: opened, latest, typed }),
         allDay: values.allDay ?? false,
       },
-    )
+    }
   }
 
   // A save that would remove sessions with an edited plan writes nothing and
@@ -1187,6 +1215,7 @@ export function useSeriesActions({
           onOpenChange={setEditOpen}
           onCloseAutoFocus={handleCloseAutoFocus}
           onSubmit={handleEditSubmit}
+          onFieldsChange={refused === null ? undefined : handleRefusedFields}
           isPending={isPending}
           use24h={use24h}
           showTracking
@@ -1220,8 +1249,10 @@ export function useSeriesActions({
     openEdit: () => {
       returnFocus.remember()
       openOn(withSavedRule(series))
+      // A save answered after its dialog closed leaves these set.
       setRefused(null)
       setDraft(null)
+      reopeningRef.current = false
       setEditOpen(true)
     },
     openDelete: () => {

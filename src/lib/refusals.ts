@@ -17,11 +17,10 @@ export function movesGoneText(count: number): string {
 }
 /** The event is all-day, or has no start, so a time-based write cannot place it. */
 export const NO_TIME = 'This event has no time'
-/** The event's details are no longer what the plan editor read, so its save would undo a change. */
 /** Two changes to one list of details that do not fit in it together. */
 export const DETAILS_FULL =
   'The details have changed, and yours no longer fit beside them. Nothing was saved. Open it again.'
-
+/** The event's details are no longer what the plan editor read, so its save would undo a change. */
 export const PLAN_CHANGED =
   'This plan changed while you were editing. Reload the page to see the latest version.'
 /**

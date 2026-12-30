@@ -31,6 +31,13 @@ export interface DrawnRows {
   readonly pressed: (event: React.SyntheticEvent) => void
   /** `row` with what its short form opened with; as `shown` when none was opened. */
   readonly openedWith: <Row extends DrawnRow>(row: Row) => Row
+  /**
+   * For every pointer press on the grid. A drag works from the event its chip
+   * showed at the press, so the rows are kept as drawn then.
+   */
+  readonly grabbed: () => void
+  /** The rows kept at the last press, read once; none when already read. */
+  readonly takeGrabbed: () => ReadonlyMap<string, DrawnRow>
 }
 
 type DrawnMap = ReadonlyMap<string, DrawnRow>
@@ -47,9 +54,11 @@ function inShortForm(target: EventTarget): boolean {
 }
 
 export function useDrawnRows(): DrawnRows {
-  // Never written in place: `openedRef` is an older one of these, kept as it was.
+  // Never written in place: `openedRef` and `grabbedRef` are older ones of these,
+  // kept as they were.
   const drawnRef = React.useRef<DrawnMap>(new Map())
   const openedRef = React.useRef<DrawnMap>(new Map())
+  const grabbedRef = React.useRef<DrawnMap>(new Map())
   return React.useMemo(() => {
     const shown: DrawnRows['shown'] = (row) => drawnOver(row, drawnRef.current.get(row.id))
     return {
@@ -67,6 +76,14 @@ export function useDrawnRows(): DrawnRows {
         const opened = openedRef.current.get(row.id)
         return opened === undefined ? shown(row) : drawnOver(row, opened)
       },
+      grabbed: () => {
+        grabbedRef.current = drawnRef.current
+      },
+      takeGrabbed: () => {
+        const grabbed = grabbedRef.current
+        grabbedRef.current = new Map()
+        return grabbed
+      },
     }
   }, [])
 }
@@ -81,8 +98,7 @@ interface GridSeedProps {
 /**
  * Beside a column view: reports the rows the grid's copy starts from, as it
  * mounts and at every bump of its token. In the same commit as the grid takes
- * them, so a press after it reads the rows it was made on. A drag under way when
- * they land began on the older ones.
+ * them, so a press after it reads the rows it was made on.
  */
 export function GridSeed({ token, rows, onSeed }: GridSeedProps): null {
   const seenRef = React.useRef<number | null>(null)
@@ -158,4 +174,57 @@ export function useHeldReseed(reseed: () => void): HeldReseed {
       },
     }
   }, [reseed])
+}
+
+export interface ReseedAfterPress {
+  /** A pointer pressed on the grid. */
+  readonly press: () => void
+  /** Re-seeds now, or at the release of the press under way. */
+  readonly reseed: () => void
+  /** Drops a waiting re-seed: a save is on its way, and re-seeds when it lands. */
+  readonly drop: () => void
+}
+
+/**
+ * The grid puts a re-seed that arrives mid-drag over the drop it then draws, so
+ * one waits for the release. The release listeners sit on the window, past the
+ * grid's own, and let the save a drop starts run first.
+ */
+export function useReseedAfterPress(reseed: () => void): ReseedAfterPress {
+  const pressedRef = React.useRef(false)
+  const waitingRef = React.useRef(false)
+  React.useEffect(() => {
+    let mounted = true
+    const released = (): void => {
+      if (!pressedRef.current) return
+      queueMicrotask(() => {
+        pressedRef.current = false
+        if (!mounted || !waitingRef.current) return
+        waitingRef.current = false
+        reseed()
+      })
+    }
+    window.addEventListener('pointerup', released)
+    window.addEventListener('pointercancel', released)
+    return () => {
+      mounted = false
+      window.removeEventListener('pointerup', released)
+      window.removeEventListener('pointercancel', released)
+    }
+  }, [reseed])
+  return React.useMemo(
+    () => ({
+      press: () => {
+        pressedRef.current = true
+      },
+      reseed: () => {
+        if (pressedRef.current) waitingRef.current = true
+        else reseed()
+      },
+      drop: () => {
+        waitingRef.current = false
+      },
+    }),
+    [reseed],
+  )
 }

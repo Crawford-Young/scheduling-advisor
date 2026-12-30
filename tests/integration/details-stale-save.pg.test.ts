@@ -7,18 +7,21 @@ vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 
-import { asc, eq } from 'drizzle-orm'
+import { asc, eq, sql } from 'drizzle-orm'
 
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { changedDetails } from '@/lib/changed-sharing'
 import { detailsBase } from '@/lib/details-merge'
+import { SERIES_CHANGED } from '@/lib/refusals'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { SERIES_EDIT_FAILED } from '@/lib/schemas/event-bulk'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 
 import { resetDatabase } from '../e2e/support/database'
+import { HOLD_STATEMENT, holdAfter, justBefore, restoreFetch } from './support/race'
 
 const OWNER = '71850000-0000-4000-8000-000000000002'
 const DB_TIMEOUT_MS = 120_000
@@ -86,6 +89,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  restoreFetch()
   vi.useRealTimers()
 })
 
@@ -226,5 +230,140 @@ describe('a save from a form opened before another one', () => {
     const [row] = await db.select().from(events).where(eq(events.id, id))
     expect(row!.title).toBe('Block')
     expect(row!.details).toEqual([...many, note('a', 'one more')])
+  })
+})
+
+const SERIES_ROW_UPDATE = 'update "event_series"'
+/** One try and two more. */
+const MERGE_TRIES = 3
+
+const Z = note('z', 'z new')
+const TYPED = [note('x', 'x two'), OPENED[1]!]
+const BOTH = [note('x', 'x two'), OPENED[1]!, Z]
+
+const setSeriesList = (seriesId: string, details: DetailBlock[]): Promise<unknown> =>
+  db.update(eventSeries).set({ details }).where(eq(eventSeries.id, seriesId))
+
+/** A block added to the series row before every write of it; answers how many were. */
+function keepAdding(seriesId: string): () => number {
+  const added: DetailBlock[] = []
+  const next = (): void => {
+    justBefore(SERIES_ROW_UPDATE, async () => {
+      added.push(note(`z${String(added.length)}`, 'late'))
+      await setSeriesList(seriesId, [...OPENED, ...added])
+      next()
+    })
+  }
+  next()
+  return () => added.length
+}
+
+/** Waits until a held transaction is waiting inside Postgres. */
+const untilHeld = (): Promise<void> =>
+  vi.waitFor(
+    async () => {
+      const { rows } = await db.execute(
+        sql`select 1 from pg_stat_activity where datname = current_database() and ltrim(query) like ${`${HOLD_STATEMENT}%`}`,
+      )
+      expect(rows.length).toBeGreaterThan(0)
+    },
+    { interval: 20 },
+  )
+
+describe('a list another save changes while this one is in flight', () => {
+  it('is merged again by the series form', async () => {
+    const seriesId = await weekly()
+    const ran = justBefore(SERIES_ROW_UPDATE, () => setSeriesList(seriesId, [...OPENED, Z]))
+
+    expect(await updateSeriesFor(OWNER, { id: seriesId, ...form(TYPED) })).not.toHaveProperty(
+      'error',
+    )
+
+    expect(ran()).toBe(true)
+    expect((await seriesRow(seriesId)).details).toEqual(BOTH)
+  })
+
+  it('refuses the series form, writing nothing, once it has moved every time', async () => {
+    const seriesId = await weekly()
+    const added = keepAdding(seriesId)
+
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, title: 'Renamed', ...form(TYPED) }),
+    ).toEqual({ error: SERIES_CHANGED })
+
+    expect(added()).toBe(MERGE_TRIES)
+    const row = await seriesRow(seriesId)
+    expect(row.title).toBe('Weekly')
+    expect(row.details).toEqual([...OPENED, ...[0, 1, 2].map((n) => note(`z${String(n)}`, 'late'))])
+  })
+
+  it('refuses the series form when its sharing was made stricter too', async () => {
+    const seriesId = await weekly()
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.id, seriesId))
+    const ran = justBefore(SERIES_ROW_UPDATE, () =>
+      db
+        .update(eventSeries)
+        .set({ visibility: 'private', details: [...OPENED, Z] })
+        .where(eq(eventSeries.id, seriesId)),
+    )
+
+    expect(
+      await updateSeriesFor(OWNER, { id: seriesId, visibility: 'friends', ...form(TYPED) }),
+    ).toEqual({ error: SERIES_CHANGED })
+
+    expect(ran()).toBe(true)
+    const row = await seriesRow(seriesId)
+    expect(row.visibility).toBe('private')
+    expect(row.details).toEqual([...OPENED, Z])
+  })
+
+  const editAllOf = (eventId: string, values: Record<string, unknown>) =>
+    updateSeriesOccurrencesFor(OWNER, { eventId, fields: values })
+
+  it.each([
+    ['another "All in series" save', (eventId: string) => editAllOf(eventId, form([...OPENED, Z]))],
+    ['a save of the edited event alone', (eventId: string) => save(eventId, form([...OPENED, Z]))],
+  ])('is merged again by "All in series" after %s', async (_, other) => {
+    const seriesId = await weekly()
+    const [first, second] = await sessions(seriesId)
+    const ran = justBefore(SERIES_ROW_UPDATE, () => other(first!.id))
+
+    expect(await editAllOf(first!.id, form(TYPED))).not.toHaveProperty('error')
+
+    expect(ran()).toBe(true)
+    for (const id of [first!.id, second!.id]) expect(await eventDetails(id)).toEqual(BOTH)
+    expect((await seriesRow(seriesId)).details).toEqual(BOTH)
+  })
+
+  it('refuses "All in series", writing nothing, once it has moved every time', async () => {
+    const seriesId = await weekly()
+    const [first] = await sessions(seriesId)
+    const added = keepAdding(seriesId)
+
+    expect(await editAllOf(first!.id, { title: 'Renamed', ...form(TYPED) })).toEqual({
+      error: SERIES_EDIT_FAILED,
+    })
+
+    expect(added()).toBe(MERGE_TRIES)
+    for (const row of await sessions(seriesId)) {
+      expect(row.title).toBe('Weekly')
+      expect(row.details).toEqual(OPENED)
+    }
+  })
+
+  it('holds the edited row from its check until "All in series" commits', async () => {
+    const seriesId = await weekly()
+    const [first] = await sessions(seriesId)
+    const held = holdAfter(SERIES_ROW_UPDATE, (statement) =>
+      statement.startsWith('select 1 / (count(*)'),
+    )
+
+    const editing = editAllOf(first!.id, form(TYPED))
+    await untilHeld()
+    await save(first!.id, form([...OPENED, Z]))
+
+    expect(await editing).not.toHaveProperty('error')
+    expect(held.refused).toEqual([])
+    expect(await eventDetails(first!.id)).toEqual(BOTH)
   })
 })
