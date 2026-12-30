@@ -4,17 +4,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 // real Postgres (docs/agents/testing-and-qa.md, "Postgres integration tests"). A
 // save that leaves the upcoming sessions as they are opens none of them, in any
 // part, whatever else it changes; and sharing them too changes what the sessions
-// share and nothing else. Only `next/cache` and `server-only` are mocked.
+// share and nothing else, but for the last sessions a rule moved past the window:
+// a save that keeps their sharing makes them itself, one that shares leaves them to
+// the night. Only `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
+import { HORIZON_WEEKS } from '@/lib/series-generation'
 import { bareRow, sharingWalk, type Turn, type WalkRow } from './series-sharing-walk'
 
 const SEEDS = 24
 const FIRST_SEED = 1000
 const SEEDS_SHARED = 6
 const WALK_TIMEOUT_MS = 120_000
+const WINDOW_MS = HORIZON_WEEKS * 7 * 86_400_000
 const STRICTNESS = { public: 0, friends: 1, busy: 2, private: 3 } as const
 
 /** The parts `row` shows that `held` does not. */
@@ -49,6 +53,15 @@ function openedBy({ did, now, before, after }: Turn): string[] {
 const bareWalk = (turns: readonly Turn[]): unknown[] =>
   turns.map(({ did, answer, after }) => ({ did, answer, rows: after.map(bareRow) }))
 
+/** The kept walk with no session past the window that the walk sharing them has yet to make. */
+const withinWindow = (kept: readonly Turn[], shared: readonly Turn[]): Turn[] =>
+  kept.map((turn, index) => {
+    const made = new Set(shared[index]?.after.map(bareRow))
+    const windowEnd = turn.now + WINDOW_MS
+    const after = turn.after.filter((row) => +row.startAt! <= windowEnd || made.has(bareRow(row)))
+    return { ...turn, after }
+  })
+
 const savesOf = (turns: readonly Turn[]): Turn[] =>
   turns.filter(({ saved, answer }) => saved && answer === 'data')
 
@@ -65,7 +78,7 @@ describe('saves of a whole series in seeded walks', () => {
       expect(savesOf(kept).flatMap(openedBy)).toEqual([])
 
       const shared = await sharingWalk(seed, { upcomingSharing: 'share' })
-      expect(bareWalk(shared)).toEqual(bareWalk(kept))
+      expect(bareWalk(shared)).toEqual(bareWalk(withinWindow(kept, shared)))
     },
     WALK_TIMEOUT_MS,
   )
