@@ -39,8 +39,8 @@ export interface SheetHostProps {
 
 /**
  * The one native modal of the calendar. What is in it changes, the modal stays: an iPhone that is
- * still closing one doesn't show the next. So what comes right after it was closed, like the answer
- * to a question, waits a moment. Null closes it.
+ * still closing one doesn't show the next. So what comes right after it was closed waits a moment.
+ * Null closes it.
  */
 export function SheetHost({ children }: SheetHostProps): ReactElement | null {
   const [state, setState] = useState<'closed' | 'open' | 'closing'>('closed')

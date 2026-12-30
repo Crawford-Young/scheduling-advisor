@@ -140,6 +140,17 @@ describe('withAllDay', () => {
     })
   })
 
+  it('before the start stays where it was picked when the start moves, not a minute long', () => {
+    const ten = newDraft({ day: NEXT, minute: 600, timeZone: ZONE })
+    const before = endedAt(ten, { day: DAY, minute: 645 }, ZONE)
+    const later = startedAt(before, { day: NEXT, minute: 660 }, ZONE)
+    expect(later).toMatchObject({ startAt: instant('2027-01-06T11:00+01:00'), endAt: before.endAt })
+    expect(startedAt(later, { day: DAY, minute: 600 }, ZONE)).toMatchObject({
+      startAt: instant('2027-01-05T10:00+01:00'),
+      endAt: instant('2027-01-05T10:45+01:00'),
+    })
+  })
+
   it('takes the day of the start when there is no end, and nothing without a start', () => {
     const open = { ...LATE, endAt: null }
     expect(withAllDay(open, true, ZONE, 0).endAt).toBe(instant('2027-01-05T23:59+01:00'))
