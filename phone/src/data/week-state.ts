@@ -13,6 +13,10 @@ export type WeekState =
       readonly status: 'ready'
       readonly events: readonly ScheduleEvent[]
       readonly habits: Habits | null
+      /** Why the last load of the habits failed; with no habits and none, they are on their way. */
+      readonly habitsError: 'offline' | 'failed' | null
+      /** When `habits` were loaded, which can be before the week was. */
+      readonly habitsLoadedAtMs: number
       /** YYYY-MM-DD in `timeZone`. */
       readonly today: string
       readonly nowMs: number

@@ -9,6 +9,10 @@ import { useData } from './DataProvider'
 import { dataOf, habitsKey, LoadError, loadWeek, profileKey, weekKey } from './queries'
 import type { WeekState } from './week-state'
 
+function reasonOf(error: Error | null): 'offline' | 'failed' {
+  return error instanceof LoadError && error.kind === 'offline' ? 'offline' : 'failed'
+}
+
 /** The current week and the day before it, kept on the phone as it loads. */
 export function useWeek(): WeekState {
   const { mode, source, nowMs, timeZone, today, store, ready } = useData()
@@ -49,8 +53,7 @@ export function useWeek(): WeekState {
     await Promise.all([week.refetch(), profile.refetch(), habits.refetch()])
   }
 
-  const isOffline = week.error instanceof LoadError && week.error.kind === 'offline'
-  const reason = isOffline ? 'offline' : 'failed'
+  const reason = reasonOf(week.error)
   if (loadedWeek === undefined) {
     return week.isError
       ? { status: 'error', reason, retry: () => void loadAll() }
@@ -61,6 +64,8 @@ export function useWeek(): WeekState {
     status: 'ready',
     events: loadedWeek.events,
     habits: loadedHabits,
+    habitsError: habits.isError ? reasonOf(habits.error) : null,
+    habitsLoadedAtMs: habits.dataUpdatedAt,
     today,
     nowMs,
     timeZone,

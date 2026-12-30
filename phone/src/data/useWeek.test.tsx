@@ -177,6 +177,8 @@ describe('a first load', () => {
       status: 'ready',
       events: [LATE, LUNCH],
       habits: HABITS,
+      habitsError: null,
+      habitsLoadedAtMs: NOW,
       today: '2027-01-05',
       nowMs: NOW,
       timeZone: ZONE,
@@ -213,7 +215,27 @@ describe('a first load', () => {
     expect(ready(result.current)).toMatchObject({
       events: [LATE, LUNCH],
       habits: null,
+      habitsError: 'failed',
       use24h: true,
+      stale: null,
+    })
+  })
+
+  it('has neither habits nor a reason while the habits are still on their way', async () => {
+    calls.getHabits.mockReturnValue(new Promise(() => undefined))
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({ habits: null, habitsError: null })
+  })
+
+  it.each([
+    ['offline', 'offline'],
+    ['refused', 'failed'],
+  ] as const)('says the habits failed as "%s", marked %s', async (kind, reason) => {
+    calls.getHabits.mockResolvedValue(bad(kind))
+    const { result } = await openAndSettle()
+    expect(ready(result.current)).toMatchObject({
+      habits: null,
+      habitsError: reason,
       stale: null,
     })
   })
@@ -314,6 +336,8 @@ describe('the week kept on the phone', () => {
     expect(ready(result.current)).toMatchObject({
       events: [LATE],
       habits: HABITS,
+      habitsError: stale,
+      habitsLoadedAtMs: NOW - 10 * MINUTE,
       loadedAtMs: NOW - 10 * MINUTE,
       stale,
     })

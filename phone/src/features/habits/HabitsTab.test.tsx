@@ -1,0 +1,87 @@
+import { fireEvent, render, screen } from '@testing-library/react-native'
+import { useSession } from '@/data/session-store'
+import { useWeek } from '@/data/useWeek'
+import type { WeekState } from '@/data/week-state'
+import { at, makeHabits, makeWeek } from '@/features/today/testing'
+import { HabitsTab } from './HabitsTab'
+
+jest.mock('@/data/useWeek', () => ({ useWeek: jest.fn() }))
+jest.mock('@/data/DataProvider', () => ({
+  useData: () => ({ today: '2027-01-05', timeZone: 'UTC' }),
+}))
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 47, left: 0, right: 0, bottom: 34 }),
+}))
+
+const HABITS = makeHabits({ id: 'Water the plants', weeklyTarget: 5, completedThisWeek: 2 })
+
+async function open(week: WeekState): Promise<void> {
+  jest.mocked(useWeek).mockReturnValue(week)
+  await render(<HabitsTab />)
+}
+
+beforeEach(() => useSession.setState({ mode: 'signed-out' }))
+
+it('shows the habits of the loaded week', async () => {
+  await open(makeWeek({ habits: HABITS }))
+
+  expect(screen.getByText('Water the plants')).toBeOnTheScreen()
+  expect(screen.getByText('2 of 5 done this week.')).toBeOnTheScreen()
+  expect(screen.queryByText(/Showing what loaded/)).toBeNull()
+})
+
+it('marks the demo', async () => {
+  useSession.setState({ mode: 'demo' })
+
+  await open(makeWeek({ habits: HABITS }))
+
+  expect(screen.getByText('Demo')).toBeOnTheScreen()
+})
+
+it('says why old habits are old, and when they were loaded', async () => {
+  await open(
+    makeWeek({
+      habits: HABITS,
+      habitsError: 'offline',
+      habitsLoadedAtMs: Date.parse(at('09:15')),
+    }),
+  )
+
+  expect(screen.getByText('Offline. Showing what loaded at 9:15 AM.')).toBeOnTheScreen()
+})
+
+it('waits for habits that are still on their way', async () => {
+  await open(makeWeek())
+
+  expect(screen.getByLabelText('Loading your habits')).toBeOnTheScreen()
+})
+
+it.each([
+  ['offline', "You're offline and your habits aren't saved yet."],
+  ['failed', "Your habits didn't load."],
+] as const)('loads again when a kept week has no habits (%s)', async (habitsError, text) => {
+  const week = makeWeek({ habitsError })
+  await open(week)
+
+  expect(screen.getByText(text)).toBeOnTheScreen()
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
+  expect(week.refresh).toHaveBeenCalledTimes(1)
+})
+
+it('waits for the first load', async () => {
+  await open({ status: 'loading' })
+  const control = screen.getByTestId('habits-scroll').props.refreshControl as {
+    readonly props: { readonly onRefresh: () => void }
+  }
+  control.props.onRefresh()
+
+  expect(screen.getByLabelText('Loading your habits')).toBeOnTheScreen()
+})
+
+it('offers to try again when the week failed', async () => {
+  const retry = jest.fn()
+  await open({ status: 'error', reason: 'failed', retry })
+
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
+  expect(retry).toHaveBeenCalledTimes(1)
+})

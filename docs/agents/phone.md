@@ -11,6 +11,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useWeek`. The
+  Calendar and Cy tabs are still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
