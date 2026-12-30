@@ -32,6 +32,7 @@ jest.mock('@/data/session-store', () => ({
 
 const ENDED = reply(400, { error: 'invalid_grant' })
 const ZONE = 'Etc/UTC'
+const FOREIGN = 'dev.crawfordyoung.cybond:/oauth/callback?code=made-up'
 let phone: FakePhone
 
 /** Long enough for storage, the servers and one retry. */
@@ -103,6 +104,13 @@ async function signOut(): Promise<void> {
 async function linkToCome(): Promise<string> {
   phone.browser.open = async () => ({ type: 'dismiss' })
   await signIn()
+  return phone.allow(phone.pages.at(-1)!)
+}
+
+/** The same while someone is signed in, where no button starts it. */
+async function secondToCome(): Promise<string> {
+  phone.browser.open = async () => ({ type: 'dismiss' })
+  await act(() => mockSession.getState().signIn())
   return phone.allow(phone.pages.at(-1)!)
 }
 
@@ -273,6 +281,75 @@ describe('the link that Android hands to the app', () => {
     expect(router.canGoBack()).toBe(false)
   })
 
+  it('gives the next person their own day when it comes over the one before', async () => {
+    await openApp()
+    await signIn()
+    expect(screen.getByText('Lunch with Kim')).toBeOnTheScreen()
+    const link = await secondToCome()
+    await act(() => router.push('/session/made-up'))
+    giveWeek('Alex', 'Dentist')
+
+    await follow(link)
+
+    expect(onToday()).toBeSelected()
+    expect(screen.getByText('Dentist')).toBeOnTheScreen()
+    expect(screen.queryByText('Lunch with Kim')).toBeNull()
+    expect(screen.queryByRole('header', { name: 'Session' })).toBeNull()
+    expect(router.canGoBack()).toBe(false)
+  })
+
+  it('goes to Today when the browser brings the same answer over the person before', async () => {
+    await openApp()
+    await signIn()
+    await act(() => router.push('/session/made-up'))
+    giveWeek('Alex', 'Dentist')
+    const release = phone.server.holdAnswers()
+    phone.browser.open = async (url) => ({ type: 'success', url: phone.allow(new URL(url)) })
+    await act(async () => void mockSession.getState().signIn())
+    await follow(phone.allow(phone.pages.at(-1)!))
+    release()
+    await settle()
+    expect(onToday()).toBeSelected()
+    expect(screen.getByText('Dentist')).toBeOnTheScreen()
+  })
+
+  it.each(['not ours', 'used already'])(
+    'leaves a signed-in person where they were when it is %s',
+    async (which) => {
+      await openApp()
+      await signIn()
+      const used = await secondToCome()
+      await follow(used)
+      await act(() => router.push('/session/made-up'))
+
+      await follow(which === 'not ours' ? FOREIGN : used)
+
+      expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
+      await press('Go back')
+      expect(onToday()).toBeSelected()
+    },
+  )
+
+  it('opens Today for a signed-in person when it is not ours and nothing is under it', async () => {
+    await openApp()
+    await signIn()
+    await screen.unmount()
+    mockLink = FOREIGN
+    await openApp(FOREIGN)
+    expect(onToday()).toBeSelected()
+    expect(screen.getByText('Lunch with Kim')).toBeOnTheScreen()
+  })
+
+  it('says nothing about a link that is not ours, and the real one still signs in', async () => {
+    await openApp()
+    const link = await linkToCome()
+    await follow(FOREIGN)
+    expect(onSignIn()).toBeEnabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await follow(link)
+    expect(screen.getByText('Lunch with Kim')).toBeOnTheScreen()
+  })
+
   it('waits for the browser when that got the same answer first', async () => {
     await openApp()
     const release = phone.server.holdAnswers()
@@ -294,8 +371,8 @@ describe('the link that Android hands to the app', () => {
   })
 
   it('goes to the sign-in screen when nothing is under it', async () => {
-    mockLink = 'dev.crawfordyoung.cybond:/oauth/callback?code=made-up'
-    await openApp(mockLink)
+    mockLink = FOREIGN
+    await openApp(FOREIGN)
     expect(onSignIn()).toBeEnabled()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -304,8 +381,11 @@ describe('the link that Android hands to the app', () => {
     await openApp()
     await press('Try the demo')
     await press(/^Calendar, tab/)
-    await follow('dev.crawfordyoung.cybond:/oauth/callback?code=made-up')
+    await follow(FOREIGN)
     expect(screen.getByRole('header', { name: 'Calendar' })).toBeOnTheScreen()
+    await act(() => router.push('/session/made-up'))
+    await follow(FOREIGN)
+    expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
   })
 
   it('opens the demo when there is no link at all and nothing under it', async () => {

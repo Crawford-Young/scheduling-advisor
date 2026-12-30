@@ -9,7 +9,8 @@ import { useSession } from '@/data/session-store'
 export function CallbackScreen(): ReactElement {
   const router = useRouter()
   const link = useLinkingURL()
-  const { mode, signingIn, completeFromLink } = useSession()
+  const { mode, signIns, signingIn, completeFromLink } = useSession()
+  const [signInsBefore] = useState(signIns)
   const [done, setDone] = useState(false)
 
   useEffect(() => {
@@ -24,10 +25,11 @@ export function CallbackScreen(): ReactElement {
   useEffect(() => {
     // The browser may have brought the same answer to the app, and still be at work with it.
     if (!done || signingIn) return
-    if (mode === 'signed-in') router.dismissTo('/')
+    // Someone new is in, so the screens under this one are not theirs.
+    if (signIns !== signInsBefore) router.dismissTo('/')
     else if (router.canGoBack()) router.back()
     else router.replace(mode === 'signed-out' ? '/sign-in' : '/')
-  }, [done, signingIn, mode, router])
+  }, [done, signingIn, mode, signIns, signInsBefore, router])
 
   return (
     <View className="flex-1 items-center justify-center bg-background px-6">

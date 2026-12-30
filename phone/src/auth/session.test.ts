@@ -285,6 +285,29 @@ describe('a sign-in that is over before its code is exchanged', () => {
     expect(await signIn).toEqual({ kind: 'signed_in' })
   })
 
+  it.each<[string, Record<string, string>]>([
+    ['a refusal', { code: '', error: 'access_denied' }],
+    ['a server fault', { code: '', error: 'invalid_scope' }],
+    ['another issuer', { iss: 'https://example.com' }],
+    ['another state', { state: 'x' }],
+  ])('says cancelled when the sign-out came before %s was read', async (_, extra) => {
+    const { session, browser, items, allow, clearCaches } = setup()
+    let signOut: Promise<unknown> = Promise.resolve()
+    const getItem = items.getItem
+    browser.open = async (page) => {
+      items.getItem = (key) => {
+        items.getItem = getItem
+        signOut = session.signOut({ confirm: [], clearCaches })
+        return getItem(key)
+      }
+      const link = new URL(allow(new URL(page), extra))
+      if (extra.code === '') link.searchParams.delete('code')
+      return { type: 'success', url: link.toString() }
+    }
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'cancelled' })
+    expect(await signOut).toMatchObject({ kind: 'signed_out' })
+  })
+
   it('asks for no tokens when the sign-out came while the caches were cleared', async () => {
     const { session, server, clearCaches } = setup()
     const signIn = session.signIn({
@@ -419,9 +442,7 @@ describe('what can go wrong', () => {
     const { session, browser, allow, clearCaches } = setup()
     browser.open = async (page) => {
       const foreign = url({ code: 'x', state: 'x', iss: ISSUER })
-      expect(await session.completeFromLink(foreign, { clearCaches })).toEqual({
-        kind: 'try_again',
-      })
+      expect(await session.completeFromLink(foreign, { clearCaches })).toEqual({ kind: 'ignored' })
       return { type: 'success', url: allow(new URL(page)) }
     }
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
@@ -587,6 +608,76 @@ describe('signing out', () => {
       wiped: false,
     })
     jest.useRealTimers()
+  })
+
+  it('stays signed in when a hook throws at once', async () => {
+    const { session, clearCaches } = setup()
+    await session.signIn({ clearCaches })
+    const broken = (): Promise<boolean> => {
+      throw new Error('made up')
+    }
+    expect(await session.signOut({ confirm: [broken], clearCaches })).toEqual({ kind: 'kept' })
+    expect(await session.restore()).toBe('signed_in')
+  })
+
+  describe('while the hooks still ask', () => {
+    /** Somebody is signed in and asked to sign out; `agree` is the answer to the hook. */
+    async function asking() {
+      const parts = setup()
+      const { session, browser, allow, clearCaches } = parts
+      const allowed = browser.open
+      await session.signIn({ clearCaches })
+      const links: string[] = []
+      browser.open = async (page) => {
+        links.push(allow(new URL(page)))
+        return { type: 'dismiss' }
+      }
+      await session.signIn({ clearCaches })
+      let agree!: () => void
+      const agreed = new Promise<boolean>((resolve) => (agree = () => resolve(true)))
+      const signOut = session.signOut({ confirm: [() => agreed], clearCaches })
+      return { ...parts, allowed, links, agree, signOut }
+    }
+
+    it('keeps the attempt of a sign-in that starts', async () => {
+      const { session, server, links, agree, signOut, clearCaches } = await asking()
+      await session.signIn({ clearCaches })
+      agree()
+      expect(await signOut).toEqual({ kind: 'signed_out', revoked: true, wiped: true })
+      expect(await session.completeFromLink(links[1]!, { clearCaches })).toEqual({
+        kind: 'signed_in',
+      })
+      expect(server.liveSignIns()).toBe(1)
+    })
+
+    it('keeps a sign-in that starts and has its answer already', async () => {
+      const { session, server, browser, allowed, agree, signOut, clearCaches } = await asking()
+      browser.open = allowed
+      const release = server.holdAnswers()
+      const signIn = session.signIn({ clearCaches })
+      await nextTick()
+      agree()
+      await nextTick()
+      release()
+      expect(await signOut).toMatchObject({ kind: 'signed_out' })
+      expect(await signIn).toEqual({ kind: 'signed_in' })
+      expect(await session.restore()).toBe('signed_in')
+      expect(server.liveSignIns()).toBe(1)
+    })
+
+    it('drops a sign-in from before, also when its link comes only now', async () => {
+      const { session, server, links, agree, signOut, clearCaches } = await asking()
+      const release = server.holdAnswers()
+      const linked = session.completeFromLink(links[0]!, { clearCaches })
+      await nextTick()
+      agree()
+      await nextTick()
+      release()
+      expect(await linked).toEqual({ kind: 'cancelled' })
+      expect(await signOut).toMatchObject({ kind: 'signed_out' })
+      await nextTick()
+      expect(server.liveSignIns()).toBe(0)
+    })
   })
 
   it('drops a sign-in that was still open in the browser', async () => {

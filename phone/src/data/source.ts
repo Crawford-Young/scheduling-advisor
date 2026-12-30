@@ -32,18 +32,24 @@ export interface CybondSource {
   saveCheckIn(eventId: string, checkIn: SaveCheckInRequest): Promise<ApiResult<SaveCheckInResponse>>
 }
 
-/** The API client, for as long as `isOpen`: an answer for someone who has left reaches nobody. */
+const CLOSED = { ok: false, error: { kind: 'unauthorized' } } as const
+
+/**
+ * The API client, for as long as `isOpen`: after that nothing is sent, and an answer still on its
+ * way reaches nobody.
+ */
 export function createLiveSource(client: CybondSource, isOpen: () => boolean): CybondSource {
-  async function whileOpen<T>(call: Promise<ApiResult<T>>): Promise<ApiResult<T>> {
-    const answer = await call
-    return isOpen() ? answer : { ok: false, error: { kind: 'unauthorized' } }
+  async function whileOpen<T>(call: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
+    if (!isOpen()) return CLOSED
+    const answer = await call()
+    return isOpen() ? answer : CLOSED
   }
 
   return {
-    getProfile: () => whileOpen(client.getProfile()),
-    getSchedule: (query) => whileOpen(client.getSchedule(query)),
-    getEvent: (eventId) => whileOpen(client.getEvent(eventId)),
-    getHabits: (query) => whileOpen(client.getHabits(query)),
-    saveCheckIn: (eventId, checkIn) => whileOpen(client.saveCheckIn(eventId, checkIn)),
+    getProfile: () => whileOpen(() => client.getProfile()),
+    getSchedule: (query) => whileOpen(() => client.getSchedule(query)),
+    getEvent: (eventId) => whileOpen(() => client.getEvent(eventId)),
+    getHabits: (query) => whileOpen(() => client.getHabits(query)),
+    saveCheckIn: (eventId, checkIn) => whileOpen(() => client.saveCheckIn(eventId, checkIn)),
   }
 }

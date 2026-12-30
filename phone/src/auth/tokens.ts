@@ -3,7 +3,9 @@
  *
  * The server replaces both tokens at every refresh and has no grace window: a refresh token that
  * comes a second time, or two refreshes at once, end the sign-in. So there is one refresh at a
- * time, the new tokens are stored before anyone gets one, and the old ones are never used again.
+ * time, anyone who wants a new token waits until the phone tried to store it, and the old ones are
+ * never used again. When the save fails, the new tokens are handed out from memory all the same,
+ * and saved again after 5 s, for as long as that takes and the app runs.
  *
  * What no code here can mend: when the server replaced the tokens and its answer never arrived
  * (the 15 s limit, a lost connection, the app killed before the save), the phone still holds the

@@ -13,6 +13,8 @@ const failing: KeyValueStore = {
   removeItem: () => Promise.reject(new Error('disk')),
 }
 
+const nextTick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 /** With nothing but the demo to offer. */
 const inBrowser = (store: KeyValueStore) => createSessionStore(store, () => null)
 
@@ -197,19 +199,41 @@ describe('on a phone', () => {
     const second = open(phone)
     await second.session().restore()
     // Nobody waits for it: the sign-in screen is there already.
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
 
     expect(second.session().mode).toBe('signed-out')
     expect(phone.store.entries.size).toBe(0)
   })
 
-  it('opens the demo without the keychain', async () => {
+  it('counts reads at the same time as one try', async () => {
+    const { phone } = await signedIn()
+    const { session } = open(phone)
+    phone.secure.locked = true
+    await Promise.all([session().restore(), session().restore()])
+    expect(session()).toMatchObject({ mode: 'starting', unreadable: 1 })
+    await session().restore()
+    expect(session().unreadable).toBe(2)
+  })
+
+  it.each([false, true])('opens the demo (keychain locked: %s)', async (locked) => {
     const phone = createFakePhone()
     await open(phone).session().startDemo()
-    const { session, getSignedIn } = open(phone)
+    phone.secure.locked = locked
+    const { session } = open(phone)
     await session().restore()
-    expect(session().mode).toBe('demo')
-    expect(getSignedIn).not.toHaveBeenCalled()
+    expect(session()).toMatchObject({ mode: 'demo', unreadable: 0 })
+  })
+
+  it('opens the calendar of a person who signed in, not the demo from before', async () => {
+    const { phone } = await signedIn()
+    await inBrowser(phone.store).getState().startDemo()
+    expect(phone.store.entries.size).toBe(1)
+
+    const { session } = open(phone)
+    await session().restore()
+
+    expect(session().mode).toBe('signed-in')
+    expect(phone.store.entries.size).toBe(0)
   })
 
   it('keeps a choice made while the keychain was read', async () => {
@@ -299,6 +323,39 @@ describe('on a phone', () => {
     expect(session()).toMatchObject({ mode: 'signed-in', notice: null })
   })
 
+  it('does not take a keychain that cannot be read for a sign-out', async () => {
+    const { phone, session, app } = await signedIn()
+    const link = await linkToCome(phone, { session })
+    phone.server.next('offline')
+    jest.spyOn(app.auth.session, 'restore').mockResolvedValue('unreadable')
+    expect(await session().completeFromLink(link)).toBe('offline')
+    expect(session()).toMatchObject({ mode: 'signed-in', notice: null })
+  })
+
+  it('says nothing about a link that is not ours while a sign-in is under way', async () => {
+    const phone = createFakePhone()
+    const opened = open(phone)
+    const { session } = opened
+    await session().restore()
+    const link = await linkToCome(phone, opened)
+    expect(await session().completeFromLink(link.replace('state=', 'state=x'))).toBe('ignored')
+    expect(session()).toMatchObject({ mode: 'signed-out', notice: null, signingIn: false })
+    expect(await session().completeFromLink(link)).toBe('signed_in')
+  })
+
+  it('takes a sign-in that breaks for one that did not go through', async () => {
+    const phone = createFakePhone()
+    const { session, app } = open(phone)
+    await session().restore()
+    jest.spyOn(app.auth.session, 'signIn').mockRejectedValueOnce(new Error('made up'))
+    await session().signIn()
+    expect(session()).toMatchObject({ signingIn: false, notice: { kind: 'try_again' } })
+
+    jest.spyOn(app.auth.session, 'completeFromLink').mockRejectedValueOnce(new Error('made up'))
+    expect(await session().completeFromLink('made-up')).toBe('try_again')
+    expect(session().signingIn).toBe(false)
+  })
+
   it('notices when a failed sign-in ended the one before it', async () => {
     const phone = createFakePhone()
     let clears = 0
@@ -322,7 +379,8 @@ describe('on a phone', () => {
     phone.server.next({ status: 400, headers: { get: () => null }, text: async () => ENDED })
     await app.openData().source.getProfile()
     expect(session()).toMatchObject({ mode: 'signed-out', notice: { kind: 'ended' } })
-    await app.clearData()
+    // Nobody waits for it: the sign-in screen is there already.
+    await nextTick()
     expect(phone.store.entries.size).toBe(0)
   })
 
@@ -343,6 +401,51 @@ describe('on a phone', () => {
     expect(session()).toMatchObject({
       mode: 'signed-out',
       notice: { kind: 'signed_out', revoked: false, wiped: false },
+    })
+  })
+
+  describe('when the server ends the sign-in during a sign-out', () => {
+    /** The sign-out is still telling the server, which takes until the returned `finish`. */
+    async function signingOut() {
+      const opened = await signedIn()
+      const { phone, session, app } = opened
+      const signOut = app.auth.session.signOut
+      let release!: () => void
+      const released = new Promise<void>((resolve) => (release = resolve))
+      jest.spyOn(app.auth.session, 'signOut').mockImplementation(async (needs) => {
+        await released
+        await signOut(needs)
+        return { kind: 'signed_out', revoked: false, wiped: true }
+      })
+      const done = session().signOut()
+      jest.spyOn(phone.server, 'accepts').mockReturnValue(false)
+      phone.server.next({ status: 400, headers: { get: () => null }, text: async () => ENDED })
+      await app.openData().source.getProfile()
+      expect(session().notice).toEqual({ kind: 'ended' })
+      return {
+        ...opened,
+        finish: () => {
+          release()
+          return done
+        },
+      }
+    }
+
+    it('still says that', async () => {
+      const { session, finish } = await signingOut()
+      await finish()
+      expect(session()).toMatchObject({
+        mode: 'signed-out',
+        notice: { kind: 'ended' },
+        signingOut: false,
+      })
+    })
+
+    it('leaves the person in the demo they started since', async () => {
+      const { session, finish } = await signingOut()
+      await session().startDemo()
+      await finish()
+      expect(session()).toMatchObject({ mode: 'demo', notice: null, signingOut: false })
     })
   })
 

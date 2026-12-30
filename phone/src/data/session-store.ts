@@ -28,9 +28,12 @@ export interface Session {
   readonly signingIn: boolean
   readonly signingOut: boolean
   readonly notice: Notice | null
-  /** How many times the keychain did not open for `restore`. */
+  /** How many tries of `restore` the keychain did not open for. */
   readonly unreadable: number
-  /** Picks up where the app was closed. With a locked keychain it stays `starting`: call again. */
+  /**
+   * Picks up where the app was closed. With a locked keychain it stays `starting`: call again. A
+   * call during another one joins it, and both are one try.
+   */
   readonly restore: () => Promise<void>
   /** Out of `starting` without what the keychain holds: the next sign-in replaces that. */
   readonly startOver: () => void
@@ -61,6 +64,7 @@ export function createSessionStore(
     let phone: SignedIn | null | undefined
     /** The redirect can come in two ways at once, and only one of them does the work. */
     let running = 0
+    let restoring: Promise<void> | null = null
 
     /** Listens before the first use: a sign-in can end with any request. */
     function thisPhone(): SignedIn | null {
@@ -98,11 +102,34 @@ export function createSessionStore(
     ): Promise<SignInResult['kind']> {
       running += 1
       set({ signingIn: true })
-      const result = await call
-      await follow(result, app)
-      running -= 1
-      set({ signingIn: running > 0 })
-      return result.kind
+      try {
+        const result = await call.catch((): SignInResult => ({ kind: 'try_again' }))
+        await follow(result, app)
+        return result.kind
+      } finally {
+        running -= 1
+        set({ signingIn: running > 0 })
+      }
+    }
+
+    async function readPhone(): Promise<void> {
+      const kept = await store.getItem(KEY).catch(() => null)
+      if (get().mode !== 'starting') return
+      const app = thisPhone()
+      const found = (await app?.auth.session.restore()) ?? 'signed_out'
+      if (get().mode !== 'starting') return
+      if (found === 'signed_in') {
+        set({ mode: 'signed-in' })
+        // The app was closed before the sign-in could remove it.
+        if (kept === DEMO) await forgetDemo()
+        return
+      }
+      // Also with a locked keychain, which the demo has no use for.
+      if (kept === DEMO) return set({ mode: 'demo' })
+      if (found === 'unreadable') return set(({ unreadable }) => ({ unreadable: unreadable + 1 }))
+      set({ mode: 'signed-out' })
+      // What a sign-out could not remove.
+      if (app !== null) await quietly(app.clearData())
     }
 
     return {
@@ -112,18 +139,11 @@ export function createSessionStore(
       signingOut: false,
       notice: null,
       unreadable: 0,
-      async restore() {
-        const kept = await store.getItem(KEY).catch(() => null)
-        if (get().mode !== 'starting') return
-        if (kept === DEMO) return set({ mode: 'demo' })
-        const app = thisPhone()
-        const found = (await app?.auth.session.restore()) ?? 'signed_out'
-        if (get().mode !== 'starting') return
-        if (found === 'unreadable') return set(({ unreadable }) => ({ unreadable: unreadable + 1 }))
-        if (found === 'signed_in') return set({ mode: 'signed-in' })
-        set({ mode: 'signed-out' })
-        // What a sign-out could not remove.
-        if (app !== null) await quietly(app.clearData())
+      restore() {
+        restoring ??= readPhone().finally(() => {
+          restoring = null
+        })
+        return restoring
       },
       startOver() {
         if (get().mode === 'starting') set({ mode: 'signed-out' })
@@ -153,13 +173,15 @@ export function createSessionStore(
         const app = thisPhone()
         if (app === null || get().signingOut) return
         set({ signingOut: true })
-        const { signIns } = get()
+        const before = get()
         // `confirm` is where the check-ins still waiting to be sent will ask first.
         const needs = { confirm: [], clearCaches: app.clearData }
         const result = await app.auth.session.signOut(needs)
         set({ signingOut: false })
-        // Kept, or someone signed in meanwhile.
-        if (result.kind === 'kept' || get().signIns !== signIns) return
+        if (result.kind === 'kept') return
+        // The sign-in ended by itself meanwhile, and perhaps the demo or another one began.
+        const { mode, signIns } = get()
+        if (mode !== before.mode || signIns !== before.signIns) return
         set({ mode: 'signed-out', notice: result.revoked && result.wiped ? null : result })
       },
     }

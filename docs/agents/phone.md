@@ -25,15 +25,17 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 
 ## Signing in
 
-- Only `src/auth/tokens.ts` refreshes the tokens: one refresh at a time, the new tokens stored
-  before anyone uses them. The server has no grace window, so a refresh token used twice ends the
+- Only `src/auth/tokens.ts` refreshes the tokens: one refresh at a time, and nobody gets the new
+  tokens before the phone tried to store them (if that fails, they work from memory and are saved
+  again after 5 s). The server has no grace window, so a refresh token used twice ends the
   sign-in. Use `getPhoneAuth()`, and never make a second instance.
 - Tokens and the sign-in under way live only in the phone's secure storage. No result, error, log
   line or test name carries a token, a code or a verifier.
 - Screens use `useSession` (`src/data/session-store.ts`): its calls never reject, and `mode` and
   `notice` say how it went. `src/features/sign-in/notice-text.ts` has the sentence for each notice.
 - Each sign-in opens its own data (`openData()`) under its own `DataProvider`, keyed by `signIns`
-  in `src/app/(app)/_layout.tsx`. An answer that was asked for by one person never reaches the next.
+  in `src/app/(app)/_layout.tsx`. An answer that was asked for by one person never reaches the next,
+  and once a sign-in is over its data source sends nothing.
 - `src/app/oauth/callback.tsx` is where Android hands over the browser's answer. It is outside both
   guards and last in the root layout. `src/app/+native-intent.ts` gives the router that route
   without the query, so the code never gets into the router's state; the screen reads the raw link.

@@ -19,7 +19,10 @@ export type { SessionMark }
 
 export type SignInResult =
   | { readonly kind: 'signed_in' }
-  /** Nothing to do or say: no sign-in is pending, or the other path took this one. */
+  /**
+   * Nothing to do or say: no sign-in is pending, the other path took this one, or the link answers
+   * another one than the one that is pending, which can still finish.
+   */
   | { readonly kind: 'ignored' }
   /**
    * The browser was closed (on Android the link may still arrive and finish the sign-in), or the
@@ -114,12 +117,21 @@ function exchangeFailure({ kind, retryAfterSec }: OAuthFailure): SignInResult {
   return { kind: 'try_again' }
 }
 
+/** The browser's answer to a sign-in, while it is checked. */
+interface Answer {
+  /** How many sign-ins had been started when it arrived. It belongs to one of those. */
+  readonly begun: number
+  /** Someone signed out, or a newer sign-in finished: nobody may be signed in with it any more. */
+  over: boolean
+}
+
 export function createSession(options: AuthSessionOptions): AuthSession {
   const { tokens, attempts, oauth, openBrowser } = options
   let signingIn: Promise<SignInResult> | null = null
-  /** Sign-ins are numbered in the order their answers arrive. Those up to `overUpTo` are over. */
-  let arrived = 0
-  let overUpTo = 0
+  /** How many sign-ins were started since the app was. */
+  let begun = 0
+  /** In the order they arrived. */
+  const answers = new Set<Answer>()
 
   /** Ends a session on the server. False when it could not be told. */
   async function revoke({ newest }: Ended): Promise<boolean> {
@@ -134,14 +146,35 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     await ended.stored
   }
 
-  async function complete(url: string, { clearCaches }: SignInNeeds): Promise<SignInResult> {
-    arrived += 1
-    const number = arrived
-    const isOver = (): boolean => number <= overUpTo
+  /** `foreign` is the result for the answer to another sign-in than the one that is pending. */
+  async function complete(
+    url: string,
+    needs: SignInNeeds,
+    foreign: 'ignored' | 'try_again',
+  ): Promise<SignInResult> {
+    const answer: Answer = { begun, over: false }
+    answers.add(answer)
+    try {
+      return await check(answer, url, needs, foreign)
+    } finally {
+      answers.delete(answer)
+    }
+  }
+
+  async function check(
+    answer: Answer,
+    url: string,
+    { clearCaches }: SignInNeeds,
+    foreign: 'ignored' | 'try_again',
+  ): Promise<SignInResult> {
+    // A function, because `over` changes while this waits.
+    const isOver = (): boolean => answer.over
     const callback = parseCallback(url)
     const claim = await attempts.claim(callback?.state ?? null)
+    if (isOver()) return { kind: 'cancelled' }
     if (claim.kind === 'none') return { kind: 'ignored' }
     if (claim.kind === 'unreadable') return { kind: 'storage' }
+    if (claim.kind === 'other_state') return { kind: foreign }
     if (claim.kind !== 'claimed' || callback?.iss !== ISSUER) return { kind: 'try_again' }
     if (callback.error === 'access_denied') return { kind: 'refused' }
     if (callback.code === null) return { kind: 'try_again' }
@@ -158,7 +191,10 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     if (!result.ok) return exchangeFailure(result.error)
 
     // Older ones only: a newer one that is still under way replaces this one when it lands.
-    overUpTo = number - 1
+    for (const older of answers) {
+      if (older === answer) break
+      older.over = true
+    }
     const replaced = await tokens.adopt(result.tokens)
     void revoke(replaced)
     // Again, because the person before could still load something during the exchange.
@@ -174,6 +210,7 @@ export function createSession(options: AuthSessionOptions): AuthSession {
 
   async function signIn(needs: SignInNeeds): Promise<SignInResult> {
     let url: string
+    begun += 1
     try {
       url = authorizeUrl(await attempts.begin())
     } catch {
@@ -183,7 +220,7 @@ export function createSession(options: AuthSessionOptions): AuthSession {
       const result = await openBrowser(url, REDIRECT_URI)
       // The attempt stays: on Android "closed" can be reported just before the link arrives.
       if (result.type !== 'success' || result.url === undefined) return { kind: 'cancelled' }
-      return await complete(result.url, needs)
+      return await complete(result.url, needs, 'try_again')
     } catch {
       await attempts.clear()
       return { kind: 'no_browser' }
@@ -192,7 +229,11 @@ export function createSession(options: AuthSessionOptions): AuthSession {
 
   async function allAgree(confirm: SignOutNeeds['confirm']): Promise<boolean> {
     for (const ask of confirm) {
-      if (!(await ask().catch(() => false))) return false
+      try {
+        if (!(await ask())) return false
+      } catch {
+        return false
+      }
     }
     return true
   }
@@ -207,16 +248,23 @@ export function createSession(options: AuthSessionOptions): AuthSession {
       signingIn = call
       return call
     },
-    completeFromLink: complete,
+    completeFromLink: (url, needs) => complete(url, needs, 'ignored'),
     mark: () => tokens.mark(),
     isCurrent: (mark) => tokens.isCurrent(mark),
     async signOut({ confirm, clearCaches }) {
+      const begunBefore = begun
       if (!(await allAgree(confirm))) return { kind: 'kept' }
-      // At once, and the attempt with it: nothing that began before this may still sign in, and a
-      // sign-in that begins after it is not touched.
-      overUpTo = arrived
-      signingIn = null
-      const dropped = attempts.clear()
+      // At once, and the attempt with it: nothing that began before the person asked for this may
+      // still sign in, and a sign-in that began after it is not touched.
+      for (const answer of answers) {
+        if (answer.begun <= begunBefore) answer.over = true
+      }
+      let dropped: Promise<void> | undefined
+      // A newer sign-in has replaced the attempt and the call already.
+      if (begun === begunBefore) {
+        signingIn = null
+        dropped = attempts.clear()
+      }
       const ended = await tokens.end()
       // The phone is wiped while the server is told, not after: closing the app during those
       // seconds must not leave the tokens behind.
