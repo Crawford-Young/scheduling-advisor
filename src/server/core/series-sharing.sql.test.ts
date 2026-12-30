@@ -202,7 +202,7 @@ describe('a rule change and the sessions it replaces', () => {
     expect(inserted.filter((value) => value === JSON.stringify([note(false)]))).toHaveLength(1)
   })
 
-  it('hands a cut made by hand to the planned row of its own time of the day alone', async () => {
+  it('hands a cut made by hand to every planned row of its day', async () => {
     proxy.respond = answers([[STANDING_ID, STANDING_START, 'private', true, true, [note(true)], 1]])
     const planned = (seriesSlot: number, startAt: Date) => ({
       userId: USER,
@@ -221,13 +221,14 @@ describe('a rule change and the sessions it replaces', () => {
 
     const { params } = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
     const [morning, evening] = [params.indexOf('Time 0'), params.indexOf('Time 1')]
-    expect(params.slice(morning, evening)).toContain('friends')
-    expect(params.slice(morning, evening)).not.toContain('private')
-    expect(params.slice(evening)).toContain('private')
-    // A row moved onto the day meanwhile is held against its own time of it.
+    for (const written of [params.slice(morning, evening), params.slice(evening)]) {
+      expect(written).toContain('private')
+      expect(written).not.toContain('friends')
+    }
+    // A row moved onto the day meanwhile is held against the day, whatever its time.
     const check = proxy.calls.find(({ sql }) => sql.includes('FMYYYY-FMMM-FMDD'))!
-    const days = check.params.find((value) => String(value).startsWith('{"2026-1-6#'))
-    expect(Object.keys(JSON.parse(days as string) as object)).toEqual(['2026-1-6#0', '2026-1-6#1'])
+    const days = check.params.find((value) => String(value).startsWith('{"2026-1-6"'))
+    expect(Object.keys(JSON.parse(days as string) as object)).toEqual(['2026-1-6'])
   })
 
   describe('with a sharing choice stored for one of its sessions', () => {
@@ -422,13 +423,13 @@ describe('a rule change and the sessions it replaces', () => {
     // The first day as its private row left it, the second as the series is.
     expect(params).toContain(
       JSON.stringify({
-        '2026-1-6#0': {
+        '2026-1-6': {
           stricter: [],
           locationVisible: true,
           descriptionVisible: false,
           shared: [],
         },
-        '2026-1-7#0': {
+        '2026-1-7': {
           stricter: ['busy', 'private'],
           locationVisible: true,
           descriptionVisible: true,
@@ -528,23 +529,15 @@ describe('a rule change and the sessions it replaces', () => {
     })
 
     it.each([
-      { name: 'one the rebuild removes hands it on', unpaired: session({ slot: 4 }), slot: 4 },
-      {
-        name: 'one that stays, of a time removed earlier, does not',
-        unpaired: session({ slot: 4, deletable: false }),
-        slot: 4,
-        level: 'friends',
-      },
-    ])(
-      'a stricter session left without a time: $name',
-      async ({ unpaired, slot, level = 'private' }) => {
-        proxy.respond = answers(stricter(slot))
-        pairs({ unpaired: [unpaired] })
-        expect(await insertedLevels()).toEqual([level])
-      },
-    )
+      { name: 'one the rebuild removes', deletable: true },
+      { name: 'one that stays, of a time removed earlier', deletable: false },
+    ])('a stricter session left without a time hands it on: $name', async ({ deletable }) => {
+      proxy.respond = answers(stricter(4))
+      pairs({ unpaired: [session({ slot: 4, deletable })] })
+      expect(await insertedLevels()).toEqual(['private'])
+    })
 
-    it('a stricter session paired with another time hands its sharing on by its title alone, last', async () => {
+    it('a stricter session paired with another time hands its sharing on, and by its title last', async () => {
       const respond = answers(stricter(4))
       // The series is read holding a session of a time beside its base one.
       proxy.respond = (call) =>
@@ -552,7 +545,7 @@ describe('a rule change and the sessions it replaces', () => {
           ? [[...seriesAnswer()[0]!, MORNING.getTime(), [[MORNING.getTime(), 4]]]]
           : respond(call)
       pairs({ byStart: new Map([[1, session({ slot: 4 })]]) })
-      expect(await insertedLevels()).toEqual(['friends'])
+      expect(await insertedLevels()).toEqual(['private'])
 
       // How the sessions stood is kept before any is written, once the rule is held.
       const held = proxy.calls.findIndex(({ sql }) => sql.startsWith(RULE_HELD))
