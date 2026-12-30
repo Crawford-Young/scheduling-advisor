@@ -1030,7 +1030,7 @@ export function EventFormDialog({
     onClose: () => onOpenChange(false),
   })
 
-  // A time field keeps its own text, so each row taken gets new ones.
+  // A time field keeps its own text, so one left mid-type is replaced.
   const [timeFieldsKey, setTimeFieldsKey] = React.useState(0)
 
   function rebase(next: Partial<EventFormValues>): void {
@@ -1042,8 +1042,9 @@ export function EventFormDialog({
       document.getElementById(titleId)!.focus()
       endTypedRef.current = endTyped
       carriedEndRef.current = carried
+      // Only here: otherwise the other controls of a time field may hold focus.
+      setTimeFieldsKey((key) => key + 1)
     }
-    setTimeFieldsKey((key) => key + 1)
     const time = seedTime(next)
     setSeeded(seedTime(baseline))
     setStoredDetails(baseline?.details ?? [])
@@ -1724,28 +1725,40 @@ export function EventFormDialog({
             onValueChange={setTaskDate}
           />
         ) : (
-          // The error hugs the times it explains (6px, the label-to-control step).
-          <div className="flex flex-col gap-1.5">
-            <TaskTimeFields
-              key={timeFieldsKey}
-              date={taskDate}
-              onDateChange={setTaskDate}
-              startTime={startTime}
-              onStartTimeChange={handleStartTimeChange}
-              endTime={endTime}
-              onEndTimeChange={handleEndTimeChange}
-              showDate
-              use24h={use24h}
-              aria-invalid={timeError !== null || undefined}
-              aria-describedby={timeDescribedBy}
-              invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
-            />
-            {nextDayHint}
-            {timeError !== null && (
-              <p id={timeErrorId} className="text-destructive-text text-sm">
-                {timeError}
-              </p>
-            )}
+          // The date field stays outside the keyed time fields.
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={dateFieldId}>Date</Label>
+              <DatePicker
+                id={dateFieldId}
+                value={taskDate}
+                onValueChange={setTaskDate}
+                placeholder="Pick a date"
+              />
+            </div>
+            {/* The error hugs the times it explains (6px, the label-to-control step). */}
+            <div className="flex flex-col gap-1.5">
+              <TaskTimeFields
+                key={timeFieldsKey}
+                date={taskDate}
+                onDateChange={setTaskDate}
+                startTime={startTime}
+                onStartTimeChange={handleStartTimeChange}
+                endTime={endTime}
+                onEndTimeChange={handleEndTimeChange}
+                showDate={false}
+                use24h={use24h}
+                aria-invalid={timeError !== null || undefined}
+                aria-describedby={timeDescribedBy}
+                invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
+              />
+              {nextDayHint}
+              {timeError !== null && (
+                <p id={timeErrorId} className="text-destructive-text text-sm">
+                  {timeError}
+                </p>
+              )}
+            </div>
           </div>
         )}
 

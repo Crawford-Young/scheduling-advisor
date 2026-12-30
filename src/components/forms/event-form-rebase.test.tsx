@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
@@ -284,6 +284,123 @@ describe('EventFormDialog rebaseKey, half-typed time over an unchanged value', (
       await userEvent.tab()
 
       expect(spin('End time hour').value).toBe('18')
+    },
+  )
+})
+
+describe('EventFormDialog rebaseKey, focus on a control that keeps it', () => {
+  beforeEach(() => submit.mockReset())
+
+  const row: Partial<EventFormValues> = {
+    ...FIRST,
+    startAt: '2026-12-09T13:00:00.000Z',
+    endAt: '2026-12-09T14:00:00.000Z',
+    dayVariants: [{ weekday: 3, startMinutes: 780 }],
+    slots: [{ slot: 1, startMinutes: 900, durationMin: 60 }],
+  }
+  const later: Partial<EventFormValues> = {
+    ...row,
+    startAt: '2026-12-09T16:00:00.000Z',
+    endAt: '2026-12-09T17:00:00.000Z',
+    dayVariants: [{ weekday: 3, startMinutes: 960 }],
+    slots: [{ slot: 1, startMinutes: 1080, durationMin: 60 }],
+  }
+
+  const view = (
+    editsSeries: boolean,
+    values: Partial<EventFormValues>,
+    rebaseKey?: string,
+  ): React.JSX.Element => (
+    <EventFormDialog
+      open
+      mode="edit"
+      editsSeries={editsSeries}
+      onOpenChange={vi.fn()}
+      onSubmit={submit}
+      initialValues={editsSeries ? values : { ...values, recurrence: undefined }}
+      rebaseKey={rebaseKey}
+    />
+  )
+
+  // Each field with the hour it shows once `later` is taken (12h, PM).
+  const fields = [
+    { kind: 'one-off', editsSeries: false, field: 'Start time', hour: 4 },
+    { kind: 'one-off', editsSeries: false, field: 'End time', hour: 5 },
+    { kind: 'series', editsSeries: true, field: 'Start time', hour: 4 },
+    { kind: 'series', editsSeries: true, field: 'End time', hour: 5 },
+    { kind: 'per-day', editsSeries: true, field: 'Wednesday start', hour: 4 },
+    { kind: 'extra time', editsSeries: true, field: 'Time 2 start', hour: 6 },
+  ] as const
+
+  const input = (field: string): HTMLElement => spin(`${field} hour`)
+
+  it.each(
+    fields.flatMap((shape) =>
+      [
+        { control: 'Decrement hour', step: -1 },
+        { control: 'Increment hour', step: 1 },
+      ].map((button) => ({ ...shape, ...button })),
+    ),
+  )(
+    'keeps focus on $control of $field and steps from the new time ($kind)',
+    async ({ editsSeries, field, hour, control, step }) => {
+      const { rerender } = render(view(editsSeries, row))
+      const button = within(input(field).parentElement!).getByRole('button', { name: control })
+      button.focus()
+      rerender(view(editsSeries, later, 'later'))
+
+      expect(button).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
+      expect(input(field)).toHaveValue(String(hour + step))
+    },
+  )
+
+  it.each(fields)(
+    'keeps focus on AM of $field and sets it on the new time ($kind)',
+    async ({ editsSeries, field, hour }) => {
+      const { rerender } = render(view(editsSeries, row))
+      const am = within(input(field).parentElement!.parentElement!).getByRole('button', {
+        name: 'AM',
+      })
+      am.focus()
+      rerender(view(editsSeries, later, 'later'))
+
+      expect(am).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
+      expect(am).toHaveAttribute('aria-pressed', 'true')
+      expect(input(field)).toHaveValue(String(hour))
+    },
+  )
+
+  const dateButton = (): HTMLElement => screen.getByRole('button', { name: /December 9, 2026/ })
+
+  it.each([false, true])(
+    'keeps focus on the date field, which opens with Enter (series: %s)',
+    async (editsSeries) => {
+      const { rerender } = render(view(editsSeries, row))
+      const date = dateButton()
+      date.focus()
+      rerender(view(editsSeries, later, 'later'))
+
+      expect(date).toHaveFocus()
+      await userEvent.keyboard('{Enter}')
+      expect(date).toHaveAttribute('aria-expanded', 'true')
+    },
+  )
+
+  it.each([false, true])(
+    'keeps the open date picker and the focus in it (series: %s)',
+    async (editsSeries) => {
+      const { rerender } = render(view(editsSeries, row))
+      const date = dateButton()
+      await userEvent.click(date)
+      const day = screen.getByRole('button', { name: /December 9th, 2026/ })
+      day.focus()
+      rerender(view(editsSeries, later, 'later'))
+
+      expect(day).toHaveFocus()
+      await userEvent.keyboard('{ArrowRight}{Enter}')
+      expect(screen.getByRole('button', { name: /December 10, 2026/ })).toBe(date)
     },
   )
 })

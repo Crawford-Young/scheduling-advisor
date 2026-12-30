@@ -314,3 +314,102 @@ for (const viewport of WIDTHS) {
     })
   })
 }
+
+interface KeptControl {
+  readonly control: string
+  readonly use24h: boolean
+  readonly focus: (page: Page, dialog: Locator) => Promise<Locator>
+  /** What Enter does there, over the row stored now. */
+  readonly expectAfterEnter: (dialog: Locator, control: Locator, start: number) => Promise<void>
+}
+
+const startTimeButton = async (dialog: Locator, name: string): Promise<Locator> => {
+  const button = dialog.getByRole('button', { name, exact: true }).first()
+  await button.focus()
+  return button
+}
+
+const dateField = (dialog: Locator): Locator =>
+  dialog.getByRole('button', { name: /^\w+ \d{1,2}, \d{4}$/ })
+
+const KEPT_CONTROLS: readonly KeptControl[] = [
+  {
+    control: 'the open date picker',
+    use24h: true,
+    focus: async (page, dialog) => {
+      await dateField(dialog).click()
+      const day = page.locator('[role="gridcell"][aria-selected="true"] button')
+      await day.focus()
+      return day
+    },
+    expectAfterEnter: async (dialog, day) => {
+      // Enter on the selected day unpicks it.
+      await expect(day).toBeHidden()
+      await expect(dialog.getByRole('button', { name: 'Pick a date' })).toBeVisible()
+    },
+  },
+  {
+    control: 'the date field',
+    use24h: true,
+    focus: async (_page, dialog) => {
+      await dateField(dialog).focus()
+      return dateField(dialog)
+    },
+    expectAfterEnter: async (_dialog, date) => {
+      await expect(date).toHaveAttribute('aria-expanded', 'true')
+    },
+  },
+  {
+    control: 'the hour −',
+    use24h: true,
+    focus: (_page, dialog) => startTimeButton(dialog, 'Decrement hour'),
+    expectAfterEnter: async (dialog, _button, start) => {
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(start - 1))
+    },
+  },
+  {
+    control: 'the hour +',
+    use24h: true,
+    focus: (_page, dialog) => startTimeButton(dialog, 'Increment hour'),
+    expectAfterEnter: async (dialog, _button, start) => {
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(start + 1))
+    },
+  },
+  {
+    control: 'PM',
+    use24h: false,
+    focus: (_page, dialog) => startTimeButton(dialog, 'PM'),
+    expectAfterEnter: async (dialog, button, start) => {
+      await expect(button).toHaveAttribute('aria-pressed', 'true')
+      await expect(hour(dialog, 'Start')).toHaveValue(String(start))
+    },
+  },
+]
+
+for (const { control, use24h, focus, expectAfterEnter } of KEPT_CONTROLS) {
+  test(`keeps the focus on ${control} as the row lands`, async ({ page }) => {
+    await setUse24h(user.id, use24h)
+    await page.goto(`/events?edit=${user.seriesIds.standup}`)
+    const dialog = page.getByRole('dialog', { name: 'Edit series' })
+    await expect(dialog).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    const opened = Number(await hour(dialog, 'Start').inputValue())
+    const shown = (value: number): string => (use24h ? twoDigits(value) : String(value))
+    await executeRaw(
+      `update event_series set start_minutes = start_minutes + 60, updated_at = now() where id = '${user.seriesIds.standup}'`,
+    )
+    const answer = await holdSave(page)
+    await hour(dialog, 'End').fill(shown(opened + 2))
+    await hour(dialog, 'End').press('Tab')
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    const focused = await focus(page, dialog)
+    await expect(focused).toBeFocused()
+    const reload = await answer()
+    await reload()
+
+    await expect(dialog.locator('[aria-label="Start time hour"]')).toHaveValue(shown(opened + 1))
+    await expect(focused).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expectAfterEnter(dialog, focused, opened + 1)
+  })
+}
