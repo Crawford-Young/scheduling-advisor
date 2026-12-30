@@ -5,12 +5,15 @@ import { axeViolations } from '../support/axe'
 import {
   REFLECTION_EVENT_TITLES,
   createSession,
+  deleteEventsTitled,
   deleteUser,
   eventsOfUser,
+  freshPrefix,
   seedCalendarWeekChips,
   seedHoursUser,
   seedReflectionUser,
   seededEventStart,
+  seedUserEvents,
 } from '../support/database'
 import { expandAnswers } from '../support/day-answers'
 import {
@@ -33,6 +36,9 @@ const MIN_TAP_TARGET_PX = 44
 // half; one header row with no quote line above it puts it inside the first sixth.
 const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 6
 const COLD_ROUTE_TIMEOUT_MS = 90_000
+// Inside the default waking hours, so the searched event is drawn.
+const SEARCHED_HOUR = 12
+const SEARCHED_LENGTH_MS = 3_600_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
 // The accent bar under a joined group's chosen button.
@@ -1103,6 +1109,25 @@ test.describe('at 1280px', () => {
     await expect(search).toBeFocused()
     // The slash was the shortcut, not typed text.
     await expect(search).toHaveValue('')
+  })
+
+  test('choosing an event in search focuses that event', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const title = await freshPrefix('search-focus', 'dentist')
+    const startAt = new Date()
+    startAt.setHours(SEARCHED_HOUR, 0, 0, 0)
+    await seedUserEvents([
+      { title, startAt, endAt: new Date(startAt.getTime() + SEARCHED_LENGTH_MS) },
+    ])
+    await openView(page, 'week')
+
+    await page.keyboard.press('/')
+    await page.getByRole('combobox', { name: 'Global search' }).fill(title)
+    await expect(page.getByRole('option', { name: title })).toBeVisible()
+    await page.keyboard.press('Enter')
+
+    await expect(page.getByRole('button', { name: new RegExp(`^${title}`) })).toBeFocused()
+    await deleteEventsTitled(title)
   })
 })
 

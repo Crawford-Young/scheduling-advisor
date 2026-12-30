@@ -21,6 +21,7 @@ import {
 } from '@/lib/schemas/search'
 import type { UserSearchResult } from '@/server/queries/profile'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
+import { requestEventFocus } from '@/components/search/event-focus-request'
 
 const SEARCH_DEBOUNCE_MS = 300
 // The two parallel server lookups per query (globalSearch + searchUsersGlobal);
@@ -68,6 +69,19 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   React.useEffect(() => {
     openRef.current = open
   }, [open])
+
+  // cmdk always says expanded, whatever is passed to it. Its value never
+  // changes, so React leaves this one alone; a remount needs it set again.
+  React.useLayoutEffect(() => {
+    inputRef.current!.setAttribute('aria-expanded', String(open))
+  }, [open, closeCount])
+
+  // Tabbing on must not leave the list over the page. A blur of the whole
+  // window leaves the input active, and that one keeps it open.
+  function handleBlur(e: React.FocusEvent<HTMLDivElement>): void {
+    if (e.relatedTarget === null && document.activeElement === e.target) return
+    if (!e.currentTarget.contains(e.relatedTarget)) closeSearch()
+  }
 
   // Ctrl/Cmd+K toggles: focuses the input when closed, closes + blurs when open.
   // Reads `openRef` (kept in sync above) rather than `open` directly so this
@@ -172,6 +186,13 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
     React.startTransition(() => router.push(route))
   }
 
+  function openEvent({ title, startAt }: EventSearchResult): void {
+    if (!startAt) return navigate('/calendar')
+    const date = weekParamFromDate(startAt)
+    requestEventFocus({ title, start: startAt, date })
+    navigate(`/calendar?date=${date}`)
+  }
+
   const pages = filterPages(query, [
     ...PAGE_INDEX,
     ...(username === null
@@ -180,7 +201,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   ])
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-md min-w-0">
+    <div ref={containerRef} onBlur={handleBlur} className="relative w-full max-w-md min-w-0">
       <Command
         key={closeCount}
         shouldFilter={false}
@@ -209,8 +230,11 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
             points the input's aria-controls at the list id, so an unmounted list leaves
             a dangling reference that browser axe flags on every page. Content renders
             only while open. */}
+        {/* A press here keeps focus in the input, so the blur above cannot
+            take the list away before the click lands. */}
         <div
           hidden={!open}
+          onMouseDown={(e) => e.preventDefault()}
           className="border-border bg-surface absolute top-full right-0 left-0 z-50 mt-2 overflow-hidden rounded-md border shadow-lg"
         >
           <CommandList>
@@ -236,13 +260,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                       <CommandItem
                         key={event.id}
                         value={`event:${event.id}`}
-                        onSelect={() =>
-                          navigate(
-                            event.startAt
-                              ? `/calendar?date=${weekParamFromDate(event.startAt)}`
-                              : '/calendar',
-                          )
-                        }
+                        onSelect={() => openEvent(event)}
                       >
                         <span>{event.title}</span>
                         <span className="text-muted-foreground ml-auto text-xs">

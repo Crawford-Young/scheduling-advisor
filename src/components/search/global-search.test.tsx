@@ -6,6 +6,11 @@ import { GlobalSearch } from '@/components/search/global-search'
 const pushMock = vi.fn()
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
 
+const requestFocusMock = vi.fn()
+vi.mock('@/components/search/event-focus-request', () => ({
+  requestEventFocus: (request: unknown) => requestFocusMock(request),
+}))
+
 const globalSearchMock = vi.fn()
 const searchUsersGlobalMock = vi.fn()
 vi.mock('@/server/actions/search', () => ({
@@ -114,6 +119,13 @@ describe('GlobalSearch', () => {
     expect(getInput()).not.toHaveFocus()
   })
 
+  it('stays open on a press inside the search', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    fireEvent.pointerDown(getInput())
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('closes on an outside pointerdown', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -196,6 +208,11 @@ describe('GlobalSearch', () => {
     await typeQuery('dinner')
     fireEvent.click(screen.getByText('Team dinner'))
     expect(pushMock).toHaveBeenCalledWith('/calendar?date=2026-07-25')
+    expect(requestFocusMock).toHaveBeenCalledWith({
+      title: 'Team dinner',
+      start: expect.any(Date),
+      date: '2026-07-25',
+    })
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
   })
 
@@ -401,5 +418,53 @@ describe('GlobalSearch', () => {
     await openViaFocus()
     await typeQuery('zz')
     expect(screen.getByText('noname')).toBeInTheDocument()
+  })
+
+  it('closes once focus leaves the box and its list', async () => {
+    render(
+      <>
+        <GlobalSearch username="crawford" />
+        <button type="button">After</button>
+      </>,
+    )
+    await act(async () => getInput().focus())
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+    await act(async () => screen.getByRole('button', { name: 'After' }).focus())
+    expect(screen.queryByText('Calendar')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+  })
+
+  it('stays open while focus moves inside its own box', async () => {
+    const { container } = render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    await act(async () => container.querySelector<HTMLElement>('[cmdk-root]')!.focus())
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
+  it('stays open when the window, not the box, loses focus', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    // Another tab or app: focusout with nowhere to go, the input still active.
+    fireEvent.focusOut(getInput())
+    await act(async () => {})
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
+  it('keeps focus in the input when the list is pressed', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    expect(fireEvent.mouseDown(screen.getByText('Calendar'))).toBe(false)
+  })
+
+  it('says whether the list is expanded, across closes', async () => {
+    render(<GlobalSearch username="crawford" />)
+    expect(getInput()).toHaveAttribute('aria-expanded', 'false')
+    await openViaFocus()
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+    await typeQuery('di')
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.keyDown(getInput(), { key: 'Escape' })
+    await act(async () => {})
+    expect(getInput()).toHaveAttribute('aria-expanded', 'false')
   })
 })
