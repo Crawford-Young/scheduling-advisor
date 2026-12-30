@@ -1716,6 +1716,65 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       expect(named(plan, '10:00')).toEqual(['moved', undefined])
     })
 
+    describe('standing at a time the rule plans, on a day it did not come from', () => {
+      const tuesday = new Date('2026-01-06T10:00:00.000Z')
+      const both = [
+        ['10:00', 0],
+        ['18:00', 1],
+      ]
+      const origins = [
+        ['a day the rule plans', weekLater],
+        ['a day it no longer plans', tuesday],
+      ] as const
+      const kinds = [
+        ['a pending one', {}],
+        ['a completed one', { status: 'completed' }],
+        ['a checked-in one', { checkedIn: true }],
+        ['a Fixed one', { fixed: true, status: 'completed' }],
+        ['an all-day one', { allDay: true, status: 'completed' }],
+        [
+          'a Fixed all-day one',
+          { allDay: true, fixed: true, status: 'completed', endAt: at('23:00') },
+        ],
+      ] as const
+      const cases = kinds.flatMap(([kind, overrides]) =>
+        origins.map(([from, movedFromAt]) => [kind, from, { ...overrides, movedFromAt }] as const),
+      )
+
+      it.each(cases)('leaves that day its own for %s from %s, when filled', async (_k, _f, row) => {
+        mockSelectWhere.mockResolvedValueOnce([session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(series, monday, day, {})
+        expect(planned(plan.rows)).toEqual(both)
+      })
+
+      it.each(cases)(
+        'leaves that day its own for %s from %s, when rebuilt',
+        async (_k, _f, row) => {
+          stored([session('moved', '10:00', row)])
+          const plan = await planSeriesGeneration(series, monday, day, rebuild)
+          expect(planned(plan.rows)).toEqual(both)
+        },
+      )
+
+      it.each(cases)('leaves today its own for %s from %s, once begun', async (_k, _f, row) => {
+        const now = at('10:30')
+        const later = makeSeriesRow({ startMinutes: 1080 })
+        stored([], [session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
+        expect(planned(plan.rows)).toEqual([['18:00', 0]])
+      })
+
+      it('holds the part of today already begun for an all-day one that came from it', async () => {
+        const now = at('10:30')
+        const later = makeSeriesRow({ startMinutes: 1080 })
+        const friday = new Date('2026-01-02T00:00:00.000Z')
+        const row = { allDay: true, startAt: friday, endAt: at('23:00'), movedFromAt: at('10:00') }
+        stored([], [session('moved', '00:00', row)])
+        const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
+        expect(planned(plan.rows)).toEqual([])
+      })
+    })
+
     it('makes one pairing where no session was moved', async () => {
       stored([session('there', '10:00')])
       const plan = await planSeriesGeneration(series, monday, day, rebuild)

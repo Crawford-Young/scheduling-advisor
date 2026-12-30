@@ -75,6 +75,7 @@ import {
   localDayKeys,
   localWeekday,
   onStoredSlot,
+  plansDayOf,
   resolveGenerationWindow,
   ruleEditWindow,
   skippedDays,
@@ -1086,6 +1087,11 @@ export interface EditedOccurrence {
   readonly id: string
   readonly startAt: Date
   readonly endAt: Date
+  /** Where it stood when it was read, and where a person first moved it from, if anyone did. */
+  readonly stoodAt: Date
+  readonly movedFromAt: Date | null
+  /** Completed or checked in. */
+  readonly done: boolean
 }
 
 /** One time of one weekday (cybond-specs#58): slot 0 is the series' own. */
@@ -1822,20 +1828,35 @@ function sharingAsRead(
 }
 
 /**
+ * Whether the edited row, moved by a person, is still the session of the day it
+ * came from after the save: done or begun, it keeps its `movedFromAt` (the edited
+ * row's UPDATE in `editRule`).
+ */
+function staysMoved({ movedFromAt, done, stoodAt }: EditedOccurrence, now: Date): boolean {
+  return movedFromAt !== null && (done || stoodAt <= now)
+}
+
+/**
  * Whether every row the rebuild's DELETE would remove on any weekday
  * (`removable`), and the edited row itself, stands on its stored slot
  * (`onStoredSlot`). A removable row that does not was moved on its own: to
  * another weekday a weekday-scoped DELETE would miss it, onto the edited
  * weekday it would remove it. An edited row that does not may have come from
- * another weekday, which then needs its occurrence back. Either way only the
- * whole rebuild is safe. Kept rows (fixed on their own, linked, checked in)
- * are never read: they keep their time whichever rebuild runs.
+ * another weekday, which then needs its occurrence back. A row on its slot that a
+ * person moved onto `weekday` from another, or off it to another, counts as off
+ * the pattern too: the day it came from is planned with one of the two weekdays
+ * and the row removed with the other. Either way only the whole rebuild is safe.
+ * An edited row still its old day's session (`staysMoved`) is exempt from that
+ * last test. Kept rows (fixed on their own, linked, checked in) are never read:
+ * they keep their time whichever rebuild runs.
  */
 async function upcomingOnPattern(
   current: SeriesRow,
   userId: string,
   removable: SQL,
   edited: EditedOccurrence | undefined,
+  weekday: number,
+  now: Date,
 ): Promise<boolean> {
   const editedRow =
     edited === undefined
@@ -1847,10 +1868,19 @@ async function upcomingOnPattern(
       endAt: events.endAt,
       allDay: events.allDay,
       seriesSlot: events.seriesSlot,
+      movedFromAt: events.movedFromAt,
+      id: events.id,
     })
     .from(events)
     .where(editedRow === undefined ? removable : allOf(or(removable, editedRow)))
-  return rows.every((row) => onStoredSlot(current, row))
+  const stays = edited !== undefined && staysMoved(edited, now) ? edited.id : null
+  const saved = { freq: 'weekly', weekdays: [weekday], timeZone: current.timeZone } as const
+  const acrossWeekdays = ({ id, startAt, movedFromAt }: (typeof rows)[number]): boolean =>
+    startAt !== null &&
+    movedFromAt !== null &&
+    id !== stays &&
+    plansDayOf(saved, startAt) !== plansDayOf(saved, movedFromAt)
+  return rows.every((row) => onStoredSlot(current, row) && !acrossWeekdays(row))
 }
 
 /** The row's start falls on `weekday` (0 = Sunday) on `clock`. */
@@ -2268,7 +2298,7 @@ async function editRule(
     const oneDay =
       weekday !== undefined &&
       current.generatedThrough !== null &&
-      (await upcomingOnPattern(current, userId, allOf(removable, slotRows), edited))
+      (await upcomingOnPattern(current, userId, allOf(removable, slotRows), edited, weekday, now))
     const severalTimes = current.slots.length > 0 || next.slots.length > 0
     // A time removed before can have sessions left.
     const manyADay = severalTimes || current.holdsExtraTime
@@ -2363,8 +2393,9 @@ async function editRule(
       stored === null || reached || plan.generatedThrough < stored ? plan.generatedThrough : stored
     // The edited row stands on its day at its new time: no planned row of its
     // slot beside it. An edit that names a row changes that row's slot alone.
+    // One still the session of the day it came from leaves this day its own.
     const planned =
-      edited === undefined
+      edited === undefined || staysMoved(edited, now)
         ? plan.rows
         : plan.rows.filter(
             (row) =>

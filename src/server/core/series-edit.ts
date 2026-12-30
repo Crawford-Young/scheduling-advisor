@@ -74,6 +74,7 @@ import {
 import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { typedSlotMove, wallClockShiftSeconds } from '@/lib/wall-clock-shift'
+import { hasCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import {
   LIST_MERGE_RETRIES,
@@ -1500,6 +1501,9 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       allDay: events.allDay,
       fixed: events.fixed,
       seriesSlot: events.seriesSlot,
+      movedFromAt: events.movedFromAt,
+      status: events.status,
+      checkedIn: hasCheckIn(),
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -1581,7 +1585,14 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       ...at,
       dayVariants,
       fill,
-      edited: { id: eventId, startAt: start, endAt: end },
+      edited: {
+        id: eventId,
+        startAt: start,
+        endAt: end,
+        stoodAt: edited.startAt,
+        movedFromAt: edited.movedFromAt,
+        done: edited.checkedIn === true || edited.status === 'completed',
+      },
       replaceEditedPlans,
     })
     if ('error' in rebuilt) return rebuilt

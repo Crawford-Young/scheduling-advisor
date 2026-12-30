@@ -1831,6 +1831,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       endAt: endAt === null ? null : new Date(endAt),
       allDay,
       seriesSlot: 0,
+      movedFromAt: null,
     })
     /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
     const ON_PATTERN = [

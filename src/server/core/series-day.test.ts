@@ -87,6 +87,8 @@ import { zoneClock } from '@/server/zone-clock'
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const EVENT = '22222222-2222-4222-8222-bbbbbbbbbbbb'
+/** Any other event of the series. */
+const OTHER = '33333333-3333-4333-8333-cccccccccccc'
 const NOW = new Date('2026-01-05T09:30:00.000Z')
 /** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
 const ON_CLOCK =
@@ -196,7 +198,7 @@ interface Stored {
   readonly event?: Record<string, unknown> | null
   readonly series?: Record<string, unknown> | null
   readonly seriesWritten?: boolean
-  /** The upcoming rows a rebuild reads first, as [startAt, endAt, allDay], each of slot 0. */
+  /** The upcoming rows a rebuild reads first, as [startAt, endAt, allDay, movedFromAt, id], each of slot 0. */
   readonly upcoming?: unknown[][]
 }
 
@@ -204,7 +206,14 @@ interface Stored {
 function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = [] }: Stored = {}) {
   return ({ sql }: Call): unknown[][] => {
     if (sql.startsWith('select') && sql.includes('"all_day"') && !sql.includes(' limit ')) {
-      return upcoming.map((row) => [...row, 0])
+      return upcoming.map(([startAt, endAt, allDay, movedFromAt = null, id = OTHER]) => [
+        startAt,
+        endAt,
+        allDay,
+        0,
+        movedFromAt,
+        id,
+      ])
     }
     if (sql.startsWith('select') && sql.includes('from "events"')) {
       if (event === null) return []
@@ -215,9 +224,24 @@ function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = []
         allDay: false,
         fixed: false,
         seriesSlot: 0,
+        movedFromAt: null,
+        status: 'pending',
+        checkedIn: false,
+        ...event,
       }
-      const { seriesId, startAt, endAt, allDay, fixed, seriesSlot } = { ...row, ...event }
-      return [[seriesId, startAt, endAt, allDay, fixed, seriesSlot]]
+      return [
+        [
+          row.seriesId,
+          row.startAt,
+          row.endAt,
+          row.allDay,
+          row.fixed,
+          row.seriesSlot,
+          row.movedFromAt,
+          row.status,
+          row.checkedIn,
+        ],
+      ]
     }
     if (sql.startsWith('select') && sql.includes('from "event_series"')) {
       return series === null ? [] : seriesAnswer(series)
@@ -914,6 +938,46 @@ describe('updateSeriesDayFor: a time change', () => {
       expect(statements.at(-1)!.params.slice(0, 6)).toEqual(movedTo(MOVED))
     })
 
+    describe('an edited row moved here from another day', () => {
+      const WEDNESDAY = '2026-01-07T08:00:00.000Z'
+      /** The starts of the rows the save adds. */
+      const added = (): unknown[] =>
+        writes()
+          .filter((call) => call.sql.startsWith('insert'))
+          .flatMap((call) => call.params.filter((param) => /T09:00:00/.test(String(param))))
+
+      it.each([
+        ['completed', { status: 'completed' }],
+        ['checked in', { checkedIn: true }],
+      ])('once %s, its day gets its own session too', async (_name, done) => {
+        proxy.respond = storedAs({ event: { movedFromAt: WEDNESDAY, ...done } })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(added()).toEqual(['2026-01-12T09:00:00.000Z', '2026-01-19T09:00:00.000Z'])
+      })
+
+      it('once it has begun, its day gets its own session too', async () => {
+        vi.setSystemTime(new Date('2026-01-12T08:15:00.000Z'))
+        proxy.respond = storedAs({ event: { movedFromAt: WEDNESDAY } })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(added()).toEqual(['2026-01-12T09:00:00.000Z', '2026-01-19T09:00:00.000Z'])
+      })
+
+      it.each([
+        ['still to come, it is the day’s session from now on', { movedFromAt: WEDNESDAY }],
+        ['done but never moved, it is the day’s session', { status: 'completed' }],
+      ])('%s', async (_name, event) => {
+        proxy.respond = storedAs({ event })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(added()).toEqual(['2026-01-19T09:00:00.000Z'])
+      })
+    })
+
     it('a fixed edited row moves with allowFixed', async () => {
       proxy.respond = storedAs({ event: { fixed: true } })
 
@@ -1046,6 +1110,42 @@ describe('updateSeriesDayFor: a time change', () => {
         expect(shape(edited.sql)).not.toContain('"fixed" = ?,')
         expect(shape(edited.sql)).not.toContain('"events"."fixed" = ?')
         expect(edited.params[0]).toBeNull()
+      })
+    })
+
+    describe('a row on a slot it was moved onto', () => {
+      const MONDAY_19 = ['2026-01-19T08:00:00.000Z', '2026-01-19T08:30:00.000Z', false]
+      const WEDNESDAY_14 = ['2026-01-14T08:00:00.000Z', '2026-01-14T08:30:00.000Z', false]
+      const FROM_MONDAY = '2026-01-26T08:00:00.000Z'
+      const FROM_WEDNESDAY = '2026-01-21T08:00:00.000Z'
+      const EDITED_ROW_READ = [MONDAY_START, MONDAY_END, false, FROM_WEDNESDAY, EVENT]
+
+      it.each([
+        ['onto the saved weekday from another', {}, [...MONDAY_19, FROM_WEDNESDAY]],
+        ['off the saved weekday to another', {}, [...WEDNESDAY_14, FROM_MONDAY]],
+        ['and edited here, still to come', { movedFromAt: FROM_WEDNESDAY }, EDITED_ROW_READ],
+      ])('%s: the whole rule is rebuilt', async (_name, event, row) => {
+        proxy.respond = storedAs({ event, upcoming: [row] })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(vi.mocked(planSeriesGeneration).mock.calls[0]![3]?.onlyWeekday).toBeUndefined()
+      })
+
+      it.each([
+        ['within the saved weekday', {}, [...MONDAY_19, FROM_MONDAY]],
+        ['within another weekday', {}, [...WEDNESDAY_14, FROM_WEDNESDAY]],
+        [
+          'and edited here, once done',
+          { movedFromAt: FROM_WEDNESDAY, status: 'completed' },
+          EDITED_ROW_READ,
+        ],
+      ])('%s: that weekday alone is rebuilt', async (_name, event, row) => {
+        proxy.respond = storedAs({ event, upcoming: [row] })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(vi.mocked(planSeriesGeneration).mock.calls[0]![3]?.onlyWeekday).toBe(MONDAY)
       })
     })
 
