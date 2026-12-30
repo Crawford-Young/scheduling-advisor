@@ -423,7 +423,7 @@ describe('a title that passes to another time', () => {
 
     expect(await day(id, WED)).toEqual([
       '08:00 #0 Read friends',
-      '09:00 #1 Run friends',
+      '09:00 #1 Run private',
       '10:00 #0 Read private',
       '18:00 #2 Walk private',
     ])

@@ -645,8 +645,12 @@ describe('updateSeriesDayFor: a time change', () => {
     expect(shape(checks[0]!.sql)).toMatch(/ order by "events"\."id" asc for update\) "standing"$/)
     const check = checks[1]!
     const [columns, locked] = shape(check.sql).split(' from "events" where ')
-    // Which rows count is read on the row as locked, not in the WHERE that picks them.
-    expect(columns).toContain(` and ${OF_WEEKDAY_SLOTS}) as "changed"`)
+    // Every row counts whose day has a planned one, read on the row as locked, not
+    // in the WHERE that picks them.
+    expect(columns).toContain(
+      ` -> to_char(${ON_CLOCK}, 'FMYYYY-FMMM-FMDD') is not null else false end) as "changed"`,
+    )
+    expect(columns).not.toContain(IN_SLOTS)
     expect(locked).not.toContain('extract(dow')
     expect(locked).toMatch(/ order by "events"\."id" asc for update\) "standing"$/)
     const deleted = writes().find((call) => call.sql.startsWith('delete'))!

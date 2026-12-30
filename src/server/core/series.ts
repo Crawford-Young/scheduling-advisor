@@ -83,7 +83,6 @@ import {
   type GenerationWindow,
   type KeptSlotStart,
 } from '@/lib/series-generation'
-import type { SessionPairing } from '@/lib/series-match'
 import { SHARING_FIELDS } from '@/lib/series-merge'
 import {
   applyChoices,
@@ -1527,10 +1526,8 @@ interface PlannedRows {
   readonly read: readonly StandingRow[]
   /** Where every row near them stood: its start in epoch milliseconds, by id. */
   readonly stood: Readonly<Record<string, number>>
-  /** What they share, by the day and time they are planned on (`dayTimeKey`). */
+  /** What at least one of a day's shares, by the day (`localDayOf`). */
   readonly days: Readonly<Record<string, PlannedSharing>>
-  /** What at least one of a day's shares, by the day alone (`localDayOf`). */
-  readonly anyTime: Readonly<Record<string, PlannedSharing>>
 }
 
 function plannedSharing(sharing: Sharing): PlannedSharing {
@@ -1612,22 +1609,16 @@ async function mergedSources(series: SeriesRow): Promise<readonly SeriesRow[]> {
 
 /**
  * `planned`, each row holding what a person made stricter by hand
- * (`keepHandCuts`) on any of these rows of the series on its day, whatever
- * their status: one the rebuild removes, or one it keeps, which the new row then
- * stands beside (a check-in, a Google link or being completed holds a row's own
- * instant alone): the one the planned row is paired with (`pairSessions`, a
- * moved session on the day it stands), any at its start or of its slot, so no
- * start ends up looser when times swap, and any left without a time (the rebuild
- * removes it, or its time was the series' until now). Rows standing at one start
- * count alike, whichever of them the plan paired. Any other session paired with
- * another time gives it none here; what its title hands on is `titleSharing`'s
- * (cybond-specs#58). A row a merged series left with a source (`mergedSources`)
- * counts for its whole day, whatever the plan paired it with: its number is the
- * source's own, so it names no time of this series. "By hand" is measured
- * against the row's own series, for `current` as it was before the save, at the
- * row's time of its weekday. A private row a Google link names hands its level
- * on also where the series was private, for the reason `openingCarry` leaves it.
- * A save changes no zone, so days are read in the series' own on both sides.
+ * (`keepHandCuts`) on any row of the series on its local day. The day is read
+ * once and counts whole: every row standing on it before the save, whatever its
+ * time, number or status, the ones the save removes, the ones it keeps and those
+ * moved there from another day alike, and the rows a merged series left with a
+ * source (`mergedSources`). The rows the save keeps are only read here. "By
+ * hand" is measured against the row's own series, for `current` as it was before
+ * the save, at the row's time of the weekday it stands on. A private row a
+ * Google link names hands its level on also where the series was private, for
+ * the reason `openingCarry` leaves it. A save changes no zone, so days are read
+ * in the series' own on both sides.
  *
  * `counted` is what a stored row counts as without a sharing choice
  * (`countedSessions`), by id: `bases` is worked out from it, beside the rows.
@@ -1640,13 +1631,12 @@ async function withHandCuts(
   planned: readonly EventInsert[],
   current: SeriesRow,
   next: SeriesRow,
-  pairing: SessionPairing | undefined,
   counted: ReadonlyMap<string, SharingLevel>,
 ): Promise<PlannedRows> {
   const starts = planned.flatMap(({ startAt }) => startAt?.getTime() ?? [])
   const bases = new Map<EventInsert, SharingLevel>()
   if (starts.length === 0) {
-    return { rows: planned, bases, read: [], stood: {}, days: {}, anyTime: {} }
+    return { rows: planned, bases, read: [], stood: {}, days: {} }
   }
   const sources = new Map((await mergedSources(current)).map((source) => [source.id, source]))
   const rowsNear: StandingRow[] = await db
@@ -1673,40 +1663,18 @@ async function withHandCuts(
   const standing = rowsNear.flatMap((row) => {
     if (row.startAt === null) return []
     const { key, weekday } = localDayOf(current.timeZone, row.startAt)
-    const source = sources.get(row.seriesId ?? current.id)
-    const before = sharingOn(source ?? current, { weekday, slot: row.seriesSlot })
-    return [{ row, key, at: row.startAt.getTime(), before, merged: source !== undefined }]
+    const source = sources.get(row.seriesId ?? current.id) ?? current
+    const before = sharingOn(source, { weekday, slot: row.seriesSlot })
+    return [{ row, key, at: row.startAt.getTime(), before }]
   })
-  const unpaired = new Map(pairing?.unpaired.map((session) => [session.id, session]))
-  const paired = new Set([...(pairing?.byStart.values() ?? [])].map(({ id }) => id))
-  const numbers = slotNumbers(current)
-  const stayingNumbers = [...slotNumbers(next), ...planned.map((row) => row.seriesSlot)]
-  /** Whether a session without a time hands its sharing to every row of its day. */
-  const handsOn = ({ id, seriesSlot }: StandingRow): boolean => {
-    const session = unpaired.get(id)
-    // One the plan did not read stands past its window, or came to the day since.
-    if (session === undefined) return !paired.has(id) && !stayingNumbers.includes(seriesSlot)
-    return session.deletable || numbers.includes(seriesSlot)
-  }
-  // By start, so which of two rows at one start the plan paired makes no difference.
-  const handing = new Set(
-    standing.filter(({ row, merged }) => !merged && handsOn(row)).map(({ at }) => at),
-  )
-  const startOf = new Map(standing.map(({ row, at }) => [row.id, at]))
+  const onDay = Map.groupBy(standing, ({ key }) => key)
   const read = new Set<StandingRow>()
   const days: Record<string, PlannedSharing> = {}
-  const anyTime: Record<string, PlannedSharing> = {}
   const rows = planned.map((row) => {
     if (!row.startAt) return row
-    const start = row.startAt.getTime()
     const day = localDayOf(current.timeZone, row.startAt)
     const slot = row.seriesSlot ?? BASE_SLOT
-    const pairedAt = startOf.get(pairing?.byStart.get(start)?.id ?? '')
-    const heeded = standing.filter(
-      ({ key, at, row: old, merged }) =>
-        key === day.key &&
-        (merged || old.seriesSlot === slot || at === start || at === pairedAt || handing.has(at)),
-    )
+    const heeded = onDay.get(day.key) ?? []
     const own = sharingOn(next, { weekday: day.weekday, slot })
     const cuts = heeded.map(({ row: old, before }) => {
       read.add(old)
@@ -1714,9 +1682,8 @@ async function withHandCuts(
     })
     const sharing = cuts.reduce((kept, { old, before }) => handedOn(old, before, kept), own)
     const shared = plannedSharing(sharing)
-    const sameDay = anyTime[day.key]
-    days[dayTimeKey(day.key, slot)] = shared
-    anyTime[day.key] = sameDay === undefined ? shared : sharedOnAnyOf([sameDay, shared])
+    const sameDay = days[day.key]
+    days[day.key] = sameDay === undefined ? shared : sharedOnAnyOf([sameDay, shared])
     if (heeded.length === 0) return row
     const { visibility, locationVisible, descriptionVisible, details } = sharing
     // No mark goes along, as in generation: a rebuilt session is nobody's own edit
@@ -1738,7 +1705,7 @@ async function withHandCuts(
     return held
   })
   const stood = Object.fromEntries(standing.map(({ row, at }) => [row.id, at]))
-  return { rows, bases, read: [...read], stood, days, anyTime }
+  return { rows, bases, read: [...read], stood, days }
 }
 
 /** Whether an `events` row shares less in any part than `planned`, a `PlannedSharing` as jsonb. */
@@ -1756,32 +1723,28 @@ function sharesLess(planned: SQL): SQL {
   )
 }
 
+/** What the rows planned on the day an `events` row stands on share, null where none is. */
+function plannedOn(clock: ZoneClock, days: PlannedRows['days']): SQL {
+  // The day as `localDayOf` writes it.
+  const day = sql`to_char(${clock(events.startAt)}, 'FMYYYY-FMMM-FMDD')`
+  return sql`${JSON.stringify(days)}::jsonb -> ${day}`
+}
+
 /**
  * Whether an `events` row is no longer where it stood when `withHandCuts` read
  * the rows near the planned ones, or was not among them, and now stands on a
- * planned day sharing less than the row planned there for its time in any part,
- * or than any planned there when it has no time that day or lands on a planned
- * start. A row of a time the save leaves alone (`outside`) counts only on such a
- * start. Starts are compared, not days, so a row that has not moved never counts,
+ * planned day sharing less in any part than some row planned there, whatever its
+ * time. Starts are compared, not days, so a row that has not moved never counts,
  * whatever it shares and wherever it stands. To the millisecond, as a `Date`
  * holds them.
  * A CASE, for its order: the day is read only for a moved row that shares less
  * than some planned day.
  */
-function movedOntoStricter(
-  clock: ZoneClock,
-  { rows, stood, days, anyTime }: PlannedRows,
-  outside: readonly number[],
-): SQL {
+function movedOntoStricter(clock: ZoneClock, { stood, days }: PlannedRows): SQL {
   const at = sql`floor(extract(epoch from ${events.startAt}) * 1000)::text`
   const moved = sql`${at} is distinct from ${JSON.stringify(stood)}::jsonb ->> ${events.id}::text`
   const onSomeDay = sql`${JSON.stringify(sharedOnAnyOf(Object.values(days)))}::jsonb`
-  // The day as `localDayOf` writes it, the day and time as `dayTimeKey` does.
-  const day = sql`to_char(${clock(events.startAt)}, 'FMYYYY-FMMM-FMDD')`
-  const ofItsTime = sql`${JSON.stringify(days)}::jsonb -> (${day} || ${DAY_TIME_SEPARATOR} || ${events.seriesSlot})`
-  const ofAnyTime = sql`${JSON.stringify(anyTime)}::jsonb -> ${day}`
-  const starts = rows.flatMap(({ startAt }) => (startAt ? [String(startAt.getTime())] : []))
-  const planned = sql`(case when ${JSON.stringify(starts)}::jsonb @> to_jsonb(${at}) then ${ofAnyTime} when ${JSON.stringify(outside)}::jsonb @> to_jsonb(${events.seriesSlot}) then null else coalesce(${ofItsTime}, ${ofAnyTime}) end)`
+  const planned = plannedOn(clock, days)
   // By name, so what a far mark plans, thousands of rows, is sent once and not
   // for each part compared.
   const less = sql`(select ${sharesLess(sql`planned.sharing`)} from (select ${planned} as sharing offset 0) as planned)`
@@ -1792,26 +1755,18 @@ function movedOntoStricter(
  * Fails a rebuild's batch, as `ruleWriteHeld` does, when the sharing of a row
  * `planned.read` holds has changed since, or a stricter row has moved onto a
  * planned day (`movedOntoStricter`), so the planned rows are never written
- * without it. It goes right before the DELETE, which takes the `removable` rows
- * that match `scope`, and locks every row `removable` as it starts: an edit made
- * to one meanwhile either is seen here or waits for the save. Not `scope` alone:
- * a row it leaves out, unlocked, could still move into it before the DELETE
- * looks. A row that turns `removable` only later is not compared. Each row is
- * compared as locked, so an edit the lock waited for counts. A changed row counts
- * only in `scope`; one that moved onto a planned day counts whether `scope` has it
- * or not, since it can stand beside a planned row of another time.
+ * without it. It goes right before the DELETE, and locks every row `removable`
+ * as it starts: an edit made to one meanwhile either is seen here or waits for
+ * the save. The rows of a day the save leaves alone are among them, since a
+ * planned row takes their sharing too; one that has left the planned days
+ * meanwhile passes. A row that turns `removable` only later is not compared.
+ * Each row is compared as locked, so an edit the lock waited for counts.
  * In id order, as a day check-in locks its events (`lockEvents`), so the two
- * wait for each other and never deadlock over these rows. A row the DELETE does
- * not take, removed or kept, passes, and so does one where only a dose a
+ * wait for each other and never deadlock over these rows. A row that is not
+ * `removable`, removed or kept, passes, and so does one where only a dose a
  * check-in steps moved: a planned row takes the plan of the series.
  */
-function sharingAsRead(
-  removable: SQL,
-  scope: readonly (SQL | undefined)[],
-  clock: ZoneClock,
-  planned: PlannedRows,
-  outside: readonly number[],
-): BatchItem<'pg'> {
+function sharingAsRead(removable: SQL, clock: ZoneClock, planned: PlannedRows): BatchItem<'pg'> {
   const asRead = Object.fromEntries(
     planned.read.map(({ id, visibility, locationVisible, descriptionVisible, details }) => [
       id,
@@ -1820,11 +1775,12 @@ function sharingAsRead(
   )
   const sent = sql`${JSON.stringify(asRead)}::jsonb -> ${events.id}::text`
   const stored = sql`jsonb_build_object('visibility', ${events.visibility}, 'locationVisible', ${events.locationVisible}, 'descriptionVisible', ${events.descriptionVisible}, 'details', ${events.details})`
-  const changed = sql`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`
+  const differs = sql`${withoutSteppedDetails(sent)} <> ${withoutSteppedDetails(stored)}`
+  const changed = sql`(case when ${differs} then ${plannedOn(clock, planned.days)} is not null else false end)`
   const standing = db
     .select({
-      changed: sql<boolean>`${allOf(changed, ...scope)}`.as('changed'),
-      arrived: sql<boolean>`${movedOntoStricter(clock, planned, outside)}`.as('arrived'),
+      changed: sql<boolean>`${changed}`.as('changed'),
+      arrived: sql<boolean>`${movedOntoStricter(clock, planned)}`.as('arrived'),
     })
     .from(events)
     .where(removable)
@@ -2548,10 +2504,9 @@ async function editRule(
     const shared = countedSessions(current, choices, sessions)
     const counted = new Map(shared.map(({ eventId, level }) => [eventId, level]))
     const plannedRows = await withHandCuts(
-      [...planned, ...former],
+      [...planned, ...former, ...owed.rows],
       current,
       next,
-      plan.standing ?? plan.pairing,
       counted,
     )
     // Last on the new rows, whatever else the save opens: a session keeps the
@@ -2560,13 +2515,14 @@ async function editRule(
       applyChoices({
         rule: next,
         choices: stored,
-        rows: [...plannedRows.rows, ...owed.rows],
+        rows: plannedRows.rows,
         baseOf: (row) => plannedRows.bases.get(row) ?? levelOf(row),
         stored: shared,
       })
     const applied = heldTo(choices)
-    const rebuiltRows = applied.rows.slice(0, plannedRows.rows.length)
-    const owedRows = applied.rows.slice(plannedRows.rows.length)
+    const rebuiltCount = planned.length + former.length
+    const rebuiltRows = applied.rows.slice(0, rebuiltCount)
+    const owedRows = applied.rows.slice(rebuiltCount)
     const settled = choices.flatMap(({ id, version }) => {
       const heldDates = applied.heldDates.get(id)
       return heldDates === undefined ? [] : [{ id, seriesId, version, heldDates }]
@@ -2687,9 +2643,8 @@ async function editRule(
       ...titles.before,
       ...plans.held,
       ...(oneDay ? [movedOffAsRead(allOf(later, ...spared), clock, weekday, moved.movedOff)] : []),
-      // A row beside the one made on the edited session's former day is in no scope.
       ...(Object.keys(plannedRows.days).length > 0
-        ? [sharingAsRead(removable, former.length > 0 ? [] : scope, clock, plannedRows, outside)]
+        ? [sharingAsRead(removable, clock, plannedRows)]
         : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, clock, now) : []),

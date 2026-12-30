@@ -1699,42 +1699,6 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       expect(planned(plan.rows)).toEqual([])
     })
 
-    const weekLater = new Date('2026-01-12T10:00:00Z')
-    /** The session a rebuild names at 10:00 or 18:00, where the moved ones stand and where they were. */
-    const named = (
-      plan: Awaited<ReturnType<typeof planSeriesGeneration>>,
-      time: string,
-    ): unknown[] =>
-      [plan.standing, plan.pairing].map((pairs) => pairs!.byStart.get(at(time).getTime())?.id)
-
-    it.each([
-      ['done', done, rebuild],
-      [
-        'Fixed',
-        { ...done, fixed: true, movedFromAt: weekLater },
-        { ...rebuild, replacing: { ...rebuild.replacing, keepFixed: true }, skipFixedDays: true },
-      ],
-    ])('names a %s one at the time it stands at too', async (_name, overrides, options) => {
-      stored([session('moved', '18:00', { seriesSlot: 1, ...overrides })])
-      const plan = await planSeriesGeneration(series, monday, day, options)
-      expect(named(plan, '18:00')[0]).toBe('moved')
-      expect(plan.standing).not.toBe(plan.pairing)
-    })
-
-    it('names one the read by start alone holds, on the day it stands', async () => {
-      const row = session('moved', '09:00', { ...done, movedFromAt: weekLater })
-      const now = at('09:30')
-      stored([], [row])
-      const plan = await planSeriesGeneration(series, now, { from: now, to: day.to }, rebuild)
-      expect(named(plan, '10:00')).toEqual(['moved', undefined])
-    })
-
-    it('makes one pairing where no session was moved', async () => {
-      stored([session('there', '10:00')])
-      const plan = await planSeriesGeneration(series, monday, day, rebuild)
-      expect(plan.standing).toBe(plan.pairing)
-    })
-
     it('takes one moved off a later start today from the window alone', async () => {
       const now = at('10:30')
       const earlier = session('moved', '10:00', {

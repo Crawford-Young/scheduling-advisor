@@ -509,6 +509,231 @@ describe('the level set on a session', () => {
   )
 })
 
+describe('the sharing of a session a save makes, and of one it leaves alone', () => {
+  const SHOWN = { locationVisible: true, descriptionVisible: true, details: plan(30, true) }
+  const LOOSER = { visibility: 'public' }
+  const STRICTER = {
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    details: plan(30, false),
+    detailsSharedChanged: ['ex'],
+  }
+  const SERIES_LEVEL = 'friends on on on'
+  const LOOSER_LEVEL = 'public on on on'
+  const STRICTER_LEVEL = 'private off off off'
+  const MORNING = 480
+  const TWO_TIMES = { ...SHOWN, slots: [{ slot: 1, startMinutes: MORNING, durationMin: 30 }] }
+  /** Friday's two times, each an hour later. */
+  const BOTH_LATER = [
+    { weekday: FRIDAY, startMinutes: EVENING + 60 },
+    { weekday: FRIDAY, slot: 1, startMinutes: MORNING + 60 },
+  ]
+
+  async function unrecord({ id }: Row): Promise<void> {
+    await db.update(events).set({ movedFromAt: null }).where(eq(events.id, id))
+  }
+
+  async function only(...kept: readonly Row[]): Promise<Row[]> {
+    return (await rows()).filter(({ id }) => kept.some((row) => row.id === id))
+  }
+
+  it.each([
+    ['the evening', 0, true],
+    ['the morning', 1, true],
+    ['the evening, with no record of where from', 0, false],
+    ['the morning, with no record of where from', 1, false],
+  ])(
+    'takes the strictest of its day at both times, from a session moved there from %s',
+    async (_name, slot, recorded) => {
+      const id = await seed(TWO_TIMES)
+      const moved = await edit(NEXT_THU, { ...STRICTER, ...span(NEXT_FRI, '12:00') }, slot)
+      if (!recorded) await unrecord(moved)
+      const before = [await only(moved), await besides()]
+      expect(await updateSeriesFor(OWNER, { id, dayVariants: BOTH_LATER })).toHaveProperty('data')
+      expect(await on(NEXT_FRI)).toEqual(['09:00 30 Swim', '12:00 30 Swim', '19:00 30 Swim'])
+      const after = await levels()
+      expect(after[NEXT_FRI]).toEqual([STRICTER_LEVEL, STRICTER_LEVEL, STRICTER_LEVEL])
+      expect(after[LATER_FRI]).toEqual([SERIES_LEVEL, SERIES_LEVEL])
+      expect([await only(moved), await besides()]).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'takes it at the time saved, and leaves the other time of the day as it is',
+    async () => {
+      const id = await seed(TWO_TIMES)
+      const moved = await edit(NEXT_THU, { ...STRICTER, ...span(NEXT_FRI, '12:00') }, 1)
+      const before = await only(moved, await sessionOn(LATER_FRI, 1))
+      const dayVariants = [BOTH_LATER[0]!]
+      expect(await updateSeriesFor(OWNER, { id, dayVariants })).toHaveProperty('data')
+      expect((await levels())[NEXT_FRI]).toEqual([SERIES_LEVEL, STRICTER_LEVEL, STRICTER_LEVEL])
+      expect(await only(...before)).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  /** Friday's morning an hour later, from its own dialog or from the series form. */
+  const MORNING_SAVES: readonly (readonly [string, (id: string) => Promise<object>])[] = [
+    ['"Every Friday"', () => saveFriday(span(FRI, '09:00'), 1)],
+    ['the series form', (id) => updateSeriesFor(OWNER, { id, dayVariants: [BOTH_LATER[1]!] })],
+  ]
+
+  describe.each(MORNING_SAVES)('saved with %s', (_name, save) => {
+    it.each([
+      ['', true],
+      [' with no record of where from', false],
+    ])(
+      'takes the stricter one at the start another session was moved to%s',
+      async (_how, recorded) => {
+        const id = await seed(TWO_TIMES)
+        const evening = await edit(NEXT_FRI, STRICTER)
+        const moved = await edit(NEXT_WED, span(NEXT_FRI, '18:00'), 1)
+        if (!recorded) await unrecord(moved)
+        const before = [await only(evening, moved), await besides()]
+        expect(await save(id)).toHaveProperty('data')
+        const morning = (await rows()).filter(
+          (row) => dayOf(row.startAt) === NEXT_FRI && ![evening.id, moved.id].includes(row.id),
+        )
+        expect(morning.map(levelOf)).toEqual([STRICTER_LEVEL])
+        expect((await levels())[LATER_FRI]).toEqual([SERIES_LEVEL, SERIES_LEVEL])
+        expect([await only(evening, moved), await besides()]).toEqual(before)
+      },
+      DB_TIMEOUT_MS,
+    )
+
+    it(
+      'takes the stricter one of the other time that day, which stays as it is',
+      async () => {
+        const id = await seed(TWO_TIMES)
+        const evening = await edit(NEXT_FRI, STRICTER)
+        const before = [await only(evening), await besides()]
+        expect(await save(id)).toHaveProperty('data')
+        expect((await levels())[NEXT_FRI]).toEqual([STRICTER_LEVEL, STRICTER_LEVEL])
+        expect((await levels())[LATER_FRI]).toEqual([SERIES_LEVEL, SERIES_LEVEL])
+        expect([await only(evening), await besides()]).toEqual(before)
+      },
+      DB_TIMEOUT_MS,
+    )
+
+    it(
+      'is refused when the other time that day is made stricter meanwhile',
+      async () => {
+        const id = await seed(TWO_TIMES)
+        const race = justBefore('update "event_series"', () => edit(NEXT_FRI, STRICTER))
+        expect(await save(id)).toHaveProperty('error')
+        expect(race()).toBe(true)
+        expect(await on(NEXT_FRI)).toEqual(['08:00 30 Swim', '18:00 30 Swim'])
+        expect(await save(id)).toHaveProperty('data')
+        expect((await levels())[NEXT_FRI]).toEqual([STRICTER_LEVEL, STRICTER_LEVEL])
+      },
+      DB_TIMEOUT_MS,
+    )
+
+    it(
+      'goes through when a session of another day is made stricter meanwhile',
+      async () => {
+        const id = await seed(TWO_TIMES)
+        const race = justBefore('update "event_series"', () => edit(NEXT_WED, STRICTER))
+        expect(await save(id)).toHaveProperty('data')
+        expect(race()).toBe(true)
+        expect((await levels())[NEXT_WED]).toEqual([SERIES_LEVEL, STRICTER_LEVEL])
+        expect((await levels())[NEXT_FRI]).toEqual([SERIES_LEVEL, SERIES_LEVEL])
+      },
+      DB_TIMEOUT_MS,
+    )
+
+    it(
+      'is the series’ own when nobody set a session’s, wherever sessions were moved',
+      async () => {
+        const id = await seed(TWO_TIMES)
+        await edit(NEXT_WED, span(NEXT_FRI, '18:00'), 1)
+        await edit(NEXT_THU, span(NEXT_FRI, '12:00'))
+        await edit(LATER_THU, span(LATER_FRI, '08:00'))
+        await edit(LAST_FRI, span('2027-03-27', '10:00'), 1)
+        expect(await save(id)).toHaveProperty('data')
+        const shown = Object.values(await levels()).flat()
+        expect([...new Set(shown)]).toEqual([SERIES_LEVEL])
+      },
+      DB_TIMEOUT_MS,
+    )
+  })
+
+  it.each([
+    ['one time', [BOTH_LATER[0]!], SERIES_LEVEL],
+    ['both times', BOTH_LATER, STRICTER_LEVEL],
+  ])(
+    'refuses a save of %s when a session moved there is made stricter meanwhile',
+    async (_name, dayVariants, morning) => {
+      const id = await seed(TWO_TIMES)
+      const moved = await edit(NEXT_THU, span(NEXT_FRI, '12:00'))
+      const race = justBefore('update "event_series"', async () => {
+        const fields = { id: moved.id, ...STRICTER }
+        expect(await updateEventFor(OWNER, fields)).toHaveProperty('data')
+      })
+      const save = { id, dayVariants }
+      expect(await updateSeriesFor(OWNER, save)).toHaveProperty('error')
+      expect(race()).toBe(true)
+      expect((await levels())[LATER_FRI]).toEqual([SERIES_LEVEL, SERIES_LEVEL])
+      expect(await updateSeriesFor(OWNER, save)).toHaveProperty('data')
+      expect((await levels())[NEXT_FRI]).toEqual([morning, STRICTER_LEVEL, STRICTER_LEVEL])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'takes the strictest of the day the edited session left',
+    async () => {
+      await seed(SHOWN)
+      const edited = await edit(NEXT_THU, span(NEXT_FRI, '10:00'))
+      const beside = await edit(TUE, { ...STRICTER, ...span(NEXT_THU, '12:00') })
+      const before = await besides()
+      const save = { eventId: edited.id, ...span(NEXT_FRI, '11:00') }
+      expect(await updateSeriesDayFor(OWNER, save)).toHaveProperty('data')
+      const made = (await rows()).filter(
+        (row) => dayOf(row.startAt) === NEXT_THU && row.id !== beside.id,
+      )
+      expect(made.map(levelOf)).toEqual([STRICTER_LEVEL])
+      expect((await besides()).filter(({ id }) => id !== made[0]!.id)).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'is the stricter one for the session made, and its own for the one beside it',
+    async () => {
+      await seed(SHOWN)
+      await edit(NEXT_FRI, STRICTER)
+      const beside = await edit(NEXT_THU, { ...LOOSER, ...span(NEXT_FRI, '10:00') })
+      const before = await only(beside)
+      expect(await saveFriday()).toHaveProperty('data')
+      expect(await on(NEXT_FRI)).toEqual(['10:00 30 Swim', '19:00 30 Swim'])
+      expect((await levels())[NEXT_FRI]).toEqual([LOOSER_LEVEL, STRICTER_LEVEL])
+      expect(await only(beside)).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'stays its own on another weekday beside a stricter one',
+    async () => {
+      await seed(TWO_TIMES)
+      await edit(TUE, LOOSER)
+      await edit(TUE, STRICTER, 1)
+      await edit(NEXT_FRI, { ...STRICTER, ...span(TUE, '12:00') })
+      await edit(NEXT_WED, LOOSER, 1)
+      await edit(NEXT_THU, { ...STRICTER, ...span(NEXT_WED, '12:00') })
+      const before = await besides()
+      expect(await saveFriday()).toHaveProperty('data')
+      expect((await levels())[TUE]).toEqual([STRICTER_LEVEL, STRICTER_LEVEL, LOOSER_LEVEL])
+      expect((await levels())[NEXT_WED]).toEqual([LOOSER_LEVEL, STRICTER_LEVEL, SERIES_LEVEL])
+      expect(await besides()).toEqual(before)
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
 describe('a stricter series level reaches every upcoming session', () => {
   const PRIVATE = { visibility: 'private', locationVisible: false, descriptionVisible: false }
   const STRICT = {
