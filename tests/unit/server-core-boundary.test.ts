@@ -1576,7 +1576,8 @@ describe('the fixed rule in the chat event writes', () => {
 })
 
 // Session progression takes the caller's userId, like the core: saveCheckIn
-// hands it the id auth() gave, so it must never be an endpoint or be bundled.
+// hands it the id auth() gave, and the phone app's save the token row's, so it
+// must never be an endpoint or be bundled.
 describe('the session progression module', () => {
   const PROGRESSION = path.join(SRC, 'server', 'session-progression.ts')
 

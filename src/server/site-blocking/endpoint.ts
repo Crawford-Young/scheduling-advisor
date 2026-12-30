@@ -2,8 +2,7 @@ import { after } from 'next/server'
 import { clientIp } from '@/lib/client-ip'
 import { isActivePlan } from '@/lib/plan'
 import { blockedSitesSchema, type BlockedSites } from '@/lib/site-blocking'
-import { BLOCKER_RESOURCE, BLOCKER_SCOPE } from '@/server/oauth/config'
-import { EXTENSION_CLIENT_ID } from '@/server/oauth/extension-client'
+import { EXTENSION_ACCESS } from '@/server/oauth/first-party-clients'
 import { NO_STORE_HEADERS, hasQuery, limitResponse, oauthError } from '@/server/oauth/http'
 import {
   blockerReadLimit,
@@ -14,7 +13,7 @@ import {
 } from '@/server/oauth/limits'
 import { reportRedacted } from '@/server/oauth/report'
 import { touchGrant } from '@/server/oauth/store'
-import { verifyClientToken, type ClientAccess } from '@/server/oauth/tokens'
+import { verifyClientToken } from '@/server/oauth/tokens'
 import { listSiteRules, listTimedEvents } from '@/server/site-blocking/store'
 import { unblockWindows } from '@/server/site-blocking/windows'
 
@@ -32,13 +31,6 @@ const HTTP_UNAUTHORIZED = 401
 const HTTP_FORBIDDEN = 403
 const HTTP_SERVER_ERROR = 500
 const REPORT_SOURCE = 'Site blocking'
-
-/** The one kind of token this endpoint takes. */
-const EXTENSION_ACCESS: ClientAccess = {
-  clientId: EXTENSION_CLIENT_ID,
-  resource: BLOCKER_RESOURCE,
-  scope: BLOCKER_SCOPE,
-}
 
 /** `Bearer <token>` and nothing after it (RFC 6750 §2.1). */
 const BEARER = /^Bearer ([^\s]+)$/i

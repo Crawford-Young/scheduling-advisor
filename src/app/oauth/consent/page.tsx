@@ -6,9 +6,9 @@ import { redirect } from 'next/navigation'
 import { auth } from '@/auth'
 import { ConsentScreen } from '@/components/oauth/consent-screen'
 import { env } from '@/env'
-import { isActivePlan } from '@/lib/plan'
 import { checkConsent, consentView } from '@/server/oauth/consent'
 import { CONSENT_COOKIE, consentKey } from '@/server/oauth/consent-cookie'
+import { mayConnect } from '@/server/oauth/first-party-clients'
 
 // The consent page (cybond-specs#37, design note §2.3, §5, §11). The request
 // comes only from the signed `__Host-` cookie GET /oauth/authorize set, bound
@@ -61,7 +61,8 @@ export default async function ConsentPage(): Promise<React.JSX.Element> {
   })
   if (!checked.ok) return <ProblemView />
 
-  const view = consentView(checked.ticket, checked.client, isActivePlan(session.user.plan))
+  const { ticket, client } = checked
+  const view = consentView(ticket, client, mayConnect(client.id, session.user.plan))
   return (
     <main className={PAGE_CLASS}>
       <ConsentScreen {...view} />

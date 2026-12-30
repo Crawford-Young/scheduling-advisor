@@ -245,6 +245,26 @@ describe('ConnectedAppsSection', () => {
     expect(dialog).not.toHaveTextContent(/calendar/)
   })
 
+  it('names the phone app and what disconnecting it does, with no activity or host', async () => {
+    renderSection([
+      {
+        ...BLOCKER,
+        clientName: 'Cybond phone app',
+        redirectHost: 'dev.crawfordyoung.cybond',
+        scopes: ['app:use'],
+      },
+    ])
+    const row = within(rowOf('Cybond phone app'))
+    expect(row.getByText('See your calendar and log check-ins.')).toBeInTheDocument()
+    expect(row.getByText(/^Connected /)).toBeInTheDocument()
+    expect(row.queryByText(/dev\.crawfordyoung/)).not.toBeInTheDocument()
+    expect(row.queryByText('No activity yet.')).not.toBeInTheDocument()
+    await userEvent.setup().click(row.getByRole('button', { name: 'Disconnect Cybond phone app' }))
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+      'It can no longer see your calendar or log check-ins, on any phone you signed in on.',
+    )
+  })
+
   it('axe clean, empty and with activity open', async () => {
     const { axe } = await import('jest-axe')
     const empty = renderSection([])

@@ -1,7 +1,7 @@
 import { clientIp } from '@/lib/client-ip'
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { scopeString } from './config'
-import { namesResourceOf, resourceOf, scopesAskedBy } from './extension-client'
+import { namesResourceOf, resourceOf, scopesAskedBy } from './first-party-clients'
 import { NO_STORE_HEADERS, limitResponse, oauthError, readForm } from './http'
 import { tokenMintLimit, tokenRefreshLimit } from './limits'
 import { exchangeCode, refreshTokens, type TokenResult } from './tokens'
@@ -40,7 +40,7 @@ function answer(result: TokenResult): Response {
 
 /**
  * The request's resource: null when absent, undefined when it names anything
- * but the client's own (extension-client.ts). `clientId` is unproven here:
+ * but the client's own (first-party-clients.ts). `clientId` is unproven here:
  * tokens.ts holds it to the code's or token's client, resource and scopes.
  */
 function requestedResource(params: Params, clientId: string): string | null | undefined {

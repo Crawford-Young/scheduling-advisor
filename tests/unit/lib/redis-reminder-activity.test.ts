@@ -56,8 +56,9 @@ beforeEach(() => {
 })
 
 describe('rate limiters that note reminder activity', () => {
-  it('are the shared, the Sync now and the MCP request limiter, and no other', async () => {
+  it('are the shared, the Sync now, the MCP request and the API request limiter, and no other', async () => {
     await expect(notingLimiters()).resolves.toEqual([
+      'apiReadRatelimit',
       'googleSyncNowRatelimit',
       'mcpReadRatelimit',
       'ratelimit',

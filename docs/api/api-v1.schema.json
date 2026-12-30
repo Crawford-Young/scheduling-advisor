@@ -1,0 +1,849 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cybond API v1",
+  "description": "Generated from src/lib/api-v1/contract.ts by `just api-schema`; do not edit. `routes` lists each route with its schemas; the shapes are under `$defs`. A client ignores a field it does not know in an answer; the server refuses one in a request, at any depth.",
+  "errorStatus": {
+    "invalid_request": 400,
+    "unauthorized": 401,
+    "not_found": 404,
+    "method_not_allowed": 405,
+    "no_start_time": 409,
+    "plan_mismatch": 409,
+    "session_check_in_exists": 409,
+    "clock_ahead": 400,
+    "payload_too_large": 413,
+    "unsupported_media_type": 415,
+    "too_many_requests": 429,
+    "server_error": 500
+  },
+  "routes": {
+    "getProfile": {
+      "method": "GET",
+      "path": "/api/v1/profile",
+      "response": { "$ref": "#/$defs/Profile" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
+    },
+    "getSchedule": {
+      "method": "GET",
+      "path": "/api/v1/schedule",
+      "query": { "$ref": "#/$defs/ScheduleQuery" },
+      "response": { "$ref": "#/$defs/Schedule" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
+    },
+    "getEvent": {
+      "method": "GET",
+      "path": "/api/v1/events/{eventId}",
+      "response": { "$ref": "#/$defs/Event" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
+    },
+    "saveCheckIn": {
+      "method": "PUT",
+      "path": "/api/v1/events/{eventId}/check-in",
+      "body": { "$ref": "#/$defs/SaveCheckInRequest" },
+      "response": { "$ref": "#/$defs/SaveCheckInResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "no_start_time",
+        "plan_mismatch",
+        "session_check_in_exists",
+        "clock_ahead",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "getHabits": {
+      "method": "GET",
+      "path": "/api/v1/habits",
+      "query": { "$ref": "#/$defs/HabitsQuery" },
+      "response": { "$ref": "#/$defs/Habits" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
+    }
+  },
+  "$defs": {
+    "Error": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": { "$ref": "#/$defs/ErrorCode" },
+            "message": {
+              "type": "string",
+              "description": "Plain English, for logs. Decide by `code`, never by this text."
+            }
+          },
+          "required": ["code", "message"]
+        }
+      },
+      "required": ["error"]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "invalid_request",
+        "unauthorized",
+        "not_found",
+        "method_not_allowed",
+        "no_start_time",
+        "plan_mismatch",
+        "session_check_in_exists",
+        "clock_ahead",
+        "payload_too_large",
+        "unsupported_media_type",
+        "too_many_requests",
+        "server_error"
+      ],
+      "description": "On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`."
+    },
+    "Id": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+      "description": "A stable id: it survives a move, an edit and a rename"
+    },
+    "Instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+      "description": "A UTC instant with milliseconds: 2027-01-04T15:30:00.000Z"
+    },
+    "LocalDate": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+      "description": "A local date, YYYY-MM-DD, in the `timeZone` of the answer"
+    },
+    "Profile": {
+      "type": "object",
+      "properties": {
+        "name": { "type": ["string", "null"] },
+        "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
+        "massUnit": { "type": "string", "enum": ["kg", "lb"] },
+        "distanceUnit": { "type": "string", "enum": ["km", "mi"] },
+        "use24h": { "type": "boolean", "description": "Whether times are shown on a 24-hour clock" }
+      },
+      "required": ["name", "timeZone", "massUnit", "distanceUnit", "use24h"]
+    },
+    "ScheduleQuery": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+          "description": "The first local date, YYYY-MM-DD"
+        },
+        "to": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+          "description": "The last local date, included; at most 7 days in all"
+        },
+        "timeZone": {
+          "description": "The IANA zone the dates are read in. Left out: the zone stored for the person.",
+          "type": "string"
+        }
+      },
+      "required": ["from", "to"],
+      "additionalProperties": false
+    },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
+        "from": { "$ref": "#/$defs/LocalDate" },
+        "to": { "$ref": "#/$defs/LocalDate" },
+        "events": {
+          "maxItems": 500,
+          "type": "array",
+          "items": { "$ref": "#/$defs/ScheduleEvent" },
+          "description": "Every event that starts on those dates, in start order"
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "More than 500 matched: ask for fewer days to read the rest"
+        }
+      },
+      "required": ["timeZone", "from", "to", "events", "truncated"]
+    },
+    "ScheduleEvent": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "title": { "type": "string", "description": "The person's own text, as they typed it" },
+        "endAt": { "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }] },
+        "allDay": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "fixed": {
+          "type": "boolean",
+          "description": "Locked by the person: shown with a lock, never moved for them"
+        },
+        "tracked": { "type": "boolean", "description": "A session of a habit" },
+        "seriesId": {
+          "anyOf": [{ "$ref": "#/$defs/Id" }, { "type": "null" }],
+          "description": "The series it belongs to; null for a one-off event"
+        },
+        "location": { "type": ["string", "null"] },
+        "hasPlan": {
+          "type": "boolean",
+          "description": "Whether `GET /events/{eventId}` answers a plan"
+        },
+        "checkIn": { "anyOf": [{ "$ref": "#/$defs/CheckIn" }, { "type": "null" }] },
+        "startAt": { "$ref": "#/$defs/Instant" },
+        "localDate": {
+          "description": "The local date it starts on, in the `timeZone` of the answer",
+          "$ref": "#/$defs/LocalDate"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "endAt",
+        "allDay",
+        "status",
+        "fixed",
+        "tracked",
+        "seriesId",
+        "location",
+        "hasPlan",
+        "checkIn",
+        "startAt",
+        "localDate"
+      ]
+    },
+    "Event": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "title": { "type": "string", "description": "The person's own text, as they typed it" },
+        "endAt": { "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }] },
+        "allDay": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "completed"] },
+        "fixed": {
+          "type": "boolean",
+          "description": "Locked by the person: shown with a lock, never moved for them"
+        },
+        "tracked": { "type": "boolean", "description": "A session of a habit" },
+        "seriesId": {
+          "anyOf": [{ "$ref": "#/$defs/Id" }, { "type": "null" }],
+          "description": "The series it belongs to; null for a one-off event"
+        },
+        "location": { "type": ["string", "null"] },
+        "hasPlan": {
+          "type": "boolean",
+          "description": "Whether `GET /events/{eventId}` answers a plan"
+        },
+        "checkIn": { "anyOf": [{ "$ref": "#/$defs/CheckIn" }, { "type": "null" }] },
+        "startAt": {
+          "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }],
+          "description": "Null: it has no time, and takes no check-in"
+        },
+        "description": { "type": ["string", "null"] },
+        "plan": { "anyOf": [{ "$ref": "#/$defs/Plan" }, { "type": "null" }] }
+      },
+      "required": [
+        "id",
+        "title",
+        "endAt",
+        "allDay",
+        "status",
+        "fixed",
+        "tracked",
+        "seriesId",
+        "location",
+        "hasPlan",
+        "checkIn",
+        "startAt",
+        "description",
+        "plan"
+      ]
+    },
+    "Plan": {
+      "type": "object",
+      "properties": {
+        "routes": {
+          "minItems": 1,
+          "maxItems": 5,
+          "type": "array",
+          "items": { "$ref": "#/$defs/PlanRoute" },
+          "description": "In display order. One route: no choice. Several: the person picks one."
+        }
+      },
+      "required": ["routes"]
+    },
+    "PlanRoute": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "items": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": { "$ref": "#/$defs/PlanItem" }
+        }
+      },
+      "required": ["id", "name", "items"]
+    },
+    "PlanItem": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "dose": { "$ref": "#/$defs/Dose" },
+        "cues": {
+          "maxItems": 10,
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+        },
+        "variant": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "diagram": { "$ref": "#/$defs/Diagram" }
+      },
+      "required": ["id", "name", "dose", "cues"]
+    },
+    "Dose": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "sets" },
+            "sets": { "type": "integer", "exclusiveMinimum": 0, "maximum": 20 },
+            "repsMin": { "type": "integer", "exclusiveMinimum": 0, "maximum": 500 },
+            "repsMax": { "type": "integer", "exclusiveMinimum": 0, "maximum": 500 },
+            "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+            "weight": { "type": "string", "minLength": 1, "maxLength": 50 },
+            "perSide": { "type": "boolean" }
+          },
+          "required": ["kind", "sets", "repsMin", "repsMax", "restSec"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "hold" },
+            "holds": { "type": "integer", "exclusiveMinimum": 0, "maximum": 20 },
+            "holdSec": { "type": "integer", "exclusiveMinimum": 0, "maximum": 3600 },
+            "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+            "perSide": { "type": "boolean" }
+          },
+          "required": ["kind", "holds", "holdSec"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "duration" },
+            "minutes": { "type": "number", "minimum": 0.016666666666666666, "maximum": 1440 },
+            "effort": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "perSide": { "type": "boolean" }
+          },
+          "required": ["kind", "minutes"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "intervals" },
+            "rounds": { "type": "integer", "exclusiveMinimum": 0, "maximum": 100 },
+            "workSec": { "type": "integer", "exclusiveMinimum": 0, "maximum": 3600 },
+            "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+            "workEffort": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "restEffort": { "type": "string", "minLength": 1, "maxLength": 100 },
+            "perSide": { "type": "boolean" }
+          },
+          "required": ["kind", "rounds", "workSec", "restSec"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "circuit" },
+            "rounds": { "type": "integer", "exclusiveMinimum": 0, "maximum": 100 },
+            "parts": {
+              "minItems": 1,
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "dose": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "sets" },
+                          "sets": { "type": "integer", "exclusiveMinimum": 0, "maximum": 20 },
+                          "repsMin": { "type": "integer", "exclusiveMinimum": 0, "maximum": 500 },
+                          "repsMax": { "type": "integer", "exclusiveMinimum": 0, "maximum": 500 },
+                          "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+                          "weight": { "type": "string", "minLength": 1, "maxLength": 50 },
+                          "perSide": { "type": "boolean" }
+                        },
+                        "required": ["kind", "sets", "repsMin", "repsMax", "restSec"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "hold" },
+                          "holds": { "type": "integer", "exclusiveMinimum": 0, "maximum": 20 },
+                          "holdSec": { "type": "integer", "exclusiveMinimum": 0, "maximum": 3600 },
+                          "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+                          "perSide": { "type": "boolean" }
+                        },
+                        "required": ["kind", "holds", "holdSec"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "duration" },
+                          "minutes": {
+                            "type": "number",
+                            "minimum": 0.016666666666666666,
+                            "maximum": 1440
+                          },
+                          "effort": { "type": "string", "minLength": 1, "maxLength": 100 },
+                          "perSide": { "type": "boolean" }
+                        },
+                        "required": ["kind", "minutes"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "intervals" },
+                          "rounds": { "type": "integer", "exclusiveMinimum": 0, "maximum": 100 },
+                          "workSec": { "type": "integer", "exclusiveMinimum": 0, "maximum": 3600 },
+                          "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+                          "workEffort": { "type": "string", "minLength": 1, "maxLength": 100 },
+                          "restEffort": { "type": "string", "minLength": 1, "maxLength": 100 },
+                          "perSide": { "type": "boolean" }
+                        },
+                        "required": ["kind", "rounds", "workSec", "restSec"]
+                      }
+                    ]
+                  },
+                  "cues": {
+                    "maxItems": 10,
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+                  },
+                  "diagram": { "$ref": "#/$defs/Diagram" }
+                },
+                "required": ["id", "name", "dose"]
+              }
+            },
+            "restSec": { "type": "integer", "minimum": 0, "maximum": 3600 },
+            "perSide": { "type": "boolean" }
+          },
+          "required": ["kind", "rounds", "parts"]
+        }
+      ]
+    },
+    "Diagram": {
+      "type": "object",
+      "properties": {
+        "alt": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "\\S" },
+        "shapes": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "line" },
+                  "x1": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y1": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "x2": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y2": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "x1", "y1", "x2", "y2"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "circle" },
+                  "cx": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "cy": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "r": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "cx", "cy", "r"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "ellipse" },
+                  "cx": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "cy": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "rx": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                  "ry": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "cx", "cy", "rx", "ry"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "rect" },
+                  "x": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                  "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "x", "y", "width", "height"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "polyline" },
+                  "points": {
+                    "minItems": 2,
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "prefixItems": [
+                        { "type": "number", "minimum": 0, "maximum": 100 },
+                        { "type": "number", "minimum": 0, "maximum": 100 }
+                      ],
+                      "items": false,
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "points"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "arrow" },
+                  "x1": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y1": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "x2": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y2": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "x1", "y1", "x2", "y2"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "const": "label" },
+                  "x": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "y": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "text": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "\\S" },
+                  "emphasis": { "type": "boolean" }
+                },
+                "required": ["kind", "x", "y", "text"]
+              }
+            ]
+          }
+        }
+      },
+      "required": ["shapes"]
+    },
+    "CheckIn": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "day" },
+            "answer": { "type": "string", "enum": ["did", "didnt"] },
+            "note": { "type": ["string", "null"] },
+            "checkedInAt": {
+              "description": "When it was checked in, or last changed",
+              "$ref": "#/$defs/Instant"
+            }
+          },
+          "required": ["kind", "answer", "note", "checkedInAt"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "session" },
+            "answer": {
+              "type": "string",
+              "enum": ["did", "didnt"],
+              "description": "`did` when any item was done or partly done"
+            },
+            "routeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "The route it was done on, as it was then"
+            },
+            "results": {
+              "maxItems": 50,
+              "type": "array",
+              "items": { "$ref": "#/$defs/ItemResult" }
+            },
+            "checkedInAt": {
+              "description": "When it was checked in, or last changed",
+              "$ref": "#/$defs/Instant"
+            }
+          },
+          "required": ["kind", "answer", "routeId", "results", "checkedInAt"]
+        }
+      ],
+      "description": "An event holds at most one check-in: a yes or no, or a plan checked in by item."
+    },
+    "ItemResult": {
+      "type": "object",
+      "properties": {
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["done", "partial", "skipped"] },
+        "actual": { "$ref": "#/$defs/ItemActual" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 500 }
+      },
+      "required": ["itemId", "status"]
+    },
+    "ItemActual": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "sets" },
+            "reps": {
+              "maxItems": 40,
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 500 }
+            },
+            "weight": { "type": "string", "minLength": 1, "maxLength": 50 }
+          },
+          "required": ["kind", "reps"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "hold" },
+            "holdSec": {
+              "maxItems": 40,
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0, "maximum": 3600 }
+            },
+            "weight": { "type": "string", "minLength": 1, "maxLength": 50 }
+          },
+          "required": ["kind", "holdSec"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "duration" },
+            "minutes": { "type": "number", "minimum": 0, "maximum": 1440 }
+          },
+          "required": ["kind", "minutes"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "intervals" },
+            "rounds": { "type": "integer", "minimum": 0, "maximum": 100 }
+          },
+          "required": ["kind", "rounds"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "const": "circuit" },
+            "rounds": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "parts": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "partId": { "type": "string", "minLength": 1, "maxLength": 64 },
+                  "actual": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "sets" },
+                          "reps": {
+                            "maxItems": 40,
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0, "maximum": 500 }
+                          },
+                          "weight": { "type": "string", "minLength": 1, "maxLength": 50 }
+                        },
+                        "required": ["kind", "reps"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "hold" },
+                          "holdSec": {
+                            "maxItems": 40,
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0, "maximum": 3600 }
+                          },
+                          "weight": { "type": "string", "minLength": 1, "maxLength": 50 }
+                        },
+                        "required": ["kind", "holdSec"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "duration" },
+                          "minutes": { "type": "number", "minimum": 0, "maximum": 1440 }
+                        },
+                        "required": ["kind", "minutes"]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": { "type": "string", "const": "intervals" },
+                          "rounds": { "type": "integer", "minimum": 0, "maximum": 100 }
+                        },
+                        "required": ["kind", "rounds"]
+                      }
+                    ]
+                  }
+                },
+                "required": ["partId", "actual"]
+              }
+            }
+          },
+          "required": ["kind", "rounds"]
+        }
+      ]
+    },
+    "SaveCheckInRequest": {
+      "oneOf": [
+        { "$ref": "#/$defs/SaveDayCheckInRequest" },
+        { "$ref": "#/$defs/SaveSessionCheckInRequest" }
+      ]
+    },
+    "SaveDayCheckInRequest": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "const": "day" },
+        "answer": { "type": "string", "enum": ["did", "didnt"] },
+        "note": { "anyOf": [{ "type": "string", "maxLength": 500 }, { "type": "null" }] },
+        "checkedInAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+        }
+      },
+      "required": ["kind", "answer", "checkedInAt"],
+      "additionalProperties": false
+    },
+    "SaveSessionCheckInRequest": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "const": "session" },
+        "routeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "results": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": { "$ref": "#/$defs/ItemResult" },
+          "description": "One entry per item, each `itemId` at most once"
+        },
+        "checkedInAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+        }
+      },
+      "required": ["kind", "routeId", "results", "checkedInAt"],
+      "additionalProperties": false
+    },
+    "SaveCheckInResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["saved", "unchanged", "kept_newer"],
+          "description": "`saved`: this check-in was written. `unchanged`: the same one was already stored, at or after `checkedInAt`. `kept_newer`: the stored one was checked in or changed at or after `checkedInAt`, and was kept. All three mean the request is done and must not be sent again."
+        },
+        "checkIn": { "description": "The check-in the event holds now", "$ref": "#/$defs/CheckIn" }
+      },
+      "required": ["outcome", "checkIn"]
+    },
+    "HabitsQuery": {
+      "type": "object",
+      "properties": {
+        "timeZone": {
+          "description": "The IANA zone the dates are read in. Left out: the zone stored for the person.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Habits": {
+      "type": "object",
+      "properties": {
+        "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
+        "weekStart": {
+          "description": "The Sunday this week starts on",
+          "$ref": "#/$defs/LocalDate"
+        },
+        "weekEnd": { "description": "The Saturday this week ends on", "$ref": "#/$defs/LocalDate" },
+        "habits": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Habit" },
+          "description": "In title order"
+        }
+      },
+      "required": ["timeZone", "weekStart", "weekEnd", "habits"]
+    },
+    "Habit": {
+      "type": "object",
+      "properties": {
+        "id": { "description": "The id of its series", "$ref": "#/$defs/Id" },
+        "title": { "type": "string", "description": "The person's own text, as they typed it" },
+        "pattern": {
+          "type": "string",
+          "description": "When it repeats, in English words, with times on the clock of `use24h`"
+        },
+        "weeklyTarget": {
+          "anyOf": [
+            { "type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ],
+          "description": "Sessions a week; null when none is set"
+        },
+        "completedThisWeek": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "nextStartAt": { "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }] }
+      },
+      "required": ["id", "title", "pattern", "weeklyTarget", "completedThisWeek", "nextStartAt"]
+    }
+  }
+}

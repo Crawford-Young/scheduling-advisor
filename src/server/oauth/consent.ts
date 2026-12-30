@@ -1,7 +1,7 @@
 import { displayClientName } from '@/lib/oauth-client-name'
 import type { OAuthScope } from './config'
 import { openConsent, type ConsentTicket } from './consent-cookie'
-import { firstPartyClient, isClientRedirect } from './extension-client'
+import { firstPartyClient, isClientRedirect } from './first-party-clients'
 import { isAllowedRedirectUri, isLoopbackRedirect, redirectHostOf } from './redirect-uri'
 import { findClient, type OAuthClient } from './store'
 
@@ -30,7 +30,7 @@ export interface ConsentView {
   readonly clientName: string
   /** Host (and port) the person is sent back to. */
   readonly redirectHost: string
-  /** Cybond's own extension, by its client id: never by a name, which any client can pick. */
+  /** One of Cybond's own clients, by its client id: never by a name, which any client can pick. */
   readonly firstParty: boolean
   /** Every registered redirect URI is loopback: the app runs on their computer. */
   readonly runsLocally: boolean

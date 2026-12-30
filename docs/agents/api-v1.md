@@ -1,0 +1,100 @@
+# The phone app's API (`/api/v1`)
+
+The phone app reads a person's week, one session with its plan, their habits and their profile basics, and saves check-ins (cybond-specs#67). Everything answers JSON to a bearer token; nothing here creates, moves or edits an event, or changes its sharing.
+
+| Route                                   | Answers                                                         | Core                                                    |
+| --------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------- |
+| `GET /api/v1/profile`                   | name, time zone, units, clock                                   | `getAppProfileFor` (`src/server/core/app-reads.ts`)     |
+| `GET /api/v1/schedule?from&to&timeZone` | the events that start on at most 7 local dates, check-ins too   | `getAppScheduleFor`                                     |
+| `GET /api/v1/events/{eventId}`          | one event, its description and its plan                         | `getAppEventFor`                                        |
+| `GET /api/v1/habits?timeZone`           | the tracked series, with this week's count and the next session | `getAppHabitsFor`                                       |
+| `PUT /api/v1/events/{eventId}/check-in` | what became of the check-in, and the one the event holds now    | `saveAppCheckInFor` (`src/server/core/app-check-in.ts`) |
+
+## The contract
+
+- **One description.** `src/lib/api-v1/contract.ts` holds a Zod schema for every request, answer and error, and `API_ROUTES` says which route uses which. It is pure: no server import. `docs/api/api-v1.schema.json` is generated from it with `just api-schema`; `tests/unit/lib/api-v1/json-schema.test.ts` fails when the two differ. Change the schema, run the recipe, commit both.
+- **What may change under `/api/v1`.** An answer may gain a field, so a client ignores fields it does not know. No field is removed, renamed or given another meaning, and no closed list gains a value. The plan is the stored shape, so a new kind of dose or diagram shape fails the drift test: decide there what v1 answers for it.
+- **Values.** Instants are UTC with milliseconds. Local dates are `YYYY-MM-DD`, and the answer names their zone in `timeZone`. Titles, locations and descriptions are the person's own text as typed: this API does not clean them for a model as the MCP readers do, so never hand one of its answers to Cy or an MCP tool.
+- **Errors.** One shape, `{ "error": { "code", "message" } }`; `API_ERROR_STATUS` gives each code its status. `message` is for logs, holds nothing of the cause, and a client decides by `code`. An id that is missing, deleted, malformed or another person's answers the same `not_found`.
+- **The schedule** covers events by the date they START on: one that began the evening before `from` is not in it. Past 500 events it answers the first 500 and `truncated: true`. The habit week is the calendar's, Sunday to Saturday, in the zone asked for.
+
+## One request
+
+`serveApi` (`src/server/api-v1/endpoint.ts`) wraps every route, in this order:
+
+1. **Bearer present**, in the `Authorization` header only: a token in the URL is never read. Without one → 401.
+2. **Budgets read before the lookup**, caller IP then bearer; an empty one → 429 `Retry-After: 60`.
+3. **The token.** Unknown, expired, revoked, for another resource, held by another client, or with any scope but `app:use` alone: one 401 `unauthorized` with `WWW-Authenticate: Bearer`, which never says which, and never a redirect to the login page. A failed bearer spends the caller IP's budget.
+4. **The user's limit**; a refusal spends the bearer's budget. A write then counts against the write limit too.
+5. **The query, then the body** of a write. A query parameter the route does not know, or one given twice, → 400. A body that is not `application/json` → 415, over 256 KiB → 413, off the contract → 400: an unknown key, or text with U+0000 or half a surrogate pair, which Postgres cannot store (`src/lib/storable-text.ts`, the MCP tools' rule).
+6. **The route**, with the `userId` of the verified token row. No route reads an identity from the request.
+
+| Limiter (`src/lib/redis.ts`) | Key                | Window    | Outage |
+| ---------------------------- | ------------------ | --------- | ------ |
+| `apiIpRatelimit`             | `api:ip:<ip>`      | 120 / 1 m | open   |
+| `apiBearerRatelimit`         | `api:th:<sha256>`  | 60 / 1 m  | open   |
+| `apiReadRatelimit`           | `api:u:<userId>`   | 120 / 1 m | open   |
+| `apiWriteRatelimit`          | `api-w:u:<userId>` | 30 / 1 m  | closed |
+
+In a limiter outage reads go on and a write is refused with the same 429 `Retry-After: 60`, as MCP writes are: nothing is stored, and the app keeps the check-in and sends it again.
+
+- **Every answer is `Cache-Control: no-store`.** No CORS header is ever sent, no cookie counts, and `OPTIONS` answers 405 like every other method a route does not serve (`refuseAllBut`). `HEAD` is Next's own, served from `GET` with the same checks.
+- **`src/proxy.ts` lets `/api/v1` through** so it answers its own 401. A new route there MUST go through `serveApi`: `tests/unit/api-auth-gate.test.ts` lists each one.
+- **Layers.** Route files name a handler from `src/server/api-v1/`, which calls the core. Only `src/server/**` may import the core. The app's readers share the row queries of the MCP readers (`src/server/core/read-rows.ts`) and shape them apart, so a change for one never changes what the other answers.
+- **Every 200 is held to the contract** as it is sent: the route's `response` schema parses it, which drops a field the contract does not name. A read off the contract answers 500. A check-in is stored by then, so an answer that fails the contract is sent whole, as it was built, and never as an error that would have the app send it again: build that answer field by field, since the parse is no net there. Both report the route and the names of the fields at fault, never a value.
+- **Faults** are reported by name only, never with a query, a bound value or a token.
+
+## Signing in
+
+The app is one of Cybond's own OAuth clients (`src/server/oauth/first-party-clients.ts`; the server's rules are in `docs/agents/mcp-oauth.md`), so it never registers:
+
+| Parameter               | Value                                                       |
+| ----------------------- | ----------------------------------------------------------- |
+| `client_id`             | `cybond-phone-app` (public: it has no secret)               |
+| `redirect_uri`          | `dev.crawfordyoung.cybond:/oauth/callback`, matched exactly |
+| `scope`                 | `app:use`, and nothing beside it                            |
+| `resource`              | `https://cybond.crawfordyoung.dev/api/v1`                   |
+| `code_challenge_method` | `S256`                                                      |
+
+- **The flow.** The app opens `/oauth/authorize` in the system browser, the person signs in and presses Allow, and the code comes back on the redirect. `/api/oauth/token` trades it for a 30-minute access token and a refresh token; each refresh replaces both, and a refresh token used twice ends the sign-in. Signing out posts the refresh token to `/api/oauth/revoke`.
+- **No plan is needed**, as on the website: `mayConnect` says so to the consent page, its action, the code exchange and the refresh. MCP clients and the browser extension still need one.
+- **One token, one door.** `serveApi` checks the token with `verifyClientToken(token, APP_ACCESS)`: this client, this resource and exactly this scope. The app's token opens nothing at `/api/mcp` or `/api/site-blocking`, and theirs open nothing here.
+- **Settings → Connected apps** lists it as "Cybond phone app" and Disconnect signs it out. A person has one grant per client, so that is every phone they signed in on.
+- **PKCE and consent, every time.** The code is traded only with the verifier of the sign-in that asked for it. The consent page is shown at every sign-in, with no remembered answer, and says to go on only when the person just started it.
+
+## The check-in
+
+An event holds one check-in: `day`, a yes or no with a note, or `session`, a plan checked in by item. The request carries `checkedInAt`, the moment of the tap, and a retry sends the same one. A moment up to 5 minutes ahead of the server (`MAX_MINUTES_AHEAD`) counts as now; one further ahead is refused with 400 `clock_ahead` before anything is read or written.
+
+| What the event holds                                    | Answer                                       | Written |
+| ------------------------------------------------------- | -------------------------------------------- | ------- |
+| nothing                                                 | `saved`                                      | yes     |
+| the same content, saved at or after `checkedInAt`       | `unchanged`                                  | nothing |
+| another one, saved or changed at or after `checkedInAt` | `kept_newer`, with that one                  | nothing |
+| an older one, the same content or another               | `saved`                                      | yes     |
+| an older session check-in, and a `day` one is sent      | 409 `session_check_in_exists`, as on the web | nothing |
+
+A tap that would write is refused with 409 `no_start_time` on an event with no start, and with 409 `plan_mismatch` when its results do not fit the plan the event holds now. A moved session takes its check-in on its new time.
+
+**A 400, 404 or 409 on a check-in is final.** The app shows it to the person, loads the event again and does not resend. `clock_ahead` is final until the phone's clock is right: the app says the clock is wrong, and the person checks in again, which is a new tap with a new `checkedInAt`. A 429, a 500 or no answer at all is worth sending again, as is a 401 once signed in.
+
+- **The same content tapped again later is a new tap.** It writes its own moment, so another answer tapped in between and sent late does not replace it, and it sets the event's status again.
+- **A tick on the web calendar is a status only.** It carries no check-in and no moment, so a phone tap that arrives after it sets the status.
+- **A stored check-in that no longer reads** is written over by a later tap of its own kind, and by a later session check-in whichever kind it is. A later `day` tap over a session one that no longer reads gets 409 `session_check_in_exists`, like any other session one. An earlier tap gets `kept_newer` with its kind and moment, the yes or no the event's status stands for, no note and empty `results`.
+
+- **The moment is `check_ins.updated_at`.** This save stores the tap there; every other save of a check-in stores the time it ran. A new one must keep setting `updated_at`, or a late tap could write over it.
+- **The rule is in the write.** neon-http has no interactive transaction, so `writeCheckIn` puts it in the `ON CONFLICT … DO UPDATE … WHERE`: the row is still the one that was read, and older than the tap. The start and the series come from the event's row in that statement, so an event moved since the read is checked in where it is now, and one deleted or left without a time writes nothing. The same statement sets the event's status from the row it wrote, so neither changes without the other. When it writes nothing, the save reads and decides again, at most 3 times. The locks before it follow the order in `src/server/check-in-writes.ts`.
+- **Upcoming sessions move once.** `progressUpcomingSessions` runs only after a session save that wrote, so a resend never runs it. The same results tapped again later run it as the web does, as a check-in saved over itself, which moves nothing a second time.
+- **Rules shared with the web.** `src/lib/session-results.ts` holds what results fit a plan and what status they give; `saveCheckIn` uses the same functions.
+
+## Known limits
+
+- **A stop between the two steps of a check-in.** If the function ends after the check-in is stored and before the upcoming sessions progress, they stay as they were: the resend answers `unchanged` and does not progress them. Checking in again does.
+- **"Newer" is by the phone's clock.** A slow clock can lose to an older web check-in, and one up to 5 minutes fast is held to now, so its resend is a new tap until that moment has passed. One further ahead gets `clock_ahead`.
+- **A plan changed between the read and the write is not checked again.** The results fitted the plan the save read, and are stored; the web's save does the same.
+- **One grant per person, not per phone.** Disconnect in Settings signs out every phone they signed in on.
+- **An event belongs to the date it starts on.** One that runs past midnight is in the first day's schedule only; a client that shows it asks for the day before too.
+
+## Tests
+
+`src/server/api-v1/endpoint.test.ts` (order, limits, headers), `tests/unit/app/api/v1/routes.test.ts` (each route), `src/server/core/app-{reads,check-in}.test.ts`, and on a real Postgres `tests/integration/api-v1-reads.pg.test.ts` and `api-v1-check-in.pg.test.ts` (every route with no token and with an unknown, expired, revoked or other person's one, and with every kind that is not the app's; the check-in races) and `api-v1-sign-in.pg.test.ts` (the whole sign-in without a plan, refresh, replay, disconnect, and each client's token at the others' doors). `tests/integration/support/app-token.ts` makes their tokens: a new route's test runs through its `NOT_THE_APPS` too.

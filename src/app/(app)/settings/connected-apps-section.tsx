@@ -21,6 +21,7 @@ import {
 } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
+import { firstPartyCopyOf } from '@/components/oauth/first-party-copy'
 import { scopeCopyOf } from '@/components/oauth/scope-copy'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { revokeConnection } from '@/server/actions/oauth-connections'
@@ -109,14 +110,6 @@ export function ConnectedAppsSection({
   )
 }
 
-/**
- * Cybond's own extension (#841): it reads the site blocking list and nothing
- * else, so it has no calendar access to lose and never a change to list.
- */
-function readsBlockingOnly(connection: Connection): boolean {
-  return connection.scopes.includes('blocker:read')
-}
-
 interface ConnectionRowProps {
   readonly connection: Connection
   readonly clock: Clock
@@ -124,12 +117,15 @@ interface ConnectionRowProps {
 
 function ConnectionRow({ connection, clock }: ConnectionRowProps): React.JSX.Element {
   const nameId = useId()
+  const own = firstPartyCopyOf(connection.scopes)
+  // One of Cybond's own goes back to its own ground, whose name says nothing to a person.
+  const from = own === null ? `${connection.redirectHost} · ` : ''
   const lastUsed = connection.lastUsedAt ? formatDateTime(connection.lastUsedAt, clock) : 'never'
   return (
     <li aria-labelledby={nameId}>
       <Row
         label={<span id={nameId}>{connection.clientName}</span>}
-        description={`${connection.redirectHost} · Connected ${formatDate(connection.connectedAt, clock)} · Last used ${lastUsed}`}
+        description={`${from}Connected ${formatDate(connection.connectedAt, clock)} · Last used ${lastUsed}`}
         trailing={<DisconnectButton connection={connection} />}
       >
         <div className="space-y-2">
@@ -138,9 +134,8 @@ function ConnectionRow({ connection, clock }: ConnectionRowProps): React.JSX.Ele
               <li key={scope}>{title}</li>
             ))}
           </ul>
-          {readsBlockingOnly(connection) ? null : (
-            <RecentActivity activity={connection.activity} clock={clock} />
-          )}
+          {/* Activity lists MCP tool calls, which none of Cybond's own clients make. */}
+          {own !== null ? null : <RecentActivity activity={connection.activity} clock={clock} />}
         </div>
       </Row>
     </li>
@@ -224,9 +219,8 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
         <AlertDialogHeader>
           <AlertDialogTitle>{`Disconnect ${connection.clientName}?`}</AlertDialogTitle>
           <AlertDialogDescription>
-            {readsBlockingOnly(connection)
-              ? 'It can no longer read your site blocking list.'
-              : 'It can no longer see or change your calendar.'}{' '}
+            {firstPartyCopyOf(connection.scopes)?.disconnected ??
+              'It can no longer see or change your calendar.'}{' '}
             It loses access within a few seconds.
           </AlertDialogDescription>
         </AlertDialogHeader>

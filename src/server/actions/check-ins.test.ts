@@ -78,6 +78,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { checkIns, events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
+import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
 import { saveCheckIn } from './check-ins'
 
@@ -705,8 +706,22 @@ describe('saveCheckIn — the write', () => {
     expect(await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })).toEqual({
       error: 'Failed to save check-in',
     })
-    expect(logger.error).toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER_ID, eventId: EVENT_ID, errorName: 'Error' },
+      'saveCheckIn failed',
+    )
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('logs a failed query by the name of the driver’s error, never its statement or values', async () => {
+    const driver = Object.assign(new Error('value too long: my note'), { name: 'NeonDbError' })
+    mockUpdateWhere.mockRejectedValueOnce(
+      new DrizzleQueryError('update "events" set "status" = $1', ['my note'], driver),
+    )
+    await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
+    expect(vi.mocked(logger.error).mock.calls).toEqual([
+      [{ userId: USER_ID, eventId: EVENT_ID, errorName: 'NeonDbError' }, 'saveCheckIn failed'],
+    ])
   })
 
   it('still moves the goal values when the status update fails after the check-in wrote (#249)', async () => {

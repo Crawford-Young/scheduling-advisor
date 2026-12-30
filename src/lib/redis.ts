@@ -205,6 +205,52 @@ export const mcpWriteRatelimit = new Ratelimit({
   analytics: true,
 })
 
+// `/api/v1`, the phone app's API (docs/agents/api-v1.md): the same buckets as
+// `/api/mcp`, each its own; all fail open in their seams but the write one.
+
+/** `/api/v1`, one IP: peeked before the token lookup, spent only by failed bearers. */
+export const apiIpRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MCP_IP_REQUESTS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:api-ip',
+  // Off: the identifier carries a client IP, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/** `/api/v1`, one bearer (by its hash): spent only by a valid token over its limits. */
+export const apiBearerRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MCP_BEARER_REFUSALS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:api-bearer',
+  // Off: the identifier is a per-token hash, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/** Room for opening the app and loading the plan of every session of a week ahead of time. */
+const API_REQUESTS_PER_MINUTE = 120
+
+/** `/api/v1`, every request of one user. */
+export const apiReadRatelimit = notingActivity(
+  new Ratelimit({
+    redis,
+    limiter: Ratelimit.slidingWindow(API_REQUESTS_PER_MINUTE, '1 m'),
+    prefix: 'ratelimit:api-read',
+    analytics: true,
+  }),
+  noteReminderActivity,
+)
+
+/** Room for sending a queue of check-ins made offline. */
+const API_WRITES_PER_MINUTE = 30
+
+/** `/api/v1`, every write of one user (fails closed in its seam). */
+export const apiWriteRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(API_WRITES_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:api-write',
+  analytics: true,
+})
+
 /** The extension reads about every 5 minutes and at each window's edge, from each browser. */
 const BLOCKER_READS_PER_MINUTE = 30
 

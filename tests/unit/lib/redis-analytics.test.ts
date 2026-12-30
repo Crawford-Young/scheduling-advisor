@@ -33,6 +33,8 @@ const ANALYTICS_ALLOWED = [
   'ratelimit:mcp-read',
   'ratelimit:mcp-token',
   'ratelimit:mcp-write',
+  'ratelimit:api-read',
+  'ratelimit:api-write',
 ]
 
 describe('rate limiter analytics', () => {

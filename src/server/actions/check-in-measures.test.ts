@@ -279,9 +279,12 @@ describe('logCheckInMeasures', () => {
     m.returning.mockResolvedValueOnce([])
     expect(await logCheckInMeasures(INPUT)).toEqual({ error: 'Failed to save measures' })
     checkedIn()
-    m.returning.mockRejectedValueOnce(new Error('boom'))
+    m.returning.mockRejectedValueOnce(new TypeError('boom'))
     expect(await logCheckInMeasures(INPUT)).toEqual({ error: 'Failed to save measures' })
-    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { userId: 'user-1', errorName: 'TypeError' },
+      'logCheckInMeasures failed',
+    )
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 

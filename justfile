@@ -33,6 +33,10 @@ e2e *args:
 integration:
     pnpm exec vitest run -c vitest.integration.config.ts
 
+# Write docs/api/api-v1.schema.json from the /api/v1 contract (src/lib/api-v1/contract.ts)
+api-schema:
+    pnpm exec vitest run tests/unit/lib/api-v1/json-schema.test.ts --update
+
 # Lint
 lint:
     pnpm exec eslint . && pnpm exec prettier --check .

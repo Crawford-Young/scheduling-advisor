@@ -16,6 +16,8 @@ import {
   type WalkRefused,
 } from '@/lib/chat/session-walk'
 import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { NOT_FOUND, PLAN_CHANGED as PLAN_CHANGED_BY_THEN } from '@/lib/refusals'
@@ -105,7 +107,10 @@ export async function startSessionWalk(eventId: unknown): Promise<ChatStarted | 
   try {
     balance = await getTokenBalance(userId)
   } catch (error) {
-    logger.error({ error }, 'startSessionWalk balance read failed')
+    logger.error(
+      { userId, errorName: errorName(unwrapQueryError(error)) },
+      'startSessionWalk balance read failed',
+    )
     return { error: 'Could not check your tokens' }
   }
   if (balance < MIN_WALK_CREDITS) return { error: NO_TOKENS_ERROR }
@@ -138,7 +143,10 @@ export async function startSessionWalk(eventId: unknown): Promise<ChatStarted | 
     ])
     return { data: { id } }
   } catch (error) {
-    logger.error({ error }, 'startSessionWalk failed')
+    logger.error(
+      { userId, eventId: parsedId.data, errorName: errorName(unwrapQueryError(error)) },
+      'startSessionWalk failed',
+    )
     return { error: START_FAILED }
   }
 }
@@ -181,7 +189,10 @@ export async function saveWalkCheckIn(input: unknown): Promise<WalkCheckInSave> 
     if (walk.startAt.getTime() !== Date.parse(startAt)) return cardRefused(CHECK_IN_CARD.moved)
     if (walk.planVersion !== planVersion) return cardRefused(CHECK_IN_CARD.planChanged)
   } catch (error) {
-    logger.error({ eventId, error }, 'saveWalkCheckIn read failed')
+    logger.error(
+      { userId: session.user.id, eventId, errorName: errorName(unwrapQueryError(error)) },
+      'saveWalkCheckIn read failed',
+    )
     return { error: SAVE_FAILED }
   }
   return saveCheckIn({ eventId, routeId, results })
@@ -240,7 +251,10 @@ export async function saveWalkPlanChange(
     }
     return { error: typeof saved.error === 'string' ? saved.error : CHANGE_FAILED }
   } catch (error) {
-    logger.error({ eventId, error }, 'saveWalkPlanChange failed')
+    logger.error(
+      { userId, eventId, errorName: errorName(unwrapQueryError(error)) },
+      'saveWalkPlanChange failed',
+    )
     return { error: CHANGE_FAILED }
   }
 }

@@ -1,23 +1,10 @@
 import { createHash } from 'node:crypto'
-import {
-  BLOCKER_RESOURCE,
-  BLOCKER_SCOPE,
-  MCP_RESOURCE,
-  isMcpResource,
-  normaliseResource,
-  parseScopeParam,
-  type OAuthScope,
-} from './config'
-import { isRegisteredRedirect } from './redirect-uri'
 import type { OAuthClient } from './store'
 
-// Cybond's own browser extension, the one client this server knows without a
-// registration (#841, docs/agents/site-blocking.md). A plain server-only
-// module. WHICH CLIENT ASKS decides the world it gets: the extension gets
-// `blocker:read` on the site blocking endpoint and nothing else; every other
-// client gets the calendar scopes on /api/mcp and nothing else. No request can
-// name both, and tokens.ts holds a refresh to its token's client, resource and
-// scopes. Public client: PKCE like every other, no secret.
+// Cybond's own browser extension (#841, docs/agents/site-blocking.md): its id,
+// redirect and client. A plain server-only module. What it may ask for is its
+// row of the first-party table (first-party-clients.ts). Public client: PKCE
+// like every other, no secret.
 
 /**
  * The extension's public key: the manifest's `key`, which pins its id. No
@@ -45,7 +32,7 @@ export function extensionIdOf(publicKey: string): string {
 export const EXTENSION_ID = extensionIdOf(EXTENSION_PUBLIC_KEY)
 
 /** The host `chrome.identity` answers for this extension, and for no other. */
-const EXTENSION_HOST = `${EXTENSION_ID}.chromiumapp.org`
+export const EXTENSION_HOST = `${EXTENSION_ID}.chromiumapp.org`
 /** `chrome.identity.getRedirectURL('cybond')` in the extension. */
 export const EXTENSION_REDIRECT_URI = `https://${EXTENSION_HOST}/cybond`
 
@@ -61,53 +48,3 @@ export const EXTENSION_CLIENT: OAuthClient = Object.freeze({
   clientUri: null,
   metadataExpiresAt: null,
 } as const)
-
-function isExtension(clientId: string): boolean {
-  return clientId === EXTENSION_CLIENT_ID
-}
-
-/** The client this server knows without a registration, or null for any other id. */
-export function firstPartyClient(clientId: string): OAuthClient | null {
-  return isExtension(clientId) ? EXTENSION_CLIENT : null
-}
-
-const TRAILING_DOTS = /\.+$/
-
-/** Whether a redirect is on the extension's host, however it is written: no other client's. */
-export function isReservedRedirect(uri: string): boolean {
-  try {
-    return new URL(uri).hostname.replace(TRAILING_DOTS, '') === EXTENSION_HOST
-  } catch {
-    return false
-  }
-}
-
-/**
- * Whether `client` may be sent back to `uri`: on its registered list exactly,
- * and on the extension's host only for the extension (a row stored with it
- * is refused here too).
- */
-export function isClientRedirect(client: OAuthClient, uri: string): boolean {
-  if (isReservedRedirect(uri) && !isExtension(client.id)) return false
-  return isRegisteredRedirect(client.redirectUris, uri)
-}
-
-/**
- * The scopes a client's `scope` parameter asks for, or null (`invalid_scope`).
- * The extension must ask for exactly `blocker:read`; every other client goes
- * through `parseScopeParam`, which does not know that scope.
- */
-export function scopesAskedBy(clientId: string, value: string | null): OAuthScope[] | null {
-  if (!isExtension(clientId)) return parseScopeParam(value)
-  return value?.trim() === BLOCKER_SCOPE ? [BLOCKER_SCOPE] : null
-}
-
-/** The one resource a client's tokens are for. */
-export function resourceOf(clientId: string): string {
-  return isExtension(clientId) ? BLOCKER_RESOURCE : MCP_RESOURCE
-}
-
-/** Whether a `resource` parameter names the client's own resource, as normalised. */
-export function namesResourceOf(clientId: string, raw: string): boolean {
-  return isExtension(clientId) ? normaliseResource(raw) === BLOCKER_RESOURCE : isMcpResource(raw)
-}

@@ -1,12 +1,12 @@
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { fetchClientMetadata, isCimdClientId } from './cimd'
-import { firstPartyClient } from './extension-client'
+import { firstPartyClient } from './first-party-clients'
 import { cimdFetchLimit } from './limits'
 import { findClient, upsertCimdClient, type CimdClientInput, type OAuthClient } from './store'
 
 // The one way to turn a `client_id` into a client (design §2.2,
 // docs/agents/mcp-oauth.md). A plain server-only module. Cybond's own
-// extension is answered from code (extension-client.ts). A DCR client is a
+// clients are answered from code (first-party-clients.ts). A DCR client is a
 // stored row. A CIMD client is a stored row while its metadata is fresh;
 // otherwise its document is fetched again behind the per-IP and per-client-id
 // limiter (fails closed) and the SSRF guard (cimd.ts), and upserted. When the

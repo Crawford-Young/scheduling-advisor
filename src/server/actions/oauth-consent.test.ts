@@ -42,7 +42,8 @@ import {
   sealConsent,
   type ConsentTicket,
 } from '@/server/oauth/consent-cookie'
-import { BLOCKER_RESOURCE } from '@/server/oauth/config'
+import { API_RESOURCE, BLOCKER_RESOURCE } from '@/server/oauth/config'
+import { APP_CLIENT, APP_CLIENT_ID, APP_REDIRECT_URI } from '@/server/oauth/app-client'
 import {
   EXTENSION_CLIENT,
   EXTENSION_CLIENT_ID,
@@ -319,5 +320,68 @@ describe('decideAuthorization: the browser extension (#841)', () => {
     withCookie(sealConsent(ticket, KEY))
     await allow()
     expect(mockKeepClient).not.toHaveBeenCalled()
+  })
+})
+
+describe('decideAuthorization: the phone app', () => {
+  beforeEach(() => {
+    ticket = newConsentTicket(
+      {
+        ...freshTicket(),
+        clientId: APP_CLIENT_ID,
+        redirectUri: APP_REDIRECT_URI,
+        scopes: ['app:use'],
+        resource: API_RESOURCE,
+      },
+      'user-1',
+      Math.floor(Date.now() / 1000),
+    )
+    withCookie(sealConsent(ticket, KEY))
+  })
+
+  it.each([null, 'starter'])('grants app:use alone on the plan %s', async (plan) => {
+    vi.mocked(auth).mockResolvedValueOnce({ user: { id: 'user-1', plan } } as never)
+    const result = await allow([])
+    expect(mockKeepClient).toHaveBeenCalledExactlyOnceWith(APP_CLIENT)
+    expect(mockUpsertGrant).toHaveBeenCalledExactlyOnceWith({
+      userId: 'user-1',
+      clientId: APP_CLIENT_ID,
+      clientName: 'Cybond phone app',
+      redirectHost: 'dev.crawfordyoung.cybond',
+      scopes: ['app:use'],
+    })
+    expect(mockIssueCode.mock.lastCall?.[0]).toMatchObject({
+      redirectUri: APP_REDIRECT_URI,
+      resource: API_RESOURCE,
+      scopes: ['app:use'],
+    })
+    expect(result).toEqual({
+      redirectTo: `${APP_REDIRECT_URI}?code=the-code&state=st-123&iss=${encodeURIComponent(ORIGIN)}`,
+    })
+  })
+
+  it('refuses a calendar scope the request never held', async () => {
+    expect(await allow(['cybond.read'])).toEqual(INVALID)
+    expect(mockUpsertGrant).not.toHaveBeenCalled()
+  })
+})
+
+describe('decideAuthorization: the extension on an inactive plan', () => {
+  it('still needs a plan', async () => {
+    ticket = newConsentTicket(
+      {
+        ...freshTicket(),
+        clientId: EXTENSION_CLIENT_ID,
+        redirectUri: EXTENSION_REDIRECT_URI,
+        scopes: ['blocker:read'],
+        resource: BLOCKER_RESOURCE,
+      },
+      'user-1',
+      Math.floor(Date.now() / 1000),
+    )
+    withCookie(sealConsent(ticket, KEY))
+    vi.mocked(auth).mockResolvedValueOnce({ user: { id: 'user-1', plan: null } } as never)
+    expect(await allow([])).toEqual({ error: 'Connecting apps needs a Cybond plan.' })
+    expect(mockUpsertGrant).not.toHaveBeenCalled()
   })
 })

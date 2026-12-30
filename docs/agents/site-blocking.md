@@ -48,7 +48,7 @@ A person lists sites to block and, per site, the event titles that open it. Cybo
 
 ## Signing in: two separate worlds
 
-The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`) with `chrome.identity.launchWebAuthFlow`. **The client that asks decides what it can get** (`src/server/oauth/extension-client.ts`):
+The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`) with `chrome.identity.launchWebAuthFlow`. **The client that asks decides what it can get** (its row in `src/server/oauth/first-party-clients.ts`; its id and redirect are in `extension-client.ts`):
 
 |          | The extension                                   | Every other client                     |
 | -------- | ----------------------------------------------- | -------------------------------------- |
@@ -57,6 +57,7 @@ The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`)
 | resource | `BLOCKER_RESOURCE` (`/api/site-blocking`)       | `MCP_RESOURCE` (`/api/mcp`)            |
 | redirect | `https://<extension id>.chromiumapp.org/cybond` | its own, never on the extension's host |
 
+- The phone app is Cybond's third kind of client, with a world of its own (`docs/agents/api-v1.md`): its token opens nothing here, and the extension's opens nothing there.
 - **No request names both.** To another client `blocker:read` is an unknown scope (`invalid_scope`); the extension asking for anything else, or for nothing, gets the same. A `resource` of the other world is `invalid_target`.
 - **A token works in one place.** The endpoint's bearer check is `verifyClientToken` (`src/server/oauth/tokens.ts`), which takes a client, a resource and a scope and answers only a token with exactly those. `/api/mcp` looks up its own resource and refuses a scope that is not a calendar one. A refresh keeps its token's client, resource and scopes.
 - **The client is answered from code**, never from its `oauth_clients` row, which only holds the foreign key. Its id is neither a `dcr_` id nor an https URL, so none can be registered as it. The redirect host is refused at registration and again at use.
