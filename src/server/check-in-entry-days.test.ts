@@ -170,6 +170,18 @@ describe('restampCheckInEntries (#249)', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
+  it('takes the new day in the zone its caller reads, when it hands one', async () => {
+    m.entries = [entry('e1', WAS)]
+    m.rows = [[{ id: 'check-in-1', occurredAt: MOVED_TO }]]
+    const readZone = vi.fn(async () => 'UTC')
+    await restampCheckInEntries(USER, [{ id: 'check-in-1', occurredAt: WAS }], NOW, readZone)
+    expect(m.entries).toMatchObject([
+      { occurredAt: MOVED_TO, localDate: MOVED_TO.toISOString().slice(0, 10) },
+    ])
+    expect(readZone).toHaveBeenCalledOnce()
+    expect(getViewerTimeZone).not.toHaveBeenCalled()
+  })
+
   it('moves values still on the session’s old time to its new day, in the viewer’s zone', async () => {
     m.entries = [entry('e1', WAS), entry('other', WAS, 'check-in-2')]
     m.rows = [[{ id: 'check-in-1', occurredAt: MOVED_TO }]]

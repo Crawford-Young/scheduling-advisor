@@ -1,3 +1,4 @@
+import { isReservedRedirect } from './first-party-clients'
 import { isAllowedRedirectUri, redirectHostOf } from './redirect-uri'
 import type { ClientMetadata } from './store'
 
@@ -52,8 +53,9 @@ function isAllowedClientUri(uri: string): boolean {
 
 /**
  * The metadata to store, or the RFC 7591 error: one to five redirect URIs,
- * every one allowed (§10); a cleaned name of at most 80 characters, or the
- * first redirect host (cut to 80) when none is left; an https `client_uri`.
+ * every one allowed (§10) and none on the ground of Cybond's own clients; a cleaned name of
+ * at most 80 characters, or the first redirect host (cut to 80) when none is
+ * left; an https `client_uri`.
  */
 export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMetadata {
   const uris = raw.redirect_uris
@@ -61,7 +63,8 @@ export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMeta
   if (
     firstUri === undefined ||
     uris.length > MAX_REDIRECT_URIS ||
-    !uris.every(isAllowedRedirectUri)
+    !uris.every(isAllowedRedirectUri) ||
+    uris.some(isReservedRedirect)
   ) {
     return { ok: false, error: 'invalid_redirect_uri' }
   }

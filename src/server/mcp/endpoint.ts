@@ -14,7 +14,7 @@ import { clientIp } from '@/lib/client-ip'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { isActivePlan } from '@/lib/plan'
-import { MCP_RESOURCE } from '@/server/oauth/config'
+import { MCP_RESOURCE, isMcpScope } from '@/server/oauth/config'
 import { readCappedText } from '@/server/oauth/http'
 import {
   mcpBearerPeek,
@@ -127,7 +127,10 @@ async function authenticate(
   const verifier: OAuthTokenVerifier = {
     async verifyAccessToken(token) {
       const record = await verifyAccessToken(token, MCP_RESOURCE)
-      if (record === null) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid access token')
+      // The resource already keeps the tokens of Cybond's own clients out; so do their scopes.
+      if (record === null || !record.scopes.every(isMcpScope)) {
+        throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid access token')
+      }
       verified.record = record
       return {
         token: REDACTED_TOKEN,
@@ -290,7 +293,7 @@ export async function handleMcp(req: Request, options: McpEndpointOptions = {}):
     userId: record.userId,
     grantId: record.grantId,
     clientName: record.clientName,
-    scopes: record.scopes,
+    scopes: record.scopes.filter(isMcpScope),
     timeZone: ZONE_NAME_START.test(record.timeZone) ? record.timeZone : FALLBACK_TIME_ZONE,
     planActive: isActivePlan(record.plan),
   }

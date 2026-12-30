@@ -49,6 +49,8 @@ export function lockSeriesOfEvents(userId: string, eventIds: readonly string[]):
  * `no key update` goes before an UPDATE of several events' status, and is the
  * lock that UPDATE takes. The UPDATE alone locks rows as its scan meets them,
  * so it and a write that keeps the order could each wait on the other.
+ * The phone app's save (src/server/core/app-check-in.ts) takes it for its one
+ * event too: its single statement writes the check-in, then the event's status.
  *
  * Id order is not enough when the UPDATE's own WHERE takes that lock. It then
  * takes a row's newest version, and the UPDATE goes back to the one it

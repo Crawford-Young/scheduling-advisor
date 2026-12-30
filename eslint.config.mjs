@@ -61,6 +61,7 @@ export default defineConfig([
     '.next/**',
     'out/**',
     'build/**',
+    'extension/dist/**',
     'coverage/**',
     'playwright-report/**',
     'test-results/**',

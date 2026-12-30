@@ -27,6 +27,8 @@ vi.mock('next/navigation', () => ({ redirect: mockRedirect }))
 vi.mock('@/server/oauth/store', () => ({ findClient: mockFindClient }))
 vi.mock('@/server/actions/oauth-consent', () => ({ decideAuthorization: vi.fn() }))
 
+import { APP_CLIENT_ID, APP_REDIRECT_URI } from '@/server/oauth/app-client'
+import { API_RESOURCE } from '@/server/oauth/config'
 import {
   CONSENT_COOKIE,
   consentKey,
@@ -122,6 +124,30 @@ describe('ConsentPage', () => {
     await renderPage()
     expect(screen.getByText(/Connecting apps needs a Cybond plan/)).toBeInTheDocument()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+
+  it('lets a member without a plan sign in to the phone app', async () => {
+    signedIn(null)
+    const ticket = newConsentTicket(
+      {
+        clientId: APP_CLIENT_ID,
+        redirectUri: APP_REDIRECT_URI,
+        codeChallenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+        scopes: ['app:use'],
+        resource: API_RESOURCE,
+        state: 'st-123',
+      },
+      'user-1',
+      Math.floor(Date.now() / 1000),
+    )
+    withCookie(sealConsent(ticket, consentKey(SECRET)))
+    await renderPage()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Sign in to the Cybond phone app?' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
+    expect(screen.queryByText(/needs a Cybond plan/)).not.toBeInTheDocument()
+    expect(mockFindClient).not.toHaveBeenCalled()
   })
 
   it('shows the problem view when there is no consent cookie', async () => {

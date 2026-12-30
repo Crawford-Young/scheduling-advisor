@@ -28,7 +28,9 @@ vi.mock('@/lib/logger', () => ({ logger: log }))
 vi.mock('@/lib/report-error', () => ({ reportError }))
 
 import { SITE_URL } from '@/lib/site-routes'
-import { MCP_RESOURCE } from './config'
+import { API_RESOURCE, BLOCKER_RESOURCE, MCP_RESOURCE } from './config'
+import { APP_CLIENT_ID, APP_REDIRECT_URI } from './app-client'
+import { EXTENSION_CLIENT_ID, EXTENSION_REDIRECT_URI } from './extension-client'
 import { REFRESH_TOKEN_PREFIX, hashSecret, pkceChallengeOf, randomToken } from './crypto'
 import { OAUTH_BODY_MAX_BYTES } from './http'
 import type { CodeRecord, RefreshRecord } from './store'
@@ -373,5 +375,179 @@ describe('POST /api/oauth/token: request shape', () => {
     expect(reportError).toHaveBeenCalled()
     expect(reportedText()).not.toContain('a'.repeat(64))
     expect(reportedText()).not.toContain('Failed query')
+  })
+})
+
+describe('the browser extension (#841)', () => {
+  const blockerCode: CodeRecord = {
+    ...CODE,
+    clientId: EXTENSION_CLIENT_ID,
+    redirectUri: EXTENSION_REDIRECT_URI,
+    resource: BLOCKER_RESOURCE,
+    scopes: ['blocker:read'],
+  }
+  const blockerRefresh: RefreshRecord = {
+    ...REFRESH,
+    clientId: EXTENSION_CLIENT_ID,
+    resource: BLOCKER_RESOURCE,
+    scopes: ['blocker:read'],
+  }
+  const post = (params: Record<string, string>) =>
+    handleToken(
+      new Request(`${SITE_URL}/api/oauth/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(params).toString(),
+      }),
+    )
+  const code = (change: Record<string, string> = {}) =>
+    post({
+      grant_type: 'authorization_code',
+      code: CODE_VALUE,
+      code_verifier: VERIFIER,
+      redirect_uri: EXTENSION_REDIRECT_URI,
+      client_id: EXTENSION_CLIENT_ID,
+      ...change,
+    })
+  const refresh = (change: Record<string, string> = {}) =>
+    post({
+      grant_type: 'refresh_token',
+      refresh_token: OLD_REFRESH,
+      client_id: EXTENSION_CLIENT_ID,
+      ...change,
+    })
+
+  beforeEach(() => {
+    store.findCode.mockResolvedValue(blockerCode)
+    store.redeemCode.mockResolvedValue({ spent: true, issued: true })
+    store.spendCode.mockResolvedValue(true)
+    store.findRefreshToken.mockResolvedValue(blockerRefresh)
+    store.rotateRefreshToken.mockResolvedValue(true)
+    limits.tokenMintLimit.mockResolvedValue('ok')
+    limits.tokenRefreshLimit.mockResolvedValue('ok')
+  })
+
+  it('gets a blocker:read token for its code, its resource named or not', async () => {
+    const changes: readonly Record<string, string>[] = [{}, { resource: BLOCKER_RESOURCE }]
+    for (const change of changes) {
+      const response = await code(change)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ scope: 'blocker:read' })
+    }
+  })
+
+  it('keeps blocker:read on refresh, asked for or not', async () => {
+    const changes: readonly Record<string, string>[] = [{}, { scope: 'blocker:read' }]
+    for (const change of changes) {
+      const response = await refresh(change)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ scope: 'blocker:read' })
+    }
+  })
+
+  it.each([
+    [{ scope: 'cybond.read' }, 'invalid_scope'],
+    [{ scope: 'blocker:read cybond.read' }, 'invalid_scope'],
+    [{ resource: MCP_RESOURCE }, 'invalid_target'],
+  ])('cannot cross to the calendar on refresh: %j', async (change, error) => {
+    const response = await refresh(change as Record<string, string>)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('cannot redeem its code for the calendar', async () => {
+    const response = await code({ resource: MCP_RESOURCE })
+    expect(await response.json()).toMatchObject({ error: 'invalid_target' })
+    expect(store.redeemCode).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ scope: 'blocker:read' }, 'invalid_scope'],
+    [{ scope: 'cybond.read blocker:read' }, 'invalid_scope'],
+    [{ resource: BLOCKER_RESOURCE }, 'invalid_target'],
+  ])('gives another client nothing of it on refresh: %j', async (change, error) => {
+    store.findRefreshToken.mockResolvedValue(REFRESH)
+    const response = await refresh({ client_id: CLIENT, ...change } as Record<string, string>)
+    expect(await response.json()).toMatchObject({ error })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('answers no token to a client naming another client’s refresh token', async () => {
+    const asOther = await refresh({ client_id: CLIENT })
+    expect(await asOther.json()).toMatchObject({ error: 'invalid_grant' })
+    store.findRefreshToken.mockResolvedValue(REFRESH)
+    const asExtension = await refresh({ scope: 'blocker:read' })
+    expect(await asExtension.json()).toMatchObject({ error: 'invalid_grant' })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+})
+
+describe('the phone app', () => {
+  const APP = { clientId: APP_CLIENT_ID, resource: API_RESOURCE, scopes: ['app:use'] } as const
+  const APP_CODE_GRANT = {
+    ...CODE_GRANT,
+    client_id: APP_CLIENT_ID,
+    redirect_uri: APP_REDIRECT_URI,
+  }
+  const APP_REFRESH_GRANT = { ...REFRESH_GRANT, client_id: APP_CLIENT_ID }
+
+  beforeEach(() => {
+    store.findCode.mockResolvedValue({ ...CODE, ...APP, redirectUri: APP_REDIRECT_URI, plan: null })
+    store.findRefreshToken.mockResolvedValue({ ...REFRESH, ...APP, plan: null })
+  })
+
+  it('gets and refreshes an app:use token, with no plan', async () => {
+    for (const grant of [APP_CODE_GRANT, { ...APP_CODE_GRANT, resource: API_RESOURCE }]) {
+      const issued = await token(grant)
+      expect(issued.status).toBe(200)
+      expect(await issued.json()).toMatchObject({ scope: 'app:use' })
+    }
+    for (const grant of [APP_REFRESH_GRANT, { ...APP_REFRESH_GRANT, scope: 'app:use' }]) {
+      const renewed = await token(grant)
+      expect(renewed.status).toBe(200)
+      expect(await renewed.json()).toMatchObject({ scope: 'app:use' })
+    }
+  })
+
+  it.each([
+    [{ scope: 'cybond.read' }, 'invalid_scope'],
+    [{ scope: 'app:use cybond.read' }, 'invalid_scope'],
+    [{ scope: 'blocker:read' }, 'invalid_scope'],
+    [{ resource: MCP_RESOURCE }, 'invalid_target'],
+    [{ resource: BLOCKER_RESOURCE }, 'invalid_target'],
+    [{ client_id: CLIENT }, 'invalid_grant'],
+    [{ client_id: EXTENSION_CLIENT_ID }, 'invalid_grant'],
+  ])('cannot cross to another client’s access on refresh: %j', async (change, error) => {
+    await expectError(
+      await token({ ...APP_REFRESH_GRANT, ...change } as Record<string, string>),
+      error,
+    )
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an MCP client', CLIENT, REDIRECT, MCP_RESOURCE, 'cybond.read'],
+    [
+      'the extension',
+      EXTENSION_CLIENT_ID,
+      EXTENSION_REDIRECT_URI,
+      BLOCKER_RESOURCE,
+      'blocker:read',
+    ],
+  ] as const)('%s still needs a plan, for a code and for a refresh', async (...row) => {
+    const [, clientId, redirectUri, resource, scope] = row
+    const own = { clientId, resource, scopes: [scope], plan: null }
+    store.findCode.mockResolvedValue({ ...CODE, ...own, redirectUri })
+    store.findRefreshToken.mockResolvedValue({ ...REFRESH, ...own })
+    const asClient = { client_id: clientId, redirect_uri: redirectUri }
+    const issued = await token({ ...CODE_GRANT, ...asClient })
+    const renewed = await token({ ...REFRESH_GRANT, client_id: clientId })
+    for (const answer of [issued, renewed]) {
+      expect(answer.status).toBe(400)
+      expect(await answer.text()).toMatch(/plan/i)
+    }
+    expect(store.redeemCode).not.toHaveBeenCalled()
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
   })
 })

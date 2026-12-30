@@ -110,6 +110,12 @@ const RESULTS: CheckInResults = [
   { itemId: 'plank', status: 'done', actual: { kind: 'hold', holdSec: [30] }, note: NOTE },
 ]
 
+/** All a failed progression logs: ids and the error's name, nothing of its text. */
+const PROGRESSION_LOG = [
+  { userId: USER_ID, eventId: EVENT_ID, seriesId: SERIES_ID, errorName: 'Error' },
+  'saveCheckIn: progression failed',
+] as const
+
 const save = (): ReturnType<typeof saveCheckIn> =>
   saveCheckIn({ eventId: EVENT_ID, results: RESULTS })
 
@@ -202,11 +208,7 @@ describe('saveCheckIn: progression of the upcoming sessions', () => {
 
     expect(await save()).toEqual({ data: { savedAt: NOW.toISOString() } })
 
-    expect(logger.error).toHaveBeenCalledTimes(1)
-    const logged = JSON.stringify(vi.mocked(logger.error).mock.calls[0])
-    expect(logged).toMatch(new RegExp(`${EVENT_ID}|${SERIES_ID}`))
-    expect(logged).not.toContain(NOTE)
-    expect(logged).not.toContain('Invented plank')
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(...PROGRESSION_LOG)
     expect(revalidatePath).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
@@ -229,10 +231,7 @@ describe('saveCheckIn when the check-in before the save cannot be read', () => {
 
     expect(saved).toEqual({ data: { savedAt: NOW.toISOString() } })
     expect(progressUpcomingSessions).not.toHaveBeenCalled()
-    expect(logger.error).toHaveBeenCalledTimes(1)
-    const logged = JSON.stringify(vi.mocked(logger.error).mock.calls[0])
-    expect(logged).toContain(EVENT_ID)
-    expect(logged).not.toContain(NOTE)
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(...PROGRESSION_LOG)
   })
 
   it('takes earlier results that no longer parse as no check-in before this one', async () => {

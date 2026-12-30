@@ -24,7 +24,8 @@ function parsed(uri: string): URL | null {
  * True for an https URI, or plain http to a loopback host with any port; no
  * fragment (not even an empty `#`), no userinfo (not even an empty `@`), no
  * whitespace or control character, at most 2048 characters. Every other
- * scheme (javascript:, data:, custom app schemes) is refused in v1.
+ * scheme (javascript:, data:, custom app schemes) is refused; the phone app's
+ * own is matched in code (first-party-clients.ts).
  */
 export function isAllowedRedirectUri(uri: string): boolean {
   if (uri.length === 0 || uri.length > MAX_REDIRECT_URI_LENGTH) return false
@@ -42,9 +43,14 @@ export function isRegisteredRedirect(registered: readonly string[], uri: string)
   return registered.includes(uri) && isAllowedRedirectUri(uri)
 }
 
-/** The host (with any port) the user is sent back to: shown on the consent screen and in Settings. */
+/**
+ * The host (with any port) the user is sent back to: shown on the consent
+ * screen and in Settings. A custom scheme has no host, so it is the scheme:
+ * only the phone app has one (app-client.ts).
+ */
 export function redirectHostOf(uri: string): string {
-  return new URL(uri).host
+  const { host, protocol } = new URL(uri)
+  return host || protocol.slice(0, -1)
 }
 
 export function isLoopbackRedirect(uri: string): boolean {

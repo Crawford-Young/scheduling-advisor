@@ -86,6 +86,21 @@ const balanceMock = vi.hoisted(() => vi.fn(async () => 0))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: balanceMock }))
 vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
+vi.mock('@/server/actions/site-blocking', () => ({
+  addSiteRule: vi.fn(),
+  updateSiteRule: vi.fn(),
+  removeSiteRule: vi.fn(),
+}))
+const siteRulesMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
+)
+const seriesTitlesMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<string[]>>(async () => []),
+)
+vi.mock('@/server/site-blocking/store', () => ({
+  listSiteRules: siteRulesMock,
+  listSeriesTitles: seriesTitlesMock,
+}))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
 
 beforeAll(() => {
@@ -405,7 +420,14 @@ describe('SettingsPage', () => {
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()
-    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {
+    for (const name of [
+      'Profile',
+      'Calendar',
+      'Integrations',
+      'Site blocking',
+      'Connected apps',
+      'My templates',
+    ]) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
   })
@@ -459,6 +481,23 @@ describe('SettingsPage', () => {
     expect(section).toHaveTextContent('Claude')
     expect(section).toHaveTextContent('Connected Nov 30, 2026')
     expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
+  })
+
+  it("lists the session user's blocked sites, and offers their series titles", async () => {
+    siteRulesMock.mockResolvedValueOnce([
+      { id: 'rule-1', domain: 'video.example', titles: ['Lunch'] },
+    ])
+    seriesTitlesMock.mockResolvedValueOnce(['Deep work'])
+    await renderPage()
+    expect(siteRulesMock).toHaveBeenCalledWith('user-1')
+    expect(seriesTitlesMock).toHaveBeenCalledWith('user-1')
+    const section = document.getElementById('site-blocking') as HTMLElement
+    expect(section).toHaveTextContent('video.example')
+    expect(section).toHaveTextContent('Open during Lunch')
+    fireEvent.click(within(section).getByRole('button', { name: 'Add site' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add site' })
+    const offered = [...dialog.querySelectorAll('option')].map((option) => option.value)
+    expect(offered).toEqual(['Deep work'])
   })
 
   // #828: templates are made and edited on their own page; Settings keeps the anchor as one link.

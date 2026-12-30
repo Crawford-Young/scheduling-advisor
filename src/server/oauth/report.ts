@@ -26,10 +26,10 @@ function reportableState(value: unknown): string | null {
  * A new Error naming what failed: the error's name, its cause's name, and a
  * SQLSTATE when one is there. Never a message, query, params, detail or cause.
  * `source` names the caller's area in the message: OAuth endpoints by default,
- * 'MCP' for the MCP route.
+ * 'MCP' for the MCP route, 'API' for `/api/v1`, 'Site blocking' for the extension's.
  */
 /** The caller's area, named in the logged message. A literal union, so no caller logs free text. */
-export type ReportSource = 'OAuth' | 'MCP'
+export type ReportSource = 'OAuth' | 'MCP' | 'API' | 'Site blocking'
 
 export function redactedError(
   error: unknown,

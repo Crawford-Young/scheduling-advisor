@@ -96,6 +96,76 @@ describe('PrivacyPage', () => {
     )
   })
 
+  describe('the browser extension', () => {
+    function extensionText(): string {
+      render(<PrivacyPage />)
+      const section = screen.getByRole('heading', { name: 'Browser extension' }).closest('section')!
+      // The anchor a store listing links to.
+      expect(section).toHaveAttribute('id', 'browser-extension')
+      return section.textContent!
+    }
+
+    it('says what it reads from Cybond, how often, and that it changes nothing', () => {
+      const text = extensionText()
+      expect(text).toContain('the sites you chose to block, with the event titles that open each')
+      expect(text).toContain(
+        'the start, end and title of your events in the next 24 hours whose titles match',
+      )
+      expect(text).toContain('No other events, and no other details of an event')
+      expect(text).toContain('It cannot change anything in Cybond')
+      expect(text).toContain(
+        'It asks about every 5 minutes, and at times in between, such as when your browser starts, when one of those events starts or ends, or when you ask it to',
+      )
+    })
+
+    it('says what it keeps on the device', () => {
+      const text = extensionText()
+      expect(text).toContain(
+        'your sign-in to Cybond, your blocked sites, the last event times and titles it read, when it last checked, any pause you started and, at most until you close the browser, which tabs it has asked to move',
+      )
+      expect(text).toContain('stay in the browser')
+    })
+
+    it('says that no browsing leaves the device', () => {
+      const text = extensionText()
+      expect(text).toContain('checked against your list on your device')
+      expect(text).toContain(
+        'your browser tells it the address of each page you open there. It uses that only to move a blocked page to its own, and does not keep it',
+      )
+      expect(text).toContain(
+        'It needs access to Cybond to read your list, so your browser tells it the addresses of Cybond pages too; it ignores them',
+      )
+      expect(text).toContain(
+        'It never sends the pages you visit, your browsing history, or whether a site was blocked',
+      )
+      expect(text).toContain('not sold, used for advertising')
+    })
+
+    it('says how to remove it, and its access', () => {
+      const text = extensionText()
+      expect(text).toContain('Remove it in your browser')
+      expect(text).toContain('Connected apps')
+      expect(text).toContain('Site blocking')
+    })
+  })
+
+  it('lists blocked sites among what is stored and what deleting the account removes', () => {
+    render(<PrivacyPage />)
+    const collected = screen.getByRole('heading', { name: 'Information collected' }).parentElement!
+    expect(collected.textContent).toMatch(
+      /Sites you choose to block, and the event titles that open them, are stored too and are visible only to you\./,
+    )
+    const deletion = screen.getByRole('heading', { name: 'Data deletion' }).parentElement!
+    expect(deletion.textContent).toMatch(/profile, preferences, and blocked sites/)
+  })
+
+  it('says in the Google section that an imported event can open a blocked site', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Browser extension.')).toMatch(
+      /its title, start and end time are sent to the extension in your own browser/,
+    )
+  })
+
   it('covers GDPR, CCPA, and data deletion', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('heading', { name: /your rights \(GDPR\)/i })).toBeInTheDocument()

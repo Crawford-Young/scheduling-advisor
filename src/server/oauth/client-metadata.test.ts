@@ -6,6 +6,8 @@ import {
   checkedClientMetadata,
   sanitizeClientName,
 } from './client-metadata'
+import { APP_REDIRECT_URI } from './app-client'
+import { EXTENSION_REDIRECT_URI } from './extension-client'
 
 // Design §2.2: what a DCR request or a CIMD document may register. The name
 // is shown on the consent screen, so it is cleaned (§11 "Phishing client
@@ -134,5 +136,29 @@ describe('checkedClientMetadata', () => {
       ok: false,
       error: 'invalid_redirect_uri',
     })
+  })
+})
+
+describe("the ground of Cybond's own clients (#841)", () => {
+  const { host } = new URL(EXTENSION_REDIRECT_URI)
+
+  it.each([
+    [EXTENSION_REDIRECT_URI],
+    [`https://${host}/`],
+    [`https://${host.toUpperCase()}/cybond`],
+    [`https://${host}./cybond`],
+    [`https://${host}:444/cybond`],
+    [APP_REDIRECT_URI],
+    ['dev.crawfordyoung.cybond://oauth/callback'],
+  ])('is no other client’s to register: %s', (uri) => {
+    expect(checkedClientMetadata({ redirect_uris: [APP, uri] })).toEqual({
+      ok: false,
+      error: 'invalid_redirect_uri',
+    })
+  })
+
+  it('leaves other extensions as they were', () => {
+    const uri = `https://${'a'.repeat(32)}.chromiumapp.org/cb`
+    expect(checkedClientMetadata({ redirect_uris: [uri] }).ok).toBe(true)
   })
 })

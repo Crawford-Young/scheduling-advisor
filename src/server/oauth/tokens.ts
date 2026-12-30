@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { logger } from '@/lib/logger'
-import { isActivePlan } from '@/lib/plan'
-import type { McpScope } from '@/server/mcp/actor'
 import {
   ACCESS_TOKEN_PREFIX,
   hashSecret,
@@ -10,6 +8,8 @@ import {
   mintRefreshToken,
   pkceMatches,
 } from './crypto'
+import type { OAuthScope } from './config'
+import { mayConnect } from './first-party-clients'
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   findAccessToken,
@@ -39,7 +39,7 @@ export interface IssuedTokens {
   readonly refreshToken: string
   /** Seconds the access token lives: the response's `expires_in`. */
   readonly expiresIn: number
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
 }
 
 export type TokenResult =
@@ -52,7 +52,7 @@ export interface CodeRequest {
   readonly redirectUri: string
   readonly codeChallenge: string
   readonly resource: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
 }
 
 export interface CodeExchange {
@@ -67,8 +67,8 @@ export interface CodeExchange {
 export interface RefreshExchange {
   readonly refreshToken: string
   readonly clientId: string
-  /** Parsed `scope` (`parseScopeParam`); null when absent (keep the token's). */
-  readonly scopes: readonly McpScope[] | null
+  /** Parsed `scope` (`scopesAskedBy`); null when absent (keep the token's). */
+  readonly scopes: readonly OAuthScope[] | null
   readonly resource: string | null
 }
 
@@ -95,7 +95,7 @@ function mintPair(): MintedPair {
   }
 }
 
-function issued(pair: MintedPair, scopes: readonly McpScope[]): TokenResult {
+function issued(pair: MintedPair, scopes: readonly OAuthScope[]): TokenResult {
   return {
     ok: true,
     tokens: {
@@ -149,7 +149,11 @@ export async function exchangeCode(input: CodeExchange): Promise<TokenResult> {
     (input.resource === null || input.resource === code.resource) &&
     pkceMatches(input.codeVerifier, code.codeChallenge)
   const error: TokenError | null =
-    !matches || !code.grantLive ? 'invalid_grant' : isActivePlan(code.plan) ? null : 'plan_inactive'
+    !matches || !code.grantLive
+      ? 'invalid_grant'
+      : mayConnect(code.clientId, code.plan)
+        ? null
+        : 'plan_inactive'
   if (error) {
     if (!(await spendCode(codeHash))) await codeReplayed(codeHash, code.userId, code.grantId)
     return { ok: false, error }
@@ -180,7 +184,7 @@ export async function refreshTokens(input: RefreshExchange): Promise<TokenResult
   }
   if (token.clientId !== input.clientId) return INVALID_GRANT
   if (!token.live || !token.grantLive) return INVALID_GRANT
-  if (!isActivePlan(token.plan)) return { ok: false, error: 'plan_inactive' }
+  if (!mayConnect(token.clientId, token.plan)) return { ok: false, error: 'plan_inactive' }
   if (input.resource !== null && input.resource !== token.resource) {
     return { ok: false, error: 'invalid_target' }
   }
@@ -204,9 +208,11 @@ export async function revokeToken(token: string, clientId: string): Promise<void
 }
 
 /**
- * The `/api/mcp` bearer check: a live `cyb_at_` access token for this
- * resource under a live grant, with the user's plan. Anything else (a
- * refresh token, an Auth.js session token, garbage) is null without a query.
+ * The bearer check of `/api/mcp`, and the first half of `verifyClientToken`: a
+ * live `cyb_at_` access token for this resource under a live grant, with the
+ * user's plan.
+ * Anything else (a refresh token, an Auth.js session token, garbage) is null
+ * without a query.
  */
 export async function verifyAccessToken(
   token: string,
@@ -214,4 +220,26 @@ export async function verifyAccessToken(
 ): Promise<AccessTokenRecord | null> {
   if (!token.startsWith(ACCESS_TOKEN_PREFIX)) return null
   return findAccessToken(hashSecret(token), resource)
+}
+
+/** What a first-party client's token must be: of this client, for this resource, with this scope. */
+export interface ClientAccess {
+  readonly clientId: string
+  readonly resource: string
+  readonly scope: OAuthScope
+}
+
+/**
+ * The bearer check of an endpoint that serves one first-party client
+ * (first-party-clients.ts): `verifyAccessToken` for its resource, then its client
+ * and its one scope with no other. Null for every other token.
+ */
+export async function verifyClientToken(
+  token: string,
+  { clientId, resource, scope }: ClientAccess,
+): Promise<AccessTokenRecord | null> {
+  const record = await verifyAccessToken(token, resource)
+  if (record === null || record.clientId !== clientId) return null
+  const [first, ...others] = record.scopes
+  return first === scope && others.length === 0 ? record : null
 }

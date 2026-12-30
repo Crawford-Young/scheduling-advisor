@@ -23,6 +23,7 @@ import { ConsentScreen, type ConsentScreenProps } from './consent-screen'
 
 const PROPS: ConsentScreenProps = {
   clientName: 'Claude',
+  firstParty: false,
   redirectHost: 'claude.ai',
   runsLocally: false,
   scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
@@ -244,6 +245,92 @@ describe('ConsentScreen decisions', () => {
     expect(toastErrorMock).not.toHaveBeenCalled()
     expect(assign).not.toHaveBeenCalled()
     error.mockRestore()
+  })
+})
+
+describe('ConsentScreen for Cybond’s own extension (#841)', () => {
+  const EXTENSION: Partial<ConsentScreenProps> = {
+    clientName: 'Cybond Site Blocker',
+    firstParty: true,
+    redirectHost: 'abc.chromiumapp.org',
+    scopes: ['blocker:read'],
+  }
+
+  it('says it is Cybond’s own extension, not an unchecked app', () => {
+    renderScreen(EXTENSION)
+    expect(screen.getByText(/made by Cybond/)).toBeInTheDocument()
+    expect(screen.queryByText(/hasn.t checked who made this app/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/able to use your Cybond account/)).not.toBeInTheDocument()
+  })
+
+  it('lists the one thing it can read, ticked and locked', () => {
+    renderScreen(EXTENSION)
+    const boxes = screen.getAllByRole('checkbox')
+    expect(boxes).toHaveLength(1)
+    expect(boxes[0]).toBeChecked()
+    expect(boxes[0]).toBeDisabled()
+    expect(boxes[0]).toHaveAccessibleName('See your site blocking list.')
+    expect(boxes[0]).toHaveAccessibleDescription(
+      /the sites you block and the start, end and title of the events that unblock them/i,
+    )
+  })
+
+  it('says it changes nothing and never tells Cybond what was visited', () => {
+    renderScreen(EXTENSION)
+    const never = screen.getByText('It will never:').closest('p')
+    expect(never).toHaveTextContent(/see any other event, change your calendar/)
+    expect(never).toHaveTextContent(/tell Cybond which sites you visit/)
+    expect(screen.getByText(/Settings → Connected apps/)).toBeInTheDocument()
+  })
+
+  it('Allow sends its one permission', async () => {
+    renderScreen(EXTENSION)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(mockDecide).toHaveBeenCalledWith({
+      decision: 'allow',
+      nonce: 'nonce-1',
+      scopes: ['blocker:read'],
+    })
+  })
+
+  it('has no axe violations', async () => {
+    const { container } = renderScreen(EXTENSION)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('ConsentScreen for Cybond’s own phone app', () => {
+  const PHONE_APP: Partial<ConsentScreenProps> = {
+    clientName: 'Cybond phone app',
+    firstParty: true,
+    redirectHost: 'dev.crawfordyoung.cybond',
+    scopes: ['app:use'],
+  }
+
+  it('names the app plainly and says to go on only when the person started it', () => {
+    renderScreen(PHONE_APP)
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Sign in to the Cybond phone app?' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/Cybond's own app for your phone/)).toHaveTextContent(
+      /Only continue if you just chose to sign in from the app/,
+    )
+    expect(screen.queryByText(/browser extension|hasn.t checked who made/)).not.toBeInTheDocument()
+  })
+
+  it('lists what it can do, ticked and locked, and what it never does', () => {
+    renderScreen(PHONE_APP)
+    const box = screen.getByRole('checkbox', { name: 'See your calendar and log check-ins.' })
+    expect(box).toBeChecked()
+    expect(box).toBeDisabled()
+    expect(box).toHaveAccessibleDescription(/including private ones/)
+    const never = screen.getByText('It will never:').closest('p')
+    expect(never).toHaveTextContent(/see your friends.*change your sharing settings/)
+  })
+
+  it('has no axe violations', async () => {
+    const { container } = renderScreen(PHONE_APP)
+    expect(await axe(container)).toHaveNoViolations()
   })
 })
 

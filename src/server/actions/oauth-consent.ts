@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { env } from '@/env'
 import { displayClientName } from '@/lib/oauth-client-name'
-import { isActivePlan } from '@/lib/plan'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { authorizationResponseUrl } from '@/server/oauth/authorize'
 import { limitAuthorize } from '@/server/oauth/authorize-seams'
@@ -16,8 +15,9 @@ import {
   consentKey,
   nonceMatches,
 } from '@/server/oauth/consent-cookie'
+import { firstPartyClient, mayConnect } from '@/server/oauth/first-party-clients'
 import { redirectHostOf } from '@/server/oauth/redirect-uri'
-import { upsertGrant } from '@/server/oauth/store'
+import { keepFirstPartyClient, upsertGrant } from '@/server/oauth/store'
 import { issueAuthorizationCode } from '@/server/oauth/tokens'
 
 // Threat model (cybond-specs#37, design note §2.3, §11 "Consent CSRF"): every
@@ -27,9 +27,10 @@ import { issueAuthorizationCode } from '@/server/oauth/tokens'
 // form nonce and the ticked scopes, never a user, client or redirect URI.
 // Those come only from the signed `__Host-` consent cookie, which must be
 // bound to the auth() user, and the client and exact redirect URI are
-// re-checked in the database. Next's Origin check, the SameSite cookie and
-// the nonce stop a cross-site POST. The answer is the URL the page navigates
-// to: a server redirect to the client would be blocked by CSP form-action.
+// re-checked in the database (Cybond's own clients in code). Next's
+// Origin check, the SameSite cookie and the nonce stop a cross-site POST. The
+// answer is the URL the page navigates to: a server redirect to the client
+// would be blocked by CSP form-action.
 
 const INVALID_MESSAGE = "This request can't be completed. Go back to the app and connect again."
 const PLAN_MESSAGE = 'Connecting apps needs a Cybond plan.'
@@ -88,17 +89,21 @@ export async function decideAuthorization(raw: unknown): Promise<DecisionResult>
     }
   }
 
-  if (!isActivePlan(session.user.plan)) return { error: PLAN_MESSAGE }
+  if (!mayConnect(client.id, session.user.plan)) return { error: PLAN_MESSAGE }
   const ticked = new Set(input.data.scopes)
   if (![...ticked].every((scope) => (ticket.scopes as readonly string[]).includes(scope))) {
     return { error: INVALID_MESSAGE }
   }
+  // One of Cybond's own clients has one scope, locked like `cybond.read`.
+  const firstParty = firstPartyClient(client.id) !== null
   const scopes = ticket.scopes.filter(
-    (scope) => scope === ALWAYS_GRANTED_SCOPE || ticked.has(scope),
+    (scope) => firstParty || scope === ALWAYS_GRANTED_SCOPE || ticked.has(scope),
   )
 
   // Single use: cleared before the writes, so a failed write means authorizing again.
   clearCookie()
+  // It has no registration to have made the row its grant points at.
+  if (firstParty) await keepFirstPartyClient(client)
   const grantId = await upsertGrant({
     userId,
     clientId: client.id,

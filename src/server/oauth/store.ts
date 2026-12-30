@@ -2,8 +2,8 @@ import { sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import type { UserPlan } from '@/lib/plan'
-import type { McpScope } from '@/server/mcp/actor'
 import type { ToolOutcome } from '@/server/mcp/tool'
+import type { OAuthScope } from './config'
 import { mintDcrClientId } from './crypto'
 
 // The OAuth authorization server's SQL (cybond-specs#37,
@@ -77,7 +77,7 @@ export interface GrantInput {
   /** The client's name as the user approved it. */
   readonly clientName: string
   readonly redirectHost: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
 }
 
 export interface CodeInsert {
@@ -87,7 +87,7 @@ export interface CodeInsert {
   readonly redirectUri: string
   readonly codeChallenge: string
   readonly resource: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   /** Chosen in code; every token minted from this code inherits it. */
   readonly familyId: string
 }
@@ -99,7 +99,7 @@ export interface CodeRecord {
   readonly redirectUri: string
   readonly codeChallenge: string
   readonly resource: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly used: boolean
   readonly expired: boolean
   readonly grantLive: boolean
@@ -125,7 +125,7 @@ export interface RefreshRecord {
   readonly userId: string
   readonly grantId: string
   readonly clientId: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly resource: string
   readonly revokedReason: string | null
   /** Not revoked, not idle-expired, family not past its cap. */
@@ -138,7 +138,7 @@ export interface RotateInput {
   readonly tokenHash: string
   readonly clientId: string
   /** The new pair's scopes: the old token's or narrower, never wider (the caller checks). */
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly pair: NewTokenPair
 }
 
@@ -155,7 +155,7 @@ export interface AccessTokenRecord {
   readonly clientId: string
   /** The name the user approved (the grant's snapshot). */
   readonly clientName: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly plan: UserPlan
   /** The stored `users.timezone`, as is. */
   readonly timeZone: string
@@ -204,7 +204,7 @@ export interface Connection {
   /** The name the user approved (the grant's snapshot). */
   readonly clientName: string
   readonly redirectHost: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly connectedAt: Date
   readonly lastUsedAt: Date | null
   /** The last `CONNECTION_ACTIVITY_LIMIT` audit rows, newest first. */
@@ -222,7 +222,7 @@ interface ConnectionRow {
   readonly id: string
   readonly client_name: string
   readonly redirect_host: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly created_at: string
   readonly last_used_at: string | null
   readonly activity: readonly ActivityRow[]
@@ -244,7 +244,7 @@ interface CodeRow {
   readonly redirect_uri: string
   readonly code_challenge: string
   readonly resource: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly used: boolean
   readonly expired: boolean
   readonly grant_live: boolean
@@ -255,7 +255,7 @@ interface RefreshRow {
   readonly user_id: string
   readonly grant_id: string
   readonly client_id: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly resource: string
   readonly revoked_reason: string | null
   readonly live: boolean
@@ -269,7 +269,7 @@ interface AccessRow {
   readonly grant_id: string
   readonly client_id: string
   readonly client_name: string
-  readonly scopes: readonly McpScope[]
+  readonly scopes: readonly OAuthScope[]
   readonly plan: UserPlan
   readonly time_zone: string
   readonly expires_at: string
@@ -360,6 +360,22 @@ export async function insertDcrClient(input: ClientMetadata): Promise<OAuthClien
     RETURNING ${CLIENT_COLUMNS}`)
   if (!row) throw new Error('DCR client insert returned no row')
   return toClient(row)
+}
+
+/**
+ * The row a built-in client's grants point at (first-party-clients.ts), written
+ * at each approval. Only the foreign key reads it: the client itself is
+ * answered from code. Its age starts again each time, so a `sweep` running
+ * alongside leaves it for the grant that follows.
+ */
+export async function keepFirstPartyClient(client: OAuthClient): Promise<void> {
+  await rowsOf(sql`
+    INSERT INTO oauth_clients (id, kind, client_name, redirect_uris)
+    VALUES (${client.id}, 'dcr', ${client.clientName}, ${jsonb(client.redirectUris)})
+    ON CONFLICT (id) DO UPDATE SET
+      client_name = EXCLUDED.client_name,
+      redirect_uris = EXCLUDED.redirect_uris,
+      created_at = now()`)
 }
 
 /**

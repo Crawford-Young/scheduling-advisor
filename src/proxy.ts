@@ -120,16 +120,18 @@ export const config = {
     // Every API route except the public browser-error sink, which signed-out
     // visitors post to, the MCP route and the OAuth token, revoke and register
     // endpoints, whose machine clients have no session and must get an OAuth
-    // answer, not the gate's 401, and the Vercel Cron routes, which check the
-    // CRON_SECRET bearer themselves (#405). The three OAuth endpoints are
-    // named exactly: any other route under `/api/oauth/` is gated (#347).
-    // Excluded here rather than exempted in the handler, so
+    // answer, not the gate's 401, the browser extension's read, whose bearer
+    // its route checks (#841), the phone app's `/api/v1/` routes, which check
+    // its OAuth bearer themselves (docs/agents/api-v1.md), and the Vercel Cron
+    // routes, which check the CRON_SECRET bearer themselves (#405). The three
+    // OAuth endpoints are named exactly: any other route under `/api/oauth/` is
+    // gated (#347). Excluded here rather than exempted in the handler, so
     // Auth.js never does a session lookup for them. `/.well-known/*` and
     // `/oauth/authorize` are not listed above, so they stay out too.
     // `/api/auth/*` IS matched: the handler above lets it through, with
     // `/api/health` and the Stripe webhook. tests/unit/api-auth-gate.test.ts
     // walks every route file and holds the list of what a signed-out request
     // may reach, each with its reason.
-    '/api/((?!client-errors$|mcp$|oauth/token$|oauth/revoke$|oauth/register$|cron/).*)',
+    '/api/((?!client-errors$|mcp$|oauth/token$|oauth/revoke$|oauth/register$|site-blocking$|cron/|v1/).*)',
   ],
 }

@@ -58,6 +58,10 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'machine clients with no session; the route checks the OAuth bearer and challenges',
   },
+  '/api/site-blocking': {
+    via: 'matcher',
+    reason: 'the browser extension has no session; the route checks its OAuth bearer itself',
+  },
   '/api/oauth/register': {
     via: 'matcher',
     reason: 'OAuth dynamic client registration: a machine client with no session',
@@ -81,6 +85,26 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
   '/api/cron/send-reminders': {
     via: 'matcher',
     reason: 'A scheduler has no session; the route checks the CRON_SECRET bearer itself',
+  },
+  '/api/v1/events/[eventId]': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/events/[eventId]/check-in': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/habits': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/profile': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/schedule': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
 }
 
@@ -114,6 +138,8 @@ const SEGMENT_SAMPLES = [
   'sample',
   '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
   'mcp',
+  'v1',
+  'site-blocking',
   'client-errors',
   'health',
   'auth-x',
@@ -125,6 +151,7 @@ const CATCH_ALL_SAMPLES = [
   ...SEGMENT_SAMPLES,
   'sample/deeper',
   'oauth/token',
+  'v1/profile',
   'oauth/revoke',
   'oauth/register',
   'cron/x',

@@ -14,10 +14,15 @@ const limiters = vi.hoisted(() => ({
   oauthRegisterRatelimit: { limit: vi.fn() },
   cimdFetchRatelimit: { limit: vi.fn() },
   mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
+  apiIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
+  apiBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
+  apiReadRatelimit: { limit: vi.fn() },
+  apiWriteRatelimit: { limit: vi.fn() },
   mcpBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
+  blockerReadRatelimit: { limit: vi.fn() },
   ratelimit: { limit: vi.fn() },
 }))
 const reportError = vi.hoisted(() => vi.fn())
@@ -27,6 +32,13 @@ vi.mock('@/lib/report-error', () => ({ reportError }))
 
 import { hashSecret } from './crypto'
 import {
+  apiBearerPeek,
+  apiBearerSpend,
+  apiIpPeek,
+  apiIpSpend,
+  apiReadLimit,
+  apiWriteLimit,
+  blockerReadLimit,
   cimdFetchLimit,
   mcpBearerPeek,
   mcpBearerSpend,
@@ -307,6 +319,21 @@ describe('mcpTokenLimit', () => {
   })
 })
 
+describe('blockerReadLimit', () => {
+  it('keys every /api/site-blocking request by user on its own limiter', async () => {
+    limiters.blockerReadRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await blockerReadLimit('user-1')).toBe('limited')
+    expect(limiters.blockerReadRatelimit.limit).toHaveBeenCalledWith('blocker:u:user-1')
+    expect(limiters.mcpReadRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is down, as the other reads do', async () => {
+    limiters.blockerReadRatelimit.limit.mockImplementation(outage)
+    expect(await blockerReadLimit('user-1')).toBe('ok')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
 describe('mcpWriteLimit', () => {
   it('keys each MCP write by user on its own limiter', async () => {
     limiters.mcpWriteRatelimit.limit.mockResolvedValueOnce(OVER)
@@ -319,5 +346,61 @@ describe('mcpWriteLimit', () => {
     limiters.mcpWriteRatelimit.limit.mockImplementation(outage)
     expect(await mcpWriteLimit('user-1')).toBe('unavailable')
     expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('the /api/v1 limits: the MCP buckets again, under keys of their own', () => {
+  const TOKEN = `cyb_at_${'c'.repeat(43)}`
+  const BEARER_KEY = `api:th:${hashSecret(`api-bucket:${TOKEN}`)}`
+  const spent = { remaining: 0, reset: 0, limit: 1 }
+
+  it('peeks and spends the caller IP on one key', async () => {
+    limiters.apiIpRatelimit.getRemaining.mockResolvedValueOnce(spent)
+    limiters.apiIpRatelimit.limit.mockResolvedValueOnce(OK)
+    expect(await apiIpPeek('203.0.113.9')).toBe('limited')
+    expect(await apiIpSpend('203.0.113.9')).toBe('ok')
+    expect(limiters.apiIpRatelimit.getRemaining).toHaveBeenCalledWith('api:ip:203.0.113.9')
+    expect(limiters.apiIpRatelimit.limit).toHaveBeenCalledWith('api:ip:203.0.113.9')
+  })
+
+  it('peeks and spends a bearer under a hash that is neither the token nor its lookup hash', async () => {
+    limiters.apiBearerRatelimit.getRemaining.mockResolvedValueOnce(spent)
+    limiters.apiBearerRatelimit.limit.mockResolvedValueOnce(OK)
+    expect(await apiBearerPeek(TOKEN)).toBe('limited')
+    expect(await apiBearerSpend(TOKEN)).toBe('ok')
+    expect(limiters.apiBearerRatelimit.getRemaining).toHaveBeenCalledWith(BEARER_KEY)
+    expect(limiters.apiBearerRatelimit.limit).toHaveBeenCalledWith(BEARER_KEY)
+    expect(BEARER_KEY).not.toContain(TOKEN)
+    expect(BEARER_KEY).not.toContain(hashSecret(TOKEN))
+    expect(BEARER_KEY).not.toContain(hashSecret(`mcp-bucket:${TOKEN}`))
+  })
+
+  it('keys every request and every write by user', async () => {
+    limiters.apiReadRatelimit.limit.mockResolvedValueOnce(OVER)
+    limiters.apiWriteRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await apiReadLimit('user-1')).toBe('limited')
+    expect(await apiWriteLimit('user-1')).toBe('limited')
+    expect(limiters.apiReadRatelimit.limit).toHaveBeenCalledWith('api:u:user-1')
+    expect(limiters.apiWriteRatelimit.limit).toHaveBeenCalledWith('api-w:u:user-1')
+  })
+
+  it('all but the write one fail OPEN when the limiter is down', async () => {
+    limiters.apiIpRatelimit.getRemaining.mockImplementation(outage)
+    limiters.apiIpRatelimit.limit.mockImplementation(outage)
+    limiters.apiBearerRatelimit.getRemaining.mockImplementation(outage)
+    limiters.apiBearerRatelimit.limit.mockImplementation(outage)
+    limiters.apiReadRatelimit.limit.mockImplementation(outage)
+    expect([
+      await apiIpPeek('ip'),
+      await apiIpSpend('ip'),
+      await apiBearerPeek(TOKEN),
+      await apiBearerSpend(TOKEN),
+      await apiReadLimit('user-1'),
+    ]).toEqual(['ok', 'ok', 'ok', 'ok', 'ok'])
+  })
+
+  it('writes fail CLOSED when the limiter is down, as MCP writes do', async () => {
+    limiters.apiWriteRatelimit.limit.mockImplementation(outage)
+    expect(await apiWriteLimit('user-1')).toBe('unavailable')
   })
 })
