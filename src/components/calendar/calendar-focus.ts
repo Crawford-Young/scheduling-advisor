@@ -155,3 +155,53 @@ export function restoreFocus(
   const target = (found as HTMLElement | undefined) ?? fallback
   target?.focus()
 }
+
+// What opens over the calendar: focus inside one is not a place to go back to.
+const OVERLAY =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]'
+const DATE_TITLE = 'button[aria-label^="Choose date"]'
+
+/** Where the person was on the calendar page before something opened over it. */
+export interface CalendarPlace {
+  readonly element: HTMLElement
+  readonly spot: CalendarSpot | null
+  /** The event's place among all drawn events; -1 off the events. */
+  readonly index: number
+}
+
+function eventButtons(view: CalendarView, anchor: Date): Element[] {
+  return drawnDays(view, anchor).flatMap(({ events }) => events.map((event) => event[0]!))
+}
+
+/** Names `element` as a place to return to; null for the page or anything in an overlay. */
+export function placeOf(
+  element: Element | null,
+  view: CalendarView,
+  anchor: Date,
+): CalendarPlace | null {
+  if (!(element instanceof HTMLElement) || element === document.body) return null
+  if (element.closest(OVERLAY)) return null
+  const spot = spotOf(element, view, anchor)
+  const index = eventButtons(view, anchor).indexOf(element)
+  return { element, spot, index }
+}
+
+/**
+ * Once an overlay has closed: the control the person was on, else the same event
+ * redrawn, else (it was deleted) a neighboring event, else the date title.
+ * Focus the person has since moved is left alone.
+ */
+export function returnTo(
+  { element, spot, index }: CalendarPlace,
+  view: CalendarView,
+  anchor: Date,
+): void {
+  const active = document.activeElement
+  if (active !== document.body && !active?.closest(OVERLAY)) return
+  if (element.isConnected) return element.focus()
+  const events = eventButtons(view, anchor)
+  const found =
+    (spot ? buttonFor(spot, drawnDays(view, anchor)) : undefined) ??
+    (index < 0 ? undefined : events[Math.min(index, events.length - 1)])
+  ;((found as HTMLElement | undefined) ?? document.querySelector<HTMLElement>(DATE_TITLE))?.focus()
+}

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -276,5 +276,43 @@ describe('SharingSetupDialog', () => {
       document.documentElement.className = theme
       expect(await axe(document.body, DIALOG_AXE_OPTIONS)).toHaveNoViolations()
     }
+  })
+})
+
+describe('SharingSetupDialog — where focus goes after it closes', () => {
+  it('goes back to what had focus when it opened', async () => {
+    splash.splashSettled = false
+    const view = render(
+      <main>
+        <button>Elsewhere</button>
+        <SharingSetupDialog />
+      </main>,
+    )
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    elsewhere.focus()
+    splash.splashSettled = true
+    view.rerender(
+      <main>
+        <button>Elsewhere</button>
+        <SharingSetupDialog />
+      </main>,
+    )
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() => expect(elsewhere).toHaveFocus())
+  })
+
+  it('goes to the main content when nothing had focus', async () => {
+    splash.splashSettled = true
+    render(
+      <main>
+        <SharingSetupDialog />
+      </main>,
+    )
+
+    await userEvent.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus())
   })
 })

@@ -3795,6 +3795,17 @@ describe('CalendarClient — Add menu focus', () => {
     await user.click(close)
     expect(screen.getByRole('button', { name: 'Add' })).not.toHaveFocus()
   })
+
+  it('returns to what had focus when the dialog opened from the c shortcut closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const shortcut = screen.getByRole('button', { name: 'trigger-create-shortcut' })
+    await user.click(shortcut)
+    const close = await screen.findByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(shortcut).toHaveFocus()
+  })
 })
 
 describe('CalendarClient — Add menu Habit', () => {

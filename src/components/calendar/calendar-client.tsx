@@ -44,6 +44,7 @@ import {
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { scopeSharing } from '@/components/calendar/scope-sharing'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
+import { FollowCalendar, useCalendarReturn } from '@/components/calendar/use-calendar-return'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
 import { ownDaysOf } from '@/components/calendar/own-days'
@@ -869,7 +870,8 @@ export function CalendarClient({
   const isClient = useIsClient()
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
-  const fixed = useFixedConfirm()
+  const calendarReturn = useCalendarReturn()
+  const fixed = useFixedConfirm(calendarReturn.restore)
   // An all-day chip opens the edit dialog from code, with no Radix Trigger to
   // hand focus back to (WCAG 2.4.3, #258): the chip is remembered as it is
   // pressed and refocused once the dialog has closed, saved or not.
@@ -885,7 +887,7 @@ export function CalendarClient({
   }, [editTarget, restoreEditOpener])
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
-  const seriesScope = useSeriesScope()
+  const seriesScope = useSeriesScope(calendarReturn.restore)
   const editedPlans = useEditedPlansConfirm(use24h)
   // Memoized on the persisted rows and their plan lines, which arrive together:
   // MonthCalendarView re-seeds whenever this array's identity changes, so it
@@ -1746,6 +1748,8 @@ export function CalendarClient({
   }
 
   function openNewEvent(): void {
+    // The `c` shortcut: the closed form returns to whatever had focus.
+    dialogReturnFocus.current = document.activeElement as HTMLElement | null
     setOpenedFromTemplate(false)
     setNewEventDefaults(newEventValues())
   }
@@ -1887,6 +1891,7 @@ export function CalendarClient({
           place={`${nav.view}|${nav.anchor.toDateString()}`}
           drop={setDuplicate}
         />
+        <FollowCalendar follow={calendarReturn.follow} view={nav.view} anchor={nav.anchor} />
         {renderGrid(nav)}
       </>
     )
@@ -2187,7 +2192,10 @@ export function CalendarClient({
       )}
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={handleDeleteOpenChange}>
-        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogContent
+          className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={calendarReturn.onCloseAutoFocus}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete event</AlertDialogTitle>
             <AlertDialogDescription>

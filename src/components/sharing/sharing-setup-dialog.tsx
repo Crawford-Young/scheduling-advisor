@@ -43,6 +43,24 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
   const [failed, setFailed] = useState(false)
   const [isPending, startTransition] = useTransition()
 
+  // Read as the step mounts, before the dialog takes focus.
+  const [before] = useState(() => document.activeElement)
+
+  // Nothing opens this dialog, so Radix has nowhere to send focus back to.
+  function returnFocus(event: Event): void {
+    event.preventDefault()
+    if (before instanceof HTMLElement && before !== document.body && before.isConnected) {
+      before.focus()
+      return
+    }
+    const main = document.querySelector('main')
+    if (main === null) return
+    // Focusable from script only, and unmarked: it is a place to start from, not a control.
+    main.tabIndex = -1
+    main.style.outline = 'none'
+    main.focus()
+  }
+
   function answer(accept: boolean): void {
     if (isPending) return
     startTransition(async () => {
@@ -66,7 +84,7 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
   return (
     // Escape and an outside click close it unanswered: it shows again next visit.
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocus}>
         <DialogHeader>
           <DialogTitle>Share with friends?</DialogTitle>
           <DialogDescription>

@@ -99,7 +99,7 @@ function aboutAll(sharingQuestion: string): string {
  * newer question, unmount) answers null. Escape is kept from the calendar, so
  * declining never also clears a selection.
  */
-export function useSeriesScope(): SeriesScopeAsk {
+export function useSeriesScope(onCloseAutoFocus?: () => void): SeriesScopeAsk {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the text does not blank out during the exit animation.
   const [asked, setAsked] = React.useState<SeriesScopeContext | null>(null)
@@ -134,6 +134,11 @@ export function useSeriesScope(): SeriesScopeAsk {
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(null)}>
       <AlertDialogContent
         className={cn(DIALOG_GUTTER_CLASS, asked?.weekday !== undefined && FOUR_CHOICES_CLASS)}
+        onCloseAutoFocus={(e) => {
+          if (onCloseAutoFocus === undefined) return
+          e.preventDefault()
+          onCloseAutoFocus()
+        }}
         onEscapeKeyDown={(e) => {
           e.preventDefault()
           settle(null)
