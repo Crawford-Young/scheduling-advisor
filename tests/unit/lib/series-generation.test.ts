@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createWindow,
+  stampBegun,
   HORIZON_WEEKS,
   generateSeriesSeeds,
   localDayKeys,
@@ -1925,5 +1927,63 @@ describe('onStoredSlot', () => {
     ['is not on its slot when a weekly rule names no day', null, false],
   ])('a timed row %s', (_name, weekdays, expected) => {
     expect(onStoredSlot(makeSeries({ freq: 'weekly', weekdays }), row)).toBe(expected)
+  })
+})
+
+describe('createWindow', () => {
+  const now = new Date('2027-03-10T12:00:00.000Z')
+  const at = (iso: string, timeZone: string | null = 'UTC') => ({
+    startsAt: new Date(iso),
+    timeZone,
+  })
+
+  it('starts at an anchor earlier today, and still ends where the sliding window does', () => {
+    expect(createWindow(now, at('2027-03-10T09:00:00.000Z'))).toEqual({
+      from: new Date('2027-03-10T09:00:00.000Z'),
+      to: resolveGenerationWindow(now).to,
+    })
+  })
+
+  it.each([
+    ['no anchor', { startsAt: null, timeZone: 'UTC' }],
+    ['a later anchor', at('2027-03-10T15:00:00.000Z')],
+    ['an anchor of this instant', at('2027-03-10T12:00:00.000Z')],
+    ['an anchor on an earlier day', at('2027-03-09T23:59:00.000Z')],
+  ])('is the sliding window with %s', (_name, series) => {
+    expect(createWindow(now, series)).toEqual(resolveGenerationWindow(now))
+  })
+
+  it('reads the day in the series’ own zone, not in UTC', () => {
+    // Auckland is UTC+13 here: 11:05Z on the 10th is 00:05 on the 11th.
+    const late = new Date('2027-03-10T11:20:00.000Z')
+    const today = at('2027-03-10T11:05:00.000Z', 'Pacific/Auckland')
+    const yesterday = at('2027-03-10T10:30:00.000Z', 'Pacific/Auckland')
+
+    expect(createWindow(late, today).from).toEqual(today.startsAt)
+    expect(createWindow(late, yesterday).from).toEqual(late)
+  })
+
+  it('reads a null zone as UTC', () => {
+    expect(createWindow(now, at('2027-03-10T00:00:00.000Z', null)).from).toEqual(
+      new Date('2027-03-10T00:00:00.000Z'),
+    )
+  })
+})
+
+describe('stampBegun', () => {
+  const now = new Date('2027-03-10T12:00:00.000Z')
+
+  it('marks a row that has begun as reminded and leaves a later or untimed one', () => {
+    const begun = { startAt: new Date('2027-03-10T11:55:00.000Z') }
+    const starting = { startAt: now }
+    const later = { startAt: new Date('2027-03-10T12:01:00.000Z') }
+    const untimed = { startAt: null }
+
+    expect(stampBegun([begun, starting, later, untimed], now)).toEqual([
+      { ...begun, reminderSentAt: now },
+      { ...starting, reminderSentAt: now },
+      later,
+      untimed,
+    ])
   })
 })

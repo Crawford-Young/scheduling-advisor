@@ -254,8 +254,8 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: 'no sharing: a title and a description',
   },
   'src/server/core/series.ts createAndGenerate': {
-    writes: ['...plan.rows'],
-    why: 'the rows of a new series',
+    writes: ['...plan.rows', '...stampBegun()'],
+    why: 'the rows of a new series; one already begun is stored as reminded',
   },
   'src/server/core/series.ts editRule': {
     writes: ['...day?.fill', '...rewrittenRow()', '...run', 'startAt'],
