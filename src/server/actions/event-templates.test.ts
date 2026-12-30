@@ -85,14 +85,15 @@ import {
   MAX_TEMPLATE_TITLE_LENGTH,
   TEMPLATE_CAP_ERROR,
   TEMPLATE_DETAILS_ERROR,
+  TEMPLATE_FULL_ERROR,
   TEMPLATE_NEEDS_CAP_ERROR,
 } from '@/lib/event-templates'
 import {
   createTemplate,
   deleteTemplate,
+  editTemplate,
   renameTemplate,
   saveEventAsTemplate,
-  updateTemplate,
 } from './event-templates'
 
 const GEAR_NAME_REFUSAL =
@@ -142,7 +143,7 @@ const ACTIONS = [
   'renameTemplate',
   'deleteTemplate',
   'createTemplate',
-  'updateTemplate',
+  'editTemplate',
 ]
 
 function signIn(id: string | null = USER_ID): void {
@@ -207,7 +208,7 @@ describe('the module', () => {
     expect(renameTemplate).toHaveLength(1)
     expect(deleteTemplate).toHaveLength(1)
     expect(createTemplate).toHaveLength(1)
-    expect(updateTemplate).toHaveLength(1)
+    expect(editTemplate).toHaveLength(1)
   })
 })
 
@@ -216,7 +217,7 @@ describe.each([
   ['renameTemplate', () => renameTemplate({ id: TEMPLATE_ID, name: 'Push day' })],
   ['deleteTemplate', () => deleteTemplate({ id: TEMPLATE_ID })],
   ['createTemplate', () => createTemplate(TEMPLATE_INPUT)],
-  ['updateTemplate', () => updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID })],
+  ['editTemplate', () => editTemplate({ id: TEMPLATE_ID, title: 'Squats' })],
 ])('%s refusals', (_name, call) => {
   it('refuses a signed-out caller before the limiter or any query', async () => {
     signIn(null)
@@ -575,123 +576,171 @@ describe('createTemplate', () => {
   })
 })
 
-describe('updateTemplate', () => {
-  const UPDATED = { ...SAVED, title: 'Gym', color: null }
+describe('editTemplate', () => {
+  const OTHER = { id: 'n2', kind: 'note', text: 'Stretch', shared: true }
+  const STORED = { ...SAVED, details: [NOTE, OTHER], needs: ['Bench'] }
+  const UPDATED = { ...STORED, title: 'Squats' }
+  const OWN = [
+    { op: 'eq', col: eventTemplates.id, val: TEMPLATE_ID },
+    { op: 'eq', col: eventTemplates.userId, val: USER_ID },
+  ]
+
+  /** The blocks as a form that opened on `opened` sends them. */
+  function blocks(
+    details: readonly (typeof NOTE)[],
+    { opened = [NOTE, OTHER], edited = [] as string[], shared = [] as string[] } = {},
+  ) {
+    return {
+      details,
+      detailsSharedChanged: shared,
+      detailsBase: { opened: opened.map(({ id }) => id), edited },
+    }
+  }
+
+  function written(call = 0): Record<string, unknown> {
+    return mockUpdateSet.mock.calls[call]?.[0] as Record<string, unknown>
+  }
 
   beforeEach(() => {
+    mockSelectWhere.mockResolvedValue([STORED])
     mockUpdateReturning.mockResolvedValue([UPDATED])
   })
 
-  it('replaces every field and updated_at of the caller own row only', async () => {
-    const input = { ...TEMPLATE_INPUT, id: TEMPLATE_ID, color: null }
-    expect(await updateTemplate(input)).toEqual({ data: UPDATED })
+  it('writes only the field it is given, on the caller own row, and answers the stored row', async () => {
+    expect(await editTemplate({ id: TEMPLATE_ID, title: ' Squats ' })).toEqual({ data: UPDATED })
+
     expect(mockUpdate).toHaveBeenCalledWith(eventTemplates)
-    const set = mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(Object.keys(set)).toEqual([
-      'name',
-      'title',
-      'durationMinutes',
-      'allDay',
-      'color',
-      'details',
-      'needs',
-      'updatedAt',
-    ])
-    expect(set).toMatchObject({
-      name: 'Leg day',
-      title: 'Gym',
-      durationMinutes: 90,
-      allDay: false,
-      color: null,
-      details: [NOTE],
-      needs: ['Yoga mat', 'Bench'],
-    })
-    expect(set.updatedAt).toMatchObject({ op: 'sql', text: 'now()' })
-    expect(mockUpdateWhere).toHaveBeenCalledWith({
-      op: 'and',
-      args: [
-        { op: 'eq', col: eventTemplates.id, val: TEMPLATE_ID },
-        { op: 'eq', col: eventTemplates.userId, val: USER_ID },
-      ],
-    })
-    expect(mockUpdateReturning).toHaveBeenCalledWith({
-      id: eventTemplates.id,
-      name: eventTemplates.name,
-      title: eventTemplates.title,
-      durationMinutes: eventTemplates.durationMinutes,
-      allDay: eventTemplates.allDay,
-      color: eventTemplates.color,
-      details: eventTemplates.details,
-      needs: eventTemplates.needs,
-    })
+    expect(written()).toEqual({ title: 'Squats', updatedAt: expect.anything() })
+    expect(written().updatedAt).toMatchObject({ op: 'sql', text: 'now()' })
+    const [guard] = mockUpdateWhere.mock.calls[0] as [{ args: unknown[] }]
+    expect(guard.args.filter(Boolean)).toEqual([{ op: 'and', args: OWN }])
     expectTemplatesRevalidated()
   })
 
-  it('keeps the stored needs when the input leaves them out', async () => {
-    // As a page loaded before the field existed sends it.
-    const input = Object.entries(TEMPLATE_INPUT).filter(([key]) => key !== 'needs')
-    await updateTemplate({ ...Object.fromEntries(input), id: TEMPLATE_ID })
-    expect(mockUpdateSet.mock.calls[0]?.[0]).not.toHaveProperty('needs')
+  it('writes the length and All day together', async () => {
+    const time = { allDay: true, durationMinutes: MAX_TEMPLATE_DURATION_MINUTES }
+    await editTemplate({ id: TEMPLATE_ID, time })
+    expect(written()).toEqual({ ...time, updatedAt: expect.anything() })
   })
 
-  it('empties the stored needs when the input empties them', async () => {
-    await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, needs: [] })
-    expect(mockUpdateSet.mock.calls[0]?.[0]).toMatchObject({ needs: [] })
+  it("keeps a block's setting changed on another page when its text is edited here", async () => {
+    const opened = [{ ...NOTE, shared: true }, OTHER]
+    const typed = [{ ...NOTE, text: 'Bring two', shared: true }, OTHER]
+    await editTemplate({ id: TEMPLATE_ID, details: blocks(typed, { opened, edited: ['n1'] }) })
+    expect(written()).toEqual({
+      details: [{ ...NOTE, text: 'Bring two' }, OTHER],
+      updatedAt: expect.anything(),
+    })
   })
 
-  it('refuses a name that is not a gear name with a readable error, without a write', async () => {
-    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, needs: ['<b>'] })
-    expect(result).toEqual({ error: GEAR_NAME_REFUSAL, code: 'invalid' })
+  it('writes the gear over the names stored now', async () => {
+    await editTemplate({ id: TEMPLATE_ID, needs: { added: ['Rope'], removed: [] } })
+    expect(written()).toEqual({ needs: ['Bench', 'Rope'], updatedAt: expect.anything() })
+  })
+
+  it('works a list out again when it changed between the read and the write', async () => {
+    const moved = { ...STORED, details: [NOTE, { ...OTHER, shared: false }] }
+    mockSelectWhere.mockResolvedValueOnce([STORED]).mockResolvedValueOnce([moved])
+    mockUpdateReturning.mockResolvedValueOnce([]).mockResolvedValueOnce([UPDATED])
+    const typed = [{ ...NOTE, text: 'Bring two' }, OTHER]
+
+    const result = await editTemplate({
+      id: TEMPLATE_ID,
+      details: blocks(typed, { edited: ['n1'] }),
+    })
+
+    expect(result).toEqual({ data: UPDATED })
+    expect(written(0).details).toEqual(typed)
+    expect(written(1).details).toEqual([typed[0], { ...OTHER, shared: false }])
+    const [guard] = mockUpdateWhere.mock.calls[1] as [{ args: unknown[] }]
+    expect(guard.args[1]).toMatchObject({
+      values: [eventTemplates.details, JSON.stringify(moved.details)],
+    })
+  })
+
+  it('gives up when the list keeps changing', async () => {
+    mockUpdateReturning.mockResolvedValue([])
+    const result = await editTemplate({ id: TEMPLATE_ID, needs: { added: ['Rope'], removed: [] } })
+    expect(result).toEqual({ error: 'Failed to save template', code: 'failed' })
+    expect(mockUpdate).toHaveBeenCalledTimes(3)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('answers the stored template, as the reads see it, when nothing was changed', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...STORED, details: 'x' }])
+    expect(await editTemplate({ id: TEMPLATE_ID })).toEqual({ data: { ...STORED, details: [] } })
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('writes the all-day flag it is given (#368)', async () => {
-    await updateTemplate({
-      ...TEMPLATE_INPUT,
-      id: TEMPLATE_ID,
-      allDay: true,
-      durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
-    })
-    const set = mockUpdateSet.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(set.allDay).toBe(true)
+  it('merges over no blocks when the stored list does not read', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...STORED, details: 'x' }])
+    await editTemplate({ id: TEMPLATE_ID, details: blocks([NOTE], { opened: [] }) })
+    expect(written().details).toEqual([NOTE])
   })
 
-  it('refuses an all-day template shorter than the whole day, without a write (#368)', async () => {
-    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, allDay: true })
-    expect(result).toMatchObject({ code: 'invalid' })
+  it.each([
+    [
+      'details',
+      {
+        details: blocks(
+          Array.from({ length: 20 }, (_, index) => ({ ...NOTE, id: `mine-${index}` })),
+          { opened: [] },
+        ),
+      },
+    ],
+    [
+      'gear',
+      {
+        needs: {
+          added: Array.from({ length: 10 }, (_, index) => `Item ${index + 1}`),
+          removed: [],
+        },
+      },
+    ],
+  ])('says when the %s no longer fit beside those stored, without a write', async (_name, edit) => {
+    expect(await editTemplate({ id: TEMPLATE_ID, ...edit })).toEqual({
+      error: TEMPLATE_FULL_ERROR,
+      code: 'invalid',
+    })
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('says not found when no row of the caller matches', async () => {
-    mockUpdateReturning.mockResolvedValue([])
-    expect(await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID })).toEqual({
+    mockSelectWhere.mockResolvedValue([])
+    expect(await editTemplate({ id: TEMPLATE_ID, title: 'Squats' })).toEqual({
       error: 'Template not found',
       code: 'not_found',
     })
+    expect(mockSelectWhere).toHaveBeenCalledWith({ op: 'and', args: OWN })
+    expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('refuses an input with an extra key such as a user id, or no id', async () => {
-    const extra = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, userId: 'other' })
-    expect(extra).toMatchObject({ code: 'invalid' })
-    expect(await updateTemplate(TEMPLATE_INPUT)).toMatchObject({ code: 'invalid' })
+  it.each([
+    ['an extra key such as a user id', { id: TEMPLATE_ID, title: 'Squats', userId: 'other' }],
+    ['no id', { title: 'Squats' }],
+    ['a whole template', { id: TEMPLATE_ID, ...TEMPLATE_INPUT }],
+  ])('refuses %s, without a read or a write', async (_name, input) => {
+    expect(await editTemplate(input)).toMatchObject({ code: 'invalid' })
+    expect(mockSelect).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('refuses details that are not a valid list, without a write', async () => {
-    const result = await updateTemplate({ ...TEMPLATE_INPUT, id: TEMPLATE_ID, details: 'x' })
-    expect(result).toEqual({ error: TEMPLATE_DETAILS_ERROR, code: 'invalid' })
-    expect(mockUpdate).not.toHaveBeenCalled()
+  it('refuses a name that is not a gear name with a readable error', async () => {
+    const needs = { added: ['<b>'], removed: [] }
+    expect(await editTemplate({ id: TEMPLATE_ID, needs })).toEqual({
+      error: GEAR_NAME_REFUSAL,
+      code: 'invalid',
+    })
   })
 
-  it('logs a thrown query without the name or title and says it failed', async () => {
+  it('logs a thrown query without the title and says it failed', async () => {
     mockUpdateReturning.mockRejectedValue(new Error('boom'))
-    const input = { ...TEMPLATE_INPUT, id: TEMPLATE_ID, name: 'Secret name', title: 'Secret title' }
-    expect(await updateTemplate(input)).toEqual({
+    expect(await editTemplate({ id: TEMPLATE_ID, title: 'Secret title' })).toEqual({
       error: 'Failed to save template',
       code: 'failed',
     })
-    expect(logger.error).toHaveBeenCalledWith({ error: expect.any(Error) }, 'updateTemplate failed')
+    expect(logger.error).toHaveBeenCalledWith({ error: expect.any(Error) }, 'editTemplate failed')
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toMatch(/Secret/)
   })
 })

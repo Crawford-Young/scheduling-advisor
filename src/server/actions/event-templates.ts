@@ -11,26 +11,31 @@ import {
   MAX_TEMPLATES,
   MAX_TEMPLATE_TITLE_LENGTH,
   TEMPLATE_CAP_ERROR,
+  TEMPLATE_FULL_ERROR,
   createTemplateSchema,
   deleteTemplateSchema,
+  editTemplateSchema,
+  mergeTemplateDetails,
+  mergeTemplateNeeds,
   renameTemplateSchema,
   saveEventAsTemplateSchema,
+  storedTemplate,
   templateDetails,
   templateTime,
-  updateTemplateSchema,
   type EventTemplate,
   type SaveTemplateResult,
   type TemplateFailure,
 } from '@/lib/event-templates'
+import { detailsStill } from '@/server/core/shared-blocks'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies an event id
 // and a name (save), a template's fields (create), a template id with a name
-// (rename) or with its fields (update), or a template id (delete), each parsed
+// (rename) or with what changed (edit), or a template id (delete), each parsed
 // by a strict schema, so an extra key such as a user id is refused. Every read
 // and write binds the session user in SQL: save and create take the owner from
 // the caller's own users row (save re-reads the event by id AND owner);
-// rename, update and delete match the id AND the caller. No export takes a
+// rename, edit and delete match the id AND the caller. No export takes a
 // userId. Templates are OWNER-ONLY (tests/unit/event-templates-privacy.test.ts).
 // No log line carries a name or title.
 
@@ -57,6 +62,9 @@ const INVALID_DETAILS: TemplateFailure = {
 const CALENDAR_PATH = '/calendar'
 const EVENTS_PATH = '/events'
 const TEMPLATES_PATH = '/templates'
+const FULL_TEMPLATE: TemplateFailure = { error: TEMPLATE_FULL_ERROR, code: 'invalid' }
+// How often an edit is worked out when its list keeps changing under it.
+const MAX_EDIT_ATTEMPTS = 3
 const SAVE_FAILED: TemplateFailure = { error: 'Failed to save template', code: 'failed' }
 // What a template write answers with: the row as the owner's reads see it.
 const TEMPLATE_FIELDS = {
@@ -244,37 +252,62 @@ export async function createTemplate(input: unknown): Promise<SaveTemplateResult
   }
 }
 
+type TemplateEdit = z.infer<typeof editTemplateSchema>
+
 /**
- * Replaces every field of one of the caller's own templates; `needs` left out of
- * the input is left as stored. A miss is `not_found`.
+ * One try at an edit of the caller's own template; null when a list it merges
+ * changed between the read and the write (there is no transaction).
  */
-export async function updateTemplate(input: unknown): Promise<SaveTemplateResult> {
+async function tryEdit(
+  userId: string,
+  { id, time, details: editedDetails, needs: editedNeeds, ...plain }: TemplateEdit,
+): Promise<SaveTemplateResult | null> {
+  const own = and(eq(eventTemplates.id, id), eq(eventTemplates.userId, userId))
+  const [row] = await db.select(TEMPLATE_FIELDS).from(eventTemplates).where(own)
+  if (!row) return NOT_FOUND_TEMPLATE
+  const stored = storedTemplate(row)
+  const details = editedDetails && mergeTemplateDetails(editedDetails, stored.details)
+  const needs = editedNeeds && mergeTemplateNeeds(editedNeeds, stored.needs)
+  if (details === null || needs === null) return FULL_TEMPLATE
+  const changes = { ...plain, ...time, ...(details && { details }), ...(needs && { needs }) }
+  if (Object.keys(changes).length === 0) return { data: stored }
+
+  const [saved] = await db
+    .update(eventTemplates)
+    .set({ ...changes, updatedAt: sql`now()` })
+    .where(
+      and(
+        own,
+        details && detailsStill(eventTemplates.details, row.details),
+        needs && detailsStill(eventTemplates.needs, row.needs),
+      ),
+    )
+    .returning(TEMPLATE_FIELDS)
+  return saved ? { data: storedTemplate(saved) } : null
+}
+
+/**
+ * Saves what changed in one of the caller's own templates; every other field stays
+ * as stored. A list is merged over the stored one, and worked out again when that
+ * changed meanwhile. A miss is `not_found`. A new meaning of the input takes a new
+ * exported name, so a page loaded before it is told to reload.
+ */
+export async function editTemplate(input: unknown): Promise<SaveTemplateResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
-  const parsed = updateTemplateSchema.safeParse(input)
+  const parsed = editTemplateSchema.safeParse(input)
   if (!parsed.success) return invalid(parsed.error)
-  const { id, name, title, durationMinutes, allDay, color, details, needs } = parsed.data
 
   try {
-    const [row] = await db
-      .update(eventTemplates)
-      .set({
-        name,
-        title,
-        durationMinutes,
-        allDay,
-        color,
-        details,
-        ...(needs !== undefined && { needs }),
-        updatedAt: sql`now()`,
-      })
-      .where(and(eq(eventTemplates.id, id), eq(eventTemplates.userId, caller.userId)))
-      .returning(TEMPLATE_FIELDS)
-    if (!row) return NOT_FOUND_TEMPLATE
-    revalidateTemplates()
-    return { data: row }
+    for (let attempt = 0; attempt < MAX_EDIT_ATTEMPTS; attempt++) {
+      const result = await tryEdit(caller.userId, parsed.data)
+      if (result === null) continue
+      if ('data' in result) revalidateTemplates()
+      return result
+    }
+    return SAVE_FAILED
   } catch (error) {
-    logger.error({ error }, 'updateTemplate failed')
+    logger.error({ error }, 'editTemplate failed')
     return SAVE_FAILED
   }
 }

@@ -1,8 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The gear a template needs, on a real Postgres: create stores the cleaned
-// names, the owner's read and an update carry them, an update that leaves them
-// out keeps them, a row written without the column (as the code before it does)
+// names, the owner's read and an edit carry them, an edit that leaves them
+// out keeps them, edits from two pages both land, a row written without the column (as the code before it does)
 // needs nothing, and the CHECK refuses what is not a list. Only the session
 // (auth()), the limiter, `server-only` and `next/cache` are mocked.
 
@@ -15,7 +15,7 @@ import { eq, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { eventTemplates, users } from '@/db/schema'
-import { createTemplate, updateTemplate } from '@/server/actions/event-templates'
+import { createTemplate, editTemplate } from '@/server/actions/event-templates'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -64,18 +64,50 @@ describe('the gear a template needs on Postgres', () => {
     expect((await getMyTemplates()).map(({ needs }) => needs)).toEqual([['Yoga mat', 'Bench']])
   })
 
-  it('update replaces the list, and leaves it alone when the input leaves it out', async () => {
+  it('an edit adds and removes names, and leaves the list alone when it names none', async () => {
     const id = await created(['Bench'])
 
-    expect(await updateTemplate({ ...FIELDS, id, title: 'Squats' })).toMatchObject({
+    expect(await editTemplate({ id, title: 'Squats' })).toMatchObject({
       data: { title: 'Squats', needs: ['Bench'] },
     })
     expect(await storedNeeds(id)).toEqual(['Bench'])
 
-    await updateTemplate({ ...FIELDS, id, needs: ['Desk'] })
+    await editTemplate({ id, needs: { added: ['Desk'], removed: ['Bench'] } })
     expect(await storedNeeds(id)).toEqual(['Desk'])
-    await updateTemplate({ ...FIELDS, id, needs: [] })
+    await editTemplate({ id, needs: { added: [], removed: ['Desk'] } })
     expect(await storedNeeds(id)).toEqual([])
+  })
+
+  it('edits saved at the same moment on two pages both land', async () => {
+    const id = await created(['Bench'])
+
+    const results = await Promise.all([
+      editTemplate({ id, needs: { added: ['Desk'], removed: [] } }),
+      editTemplate({ id, needs: { added: ['Rope'], removed: ['Bench'] } }),
+      editTemplate({ id, name: 'Legs' }),
+    ])
+
+    expect(results.every((result) => 'data' in result)).toBe(true)
+    expect(await storedNeeds(id)).toHaveLength(2)
+    expect(await storedNeeds(id)).toEqual(expect.arrayContaining(['Desk', 'Rope']))
+    expect(await getMyTemplates()).toMatchObject([{ name: 'Legs', title: 'Legs' }])
+  })
+
+  it("an edit of a block's text keeps its setting changed on another page", async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring water', shared: true } as const
+    const made = await createTemplate({ ...FIELDS, details: [note] })
+    if (!('data' in made)) throw new Error(`create refused: ${made.code}`)
+    const { id } = made.data
+    const base = { opened: ['n1'], edited: [] }
+    const off = { details: [{ ...note, shared: false }], detailsSharedChanged: ['n1'] }
+    await editTemplate({ id, details: { ...off, detailsBase: base } })
+
+    const typed = { details: [{ ...note, text: 'Bring two' }], detailsSharedChanged: [] }
+    await editTemplate({ id, details: { ...typed, detailsBase: { ...base, edited: ['n1'] } } })
+
+    expect(await getMyTemplates()).toMatchObject([
+      { details: [{ ...note, text: 'Bring two', shared: false }] },
+    ])
   })
 
   it('a row written by code that does not know the column needs nothing', async () => {

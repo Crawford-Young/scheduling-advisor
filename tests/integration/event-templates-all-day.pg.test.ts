@@ -17,11 +17,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { eventTemplates, events, users } from '@/db/schema'
 import { MAX_TEMPLATE_DURATION_MINUTES } from '@/lib/event-templates'
-import {
-  createTemplate,
-  saveEventAsTemplate,
-  updateTemplate,
-} from '@/server/actions/event-templates'
+import { createTemplate, saveEventAsTemplate, editTemplate } from '@/server/actions/event-templates'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -121,15 +117,7 @@ describe('all-day templates on Postgres (#368)', () => {
       durationMinutes: MAX_TEMPLATE_DURATION_MINUTES,
     })
 
-    const updated = await updateTemplate({
-      id,
-      name: 'Day off',
-      title: 'Off',
-      durationMinutes: 45,
-      allDay: false,
-      color: null,
-      details: [],
-    })
+    const updated = await editTemplate({ id, time: { durationMinutes: 45, allDay: false } })
     expect(updated).toMatchObject({ data: { id, allDay: false, durationMinutes: 45 } })
     expect(await stored(id)).toEqual({ allDay: false, durationMinutes: 45 })
   })
