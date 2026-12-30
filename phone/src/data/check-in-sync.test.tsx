@@ -63,8 +63,15 @@ async function open() {
       {children}
     </DataProvider>
   )
+  /** The status of the planned event at each render. */
+  const seen: (string | undefined)[] = []
   const { result, unmount } = await renderHook(
-    () => ({ week: useWeek(), save: useSaveCheckIn() }),
+    () => {
+      const shown = useWeek()
+      const events = shown.status === 'ready' ? shown.events : []
+      seen.push(events.find(({ id }) => id === planned.id)?.status)
+      return { week: shown, save: useSaveCheckIn() }
+    },
     { wrapper },
   )
   await wait()
@@ -78,8 +85,11 @@ async function open() {
     await wait(5 * SECOND)
     return saving
   }
+  /** Without waiting for the answer. */
+  const start = (request: SaveCheckInRequest): Promise<unknown> =>
+    result.current.save(planned.id, request)
   const count = () => week().habits?.habits.find(({ id }) => id === planned.seriesId)
-  return { week, save, count, unmount }
+  return { week, save, start, count, seen, unmount }
 }
 
 beforeEach(async () => {
@@ -169,10 +179,14 @@ it('sends what joins the list without a tap, such as what an earlier sign-in lef
   expect(send).toHaveBeenCalledTimes(1)
 })
 
-it('takes in once the answers of a round it did not begin, but joined', async () => {
+/** Another event of the day, without a check-in. */
+function otherOf(app: Awaited<ReturnType<typeof open>>): ScheduleEvent {
+  return app.week().events.find(({ id, checkIn }) => id !== planned.id && checkIn === null)!
+}
+
+it('takes in the answers of a round it did not begin, but joined', async () => {
   const app = await open()
-  const other = app.week().events.find(({ id, checkIn }) => id !== planned.id && checkIn === null)!
-  const loads = jest.spyOn(source, 'getHabits')
+  const other = otherOf(app)
   let goOn = (): void => undefined
   const held = new Promise<void>((resolve) => (goOn = resolve))
   send.mockImplementationOnce(async (...asked) => {
@@ -189,7 +203,69 @@ it('takes in once the answers of a round it did not begin, but joined', async ()
 
   const answered = app.week().events.filter(({ id }) => id === planned.id || id === other.id)
   expect(answered.map(({ status }) => status)).toEqual(['completed', 'completed'])
-  expect(loads).toHaveBeenCalledTimes(1)
+})
+
+it('answers "sent" for one that was sent while the round goes on, and shows it at once', async () => {
+  const app = await open()
+  const other = otherOf(app)
+  const { saveCheckIn } = createDemoSource()
+  send.mockImplementation((eventId, checkIn) =>
+    eventId === other.id ? NEVER : saveCheckIn(eventId, checkIn),
+  )
+  let saved: unknown
+  await act(async () => {
+    // The other one joins the round while the first is on its way.
+    const first = app.start(yes())
+    await queue.enqueue(other.id, yes())
+    void first.then((answer) => (saved = answer))
+    await jest.advanceTimersByTimeAsync(1_000)
+  })
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(saved).toEqual({ ok: true, delivery: 'sent' })
+  expect(queue.list().waiting).toMatchObject([{ eventId: other.id }])
+})
+
+it('never shows an answered one as unanswered in between', async () => {
+  const app = await open()
+  const from = app.seen.length
+  jest.spyOn(source, 'getSchedule').mockReturnValue(NEVER)
+  await app.save(yes())
+  const statuses = app.seen.slice(from)
+  const first = statuses.indexOf('completed')
+  expect(first).toBeGreaterThanOrEqual(0)
+  expect(new Set(statuses.slice(first))).toEqual(new Set(['completed']))
+})
+
+it('keeps the sent one on the phone in the week before the queue lets go of it', async () => {
+  const app = await open()
+  const writes: string[] = []
+  const { setItem } = store
+  jest.spyOn(store, 'setItem').mockImplementation((key, value) => {
+    const isWeek = key.includes('week')
+    if (isWeek && value.includes('Kept early')) writes.push('week')
+    if (key.includes('check-ins') && !value.includes('Kept early')) writes.push('queue')
+    return setItem(key, value)
+  })
+  await app.save(yes('Kept early'))
+  expect(writes.slice(0, 2)).toEqual(['week', 'queue'])
+})
+
+it('loads the event, the week and the habits again after a round with only refusals', async () => {
+  const app = await open()
+  const loads = [jest.spyOn(source, 'getSchedule'), jest.spyOn(source, 'getHabits')]
+  fails({ kind: 'refused', status: 409, code: 'plan_mismatch' })
+  await app.save(yes())
+  for (const load of loads) expect(load).toHaveBeenCalled()
+  expect(app.week().events.find(({ id }) => id === planned.id)?.checkIn).toBeNull()
+})
+
+it('takes no older refusal of the event for its own', async () => {
+  const app = await open()
+  fails({ kind: 'refused', status: 409, code: 'plan_mismatch' })
+  await app.save(results('done'))
+  expect(queue.list().refused).toHaveLength(1)
+  fails({ kind: 'server', status: 500 })
+  expect(await app.save(yes())).toEqual({ ok: true, delivery: 'waiting' })
 })
 
 it('goes on after a round that broke', async () => {
@@ -229,6 +305,22 @@ it('sends nothing more once the sign-in is gone from the screen', async () => {
   expect(send).toHaveBeenCalledTimes(calls)
 })
 
+it('does not try again when the round ends after the sign-in is gone from the screen', async () => {
+  const app = await open()
+  let answer!: () => void
+  send.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({ ok: false, error: { kind: 'server', status: 500 } })
+      }),
+  )
+  await app.save(yes())
+  await app.unmount()
+  answer()
+  await jest.advanceTimersByTimeAsync(600 * SECOND)
+  expect(send).toHaveBeenCalledTimes(1)
+})
+
 it('keeps the later tap when two are made while the first is on its way', async () => {
   const app = await open()
   let release = (): void => undefined
@@ -260,8 +352,10 @@ it('answers for the later tap when only the first got through', async () => {
     return saveCheckIn(...args)
   })
   await app.save(yes('first'))
-  const second = app.save(yes('second'))
+  const second = app.start(yes('second'))
+  await wait(SECOND)
   release()
+  await wait(SECOND)
   expect(await second).toEqual({ ok: true, delivery: 'waiting' })
   expect(queue.list().waiting).toMatchObject([{ checkIn: { note: 'second' } }])
   const event = app.week().events.find(({ id }) => id === planned.id)

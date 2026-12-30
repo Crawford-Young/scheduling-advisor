@@ -6,6 +6,7 @@ import { useWeek } from '@/data/useWeek'
 import { TodayScreen } from './TodayScreen'
 import { makeWeek } from './testing'
 
+jest.mock('@/data/DataProvider', () => ({ useData: () => ({ checkIns: null }) }))
 jest.mock('@/data/useWaitingCheckIns', () => ({ useWaitingEvents: () => new Set() }))
 jest.mock('./useCheckInProblems', () => ({ useCheckInProblems: () => [] }))
 jest.mock('@/data/useWeek', () => ({ useWeek: jest.fn() }))

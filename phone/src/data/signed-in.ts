@@ -12,6 +12,7 @@ import { createQueue } from '@/auth/queue'
 import { API_BASE_URL } from '@/config'
 import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
 import type { SessionMark } from '@/auth/tokens'
+import { allDone } from '@/storage/all-done'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
@@ -32,7 +33,10 @@ export interface SignedIn {
   readonly auth: PhoneAuth
   /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
-  /** Removes the kept week and the running sessions, after any save that had begun. Rejects when one stays behind. */
+  /**
+   * Removes the kept week and the running sessions, after any save that had begun. Rejects when one
+   * stays behind, once both were tried: nothing is still being removed then.
+   */
   readonly clearData: () => Promise<void>
 }
 
@@ -58,7 +62,7 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
   auth.tokens.onExpired(() => checkIns.stop())
 
   function openFor(isOpen: () => boolean): SignedInData {
-    /** Nothing changes once the sign-in is over: what is there then is cleared, or the next one's. */
+    /** Nothing changes once the sign-in is over: what is there is cleared, or the next one's. */
     const write = (change: () => Promise<void>): Promise<void> =>
       inTurn(async () => {
         if (isOpen()) await change()
@@ -112,7 +116,7 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
       return open.data
     },
     async clearData() {
-      await Promise.all([
+      await allDone([
         clearRuns(store, 'live'),
         inTurn(() => createWeekCache(store, 'live').clear()),
       ])

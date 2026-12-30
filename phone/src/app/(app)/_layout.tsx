@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react'
 import { Stack } from 'expo-router'
+import { UnderOverlays } from '@/components/Overlay'
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import { getSignedIn, type SignedIn } from '@/data/signed-in'
@@ -7,6 +8,7 @@ import { SignedInContext } from '@/data/signed-in-context'
 import { createDemoSource } from '@/demo/demo-source'
 import { SignOutDialog } from '@/features/check-in-queue/SignOutDialog'
 import { RefusedCheckIns } from '@/features/session/check-in/RefusedCheckIns'
+import { SayWaiting } from '@/features/session/ScreenHeader'
 
 function Screens(): ReactElement {
   return <Stack screenOptions={{ headerShown: false }} />
@@ -20,7 +22,10 @@ function LiveApp({ phone }: { readonly phone: SignedIn }): ReactElement {
   return (
     <SignedInContext value={data}>
       <DataProvider mode="live" makeSource={() => source} store={store} queue={queue}>
-        <Screens />
+        <UnderOverlays>
+          <Screens />
+        </UnderOverlays>
+        <SayWaiting />
         <RefusedCheckIns />
         <SignOutDialog queue={queue} />
       </DataProvider>

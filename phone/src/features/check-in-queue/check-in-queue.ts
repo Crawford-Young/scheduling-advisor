@@ -47,6 +47,15 @@ export interface SentCheckIn extends SaveCheckInResponse {
   readonly eventId: string
 }
 
+/** A final answer: the server is done with this check-in, and it isn't sent again. */
+export interface CheckInAnswer {
+  readonly eventId: string
+  /** The same object as in the list. */
+  readonly request: SaveCheckInRequest
+  /** What the server holds now, or null when it refused the request. */
+  readonly held: SaveCheckInResponse | null
+}
+
 export interface FlushResult {
   readonly sent: readonly SentCheckIn[]
   /** Refused in this round: load their events again. `list().refused` holds all to be shown. */
@@ -78,7 +87,12 @@ export interface CheckInQueue {
   /** The same object until something changes. */
   readonly list: () => CheckInList
   readonly subscribe: (listener: () => void) => () => void
-  /** Told of each round once, when it begins, whoever began it. */
+  /**
+   * Told of each final answer as it comes, whoever began the round. The check-in stays in
+   * `list().waiting` until every listener is done, so one can put the answer in its place first.
+   */
+  readonly onAnswer: (listener: (answer: CheckInAnswer) => void | Promise<void>) => () => void
+  /** Told of each round once, when it begins, whoever began it: for its `retryAt`. */
   readonly onRound: (listener: (round: Promise<FlushResult>) => void) => () => void
   /** The person has seen this refusal. Never rejects. */
   readonly dismiss: (refusal: RefusedCheckIn) => Promise<void>
@@ -181,26 +195,21 @@ function withUnreadableAnswer(entry: WaitingCheckIn, at: number): WaitingCheckIn
 export const checkInsKey = (account: string): string => `cybond.check-ins.${account}`
 
 interface Listeners<T extends readonly unknown[]> {
-  readonly add: (listener: (...news: T) => void) => () => void
-  readonly tell: (...news: T) => void
+  readonly add: (listener: (...news: T) => void | Promise<void>) => () => void
+  /** Calls them all at once, and is done when they are. Never rejects. */
+  readonly tell: (...news: T) => Promise<unknown>
 }
 
 function createListeners<T extends readonly unknown[]>(): Listeners<T> {
-  const listeners = new Set<(...news: T) => void>()
+  const listeners = new Set<(...news: T) => void | Promise<void>>()
   return {
     add(listener) {
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },
-    tell(...news) {
-      listeners.forEach((listener) => {
-        try {
-          listener(...news)
-        } catch {
-          // A screen that can't draw must not stop the sending, nor the other listeners.
-        }
-      })
-    },
+    // Settled: a screen that can't draw must not stop the sending, nor the other listeners.
+    tell: (...news) =>
+      Promise.allSettled([...listeners].map(async (listener) => listener(...news))),
   }
 }
 
@@ -208,6 +217,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
   const { store, account, send, isCurrent, now = () => new Date() } = options
   const key = checkInsKey(account)
   const changes = createListeners<[]>()
+  const answers = createListeners<[CheckInAnswer]>()
   const rounds = createListeners<[Promise<FlushResult>]>()
   const clock = (): number => now().getTime()
 
@@ -232,7 +242,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
 
   function show(next: CheckInList): void {
     list = next
-    changes.tell()
+    void changes.tell()
   }
 
   const write = async (next: CheckInList): Promise<void> => store.setItem(key, storedListText(next))
@@ -371,6 +381,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
         roundPause = undefined
         const { outcome, checkIn: held } = answer.data
         sent.push({ eventId, ...answer.data })
+        await answers.tell({ eventId, request: checkIn, held: answer.data })
         if (outcome === 'kept_newer') {
           const lost = checkIn.kind === 'session' && !saysTheSame(held, checkIn)
           await settleDone(({ refused: before }) =>
@@ -391,6 +402,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
         roundPause = undefined
         const refusal = { eventId, checkIn, ...(error.code !== undefined && { code: error.code }) }
         refused.push(refusal)
+        await answers.tell({ eventId, request: checkIn, held: null })
         await settleDone((current) => [...current.refused, refusal])
         continue
       }
@@ -456,7 +468,7 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
           sending = undefined
         })
         round = begun
-        rounds.tell(begun)
+        void rounds.tell(begun)
       }
       return round
     },
@@ -464,6 +476,8 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
     list: () => list,
 
     subscribe: changes.add,
+
+    onAnswer: answers.add,
 
     onRound: rounds.add,
 

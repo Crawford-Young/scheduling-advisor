@@ -7,6 +7,7 @@ import { reply } from '@/auth/testing'
 import { API_BASE_URL } from '@/config'
 import type { TappedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { createGate } from '@/features/check-in-queue/testing'
+import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
@@ -111,6 +112,29 @@ it('says so when the week cannot be emptied', async () => {
   const { phone, app } = await signedInPhone()
   phone.store.locked = true
   await expect(app.clearData()).rejects.toThrow()
+})
+
+it('says that a run stays only once the week is emptied too', async () => {
+  const { phone, app, data } = await signedInPhone()
+  const run = runKeyOf('live', 'run', null)
+  await keepRun(data.store, run, 'a run')
+  await createWeekCache(data.store, 'live').save('week', WEEK, 0)
+  const remove = phone.store.removeItem
+  const gate = createGate()
+  phone.store.removeItem = async (key) => {
+    if (key === run) throw new Error('disk')
+    await gate.opened
+    await remove(key)
+  }
+  const told = jest.fn()
+  const cleared = app.clearData().catch(told)
+  await nextTick()
+  expect(told).not.toHaveBeenCalled()
+
+  gate.open()
+  await cleared
+  expect(told).toHaveBeenCalledWith(new Error('disk'))
+  expect(phone.store.entries.has('cybond.week.live')).toBe(false)
 })
 
 describe('the check-ins', () => {

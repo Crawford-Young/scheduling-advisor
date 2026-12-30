@@ -12,7 +12,7 @@ jest.mock('react-native-reanimated', () => ({
   useReducedMotion: jest.fn(),
 }))
 
-const WAITING = "Saved on this phone. It will be sent when you're online."
+const WAITING = 'Saved on this phone. It will be sent as soon as it can be.'
 const onClose = jest.fn()
 
 function done(props: Partial<SessionDoneProps>): ReactElement {

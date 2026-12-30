@@ -2,11 +2,13 @@ import { useState, useSyncExternalStore, type ReactElement } from 'react'
 import { Text, View } from 'react-native'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
+import { useData } from '@/data/DataProvider'
 import type { SignedInData } from '@/data/signed-in'
 import { useSignedInData } from '@/data/signed-in-context'
 
 function Question({ earlier }: Pick<SignedInData, 'earlier'>): ReactElement | null {
   const asks = useSyncExternalStore(earlier.subscribe, earlier.asks)
+  const { checkIns } = useData()
   const [state, setState] = useState<'asked' | 'busy' | 'failed'>('asked')
   if (!asks) return null
 
@@ -17,6 +19,12 @@ function Question({ earlier }: Pick<SignedInData, 'earlier'>): ReactElement | nu
     } catch {
       setState('failed')
     }
+  }
+
+  async function send(): Promise<void> {
+    await earlier.send()
+    // Now, and not when the pause after a failed try is over.
+    checkIns?.flush()
   }
 
   return (
@@ -31,7 +39,7 @@ function Question({ earlier }: Pick<SignedInData, 'earlier'>): ReactElement | nu
         />
       ) : null}
       <View className="flex-row flex-wrap gap-2.5">
-        <Button label="Send" busy={state === 'busy'} onPress={() => void answer(earlier.send)} />
+        <Button label="Send" busy={state === 'busy'} onPress={() => void answer(send)} />
         <Button
           label="Delete"
           look="outline"

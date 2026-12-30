@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
+import { act, render, screen, userEvent } from '@testing-library/react-native'
+import { BackHandler } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import type { SaveCheckInRequest } from '@/api/contract'
@@ -115,8 +116,9 @@ it('offers another try only for what another try can help', async () => {
 })
 
 it("stays signed in with Android's back", async () => {
+  const listen = jest.spyOn(BackHandler, 'addEventListener')
   await renderDialog('asked')
-  await fireEvent(screen.getByRole('header'), 'requestClose')
+  expect(listen.mock.calls.at(-1)?.[1]({} as never)).toBe(true)
   expect(answer.mock.calls).toEqual([['stay']])
 })
 

@@ -1,8 +1,9 @@
 import type { ReactElement } from 'react'
-import { Modal, ScrollView, Text, View } from 'react-native'
+import { ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
+import { Overlay, Title } from '@/components/Overlay'
 import { useSession } from '@/data/session-store'
 import type { SignOutQuestion } from '@/data/sign-out'
 import type { CheckInQueue } from './check-in-queue'
@@ -48,15 +49,14 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
 
   return (
     <ScrollView
-      accessibilityViewIsModal
       className="flex-1 bg-background/80"
       contentContainerClassName="grow justify-center px-6"
       contentContainerStyle={{ paddingTop: insets.top + EDGE, paddingBottom: insets.bottom + EDGE }}
     >
       <View className="gap-3 rounded-xl border border-border bg-surface p-5">
-        <Text accessibilityRole="header" className="font-sans-semibold text-lg text-foreground">
+        <Title className="font-sans-semibold text-lg text-foreground">
           {`Some check-ins ${view.loaded ? 'are only' : 'may be only'} on this phone`}
-        </Text>
+        </Title>
         {linesOf(view).map((line) => (
           <Text key={line} className="font-sans text-base text-foreground">
             {line}
@@ -107,13 +107,8 @@ export function SignOutDialog({ queue }: SignOutDialogProps): ReactElement | nul
   if (question === null) return null
 
   return (
-    <Modal
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={() => question.answer('stay')}
-    >
+    <Overlay onBack={() => question.answer('stay')}>
       <Question queue={queue} {...question} />
-    </Modal>
+    </Overlay>
   )
 }

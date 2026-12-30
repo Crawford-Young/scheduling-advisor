@@ -2,7 +2,7 @@ import { act, screen, userEvent, within } from '@testing-library/react-native'
 import { focusManager, onlineManager } from '@tanstack/react-query'
 import { router } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
-import { Alert } from 'react-native'
+import { AccessibilityInfo, Alert, BackHandler, Platform } from 'react-native'
 
 import { reply } from '@/auth/testing'
 import { createSessionStore, type Session } from '@/data/session-store'
@@ -346,14 +346,6 @@ it('names the exercises of a refused session after a restart, and why a newer on
     screen.getByText('A newer answer was already saved. Here is what you entered.'),
   ).toBeOnTheScreen()
   expect(screen.getByText('Squat')).toBeOnTheScreen()
-
-  // Android's back button.
-  const { onRequestClose } = screen.getByTestId('refused').props as {
-    readonly onRequestClose: () => void
-  }
-  await act(async () => onRequestClose())
-  await settle()
-  expect(has(REFUSED)).toBe(false)
 })
 
 it('answers "waiting" when the server takes long, and says a refusal afterwards', async () => {
@@ -369,7 +361,9 @@ it('answers "waiting" when the server takes long, and says a refusal afterwards'
   await settle()
   expect(has(REFUSED)).toBe(true)
   await press('OK')
-  await press('Back to Today')
+  // Under it is the event again, to be answered anew.
+  expect(screen.getByRole('radio', { name: 'Did it' })).not.toBeChecked()
+  await press('Back')
   expect(count('Run', '0 of 3')).toBe(true)
 })
 
@@ -499,4 +493,280 @@ it('never sends or keeps a check-in of the demo', async () => {
   expect(screen.queryByText(/Saved on this phone/)).toBeNull()
   expect(arrived).toEqual([])
   expect([...phone.store.entries.keys()].filter((key) => key.includes('check-ins'))).toEqual([])
+})
+
+const no = (code = 'plan_mismatch'): FetchResponse => reply(409, { error: { code, message: 'No' } })
+const NEVER = new Promise<never>(() => undefined)
+
+/** Both wait, and the network is back once `comeOnline` is called. */
+async function leaveBothWaiting(): Promise<void> {
+  takesNone = true
+  await checkIn('Run')
+  await press('Back to Today')
+  await checkIn('Swim')
+  await press('Back to Today')
+  await goOffline()
+  takesNone = false
+}
+
+/** Run is answered; the request for Swim never is. */
+function letSwimHang(): void {
+  const answer = phone.onSave!
+  phone.onSave = (path, token, body) =>
+    path.includes('/Swim/') ? NEVER : answer(path, token, body)
+}
+
+function planned(id: string, name: string): void {
+  const dose = { kind: 'sets', sets: 1, repsMin: 5, repsMax: 8, restSec: 60 }
+  const items = [{ id: name.toLowerCase(), name, dose, cues: [] }]
+  serve(`/events/${id}`, () => {
+    const { localDate: _, ...event } = eventOf(id, 11) as Record<string, unknown>
+    const plan = { routes: [{ id: 'full', name: 'Full', items }] }
+    return { ...event, hasPlan: true, description: null, plan }
+  })
+}
+
+/** Presses Android's back button: the last one that listens is asked first. */
+function listenForBack(): () => Promise<void> {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const handlers: Parameters<typeof BackHandler.addEventListener>[1][] = []
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
+    handlers.push(handler)
+    return { remove: () => void handlers.splice(handlers.indexOf(handler), 1) }
+  })
+  return async () => {
+    await act(async () => void handlers.at(-1)?.({} as never))
+    await settle()
+  }
+}
+
+describe('the done screen of one that waited', () => {
+  async function finishOffline(): Promise<void> {
+    await press('Check in, Run')
+    await goOffline()
+    await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))
+    await press('Save')
+    expect(
+      screen.getByText('Saved on this phone. It will be sent as soon as it can be.'),
+    ).toBeOnTheScreen()
+  }
+
+  it('says that it is saved once it was sent', async () => {
+    await finishOffline()
+    await comeOnline()
+    expect(screen.getByText('Your check-in is saved.')).toBeOnTheScreen()
+    expect(screen.queryByText(/Saved on this phone/)).toBeNull()
+  })
+
+  it('says that a newer one stays when the server had one', async () => {
+    await finishOffline()
+    const theirs = { kind: 'day', answer: 'didnt', note: null, checkedInAt: `${DAY}T13:30:00.000Z` }
+    held.set('Run', theirs as Saved)
+    answers = [reply(200, { outcome: 'kept_newer', checkIn: theirs })]
+    await comeOnline()
+    expect(screen.getByText(/already had a newer check-in/)).toBeOnTheScreen()
+    expect(has('Checked in')).toBe(true)
+  })
+
+  it('makes room for the event as loaded again when it was refused', async () => {
+    const said = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockClear()
+    await finishOffline()
+    planned('Run', 'Squat')
+    answers = [no()]
+    await comeOnline()
+    expect(has(REFUSED)).toBe(true)
+    expect(said).not.toHaveBeenCalledWith('Your check-in is saved.')
+    expect(
+      screen.queryByText('Your check-in is saved.', { includeHiddenElements: true }),
+    ).toBeNull()
+
+    await press('OK')
+    expect(screen.getAllByText('Squat').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Back to Today' })).toBeNull()
+  })
+
+  it('waits for that load, and does not open the event as it was', async () => {
+    await finishOffline()
+    planned('Run', 'Squat')
+    answers = [no()]
+    const load = phone.answers.get('/events/Run')!
+    let release: (() => void) | undefined
+    phone.answers.set('/events/Run', (query) => {
+      if (answers.length === 0) release ??= phone.holdApi()
+      return load(query)
+    })
+    await comeOnline()
+    await press('OK')
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(screen.queryByText('Squat')).toBeNull()
+
+    release?.()
+    await settle()
+    expect(screen.getAllByText('Squat').length).toBeGreaterThan(0)
+  })
+
+  it('stays when only an earlier one of the event was refused', async () => {
+    let answerFirst!: (answer: FetchResponse) => void
+    phone.onSave = () => new Promise((resolve) => (answerFirst = resolve))
+    await press('Check in, Run')
+    await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))
+    await press('Save')
+    await wait(2 * SECOND)
+    await press('Back to Today')
+    await act(async () => router.navigate('/session/Run'))
+    await settle()
+    await userEvent.press(screen.getByRole('radio', { name: "Didn't" }))
+    await press('Save')
+    await wait(2 * SECOND)
+
+    phone.onSave = () => NEVER
+    await act(async () => answerFirst(no()))
+    await settle()
+    await press('OK')
+    expect(screen.getByText(/Saved on this phone/)).toBeOnTheScreen()
+  })
+
+  it('stays when the check-in of another event was refused', async () => {
+    await finishOffline()
+    const { queue } = mockApp.openData()
+    await act(() => queue.enqueue('Swim', { kind: 'day', answer: 'did' }))
+    const answer = phone.onSave!
+    phone.onSave = (path, token, body) =>
+      path.includes('/Swim/') ? no() : answer(path, token, body)
+    await comeOnline()
+    await press('OK')
+    expect(screen.getByText('Your check-in is saved.')).toBeOnTheScreen()
+  })
+
+  it('makes room for the word that the event is gone', async () => {
+    await finishOffline()
+    serve('/events/Run', () => ({}))
+    phone.answers.set('/events/Run', () =>
+      reply(404, { error: { code: 'not_found', message: 'No' } }),
+    )
+    answers = [reply(404, { error: { code: 'not_found', message: 'No' } })]
+    await comeOnline()
+    await press('OK')
+    expect(screen.getByRole('button', { name: 'Go back' })).toBeOnTheScreen()
+  })
+})
+
+describe('a refusal over the screen', () => {
+  it('takes a double tap on OK for one, so the second refusal is seen', async () => {
+    await leaveBothWaiting()
+    answers = [no(), no()]
+    await comeOnline()
+    await userEvent.press(screen.getByRole('button', { name: 'OK' }))
+    await userEvent.press(screen.getByRole('button', { name: 'OK' }))
+    await settle()
+    expect(screen.getByText('Swim')).toBeOnTheScreen()
+    expect(mockApp.openData().queue.list().refused).toHaveLength(1)
+
+    await press('OK')
+    expect(has(REFUSED)).toBe(false)
+  })
+
+  it("is not closed by the second tap on Save, nor by Android's back just then", async () => {
+    const back = listenForBack()
+    answers = [no()]
+    await press('Check in, Run')
+    await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))
+    await userEvent.press(screen.getByRole('button', { name: 'Save' }))
+    await wait(50)
+    await userEvent.press(screen.getByRole('button', { name: 'OK' }))
+    await back()
+    expect(has(REFUSED)).toBe(true)
+
+    await back()
+    expect(has(REFUSED)).toBe(false)
+  })
+
+  it("hides what is under it, and closes with Android's back, whatever is open there", async () => {
+    await leaveBothWaiting()
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined)
+    const focus = jest.spyOn(AccessibilityInfo, 'sendAccessibilityEvent').mockClear()
+    const back = listenForBack()
+    await act(async () => router.navigate('/session/Swim'))
+    await settle()
+    await userEvent.press(screen.getByRole('radio', { name: "Didn't" }))
+    answers = [no(), no()]
+    letSwimHang()
+    await comeOnline()
+    expect(has(REFUSED)).toBe(true)
+    expect(focus).toHaveBeenCalledWith(expect.anything(), 'focus')
+    expect(screen.queryByRole('radio')).toBeNull()
+
+    // The form is drawn again under it, as at each minute.
+    await wait(61 * SECOND)
+    await back()
+    expect(has(REFUSED)).toBe(false)
+    expect(alert).not.toHaveBeenCalled()
+    expect(screen.getByRole('radio', { name: "Didn't" })).toBeChecked()
+  })
+
+  it('names the exercises from the plan as loaded, also when the week is newer', async () => {
+    planned('Run', 'Squat')
+    await act(async () => router.navigate('/session/Run'))
+    await settle()
+    await press('Back')
+    await wait(61 * SECOND)
+    await comeBack()
+    planned('Run', 'Lunge')
+    answers = [no()]
+    const results = [{ itemId: 'squat', status: 'done' }] as const
+    await act(() =>
+      mockApp.openData().queue.enqueue('Run', { kind: 'session', routeId: 'full', results }),
+    )
+    await settle()
+    expect(has(REFUSED)).toBe(true)
+    expect(screen.getByText('Squat')).toBeOnTheScreen()
+  })
+})
+
+describe('while the request for another one hangs', () => {
+  it('shows the event of a refused one as loaded again', async () => {
+    await leaveBothWaiting()
+    letSwimHang()
+    answers = [no()]
+    await comeOnline()
+    await press('OK')
+    expect(step('Run').queryByText(TOLD)).toBeNull()
+    expect(count('Run', '0 of 3')).toBe(true)
+    expect(step('Swim').getByText(TOLD)).toBeOnTheScreen()
+  })
+
+  it('has the sent one done, also after a restart without a network', async () => {
+    await leaveBothWaiting()
+    letSwimHang()
+    // Not even the reload gets through.
+    phone.answers.clear()
+    await comeOnline()
+    expect([...held.keys()]).toEqual(['Run'])
+    expect(step('Run').queryByText(TOLD)).toBeNull()
+
+    await screen.unmount()
+    network = false
+    onlineManager.setOnline(false)
+    await openApp()
+    expect(count('Run', '1 of 3')).toBe(true)
+    expect(step('Run').queryByText(TOLD)).toBeNull()
+    expect(step('Swim').getByText(TOLD)).toBeOnTheScreen()
+  })
+})
+
+it('says once that a check-in of the event waits, however many screens show it', async () => {
+  planned('Run', 'Squat')
+  takesNone = true
+  const results = [{ itemId: 'squat', status: 'done' }] as const
+  await act(() =>
+    mockApp.openData().queue.enqueue('Run', { kind: 'session', routeId: 'full', results }),
+  )
+  await settle()
+  const said = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockClear()
+  await act(async () => router.navigate('/session/Run'))
+  await settle()
+  await press('All sets done')
+  await press('Finish and check in')
+  expect(screen.getByText(TOLD)).toBeOnTheScreen()
+  expect(said.mock.calls.filter(([text]) => text === TOLD)).toHaveLength(1)
 })

@@ -89,11 +89,17 @@ describe('CheckInRefused', () => {
     expect(screen.getByText("Didn't")).toBeOnTheScreen()
   })
 
-  it('closes with OK', async () => {
+  it('closes with OK, but not with the second half of the tap it came up under', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000)
     await show('not_found')
+    now.mockReturnValue(1_399)
+    await userEvent.press(screen.getByRole('button', { name: 'OK' }))
+    expect(onClose).not.toHaveBeenCalled()
 
+    now.mockReturnValue(1_400)
     await userEvent.press(screen.getByRole('button', { name: 'OK' }))
 
     expect(onClose).toHaveBeenCalledTimes(1)
+    now.mockRestore()
   })
 })

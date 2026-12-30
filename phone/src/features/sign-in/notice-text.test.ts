@@ -44,7 +44,7 @@ const CASES: readonly (readonly [string, Notice, string])[] = [
   [
     'storage',
     { kind: 'storage' },
-    'This phone could not store your sign-in. Restart the phone, then sign in again.',
+    'This phone could not store your sign-in, or could not remove something left from before. Restart the phone, then sign in again.',
   ],
   [
     'no browser',

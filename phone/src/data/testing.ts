@@ -48,7 +48,13 @@ export interface FakePhone {
    * Told of each check-in that reaches the API. One with a token that works is kept, unless this
    * gives another answer; when it throws, there is no network.
    */
-  onSave: ((path: string, token: string, body: string) => FetchResponse | undefined) | null
+  onSave:
+    | ((
+        path: string,
+        token: string,
+        body: string,
+      ) => FetchResponse | Promise<FetchResponse> | undefined)
+    | null
   /** What comes back from the browser. At first, the person allows it. */
   readonly browser: { open: OpenBrowser }
   /** The addresses the browser was sent to. */

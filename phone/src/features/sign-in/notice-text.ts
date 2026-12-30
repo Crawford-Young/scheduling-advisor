@@ -12,7 +12,8 @@ const FAILED = {
     'You did not allow the connection, so you are not signed in. To use your own calendar, sign in again and allow it.',
   offline: 'Cybond could not be reached. Check your internet connection, then sign in again.',
   try_again: 'That sign-in did not go through. Sign in again.',
-  storage: 'This phone could not store your sign-in. Restart the phone, then sign in again.',
+  storage:
+    'This phone could not store your sign-in, or could not remove something left from before. Restart the phone, then sign in again.',
   no_browser: 'No browser opened. Check that this phone has one, then sign in again.',
 } as const
 

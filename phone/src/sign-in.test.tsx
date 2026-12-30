@@ -538,6 +538,20 @@ describe('check-ins that are not sent yet', () => {
       expect(sent).toEqual(['/events/run/check-in access-2'])
     })
 
+    it('are sent at once, also when the last try failed a moment ago', async () => {
+      goOffline()
+      await checkIn('swim')
+      // Two tries, so that the next would be a while off.
+      await settle()
+      await settle()
+      goOnline()
+      await press('Send')
+      expect(sent.toSorted()).toEqual([
+        '/events/run/check-in access-2',
+        '/events/swim/check-in access-2',
+      ])
+    })
+
     it('are deleted after a no', async () => {
       await press('Delete')
       expect(screen.queryByText(EARLIER)).toBeNull()

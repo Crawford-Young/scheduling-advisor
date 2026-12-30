@@ -1,8 +1,9 @@
-/** Running sessions kept on the phone, with a list of their keys, so all of a mode can go at once. */
+/** Running sessions kept on the phone, with a list of their keys: all of a mode can go at once. */
 import { z } from 'zod'
 
 import { createQueue } from '@/auth/queue'
 
+import { allDone } from './all-done'
 import type { KeyValueStore } from './key-value'
 import type { CacheMode } from './week-cache'
 
@@ -58,12 +59,14 @@ export function clearRun(store: KeyValueStore, key: string): Promise<void> {
   }).catch(() => undefined)
 }
 
-/** For leaving the demo or an account. Rejects when one stays: it is still listed for the next call. */
+/**
+ * For leaving the demo or an account. Rejects when one stays: it is still listed for the next call.
+ */
 export function clearRuns(store: KeyValueStore, mode: CacheMode): Promise<void> {
   return inTurn(async () => {
     const keys = await readList(store)
     const isGoing = (key: string): boolean => key.startsWith(prefixOf(mode))
-    await Promise.all(keys.filter(isGoing).map((key) => store.removeItem(key)))
+    await allDone(keys.filter(isGoing).map((key) => store.removeItem(key)))
     await writeList(
       store,
       keys.filter((key) => !isGoing(key)),

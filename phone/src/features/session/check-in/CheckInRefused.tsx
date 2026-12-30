@@ -1,7 +1,8 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import { Text, View } from 'react-native'
 import type { ErrorCode, SaveCheckInRequest } from '@/api/contract'
 import { Button } from '@/components/Button'
+import { isDoubleTap } from '@/pure/double-tap'
 import type { ItemActual, ItemResult, PlanItem } from '@/pure/types'
 import { CheckInScreen, SectionTitle } from './CheckInScreen'
 import { ANSWER_CHOICES } from './DayCheckIn'
@@ -70,6 +71,14 @@ function entriesOf(request: SaveCheckInRequest, items: readonly PlanItem[]): rea
   return [{ name: null, answer: label, note: request.note }]
 }
 
+/** `close`, but not under the second half of the tap that this came up under. */
+export function useNotAtOnce(close: () => void): () => void {
+  const [upSinceMs] = useState(() => Date.now())
+  return () => {
+    if (!isDoubleTap(upSinceMs, Date.now())) close()
+  }
+}
+
 export interface CheckInRefusedProps {
   /** The name of the event, when it is known. */
   readonly title: string | undefined
@@ -90,13 +99,14 @@ export function CheckInRefused({
   items,
   onClose,
 }: CheckInRefusedProps): ReactElement {
+  const closeOnTap = useNotAtOnce(onClose)
   const reason = code === undefined ? undefined : REASONS[code]
 
   return (
     <CheckInScreen
       heading="Check-in not accepted"
       subtitle={title}
-      footer={<Button size="large" label="OK" onPress={onClose} />}
+      footer={<Button size="large" label="OK" onPress={closeOnTap} />}
     >
       <Text className="pt-2 font-sans text-base text-foreground">{reason ?? APP_FAULT}</Text>
       <SectionTitle text="What you entered" />

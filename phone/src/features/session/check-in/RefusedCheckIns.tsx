@@ -1,14 +1,15 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactElement } from 'react'
-import { Modal } from 'react-native'
+import { Overlay } from '@/components/Overlay'
 import { loadedEvent } from '@/data/check-in-changes'
 import { useData } from '@/data/DataProvider'
+import { eventKey } from '@/data/queries'
 import { useSession } from '@/data/session-store'
 import { useEvent } from '@/data/useEvent'
 import type { RefusedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { useCheckInQueue } from '@/features/check-in-queue/useCheckInQueue'
-import type { PlanItem } from '@/pure/types'
-import { CheckInRefused } from './CheckInRefused'
+import type { EventDetail, PlanItem } from '@/pure/types'
+import { CheckInRefused, useNotAtOnce } from './CheckInRefused'
 
 interface RefusedProps {
   readonly refusal: RefusedCheckIn
@@ -20,8 +21,14 @@ function Refused({ refusal, onClose }: RefusedProps): ReactElement {
   const { mode } = useData()
   const client = useQueryClient()
   const state = useEvent(eventId)
+  const closeOnBack = useNotAtOnce(onClose)
   // As it was when this came up: the event is loaded again, maybe with another plan, or is gone.
-  const [first] = useState(() => loadedEvent(client, mode, eventId))
+  // Only the event on its own has a plan, however old it is.
+  const [first] = useState(
+    () =>
+      client.getQueryData<EventDetail>(eventKey(mode, eventId)) ??
+      loadedEvent(client, mode, eventId),
+  )
   const isWhole = first !== undefined && 'plan' in first
   const event = !isWhole && state.status === 'ready' ? state.event : first
   let items: readonly PlanItem[] = []
@@ -30,19 +37,21 @@ function Refused({ refusal, onClose }: RefusedProps): ReactElement {
   }
 
   return (
-    <CheckInRefused
-      title={event?.title}
-      code={code}
-      request={checkIn}
-      items={items}
-      onClose={onClose}
-    />
+    <Overlay onBack={closeOnBack}>
+      <CheckInRefused
+        title={event?.title}
+        code={code}
+        request={checkIn}
+        items={items}
+        onClose={onClose}
+      />
+    </Overlay>
   )
 }
 
 /**
  * Over whatever screen the person is on: the check-ins the server didn't take, one at a time. Not
- * during a sign-out, whose question is a `Modal` too: an iPhone shows only one.
+ * during a sign-out, which asks its own question about them.
  */
 export function RefusedCheckIns(): ReactElement | null {
   const { checkIns, ready } = useData()
@@ -50,15 +59,13 @@ export function RefusedCheckIns(): ReactElement | null {
   const signingOut = useSession((session) => session.signingOut)
   const [refusal] = refused
   if (refusal === undefined || !ready || signingOut) return null
-  const close = (): void => void dismiss(refusal)
 
   return (
-    <Modal testID="refused" animationType="fade" onRequestClose={close}>
-      <Refused
-        key={`${refusal.eventId} ${refusal.checkIn.checkedInAt}`}
-        refusal={refusal}
-        onClose={close}
-      />
-    </Modal>
+    <Refused
+      // Each one comes up anew: its title is read, and it doesn't close at once.
+      key={`${refusal.eventId} ${refusal.checkIn.checkedInAt}`}
+      refusal={refusal}
+      onClose={() => void dismiss(refusal)}
+    />
   )
 }
