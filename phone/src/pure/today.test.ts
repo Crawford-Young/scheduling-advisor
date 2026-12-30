@@ -20,6 +20,7 @@ function event(id: string, start: string, over: Partial<ScheduleEvent> = {}): Sc
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
     ...over,
   }
 }
