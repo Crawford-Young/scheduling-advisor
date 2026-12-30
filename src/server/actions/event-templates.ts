@@ -26,7 +26,7 @@ import {
   type SaveTemplateResult,
   type TemplateFailure,
 } from '@/lib/event-templates'
-import { detailsStill } from '@/server/core/shared-blocks'
+import { detailsStill } from '@/server/details-still'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies an event id
