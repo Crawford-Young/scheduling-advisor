@@ -218,6 +218,58 @@ describe('the path', () => {
   })
 })
 
+describe('the path as a list', () => {
+  it('is a list of items, each still read as its own one text', async () => {
+    await show({ events: [STRETCH, STRENGTH] })
+
+    expect(screen.getByTestId('habit-path').props.role).toBe('list')
+    expect(screen.getByTestId('habit-path').props.accessible).toBeUndefined()
+    for (const id of ['stretch', 'strength']) {
+      expect(screen.getByTestId(`step-${id}`).props.role).toBe('listitem')
+      expect(screen.getByTestId(`step-${id}`).props.accessible).toBeUndefined()
+    }
+    expect(screen.getByLabelText('Morning walk, done at 7:20 AM')).toBeOnTheScreen()
+    expect(screen.getByRole('button', { name: 'Open session, Strength plan' })).toBeOnTheScreen()
+  })
+})
+
+describe('said aloud on iOS', () => {
+  const failed = { status: 'error', reason: 'failed', retry: jest.fn() } as const
+  const announced = (): jest.SpyInstance =>
+    jest
+      .spyOn(ReactNative.AccessibilityInfo, 'announceForAccessibility')
+      .mockImplementation(() => undefined)
+
+  it('says a notice once, when it appears', async () => {
+    jest.replaceProperty(ReactNative.Platform, 'OS', 'ios')
+    const say = announced()
+    const week = makeWeek({ stale: 'offline', truncated: true })
+    const { rerender } = await render(<TodayView week={week} />)
+    await rerender(<TodayView week={{ ...week, nowMs: week.nowMs + 60_000 }} />)
+
+    expect(say.mock.calls).toEqual([['Offline. Loaded at 4:50 PM.'], ['Some events are left out.']])
+  })
+
+  it('says why nothing loaded', async () => {
+    jest.replaceProperty(ReactNative.Platform, 'OS', 'ios')
+    const say = announced()
+    await render(<TodayView week={failed} />)
+
+    expect(say.mock.calls).toEqual([['Your day did not load.']])
+  })
+
+  it('leaves it to the live region on Android', async () => {
+    jest.replaceProperty(ReactNative.Platform, 'OS', 'android')
+    const say = announced()
+    await show({ stale: 'offline' })
+    await screen.unmount()
+    await render(<TodayView week={failed} />)
+
+    expect(say).not.toHaveBeenCalled()
+    expect(screen.getByText('Your day did not load.').props.accessibilityLiveRegion).toBe('polite')
+  })
+})
+
 describe('the rest of the day', () => {
   it('lists the other events with their times, and says which are fixed', async () => {
     await show({ events: [CALL, ERRAND, STRENGTH] })
@@ -232,8 +284,23 @@ describe('the rest of the day', () => {
 
     const bars = screen.getAllByTestId('event-color', { includeHiddenElements: true })
     expect(bars).toHaveLength(2)
-    expect(bars[0]).toHaveStyle({ backgroundColor: eventColor('green') })
-    expect(bars[1]).toHaveStyle({ backgroundColor: eventColor('violet') })
+    expect(bars[0]).toHaveStyle({
+      backgroundColor: eventColor({ color: 'green', colorHex: null }, 'light'),
+    })
+    expect(bars[1]).toHaveStyle({
+      backgroundColor: eventColor({ color: 'violet', colorHex: null }, 'light'),
+    })
+  })
+
+  it('draws the calendar colour over the named one, for the theme shown', async () => {
+    jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue('dark')
+    const event = { ...ERRAND, colorHex: '#000000' }
+    await show({ events: [event] })
+
+    expect(screen.getByTestId('event-color', { includeHiddenElements: true })).toHaveStyle({
+      backgroundColor: eventColor(event, 'dark'),
+    })
+    expect(eventColor(event, 'dark')).not.toBe(eventColor(ERRAND, 'dark'))
   })
 
   it('puts the time over the title when the text is large', async () => {
@@ -323,6 +390,13 @@ describe('old and missing data', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
+  it('says only when a week from the phone was loaded, while it loads', async () => {
+    await show({ stale: 'kept', loadedAtMs: Date.parse(at('07:40')) })
+
+    expect(screen.getByText('Loaded at 7:40 AM.')).toBeOnTheScreen()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
   it('says when events are left out', async () => {
     await show({ truncated: true })
 
@@ -361,6 +435,7 @@ describe('without a week', () => {
   it.each([
     ['offline', "You're offline and nothing is saved yet."],
     ['failed', 'Your day did not load.'],
+    ['offline-week', "You're offline. This week isn't loaded yet and needs a connection."],
   ] as const)('says why nothing loaded (%s), with a way to try again', async (reason, text) => {
     const retry = jest.fn()
     await render(<TodayView week={{ status: 'error', reason, retry }} />)

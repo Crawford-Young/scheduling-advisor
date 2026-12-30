@@ -1,4 +1,4 @@
-/** For tests only: the WCAG contrast of two colours written as RGB triplets. */
+/** The WCAG contrast of two colours written as RGB triplets. */
 
 function luminance(triplet: string): number {
   const [r = 0, g = 0, b = 0] = triplet.split(' ').map((part) => {

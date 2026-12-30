@@ -19,7 +19,7 @@ interface RowProps {
 }
 
 function Row({ row }: RowProps): ReactElement {
-  const { color } = useTheme()
+  const { color, scheme } = useTheme()
   const { fontScale } = useWindowDimensions()
   const stacked = fontScale > MAX_COLUMN_SCALE
   const { event, timeText } = row
@@ -36,7 +36,7 @@ function Row({ row }: RowProps): ReactElement {
     <View
       testID="event-color"
       className={`w-1 rounded-full ${stacked ? 'self-stretch' : 'h-[26px]'}`}
-      style={{ backgroundColor: eventColor(event.color) }}
+      style={{ backgroundColor: eventColor(event, scheme) }}
     />
   )
   const title = (
