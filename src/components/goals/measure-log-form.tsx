@@ -2,15 +2,24 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { logMeasureEntry, updateMeasureEntry } from '@/server/actions/measures'
+import { logMeasureEntry, saveMeasureEntryChanges } from '@/server/actions/measures'
+import { UnsureSave } from '@/components/forms/unsure-save'
+import { changedValues } from '@/lib/field-changes'
+import { mayBeStored } from '@/lib/may-be-stored'
 import { actionErrorText } from '@/lib/goals/builder'
 import type { EntryView, MeasureView } from '@/lib/goals/view'
 import { shiftDate } from '@/lib/day-rating'
-import { MAX_BACKFILL_DAYS, MAX_ENTRY_NOTE, type EntryUnit } from '@/lib/schemas/goals'
+import {
+  ENTRY_SAVE_FAILED,
+  MAX_BACKFILL_DAYS,
+  MAX_ENTRY_NOTE,
+  type EntryUnit,
+  type MeasureEntryChanges,
+} from '@/lib/schemas/goals'
 import { boxText, parseTypedNumber } from '@/lib/typed-number'
-import { CANONICAL_UNITS } from '@/lib/units'
 import { Input } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
+import { UnsureLog } from './unsure-log'
 import { FormField, SELECT_CLASS, type FieldAria } from './form-field'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -19,21 +28,35 @@ const ENTER_VALUE = 'Enter a value'
 const NOT_NEGATIVE = 'Enter zero or more'
 const SAVE_FAILED = 'Could not log the entry. Try again.'
 const EDIT_FAILED = 'Could not save the entry. Try again.'
+/** Save while a save may or may not be stored: reachable and named, but it sends nothing. */
+const UNSURE_SAVE_CLASS =
+  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-primary'
+
+/**
+ * Measures whose last log has no clear answer, so far or for good. Kept outside
+ * the form, since Back draws a new one over the list as it was; only in this
+ * tab's memory, so a reload ends it.
+ */
+const unansweredLogs = new Set<string>()
 
 export type LoggedMeasure = Pick<
   MeasureView,
   'id' | 'name' | 'dimension' | 'freeUnit' | 'inputUnit'
 >
-export type EditedEntry = Pick<EntryView, 'id' | 'date' | 'value' | 'typed' | 'note'>
+export type EditedEntry = Pick<EntryView, 'id' | 'date' | 'typed' | 'note'>
 
 interface MeasureLogFormProps {
   readonly measure: LoggedMeasure
   /** The viewer's local date from the server: the newest day an entry may name. */
   readonly today: string
-  /** Edits this entry (`updateMeasureEntry`) instead of logging a new one. */
+  /** Edits this entry (`saveMeasureEntryChanges`) instead of logging a new one. */
   readonly entry?: EditedEntry
   /** Called once an edit is saved, before the page refreshes. */
   readonly onSaved?: () => void
+  /** An edit of this entry may or may not be stored: Save sends nothing until a reload. */
+  readonly unsure?: boolean
+  /** Told when an edit's save got no clear answer, so opening the entry again still says so. */
+  readonly onUnsure?: () => void
   /** Told when a save starts and settles, so a dialog can stay open meanwhile. */
   readonly onPendingChange?: (pending: boolean) => void
 }
@@ -71,10 +94,10 @@ interface ParsedError {
 
 type Parsed = ParsedValue | ParsedError
 
-/** The value an entry is saved with, and its unit when the measure has one. */
-interface SentValue {
-  readonly value: number
-  readonly unit?: EntryUnit
+/** The day and the note as saved: a blank note is none. */
+interface DayAndNote {
+  readonly date: string
+  readonly note: string | null
 }
 
 // The server range-checks what arrives, so blank, unreadable and negative are
@@ -110,24 +133,33 @@ function valueLabel(measure: LoggedMeasure): string {
 
 /**
  * Logs one value for a measure on today or a day in the backfill window, or,
- * given an `entry`, edits that entry's value, day and note.
+ * given an `entry`, sends what was changed in that entry's value, day and note.
  */
 export function MeasureLogForm({
   measure,
   today,
   entry,
   onSaved,
+  unsure = false,
+  onUnsure,
   onPendingChange,
 }: MeasureLogFormProps): React.JSX.Element {
   const router = useRouter()
   const prefix = entry === undefined ? `log-${measure.id}` : `edit-${entry.id}`
   const [opening] = React.useState(() => openingTexts(entry))
+  const [opened] = React.useState<DayAndNote>(() => ({
+    date: entry?.date ?? today,
+    note: entry?.note ?? null,
+  }))
+  const [unknown, setUnknown] = React.useState(
+    () => unsure || (entry === undefined && unansweredLogs.has(measure.id)),
+  )
   const [amount, setAmount] = React.useState(opening.amount)
   const [hours, setHours] = React.useState(opening.hours)
   const [minutes, setMinutes] = React.useState(opening.minutes)
   const [done, setDone] = React.useState(opening.done)
-  const [date, setDate] = React.useState(entry?.date ?? today)
-  const [note, setNote] = React.useState(entry?.note ?? '')
+  const [date, setDate] = React.useState(opened.date)
+  const [note, setNote] = React.useState(opened.note ?? '')
   const [fieldError, setFieldError] = React.useState<string | undefined>(undefined)
   const [faulty, setFaulty] = React.useState<readonly DurationField[]>([])
   const [formError, setFormError] = React.useState<string | null>(null)
@@ -144,72 +176,91 @@ export function MeasureLogForm({
     return parseAmount(amount)
   }
 
-  /**
-   * The value to send. An edit that left the value fields as they opened sends
-   * the stored value (in its canonical unit, `CANONICAL_UNITS`), so display rounding
-   * never moves it.
-   */
-  function sent(result: ParsedValue): SentValue {
-    const untouched =
-      amount === opening.amount &&
-      hours === opening.hours &&
-      minutes === opening.minutes &&
-      done === opening.done
-    if (entry !== undefined && untouched) {
-      if (measure.inputUnit === null) return { value: entry.value }
-      const stored =
-        measure.dimension === 'mass' ? CANONICAL_UNITS.massUnit : CANONICAL_UNITS.distanceUnit
-      return { value: entry.value, unit: stored }
+  function valueTouched(): boolean {
+    return (
+      amount !== opening.amount ||
+      hours !== opening.hours ||
+      minutes !== opening.minutes ||
+      done !== opening.done
+    )
+  }
+
+  /** Sends what was changed since the form opened; answers the refusal to show, if any. */
+  async function saveChanges(changes: MeasureEntryChanges): Promise<string | null> {
+    try {
+      const saved = await saveMeasureEntryChanges(changes)
+      if (!('error' in saved)) {
+        onSaved?.()
+        router.refresh()
+        return null
+      }
+      if (saved.error !== ENTRY_SAVE_FAILED) return actionErrorText(saved.error, EDIT_FAILED)
+    } catch (error) {
+      noticeActionError(error)
+      if (!mayBeStored(error)) return null
     }
-    return measure.inputUnit === null
-      ? { value: result.value }
-      : { value: result.value, unit: measure.inputUnit }
+    setUnknown(true)
+    onUnsure?.()
+    return null
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
+    if (unknown) return
     setLogged(false)
     setFormError(null)
-    const result = parsed()
-    if ('error' in result) {
+    // A value left as it opened is not sent, so display rounding never moves it.
+    const result = entry !== undefined && !valueTouched() ? null : parsed()
+    if (result !== null && 'error' in result) {
       setFieldError(result.error)
       setFaulty(result.fields ?? [])
       return
     }
     setFieldError(undefined)
     setFaulty([])
-    const trimmed = note.trim()
+    const typed: DayAndNote = { date, note: note.trim() || null }
+    const unit: { unit?: EntryUnit } = measure.inputUnit === null ? {} : { unit: measure.inputUnit }
+    if (entry !== undefined) {
+      const changes: MeasureEntryChanges = {
+        id: entry.id,
+        ...(result === null ? {} : { value: { amount: result.value, ...unit } }),
+        ...changedValues(opened, typed),
+      }
+      startTransition(async () => setFormError(await saveChanges(changes)))
+      return
+    }
     const input = {
       measureId: measure.id,
-      ...sent(result),
+      value: (result as ParsedValue).value,
+      ...unit,
       date,
-      ...(trimmed === '' ? {} : { note: trimmed }),
+      ...(typed.note === null ? {} : { note: typed.note }),
     }
-    const failed = entry === undefined ? SAVE_FAILED : EDIT_FAILED
     startTransition(async () => {
       let saved: Awaited<ReturnType<typeof logMeasureEntry>>
+      unansweredLogs.add(measure.id)
       try {
-        saved =
-          entry === undefined
-            ? await logMeasureEntry(input)
-            : await updateMeasureEntry({ id: entry.id, ...input })
+        saved = await logMeasureEntry(input)
       } catch (error) {
         noticeActionError(error)
-        saved = { error: failed }
-      }
-      if ('error' in saved) {
-        setFormError(actionErrorText(saved.error, failed))
+        if (mayBeStored(error)) setUnknown(true)
+        else unansweredLogs.delete(measure.id)
         return
       }
-      if (entry === undefined) {
-        setAmount('')
-        setHours('')
-        setMinutes('')
-        setNote('')
-        setLogged(true)
-      } else {
-        onSaved?.()
+      if ('error' in saved && saved.error === ENTRY_SAVE_FAILED) {
+        setUnknown(true)
+        return
       }
+      unansweredLogs.delete(measure.id)
+      if ('error' in saved) {
+        setFormError(actionErrorText(saved.error, SAVE_FAILED))
+        return
+      }
+      setAmount('')
+      setHours('')
+      setMinutes('')
+      setNote('')
+      setLogged(true)
       router.refresh()
     })
   }
@@ -318,12 +369,18 @@ export function MeasureLogForm({
         )}
       </FormField>
       <div className="flex flex-wrap items-center gap-3">
-        <HeldButton type="submit" busy={pending}>
+        <HeldButton
+          type="submit"
+          busy={pending}
+          aria-disabled={unknown || undefined}
+          className={unknown ? UNSURE_SAVE_CLASS : undefined}
+        >
           {entry === undefined ? 'Log' : 'Save'}
         </HeldButton>
         <p role="status" className="text-muted-foreground text-sm">
           {logged ? 'Logged.' : ''}
         </p>
+        {unknown && (entry === undefined ? <UnsureLog /> : <UnsureSave />)}
         {formError !== null && (
           <p role="alert" className="text-destructive-text text-sm">
             {formError}

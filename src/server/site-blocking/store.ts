@@ -2,7 +2,16 @@ import { and, asc, eq, gt, isNull, lt, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, siteBlockRules, users } from '@/db/schema'
 import { isUniqueViolation } from '@/lib/db-errors'
-import { MAX_SITE_RULES, storedSiteRule, titleKey, type SiteRule } from '@/lib/site-blocking'
+import { logger } from '@/lib/logger'
+import {
+  MAX_SITE_RULES,
+  mergeRuleTitles,
+  storedSiteRule,
+  titleKey,
+  type SiteRule,
+  type SiteRuleChanges,
+} from '@/lib/site-blocking'
+import { detailsStill } from '@/server/details-still'
 import type { TimedEvent } from './windows'
 
 // The only reader and writer of `site_block_rules` (#841,
@@ -16,8 +25,16 @@ const RULE_COLUMNS = {
   domain: siteBlockRules.domain,
   titles: siteBlockRules.unblockTitles,
 }
+/** How often one edit is merged again when another save changes the titles first. */
+const MAX_SAVE_TRIES = 3
 /** Most series titles offered in the settings dialog. */
 const MAX_TITLE_CHOICES = 200
+
+/** Says why nothing was written; neither the line nor the answer carries a site or a title. */
+function nothingWritten(error: unknown): 'unsaved' {
+  logger.error({ error }, 'site rule not written')
+  return 'unsaved'
+}
 
 /** The caller's rules, by domain. A row that is no rule (`storedSiteRule`) is left out. */
 export async function listSiteRules(userId: string): Promise<readonly SiteRule[]> {
@@ -39,7 +56,7 @@ export async function insertSiteRule(
   userId: string,
   domain: string,
   titles: readonly string[],
-): Promise<SiteRule | 'duplicate' | 'cap'> {
+): Promise<SiteRule | 'duplicate' | 'cap' | 'unsaved'> {
   const result = await db.execute(sql`
     insert into ${siteBlockRules} (user_id, domain, unblock_titles)
     select ${users.id}, ${domain}::text, ${JSON.stringify(titles)}::jsonb
@@ -51,31 +68,56 @@ export async function insertSiteRule(
     returning id`)
   const [row] = result.rows as unknown as readonly Pick<SiteRule, 'id'>[]
   if (row) return { id: row.id, domain, titles }
-  const [existing] = await db
-    .select({ id: siteBlockRules.id })
-    .from(siteBlockRules)
-    .where(and(eq(siteBlockRules.userId, userId), eq(siteBlockRules.domain, domain)))
-  return existing ? 'duplicate' : 'cap'
+  try {
+    const rules = await db
+      .select({ domain: siteBlockRules.domain })
+      .from(siteBlockRules)
+      .where(eq(siteBlockRules.userId, userId))
+    if (rules.some((rule) => rule.domain === domain)) return 'duplicate'
+    // Neither stands now: the rule in the way was removed after the insert.
+    return rules.length < MAX_SITE_RULES ? 'unsaved' : 'cap'
+  } catch (error) {
+    return nothingWritten(error)
+  }
 }
 
-/** Changes one of the caller's rules, or says why not. */
+/**
+ * Makes these changes to one of the caller's rules, or says why not. Titles are
+ * merged over those stored and written only while those still stand, else worked
+ * out again (neon-http has no transactions), so two saves both count.
+ */
 export async function changeSiteRule(
   userId: string,
   id: string,
-  domain: string,
-  titles: readonly string[],
-): Promise<SiteRule | 'duplicate' | 'not_found'> {
-  try {
-    const [row] = await db
-      .update(siteBlockRules)
-      .set({ domain, unblockTitles: titles, updatedAt: new Date() })
-      .where(and(eq(siteBlockRules.id, id), eq(siteBlockRules.userId, userId)))
-      .returning(RULE_COLUMNS)
-    return row ?? 'not_found'
-  } catch (error) {
-    if (isUniqueViolation(error)) return 'duplicate'
-    throw error
+  { site, titles }: SiteRuleChanges,
+): Promise<SiteRule | 'duplicate' | 'full' | 'not_found' | 'unsaved'> {
+  const owned = and(eq(siteBlockRules.id, id), eq(siteBlockRules.userId, userId))
+  for (let tries = 0; tries < MAX_SAVE_TRIES; tries++) {
+    let row
+    try {
+      // Every earlier try's write matched nothing, so a failed read has stored nothing.
+      ;[row] = await db.select(RULE_COLUMNS).from(siteBlockRules).where(owned)
+    } catch (error) {
+      return nothingWritten(error)
+    }
+    const rule = row && storedSiteRule(row)
+    if (!row || !rule) return 'not_found'
+    if (site === undefined && titles === undefined) return rule
+    const merged = titles && mergeRuleTitles(titles, rule.titles)
+    if (merged === null) return 'full'
+    try {
+      const [saved] = await db
+        .update(siteBlockRules)
+        .set({ domain: site, unblockTitles: merged, updatedAt: new Date() })
+        .where(and(owned, merged && detailsStill(siteBlockRules.unblockTitles, row.titles)))
+        .returning(RULE_COLUMNS)
+      if (saved) return saved
+    } catch (error) {
+      if (isUniqueViolation(error)) return 'duplicate'
+      throw error
+    }
   }
+  return nothingWritten(new Error('The titles of a rule kept changing'))
 }
 
 /** Removes one of the caller's rules; an id that matches nothing removes nothing. */

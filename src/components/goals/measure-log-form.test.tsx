@@ -1,10 +1,16 @@
 import type { ReactElement } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MeasureView } from '@/lib/goals/view'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { NOTHING_SAVED } from '@/lib/refusals'
+import { ENTRY_SAVE_FAILED } from '@/lib/schemas/goals'
 import { MeasureLogForm } from './measure-log-form'
+import { UNSURE_LOG } from './unsure-log'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const logMock = vi.hoisted(() => vi.fn())
@@ -16,14 +22,14 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: (input: unknown) => logMock(input),
-  updateMeasureEntry: (input: unknown) => updateMock(input),
+  saveMeasureEntryChanges: (input: unknown) => updateMock(input),
 }))
 
 const MEASURE_ID = '33333333-3333-4333-8333-333333333333'
 const TODAY = '2027-02-18'
 const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
 /** 80 kg stored, shown to a pounds user as 176.4 lb. */
-const ENTRY = { id: ENTRY_ID, date: '2027-02-14', value: 80, typed: 176.4, note: 'Morning' }
+const ENTRY = { id: ENTRY_ID, date: '2027-02-14', typed: 176.4, note: 'Morning' }
 
 function measure(overrides: Partial<MeasureView> = {}): MeasureView {
   return {
@@ -37,6 +43,9 @@ function measure(overrides: Partial<MeasureView> = {}): MeasureView {
     ...overrides,
   }
 }
+
+/** A measure no other test logs: an unanswered log is remembered until a reload. */
+const oneOff = (): MeasureView => measure({ id: crypto.randomUUID() })
 
 function form(name = 'Log Weight'): ReturnType<typeof within> {
   return within(screen.getByRole('form', { name }))
@@ -170,6 +179,12 @@ describe('MeasureLogForm', () => {
     expect(logMock).not.toHaveBeenCalled()
   })
 
+  it('is not dimmed while the page loads: only an unclear save dims Log', () => {
+    const html = renderToString(<MeasureLogForm measure={measure()} today={TODAY} />)
+    expect(html).toContain('aria-disabled="true"')
+    expect(html).not.toContain('aria-disabled:opacity')
+  })
+
   describe('a duration', () => {
     const sleep = (): ReactElement => (
       <MeasureLogForm
@@ -242,20 +257,111 @@ describe('MeasureLogForm', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('shows the save error and re-enables Log when the action throws', async () => {
+  it('keeps what was typed and logs again after a refusal that nothing was saved', async () => {
     const user = userEvent.setup()
-    logMock.mockRejectedValue(new Error('network down'))
+    logMock.mockResolvedValue({ error: NOTHING_SAVED })
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const value = form().getByLabelText('Value (lb)')
+    const log = form().getByRole('button', { name: 'Log' })
+    await user.type(value, '170')
+    await user.click(log)
+    expect(await form().findByRole('alert')).toHaveTextContent(NOTHING_SAVED)
+    expect(value).toHaveValue('170')
+    await waitFor(() => expect(log).not.toHaveAttribute('aria-disabled', 'true'))
+    await user.click(log)
+    await waitFor(() => expect(logMock).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    ['no answer came', () => logMock.mockRejectedValue(new TypeError('Failed to fetch'))],
+    [
+      'the write answered that it failed',
+      () => logMock.mockResolvedValue({ error: ENTRY_SAVE_FAILED }),
+    ],
+  ])('keeps what was typed and logs nothing more when %s', async (_name, answer) => {
+    const user = userEvent.setup()
+    answer()
+    const { container } = render(<MeasureLogForm measure={oneOff()} today={TODAY} />)
+    const f = form()
+    const value = f.getByLabelText('Value (lb)')
+    const log = f.getByRole('button', { name: 'Log' })
+    await user.type(value, '170')
+    await user.click(log)
+    expect(await f.findByRole('alert')).toHaveTextContent(UNSURE_LOG)
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => undefined)
+    await user.click(f.getByRole('button', { name: 'Reload' }))
+    expect(reload).toHaveBeenCalled()
+    await waitFor(() => expect(log).not.toHaveClass('pointer-events-none'))
+    expect(log).toHaveAttribute('aria-disabled', 'true')
+    await user.click(log)
+    await user.type(value, '{Enter}')
+    expect(logMock).toHaveBeenCalledOnce()
+    expect(value).toHaveValue('170')
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it.each([
+    ['was lost', true],
+    ['is still out', false],
+  ])('still says so on coming back to the page when the answer %s', async (_name, lost) => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    if (lost) logMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    else logMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    const logged = oneOff()
+    const left = render(<MeasureLogForm measure={logged} today={TODAY} />)
+    await user.type(form().getByLabelText('Value (lb)'), '170')
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    if (lost) await form().findByRole('alert')
+    left.unmount()
+
+    const back = render(<MeasureLogForm measure={logged} today={TODAY} />)
+    expect(form().getByRole('alert')).toHaveTextContent(UNSURE_LOG)
+    await user.type(form().getByLabelText('Value (lb)'), '170{Enter}')
+    expect(logMock).toHaveBeenCalledOnce()
+    back.unmount()
+    await act(async () => settle({ data: { id: 'e1' } }))
+
+    render(<MeasureLogForm measure={oneOff()} today={TODAY} />)
+    expect(form().queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['stored', () => logMock.mockResolvedValue({ data: { id: 'e1' } })],
+    ['refused', () => logMock.mockResolvedValue({ error: NOTHING_SAVED })],
+    ['turned away', () => logMock.mockRejectedValue(new Error(SIGNED_OUT_ACTION_MESSAGE))],
+  ])('is ready to log on coming back after one was %s', async (_name, answer) => {
+    const user = userEvent.setup()
+    answer()
+    const logged = oneOff()
+    const left = render(<MeasureLogForm measure={logged} today={TODAY} />)
+    await user.type(form().getByLabelText('Value (lb)'), '170')
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    await waitFor(() =>
+      expect(form().getByRole('button', { name: 'Log' })).not.toHaveAttribute(
+        'aria-disabled',
+        'true',
+      ),
+    )
+    left.unmount()
+    render(<MeasureLogForm measure={logged} today={TODAY} />)
+    expect(form().queryByRole('alert')).not.toBeInTheDocument()
+    expect(form().getByRole('button', { name: 'Log' })).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('takes another try after one was turned away signed out', async () => {
+    const user = userEvent.setup()
+    logMock.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE))
     render(<MeasureLogForm measure={measure()} today={TODAY} />)
     const f = form()
     await user.type(f.getByLabelText('Value (lb)'), '170')
-    await user.click(f.getByRole('button', { name: 'Log' }))
-    expect(await f.findByRole('alert')).toHaveTextContent('Could not log the entry. Try again.')
-    // The error renders inside the transition; `pending` clears on a later commit.
-    await waitFor(() =>
-      expect(f.getByRole('button', { name: 'Log' })).not.toHaveAttribute('aria-disabled'),
-    )
-    expect(f.getByLabelText('Value (lb)')).toHaveValue('170')
-    expect(refreshMock).not.toHaveBeenCalled()
+    const log = f.getByRole('button', { name: 'Log' })
+    await user.click(log)
+    await waitFor(() => expect(log).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(f.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(log)
+    await waitFor(() => expect(logMock).toHaveBeenCalledTimes(2))
   })
 
   it('keeps focus on Log while it saves and ignores a repeat press', async () => {
@@ -289,7 +395,7 @@ describe('MeasureLogForm', () => {
   describe('editing an entry', () => {
     const EDIT = 'Edit Weight entry'
 
-    it('opens with the entry’s value, day and note, and saves an untouched value as stored', async () => {
+    it('opens with the entry’s value, day and note, and sends only the changed note', async () => {
       const user = userEvent.setup()
       const onSaved = vi.fn()
       render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onSaved={onSaved} />)
@@ -301,15 +407,7 @@ describe('MeasureLogForm', () => {
       await user.type(f.getByLabelText('Note (optional)'), 'New scale')
       await user.click(f.getByRole('button', { name: 'Save' }))
       await waitFor(() => expect(onSaved).toHaveBeenCalled())
-      // Display rounding never moves a value the person left alone: it goes back in kg, exact.
-      expect(updateMock).toHaveBeenCalledWith({
-        id: ENTRY_ID,
-        measureId: MEASURE_ID,
-        value: 80,
-        unit: 'kg',
-        date: '2027-02-14',
-        note: 'New scale',
-      })
+      expect(updateMock).toHaveBeenCalledWith({ id: ENTRY_ID, note: 'New scale' })
       expect(refreshMock).toHaveBeenCalled()
       expect(logMock).not.toHaveBeenCalled()
     })
@@ -338,7 +436,7 @@ describe('MeasureLogForm', () => {
       await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false))
     })
 
-    it('sends a changed value in the preferred unit, a new day and no emptied note', async () => {
+    it('sends a changed value in the preferred unit, a new day and an emptied note', async () => {
       const user = userEvent.setup()
       render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} />)
       const f = form(EDIT)
@@ -351,20 +449,19 @@ describe('MeasureLogForm', () => {
       await waitFor(() => expect(refreshMock).toHaveBeenCalled())
       expect(updateMock.mock.lastCall?.[0]).toEqual({
         id: ENTRY_ID,
-        measureId: MEASURE_ID,
-        value: 175,
-        unit: 'lb',
+        value: { amount: 175, unit: 'lb' },
         date: '2027-02-15',
+        note: null,
       })
     })
 
-    it('sends an untouched distance back in km', async () => {
+    it('sends nothing but the id when nothing was changed', async () => {
       const user = userEvent.setup()
       render(
         <MeasureLogForm
           measure={measure({ name: 'Run', dimension: 'distance', inputUnit: 'mi' })}
           today={TODAY}
-          entry={{ ...ENTRY, value: 18, typed: 11.18, note: null }}
+          entry={{ ...ENTRY, typed: 11.18, note: null }}
         />,
       )
       const f = form('Edit Run entry')
@@ -372,35 +469,26 @@ describe('MeasureLogForm', () => {
       expect(f.getByLabelText('Note (optional)')).toHaveValue('')
       await user.click(f.getByRole('button', { name: 'Save' }))
       await waitFor(() => expect(updateMock).toHaveBeenCalled())
-      expect(updateMock.mock.lastCall?.[0]).toMatchObject({ value: 18, unit: 'km' })
+      expect(updateMock.mock.lastCall?.[0]).toEqual({ id: ENTRY_ID })
     })
 
-    it('opens a duration as hours and minutes and sends an untouched one as stored', async () => {
+    it('opens a duration as hours and minutes and sends it once changed', async () => {
       const user = userEvent.setup()
       render(
         <MeasureLogForm
           measure={measure({ name: 'Sleep', dimension: 'duration', inputUnit: null })}
           today={TODAY}
-          entry={{ ...ENTRY, value: 450.4, typed: 450 }}
+          entry={{ ...ENTRY, typed: 450 }}
         />,
       )
       const f = form('Edit Sleep entry')
       expect(f.getByLabelText('Hours')).toHaveValue('7')
       expect(f.getByLabelText('Minutes')).toHaveValue('30')
-      await user.click(f.getByRole('button', { name: 'Save' }))
-      await waitFor(() => expect(updateMock).toHaveBeenCalled())
-      expect(updateMock.mock.lastCall?.[0]).toEqual({
-        id: ENTRY_ID,
-        measureId: MEASURE_ID,
-        value: 450.4,
-        date: '2027-02-14',
-        note: 'Morning',
-      })
       await user.clear(f.getByLabelText('Minutes'))
       await user.type(f.getByLabelText('Minutes'), '45')
       await user.click(f.getByRole('button', { name: 'Save' }))
-      await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(2))
-      expect(updateMock.mock.lastCall?.[0]).toMatchObject({ value: 465 })
+      await waitFor(() => expect(updateMock).toHaveBeenCalled())
+      expect(updateMock.mock.lastCall?.[0]).toEqual({ id: ENTRY_ID, value: { amount: 465 } })
     })
 
     it('opens a done entry on its result', () => {
@@ -408,7 +496,7 @@ describe('MeasureLogForm', () => {
         <MeasureLogForm
           measure={measure({ name: 'Stretch', dimension: 'done', inputUnit: null })}
           today={TODAY}
-          entry={{ ...ENTRY, value: 0, typed: 0 }}
+          entry={{ ...ENTRY, typed: 0 }}
         />,
       )
       expect(form('Edit Stretch entry').getByLabelText('Result')).toHaveValue('0')
@@ -428,21 +516,61 @@ describe('MeasureLogForm', () => {
       expect(date).toHaveAttribute('max', TODAY)
     })
 
-    it('shows a refusal or a failed save, and stays open', async () => {
+    it.each([
+      [
+        'was refused',
+        () => updateMock.mockResolvedValueOnce({ error: 'Entry not found' }),
+        'Entry not found',
+      ],
+      [
+        'was turned away signed out',
+        () => updateMock.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE)),
+        null,
+      ],
+    ])('stays open and takes another save after one %s', async (_name, answer, shown) => {
       const user = userEvent.setup()
       const onSaved = vi.fn()
-      updateMock.mockResolvedValueOnce({ error: 'Entry not found' })
+      answer()
       render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onSaved={onSaved} />)
       const f = form(EDIT)
-      await user.click(f.getByRole('button', { name: 'Save' }))
-      expect(await f.findByRole('alert')).toHaveTextContent('Entry not found')
-      updateMock.mockRejectedValueOnce(new Error('network down'))
-      await user.click(f.getByRole('button', { name: 'Save' }))
-      await waitFor(() =>
-        expect(f.getByRole('alert')).toHaveTextContent('Could not save the entry. Try again.'),
-      )
+      const save = f.getByRole('button', { name: 'Save' })
+      await user.click(save)
+      await waitFor(() => expect(save).not.toHaveAttribute('aria-disabled', 'true'))
+      expect(f.queryByRole('alert')?.textContent ?? null).toBe(shown)
       expect(onSaved).not.toHaveBeenCalled()
+      await user.click(save)
+      await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    })
+
+    it.each([
+      ['no answer came', () => updateMock.mockRejectedValue(new TypeError('Failed to fetch'))],
+      [
+        'the write answered that it failed',
+        () => updateMock.mockResolvedValue({ error: ENTRY_SAVE_FAILED }),
+      ],
+    ])('keeps what was typed and sends nothing more when %s', async (_name, answer) => {
+      const user = userEvent.setup()
+      const onUnsure = vi.fn()
+      answer()
+      const { container } = render(
+        <MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onUnsure={onUnsure} />,
+      )
+      const f = form(EDIT)
+      const note = f.getByLabelText('Note (optional)')
+      const save = f.getByRole('button', { name: 'Save' })
+      await user.type(note, '!')
+      await user.click(save)
+      expect(await f.findByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+      expect(f.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+      await waitFor(() => expect(save).not.toHaveClass('pointer-events-none'))
+      expect(save).toHaveAttribute('aria-disabled', 'true')
+      await user.click(save)
+      await user.type(note, '{Enter}')
+      expect(updateMock).toHaveBeenCalledOnce()
+      expect(note).toHaveValue('Morning!')
+      expect(onUnsure).toHaveBeenCalledOnce()
       expect(refreshMock).not.toHaveBeenCalled()
+      expect(await axe(container)).toHaveNoViolations()
     })
   })
 })
@@ -505,14 +633,14 @@ describe('MeasureLogForm typed numbers', () => {
       <MeasureLogForm
         measure={measure({ dimension: 'free', freeUnit: 'l', inputUnit: null })}
         today={TODAY}
-        entry={{ ...ENTRY, value: 1.125, typed: 1.125 }}
+        entry={{ ...ENTRY, typed: 1.125 }}
       />,
     )
     const f = form('Edit Weight entry')
     await user.type(f.getByLabelText('Note (optional)'), '!')
     await user.click(f.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(updateMock).toHaveBeenCalled())
-    expect(updateMock.mock.calls[0]![0]).toMatchObject({ value: 1.125 })
+    expect(updateMock.mock.calls[0]![0]).toEqual({ id: ENTRY_ID, note: 'Morning!' })
   })
 
   it.each([

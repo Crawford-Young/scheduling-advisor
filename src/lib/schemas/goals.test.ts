@@ -44,7 +44,7 @@ import {
   targetDateError,
   targetStartError,
   unlinkSeriesSchema,
-  updateMeasureEntrySchema,
+  measureEntryChangesSchema,
 } from './goals'
 
 const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
@@ -536,35 +536,42 @@ describe('logMeasureEntrySchema', () => {
   })
 })
 
-describe('updateMeasureEntrySchema', () => {
+describe('measureEntryChangesSchema', () => {
   const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
-  const edit = { id: ENTRY_ID, value: 18, unit: 'km', date: '2027-02-16' }
-  const parses = (input: unknown): boolean => updateMeasureEntrySchema.safeParse(input).success
+  const parse = (changes: object): unknown =>
+    measureEntryChangesSchema.parse({ id: ENTRY_ID, ...changes })
+  const parses = (changes: object): boolean =>
+    measureEntryChangesSchema.safeParse({ id: ENTRY_ID, ...changes }).success
 
-  it('accepts an entry id with a value and date, and an optional measure id', () => {
-    expect(updateMeasureEntrySchema.parse(edit)).toEqual(edit)
-    expect(parses({ ...edit, measureId: MEASURE_ID })).toBe(true)
-    expect(parses({ id: ENTRY_ID, value: 3, date: '2027-02-16' })).toBe(true)
+  it('takes any of the value, the day and the note, and leaves out what was not named', () => {
+    const value = { amount: 18, unit: 'km' }
+    expect(parse({})).toEqual({ id: ENTRY_ID })
+    expect(parse({ value })).toEqual({ id: ENTRY_ID, value })
+    expect(parse({ value: { amount: 3 } })).toEqual({ id: ENTRY_ID, value: { amount: 3 } })
+    expect(parse({ date: '2027-02-16' })).toEqual({ id: ENTRY_ID, date: '2027-02-16' })
+    expect(parse({ note: ' easy ' })).toEqual({ id: ENTRY_ID, note: 'easy' })
   })
 
-  it('refuses a userId key, a source key, a missing id and a non-uuid one', () => {
-    expect(parses({ ...edit, userId: 'u' })).toBe(false)
-    expect(parses({ ...edit, source: 'cy' })).toBe(false)
-    expect(parses({ value: 18, unit: 'km', date: '2027-02-16' })).toBe(false)
-    expect(parses({ ...edit, id: 'entry-1' })).toBe(false)
-    expect(parses({ ...edit, measureId: 'm' })).toBe(false)
+  it.each([null, '', '  '])('reads the note %j as a note taken off', (note) => {
+    expect(parse({ note })).toEqual({ id: ENTRY_ID, note: null })
   })
 
-  it.each([[-0.1], [MAX_MEASURE_VALUE], [Number.NaN]])('refuses a value of %s', (value) => {
-    expect(parses({ ...edit, value })).toBe(false)
+  it('refuses a whole entry, which an older page sends', () => {
+    const whole = { value: 18, unit: 'km', date: '2027-02-16' }
+    expect(parses(whole)).toBe(false)
+    expect(parses({ ...whole, measureId: MEASURE_ID, note: 'easy' })).toBe(false)
   })
 
-  it('trims the note, caps it, drops a blank one and needs a real date', () => {
-    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' easy ' }).note).toBe('easy')
-    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' ' }).note).toBeUndefined()
-    expect(parses({ ...edit, note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
-    expect(parses({ ...edit, date: '2027-02-30' })).toBe(false)
-    expect(parses({ ...edit, unit: 'st' })).toBe(false)
+  it('refuses a key it does not know, a value out of range and a day that is none', () => {
+    expect(parses({ userId: 'u' })).toBe(false)
+    expect(parses({ source: 'cy' })).toBe(false)
+    expect(parses({ id: 'entry-1' })).toBe(false)
+    for (const amount of [-0.1, MAX_MEASURE_VALUE, Number.NaN]) {
+      expect(parses({ value: { amount } })).toBe(false)
+    }
+    expect(parses({ value: { amount: 1, unit: 'st' } })).toBe(false)
+    expect(parses({ note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
+    expect(parses({ date: '2027-02-30' })).toBe(false)
   })
 })
 
