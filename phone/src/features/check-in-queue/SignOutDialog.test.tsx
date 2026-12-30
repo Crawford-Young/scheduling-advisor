@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
+import { act, render, screen, userEvent } from '@testing-library/react-native'
+import { BackHandler } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import type { SaveCheckInRequest } from '@/api/contract'
@@ -22,6 +23,7 @@ const SESSION: SaveCheckInRequest = {
   results: [],
   checkedInAt: AT,
 }
+const WAITS: Partial<CheckInList> = { waiting: [{ eventId: 'run', checkIn: DAY }] }
 const answer = jest.fn()
 
 async function renderDialog(
@@ -94,19 +96,34 @@ it.each([
   ['Sign out and delete them', 'leave'],
   ['Stay signed in', 'stay'],
 ])('answers "%s"', async (name, given) => {
-  await renderDialog('asked')
+  await renderDialog('asked', WAITS)
   await userEvent.press(screen.getByRole('button', { name }))
   expect(answer.mock.calls).toEqual([[given]])
 })
 
+it('offers another try only for what another try can help', async () => {
+  const refused = [{ eventId: 'gym', checkIn: SESSION }]
+  await renderDialog('asked', { refused, unreadable: ['a'] })
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Sign out and delete them' })).toBeOnTheScreen()
+  expect(screen.getByRole('button', { name: 'Stay signed in' })).toBeOnTheScreen()
+
+  await renderDialog('asked', { ...WAITS, refused })
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen()
+
+  await renderDialog('asked', { loaded: false })
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen()
+})
+
 it("stays signed in with Android's back", async () => {
+  const listen = jest.spyOn(BackHandler, 'addEventListener')
   await renderDialog('asked')
-  await fireEvent(screen.getByRole('header'), 'requestClose')
+  expect(listen.mock.calls.at(-1)?.[1]({} as never)).toBe(true)
   expect(answer.mock.calls).toEqual([['stay']])
 })
 
 it('can still be answered while it tries', async () => {
-  await renderDialog('trying')
+  await renderDialog('trying', WAITS)
   expect(screen.getByRole('button', { name: 'Sending…' })).toBeBusy()
   expect(screen.getByRole('button', { name: 'Sign out and delete them' })).toBeEnabled()
   expect(screen.getByRole('button', { name: 'Stay signed in' })).toBeEnabled()

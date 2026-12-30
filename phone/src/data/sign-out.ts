@@ -55,6 +55,8 @@ export async function agreeToSignOut({ queue, isCurrent, show }: SignOutCheck): 
   function ask(status: SignOutQuestion['status']): Promise<Step> {
     return new Promise((resolve) => {
       if (!isCurrent()) return resolve('stay')
+      // They can be gone since the last look, and nothing would close the question then.
+      if (nothingLeft(queue.list())) return resolve('tried')
       goOn = resolve
       show({ status, answer: resolve })
       if (status === 'trying') void tried().then(resolve)

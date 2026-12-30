@@ -1,8 +1,9 @@
 import type { ReactElement } from 'react'
-import { Modal, ScrollView, Text, View } from 'react-native'
+import { ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
+import { Overlay, Title } from '@/components/Overlay'
 import { useScreenModalOpen } from '@/components/ScreenModal'
 import { useSession } from '@/data/session-store'
 import type { SignOutQuestion } from '@/data/sign-out'
@@ -44,18 +45,19 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
   const view = useCheckInQueue(queue)
   const trying = status === 'trying'
   const undeleted = status === 'not_deleted'
+  // A refused one or an unreadable piece is never sent again.
+  const canSend = view.waitingCount > 0 || !view.loaded
 
   return (
     <ScrollView
-      accessibilityViewIsModal
       className="flex-1 bg-background/80"
       contentContainerClassName="grow justify-center px-6"
       contentContainerStyle={{ paddingTop: insets.top + EDGE, paddingBottom: insets.bottom + EDGE }}
     >
       <View className="gap-3 rounded-xl border border-border bg-surface p-5">
-        <Text accessibilityRole="header" className="font-sans-semibold text-lg text-foreground">
+        <Title className="font-sans-semibold text-lg text-foreground">
           {`Some check-ins ${view.loaded ? 'are only' : 'may be only'} on this phone`}
-        </Text>
+        </Title>
         {linesOf(view).map((line) => (
           <Text key={line} className="font-sans text-base text-foreground">
             {line}
@@ -70,12 +72,14 @@ function Question({ queue, status, answer }: QuestionProps): ReactElement {
           <Announced text={HOW_IT_WENT[status]} className="font-sans text-base text-foreground" />
         )}
         <View className="gap-2.5 pt-2">
-          <Button
-            size="large"
-            label={trying ? 'Sending…' : 'Try again'}
-            busy={trying}
-            onPress={() => answer('again')}
-          />
+          {canSend ? (
+            <Button
+              size="large"
+              label={trying ? 'Sending…' : 'Try again'}
+              busy={trying}
+              onPress={() => answer('again')}
+            />
+          ) : null}
           <Button
             size="large"
             look="outline"
@@ -100,7 +104,7 @@ export interface SignOutDialogProps {
 
 /**
  * What becomes of the check-ins a sign-out would lose. Over every screen, because it can come late,
- * but not over a screen's own `Modal`: an iPhone shows only one.
+ * but not while a screen's own `Modal` is open: it would lie under that.
  */
 export function SignOutDialog({ queue }: SignOutDialogProps): ReactElement | null {
   const question = useSession((session) => session.signOutQuestion)
@@ -108,13 +112,8 @@ export function SignOutDialog({ queue }: SignOutDialogProps): ReactElement | nul
   if (question === null || covered) return null
 
   return (
-    <Modal
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={() => question.answer('stay')}
-    >
+    <Overlay onBack={() => question.answer('stay')}>
       <Question queue={queue} {...question} />
-    </Modal>
+    </Overlay>
   )
 }

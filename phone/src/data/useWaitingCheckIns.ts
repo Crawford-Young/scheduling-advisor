@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { notifyManager, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
 import type { Habits, ScheduleEvent } from '@/pure/types'
@@ -47,7 +47,8 @@ export function useCountedHabits<T extends Habits>(habits: T | undefined): T | u
   const laid = useLaidCheckIns()
   // From the queries and not from the week alone: which habit it is, any loaded event may say.
   const subscribe = useCallback(
-    (listener: () => void) => client.getQueryCache().subscribe(listener),
+    // Batched, because another screen can add its query to the cache while it is being drawn.
+    (listener: () => void) => client.getQueryCache().subscribe(notifyManager.batchCalls(listener)),
     [client],
   )
   const changes = useSyncExternalStore(subscribe, () =>

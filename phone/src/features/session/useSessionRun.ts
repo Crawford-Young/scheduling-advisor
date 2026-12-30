@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake'
+import { isDoubleTap } from '@/pure/double-tap'
 import type { Plan } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
 import { buzz, say } from './feedback'
@@ -10,11 +11,6 @@ import { createRunSaver, readRun } from './run-store'
 
 /** Often enough that a second never shows late. */
 const TICK_MS = 200
-/**
- * A tap that comes sooner after another is the second half of a double tap: by then another button
- * can be in the same place, as "Skip" is after "Set done".
- */
-const DOUBLE_TAP_MS = 400
 const ONCE_PER_TAP: ReadonlySet<RunAction['type']> = new Set([
   'pickRoute',
   'changeRoute',
@@ -65,8 +61,7 @@ export function useSessionRun(plan: Plan, store: KeyValueStore, runKey: string):
       const nowMs = Date.now()
       const action = intent === null ? null : ({ ...intent, nowMs } as RunAction)
       if (action !== null && ONCE_PER_TAP.has(action.type)) {
-        const sinceMs = nowMs - lastTapMs.current
-        if (sinceMs >= 0 && sinceMs < DOUBLE_TAP_MS) return before
+        if (isDoubleTap(lastTapMs.current, nowMs)) return before
         lastTapMs.current = nowMs
       }
       const { state, reading, atMs, ...feedback } = stepRun(plan, before, action, nowMs)

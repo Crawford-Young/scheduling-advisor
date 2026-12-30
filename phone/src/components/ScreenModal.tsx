@@ -9,8 +9,8 @@ function add(change: number): void {
 }
 
 /**
- * A `Modal` that belongs to one screen. An iPhone shows only one `Modal` at a time, so those that
- * come up over any screen by themselves wait until it is closed (`useScreenModalOpen`).
+ * A `Modal` that belongs to one screen. It is drawn over everything else in the app, so an `Overlay`
+ * waits until it is closed (`useScreenModalOpen`): only then it can be seen, read out and answered.
  */
 export function ScreenModal(props: ModalProps): ReactElement {
   useEffect(() => {

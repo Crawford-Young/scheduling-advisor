@@ -746,6 +746,60 @@ describe("another person's token", () => {
   })
 })
 
+describe('onAnswer', () => {
+  it('is told of each final answer, and has done its part before the list lets go', async () => {
+    const queue = open()
+    const told: unknown[] = []
+    const gate = createGate()
+    const stop = queue.onAnswer(async ({ eventId, request, held }) => {
+      told.push([eventId, request.kind, held?.outcome])
+      await gate.opened
+    })
+    await queue.enqueue('run', DID)
+    const round = queue.flush()
+    await settled()
+    expect(told).toEqual([['run', 'day', 'saved']])
+    expect(queue.list().waiting).toHaveLength(1)
+    gate.open()
+    await round
+    expect(queue.list().waiting).toEqual([])
+
+    server.fail = () => ({ kind: 'refused', status: 404, code: 'not_found' })
+    await queue.enqueue('swim', DID)
+    await queue.flush()
+    expect(told.at(-1)).toEqual(['swim', 'day', undefined])
+
+    // A refused one stays in the list as long.
+    let isListed: boolean | undefined
+    const stopLooking = queue.onAnswer(async () => {
+      await settled()
+      isListed = queue.list().waiting.length === 1
+    })
+    await queue.enqueue('swim', DID)
+    await queue.flush()
+    stopLooking()
+    expect(isListed).toBe(true)
+    told.pop()
+
+    // None that waits on, and none once it is stopped.
+    server.fail = () => OFFLINE
+    await queue.enqueue('gym', DID)
+    await queue.flush()
+    server.fail = () => undefined
+    stop()
+    await queue.flush({ retryNow: true })
+    expect(told).toHaveLength(2)
+  })
+
+  it('goes on when a listener fails', async () => {
+    const queue = open()
+    queue.onAnswer(() => Promise.reject(new Error('listener')))
+    await queue.enqueue('run', DID)
+    expect((await queue.flush()).sent).toHaveLength(1)
+    expect(queue.list().waiting).toEqual([])
+  })
+})
+
 describe('onRound', () => {
   it('tells of each round once when it begins, whoever joins it, until it is stopped', async () => {
     const queue = open()

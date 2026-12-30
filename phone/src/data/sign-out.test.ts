@@ -201,6 +201,19 @@ describe('a sign-out', () => {
       expect(checkInsOn(opened)).toHaveLength(1)
     })
 
+    it('asks no more when they were sent while they could not be deleted', async () => {
+      const opened = await asked()
+      const { queue } = opened.data
+      jest.spyOn(queue, 'clear').mockImplementationOnce(async () => {
+        opened.phone.onSave = opened.online
+        await queue.flush({ retryNow: true })
+        throw new Error('disk')
+      })
+      await opened.answer('leave')
+      expect(opened.saved).toEqual(['/events/run/check-in access-1'])
+      isSignedOut(opened)
+    })
+
     it('gives way to a newer sign-in, which is asked before anything is sent', async () => {
       const opened = await asked()
       const { app, phone, session, saved, online } = opened

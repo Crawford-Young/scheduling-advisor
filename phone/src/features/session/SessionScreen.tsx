@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { useIsFetching } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import type { SaveCheckInRequest } from '@/api/contract'
 import { answerOf } from '@/data/check-in-changes'
 import { phoneUses24h } from '@/data/clock'
 import { useData } from '@/data/DataProvider'
+import { eventKey } from '@/data/queries'
 import { useEvent } from '@/data/useEvent'
 import { useSaveCheckIn, type SaveResult } from '@/data/useSaveCheckIn'
 import { useWaitingEvents } from '@/data/useWaitingCheckIns'
 import { useWeek } from '@/data/useWeek'
+import type { CheckInAnswer } from '@/features/check-in-queue/check-in-queue'
 import { afterCheckIn } from '@/pure/after-check-in'
 import { localDateOf } from '@/pure/days'
 import type { EventDetail, Habits, PlanItem } from '@/pure/types'
@@ -80,12 +83,14 @@ interface OpenEventProps {
   /** As loaded last. */
   readonly event: EventDetail
   readonly onLeave: () => void
+  /** A check-in that waited on the done screen was refused, and the event is being loaded again. */
+  readonly onRefused: () => void
 }
 
-/** An event that is loaded: its exercises when it has a plan, then the check-in and what follows. */
-function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
+/** A loaded event: its exercises when it has a plan, then the check-in and what follows. */
+function OpenEvent({ event, onLeave, onRefused }: OpenEventProps): ReactElement {
   const router = useRouter()
-  const { mode, store, timeZone, nowMs } = useData()
+  const { mode, store, timeZone, nowMs, checkIns } = useData()
   // Here and not on the last screen, so that the week is loaded by the time it is needed.
   const week = useWeek()
   const saveCheckIn = useSaveCheckIn()
@@ -98,6 +103,22 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
   // under way must not start again.
   const [runKey] = useState(() => runKeyOf(mode, event.id, date))
   const waits = useWaitingEvents().has(event.id)
+
+  // From the start, so that none is missed between a save and the done screen.
+  const [lastAnswer, setLastAnswer] = useState<CheckInAnswer | null>(null)
+  useEffect(
+    () =>
+      checkIns?.queue.onAnswer((answer) => {
+        if (answer.eventId === event.id) setLastAnswer(answer)
+      }),
+    [checkIns, event.id],
+  )
+  // While one waits, the last answer was for an earlier one.
+  const answer = waits ? null : lastAnswer
+  const isRefused = phase.name === 'done' && answer?.held === null
+  useEffect(() => {
+    if (isRefused) onRefused()
+  }, [isRefused, onRefused])
 
   // What is loaded stays: the week drops its habits when they alone fail to load again.
   const [counts, setCounts] = useState<Habits | null>(null)
@@ -161,14 +182,15 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
         )
       }
       case 'done': {
-        const { delivery, keptNewer } = phase.result
+        const later = answer?.held
+        const keptNewer = later?.outcome === 'kept_newer' ? later.checkIn : phase.result.keptNewer
         const events = week.status === 'ready' ? week.events : []
         const input = { event: phase.event, events, habits: counts, nowMs, timeZone, use24h }
         return (
           <SessionDone
             {...afterCheckIn(input)}
             answer={keptNewer?.answer ?? answerOf(phase.request)}
-            delivery={delivery}
+            delivery={waits || isRefused ? 'waiting' : 'sent'}
             keptNewer={keptNewer !== undefined}
             onClose={() => router.dismissTo('/')}
           />
@@ -186,22 +208,46 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
   )
 }
 
-function EventScreen({ eventId }: { readonly eventId: string }): ReactElement {
+interface EventScreenProps {
+  readonly eventId: string
+  /** Opened again after a refusal: what is loaded may be what the server just refused. */
+  readonly isAgain: boolean
+  readonly onRefused: () => void
+}
+
+function EventScreen({ eventId, isAgain, onRefused }: EventScreenProps): ReactElement {
   const router = useRouter()
+  const { mode } = useData()
   const state = useEvent(eventId)
+  const isFetching = useIsFetching({ queryKey: eventKey(mode, eventId) }) > 0
+  const [awaitsReload, setAwaitsReload] = useState(isAgain)
+  if (awaitsReload && !isFetching) setAwaitsReload(false)
   // Once on the screen an event stays there, also when a reload says that it is gone.
   const [shown, setShown] = useState<EventDetail | null>(null)
-  if (state.status === 'ready' && state.event !== shown) setShown(state.event)
+  if (!awaitsReload && state.status === 'ready' && state.event !== shown) setShown(state.event)
 
   // A link can open a session with no screen under it.
   const leave = (): void => (router.canGoBack() ? router.back() : router.replace('/'))
 
-  if (state.status === 'ready') return <OpenEvent event={state.event} onLeave={leave} />
-  if (shown !== null) return <OpenEvent event={shown} onLeave={leave} />
+  if (awaitsReload) return <EventNotShown state={{ status: 'loading' }} onBack={leave} />
+  if (state.status === 'ready') {
+    return <OpenEvent event={state.event} onLeave={leave} onRefused={onRefused} />
+  }
+  if (shown !== null) return <OpenEvent event={shown} onLeave={leave} onRefused={onRefused} />
   return <EventNotShown state={state} onBack={leave} />
 }
 
 export function SessionScreen(): ReactElement {
   const { eventId } = useLocalSearchParams<{ eventId: string }>()
-  return <EventScreen key={eventId} eventId={eventId} />
+  const [refusals, setRefusals] = useState(0)
+  const openAgain = useCallback(() => setRefusals((count) => count + 1), [])
+
+  return (
+    <EventScreen
+      key={`${eventId} ${refusals}`}
+      eventId={eventId}
+      isAgain={refusals > 0}
+      onRefused={openAgain}
+    />
+  )
 }

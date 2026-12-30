@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { habitsSchema, profileSchema, scheduleSchema } from '@/api/contract'
 import type { Habits, Profile, Schedule } from '@/pure/types'
 
+import { allDone } from './all-done'
 import type { KeyValueStore } from './key-value'
 
 /** Raise when the stored shape changes: an older entry then reads as none. */
@@ -105,7 +106,7 @@ export function createWeekCache(store: KeyValueStore, mode: CacheMode): WeekCach
       }
     },
     async clear() {
-      await Promise.all(
+      await allDone(
         (['week', 'profile', 'habits'] as const).map((part) => store.removeItem(keyOf(part))),
       )
     },

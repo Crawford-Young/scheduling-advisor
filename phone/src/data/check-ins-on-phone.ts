@@ -50,6 +50,7 @@ export interface CheckInsOnPhone {
 
 export function createCheckInsOnPhone(store: KeyValueStore): CheckInsOnPhone {
   const inTurn = createQueue()
+  /** Of the sign-in that lasts. None from the moment that it is put aside. */
   let queue: CheckInQueue | undefined
 
   async function putAside(): Promise<void> {
@@ -87,7 +88,7 @@ export function createCheckInsOnPhone(store: KeyValueStore): CheckInsOnPhone {
 
       const forThisSignIn = (job: () => Promise<void>): Promise<void> =>
         inTurn(async () => {
-          if (!isCurrent()) throw new Error('This sign-in is over')
+          if (queue !== own || !isCurrent()) throw new Error('This sign-in is over')
           await job()
         })
 
@@ -134,7 +135,10 @@ export function createCheckInsOnPhone(store: KeyValueStore): CheckInsOnPhone {
       await queue?.stop()
       await inTurn(async () => {
         // A newer sign-in came first, and has put it aside: what is there now is its own.
-        if (isCurrent()) await putAside()
+        if (!isCurrent()) return
+        // First, so that a job that waits for its turn changes nothing, also when this fails.
+        queue = undefined
+        await putAside()
       })
     },
   }

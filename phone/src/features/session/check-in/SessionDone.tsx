@@ -31,7 +31,7 @@ const WEEK_ENDING = / this week$/
 
 const DELIVERY = {
   sent: 'Your check-in is saved.',
-  waiting: "Saved on this phone. It will be sent when you're online.",
+  waiting: 'Saved on this phone. It will be sent as soon as it can be.',
 } as const
 const KEPT_NEWER = 'This event already had a newer check-in, and that one stays.'
 

@@ -262,7 +262,8 @@ export function createSession(options: AuthSessionOptions): AuthSession {
       if (result.type !== 'success' || result.url === undefined) return { kind: 'cancelled' }
       return await complete(result.url, needs, browserTakesAnyLink ? 'ignored' : 'try_again')
     } catch {
-      await attempts.clear()
+      // A newer sign-in has replaced the attempt.
+      if (begun === own) await attempts.clear()
       return { kind: 'no_browser' }
     }
   }

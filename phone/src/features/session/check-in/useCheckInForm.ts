@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AccessibilityInfo, Alert, BackHandler, Platform } from 'react-native'
+import { isCovered } from '@/components/Overlay'
 
 const FAILED = "This phone couldn't save it. What you entered is still here. Try again."
 
@@ -93,14 +94,18 @@ export function useGuardedBack({ hasEntries, saving, onBack }: GuardedBackOption
     }
   }, [goBack, onBack, saving])
 
+  // Listens once: the last one that listens is asked first, and an overlay may have come since.
+  const onAndroidBack = useEffectEvent(goBack)
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      goBack()
+      // This form opened under an overlay, which is asked next.
+      if (isCovered()) return false
+      onAndroidBack()
       return true
     })
     return () => subscription.remove()
-  }, [goBack])
+  }, [])
 
   return goBack
 }

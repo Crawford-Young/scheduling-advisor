@@ -91,7 +91,7 @@ it('works for as long as the app runs when the phone cannot store anything', asy
   expect(session.getState().mode).toBe('signed-out')
   await session.getState().startDemo()
   expect(session.getState().mode).toBe('demo')
-  await session.getState().leaveDemo()
+  await expect(session.getState().leaveDemo()).resolves.toBeUndefined()
   expect(session.getState().mode).toBe('signed-out')
 })
 
