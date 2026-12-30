@@ -12,6 +12,8 @@ const MIN_TOUCH_TARGET_PX = 44
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
 // Sub-pixel rounding between two bounding boxes.
 const EPSILON_PX = 1
+// More than the page's controls, so a walk that never arrives still ends.
+const MAX_TAB_PRESSES = 60
 // The pristine page fits within this many screens of the scroller. Measured
 // 2026-12-06 at 375x812: 1246px of a 764px scroller (1.63; the card layout was
 // 2559px, 3.35), with the phone sidebar rail and the fab's 64px clearance.
@@ -108,6 +110,31 @@ test('a change shows the bar pinned to the bottom of the scroller; Discard hides
   await saveBar(page).getByRole('button', { name: 'Discard' }).click()
   await expect(saveBar(page)).toHaveCount(0)
   await expect(overrides(page)).toHaveCount(0)
+})
+
+test('a control reached by Tab is never under the save bar', async ({ page }) => {
+  await addDayAfterHydration(page, 'Wednesday')
+  const last = page.getByRole('button', { name: 'Delete account' })
+  await page.getByRole('textbox', { name: 'Name', exact: true }).focus()
+  for (const key of ['Tab', 'Shift+Tab']) {
+    const end = key === 'Tab' ? last : page.getByRole('textbox', { name: 'Name', exact: true })
+    for (let press = 0; press < MAX_TAB_PRESSES; press += 1) {
+      await page.keyboard.press(key)
+      // Polled: the scroller scrolls smoothly.
+      await expect
+        .poll(() =>
+          saveBar(page).evaluate((bar) => {
+            const focused = document.activeElement as HTMLElement
+            if (focused.closest('[data-settings-form]') === null || bar.contains(focused)) return 0
+            return focused.getBoundingClientRect().bottom - bar.getBoundingClientRect().top
+          }),
+        )
+        .toBeLessThanOrEqual(EPSILON_PX)
+      if (await end.evaluate((el) => el === document.activeElement)) break
+    }
+    await expect(end).toBeFocused()
+  }
+  await saveBar(page).getByRole('button', { name: 'Discard' }).click()
 })
 
 test('nothing in Day overrides runs past its right edge with a day open for editing', async ({
