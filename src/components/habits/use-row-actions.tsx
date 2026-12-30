@@ -79,7 +79,7 @@ import {
 } from '@/lib/schemas/series-variants'
 import { importNoteApplies } from '@/lib/google-import'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
-import { updateSeries, deleteSeries } from '@/server/actions/series'
+import { countOpenedSessions, updateSeries, deleteSeries } from '@/server/actions/series'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
@@ -1183,6 +1183,7 @@ export function useSeriesActions({
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
         ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: opened.slots } : {}),
         ...variantsSharedChanged(dayVariants, opened.dayVariants, opened.details),
+        ...(values.upcomingSharing && { upcomingSharing: values.upcomingSharing }),
       },
       refusal: {
         onto: (latest) => typedOverSeries({ seeded: opened, latest, typed }),
@@ -1259,6 +1260,7 @@ export function useSeriesActions({
           open
           mode="edit"
           editsSeries
+          countOpened={(parts) => countOpenedSessions({ seriesId: series.id, ...parts })}
           onOpenChange={setEditOpen}
           onCloseAutoFocus={handleCloseAutoFocus}
           onSubmit={handleEditSubmit}

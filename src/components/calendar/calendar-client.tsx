@@ -41,6 +41,7 @@ import {
   useReseedAfterPress,
 } from '@/components/calendar/drawn-rows'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { scopeSharing } from '@/components/calendar/scope-sharing'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
@@ -94,7 +95,6 @@ import {
   type SeriesScopeEdit,
 } from '@/lib/series-scope-edit'
 import { importNoteApplies } from '@/lib/google-import'
-import { loosensSharing } from '@/lib/sharing-strictness'
 import {
   NOT_ON_SERIES_DAY,
   SERIES_DAY_CROSSING_ERROR,
@@ -1225,20 +1225,24 @@ export function CalendarClient({
     const seen = timeOf(opening)
     // The library asked "Edit anyway?" before opening a locked event.
     const allowFixed = target.locked === true ? { allowFixed: true } : {}
-    // Against the series' sharing, as core measures it, never the edited row's:
-    // that one can be looser or stricter by hand. Without a link, the row's own
-    // is the nearest there is.
-    const sharing = seriesLinkByEvent.get(target.id)?.sharing ?? {
+    const own = {
       visibility: persisted.visibility,
       locationVisible: persisted.locationVisible ?? false,
       descriptionVisible: persisted.descriptionVisible ?? false,
       details: persisted.details ?? [],
     }
-    const loosens = loosensSharing(sharing, fields)
+    const sharing = scopeSharing({
+      eventId: target.id,
+      seriesId,
+      // Without a link, the row's own is the nearest there is.
+      series: seriesLinkByEvent.get(target.id)?.sharing ?? own,
+      event: new Date(persisted.start) > new Date() ? own : null,
+      fields,
+    })
     // The question a refused save may ask hands focus back here.
     editedPlans.remember()
     void seriesScope
-      .ask({ title: target.title, action: 'edit', weekday, loosens })
+      .ask({ title: target.title, action: 'edit', weekday, sharing })
       .then((scope) => {
         if (scope === null) {
           resyncNow()
@@ -1271,6 +1275,7 @@ export function CalendarClient({
             {
               eventId: target.id,
               ...(Object.keys(fields).length > 0 ? { fields } : {}),
+              ...(scope === 'allShared' ? { upcomingSharing: 'share' } : {}),
               ...allowFixed,
             },
             { keepPrivate, ...(retimed ? { timed: { values, opening: seen } } : {}) },

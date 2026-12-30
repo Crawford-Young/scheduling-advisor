@@ -5,9 +5,9 @@ import { axe } from 'jest-axe'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 
-// A series edit that shares more than the series did leaves the sessions a
-// person made stricter by hand as they are. The form has no confirm dialog, so
-// it says so itself, beside Save, for as long as its fields open the series up.
+// A series edit that shares more than the series did asks what happens to its
+// upcoming sessions. The form has no confirm dialog, so it asks beside Save, for
+// as long as its fields open the series up, and sends the answer with them.
 
 beforeAll(() => {
   Element.prototype.hasPointerCapture = vi.fn(() => false)
@@ -21,8 +21,8 @@ afterEach(() => {
   cleanup()
 })
 
-const LINE = 'Sessions you made more private stay that way.'
-const LINE_TEST_ID = 'stays-private-line'
+const LINE = 'Also show upcoming sessions to anyone who can open your profile?'
+const LINE_TEST_ID = 'upcoming-sharing'
 const KEPT = '3 occurrences are kept.'
 const SERIES: Partial<EventFormValues> = {
   title: 'Run',
@@ -75,17 +75,28 @@ function saveDescription(): readonly string[] {
 }
 
 function expectNoLine(): void {
-  expect(screen.queryByText(LINE)).not.toBeInTheDocument()
-  expect(saveDescription()).not.toContain(LINE)
+  expect(screen.queryByText(/^Also show/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+  expect(saveDescription()).toEqual([])
 }
 
 describe('EventFormDialog: a series edit that shares more', () => {
-  it.each<readonly [string, (user: User) => Promise<void>, (user: User) => Promise<void>]>([
-    ['a looser level', (u) => pickLevel(u, 'Public'), (u) => pickLevel(u, 'Friends')],
-    ['the location', (u) => press(u, 'Share location'), (u) => press(u, 'Share location')],
-    ['the description', (u) => press(u, 'Share description'), (u) => press(u, 'Share description')],
-    ['a detail block', (u) => press(u, 'Share Note 1'), (u) => press(u, 'Share Note 1')],
-  ])('says so while %s is opened, and stops when it is put back', async (_, change, back) => {
+  type Step = (user: User) => Promise<void>
+  it.each<readonly [string, string, Step, Step]>([
+    ['a looser level', LINE, (u) => pickLevel(u, 'Public'), (u) => pickLevel(u, 'Friends')],
+    ...(
+      [
+        ['the location', 'Share location'],
+        ['the description', 'Share description'],
+        ['the Note 1', 'Share Note 1'],
+      ] as const
+    ).map(([part, name]): readonly [string, string, Step, Step] => [
+      part,
+      `Also show ${part} of upcoming sessions to friends?`,
+      (u) => press(u, name),
+      (u) => press(u, name),
+    ]),
+  ])('asks while %s is opened, and stops when it is put back', async (_, asked, change, back) => {
     const user = open()
     const line = screen.getByTestId(LINE_TEST_ID)
     expect(line).toHaveAttribute('role', 'status')
@@ -95,14 +106,42 @@ describe('EventFormDialog: a series edit that shares more', () => {
 
     // The same region, mounted empty, so a screen reader hears it fill.
     expect(screen.getByTestId(LINE_TEST_ID)).toBe(line)
-    expect(line.textContent).toBe(LINE)
+    expect(line.textContent).toBe(asked)
     expect(line).toBeVisible()
-    expect(saveDescription()).toEqual([LINE])
+    expect(saveDescription()).toEqual([asked])
+    expect(screen.getByRole('radiogroup')).toHaveAccessibleName(asked)
+    expect(screen.getByRole('radio', { name: 'Keep them as they are' })).toBeChecked()
 
     await back(user)
 
     expect(line).toBeEmptyDOMElement()
     expectNoLine()
+  })
+
+  it('sends the answer with the save, "keep" unless told otherwise', async () => {
+    const onSubmit = vi.fn()
+    const countOpened = vi.fn(async () => ({ data: { count: 7 } }))
+    const user = open({}, { onSubmit, countOpened })
+    await press(user, 'Save')
+    expect(onSubmit.mock.lastCall![0]).not.toHaveProperty('upcomingSharing')
+    expect(countOpened).not.toHaveBeenCalled()
+
+    await press(user, 'Share location')
+    expect(
+      await screen.findByText('Also show the location of 7 upcoming sessions to friends?'),
+    ).toBeVisible()
+    expect(countOpened).toHaveBeenCalledWith({ locationVisible: true })
+    await press(user, 'Save')
+    expect(onSubmit.mock.lastCall![0]).toMatchObject({ upcomingSharing: 'keep' })
+
+    await user.click(screen.getByRole('radio', { name: 'Share them too' }))
+    await press(user, 'Save')
+    expect(onSubmit.mock.lastCall![0]).toMatchObject({ upcomingSharing: 'share' })
+  })
+
+  it('measures a draft against the series as stored', () => {
+    open({ visibility: 'public' }, { baselineValues: SERIES })
+    expect(screen.getByRole('radiogroup')).toHaveAccessibleName(LINE)
   })
 
   it('says nothing for a stricter level or a share switched off', async () => {
@@ -146,12 +185,12 @@ describe('EventFormDialog: a series edit that shares more', () => {
     expectNoLine()
   })
 
-  it('has no violations in either theme while the line shows', async () => {
+  it('has no violations in either theme while it asks', async () => {
     // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
     const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
     const user = open()
     await pickLevel(user, 'Public')
-    expect(screen.getByText(LINE)).toBeVisible()
+    expect(screen.getByRole('radiogroup')).toBeVisible()
     for (const theme of ['dark', 'light'] as const) {
       document.documentElement.className = theme
       expect(await axe(document.body, options)).toHaveNoViolations()
