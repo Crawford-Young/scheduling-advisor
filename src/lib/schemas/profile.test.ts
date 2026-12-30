@@ -38,4 +38,17 @@ describe('updateProfileSchema', () => {
     })
     expect(result.success).toBe(false)
   })
+
+  it('accepts any one field alone', () => {
+    expect(updateProfileSchema.parse({ name: 'Crawford' })).toEqual({ name: 'Crawford' })
+    expect(updateProfileSchema.parse({ bio: '' })).toEqual({ bio: null })
+    expect(updateProfileSchema.parse({ massUnit: 'lb' })).toEqual({ massUnit: 'lb' })
+  })
+
+  it.each([[{}], [{ name: undefined }], [{ name: 'Crawford', plan: 'pro' }]])(
+    'refuses %j: no field, or one it does not know',
+    (input) => {
+      expect(updateProfileSchema.safeParse(input).success).toBe(false)
+    },
+  )
 })

@@ -94,8 +94,8 @@ export function ProfileWeekView({
   // server-built shape: hidden blocks never reached this component. A busy
   // event has none. resyncToken interaction: none — the popover reads this
   // map, built from the `events` PROP keyed by event id, not the library's
-  // `localEvents`, so fresh props bring fresh blocks with no bump;
-  // `resyncToken={weekStart}` below is unchanged.
+  // `localEvents`, so fresh props bring fresh blocks with no bump of
+  // `resyncToken` below.
   const sharedBlocks = React.useMemo(() => {
     const byId = new Map<string, readonly SharedDetailBlock[]>()
     for (const event of events) {
@@ -147,7 +147,10 @@ export function ProfileWeekView({
             // brings new `events` + `weekStart` together), so bumping the token
             // on `weekStart` is exactly the re-seed trigger; without it,
             // week-windowed events would render an empty grid on in-view nav.
-            resyncToken={weekStart}
+            // The zone is in it too: the server sends an all-day event as that
+            // zone's midnights, so a first load's zone refresh brings new times
+            // for the same week.
+            resyncToken={`${weekStart} ${timeZone}`}
             hourStart={hourStart}
             hourCount={hourCount}
             use24h={use24h}

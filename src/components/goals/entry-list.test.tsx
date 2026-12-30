@@ -161,7 +161,7 @@ describe('EntryList', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Edit entry' })
     expect(dialog).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
     const form = within(dialog).getByRole('form', { name: 'Edit Distance entry' })
-    expect(within(form).getByLabelText('Value (mi)')).toHaveValue(11.18)
+    expect(within(form).getByLabelText('Value (mi)')).toHaveValue('11.18')
     expect(within(form).getByLabelText('Date')).toHaveValue('2027-02-14')
     await user.type(within(form).getByLabelText('Note (optional)'), 'Long run')
     await user.click(within(form).getByRole('button', { name: 'Save' }))

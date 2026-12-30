@@ -39,10 +39,12 @@ export const dayOverridesSchema = z.partialRecord(
 
 export type CalendarDayOverrides = z.infer<typeof dayOverridesSchema>
 
+// A save names only the settings it changes; at least one. The awake hours are
+// one setting, so both ends come together.
 export const updateWakeSleepSchema = z
-  .object({
-    workingHoursStart: z.number().int().min(MIN_MINUTES).max(MAX_START_MINUTES),
-    workingHoursEnd: z.number().int().min(MIN_END_MINUTES).max(MAX_END_MINUTES),
+  .strictObject({
+    workingHoursStart: z.number().int().min(MIN_MINUTES).max(MAX_START_MINUTES).optional(),
+    workingHoursEnd: z.number().int().min(MIN_END_MINUTES).max(MAX_END_MINUTES).optional(),
     dayOverrides: dayOverridesSchema.optional(),
     use24h: z.boolean().optional(),
     ttlDays: z.number().int().min(MIN_TTL_DAYS).max(MAX_TTL_DAYS).nullable().optional(),
@@ -50,8 +52,13 @@ export const updateWakeSleepSchema = z
     // Seeds the Shared toggles in create flows (cybond-specs#8).
     shareDetailsByDefault: z.boolean().optional(),
   })
-  .refine((d) => d.workingHoursEnd > d.workingHoursStart, {
-    message: 'workingHoursEnd must be after workingHoursStart',
+  .refine((d) => Object.values(d).some((value) => value !== undefined), {
+    message: 'Nothing to save',
   })
+  .refine(
+    ({ workingHoursStart: start, workingHoursEnd: end }) =>
+      start === undefined || end === undefined ? start === end : end > start,
+    { message: 'workingHoursStart and workingHoursEnd come together, end after start' },
+  )
 
 export type UpdateWakeSleep = z.infer<typeof updateWakeSleepSchema>

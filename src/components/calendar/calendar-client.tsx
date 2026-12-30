@@ -881,9 +881,11 @@ export function CalendarClient({
     })
   }
 
-  // Immediate token bump, no refresh round-trip — delete cancel, edit-dialog
-  // cancel and a dropped recurrence edit, where the props already hold server
-  // truth and only the library's own optimistic change needs reverting.
+  // Immediate token bump, no refresh round-trip — delete cancel, the library's
+  // undo of a delete, edit-dialog cancel and a dropped recurrence edit, where only
+  // the library's own optimistic change needs reverting. The props are the last
+  // rows read: while a save is still on its way they are older, and its own
+  // refresh brings the grid up to date.
   function resyncNow(): void {
     bumpResyncToken()
   }
@@ -1782,6 +1784,9 @@ export function CalendarClient({
             onEventMove={handleTimeChange}
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
+            // Ctrl/Cmd+Z after a delete draws the event again from the library's
+            // own history, stored or not: the stored rows win.
+            onEventRestore={resyncNow}
             onEventEdit={handleEventEdit}
             onEventClick={handleAllDayClick}
             onEventDuplicate={handleEventDuplicate}

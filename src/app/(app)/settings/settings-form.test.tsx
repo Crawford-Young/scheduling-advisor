@@ -13,8 +13,8 @@ import * as profileActions from '@/server/actions/profile'
 import * as dayRatingActions from '@/server/actions/day-ratings'
 import * as timeZoneActions from '@/server/actions/time-zone'
 
-vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: vi.fn() }))
-vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
+vi.mock('@/server/actions/calendar-prefs', () => ({ saveCalendarPrefs: vi.fn() }))
+vi.mock('@/server/actions/profile', () => ({ saveProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
 vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 
@@ -68,15 +68,17 @@ const DEFAULTS = {
   timeZoneOptions: ['America/New_York', 'Asia/Kolkata', 'Europe/Paris', 'UTC'],
 } as const
 
-const CALENDAR_PAYLOAD = {
-  workingHoursStart: 540,
-  workingHoursEnd: 1020,
-  use24h: false,
-  dayOverrides: {},
-  ttlDays: null,
-  defaultVisibility: 'private',
-  shareDetailsByDefault: false,
-} as const
+type StoredCalendar = Extract<
+  Awaited<ReturnType<typeof calendarActions.saveCalendarPrefs>>,
+  { readonly data: unknown }
+>['data']
+type StoredProfile = Awaited<ReturnType<typeof profileActions.saveProfile>>
+
+// What the server holds: `renderForm` fills it from the page's props, a save
+// merges its input in and answers with the whole of it, and a test changes it
+// directly to stand for a change made on another page.
+let storedCalendar: StoredCalendar
+let storedProfile: StoredProfile
 
 const PROFILE_ERROR = 'Could not save profile — try again.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
@@ -94,6 +96,28 @@ type Props = React.ComponentProps<typeof SettingsForm>
 
 // AppShell's <main> is the scroll container the page renders into.
 function renderForm(props: Partial<Props> = {}): ReturnType<typeof render> {
+  const page: Props = { ...DEFAULTS, ...props }
+  storedCalendar = {
+    id: 'cp-1',
+    userId: 'user-1',
+    workingHoursStart: page.initialWakeMinutes,
+    workingHoursEnd: page.initialSleepMinutes,
+    maxDailyTaskMinutes: 120,
+    dayOverrides: page.initialDayOverrides,
+    use24h: page.initialUse24h,
+    ttlDays: page.initialTtlDays,
+    defaultVisibility: page.initialDefaultVisibility,
+    shareDetailsByDefault: page.initialShareDetailsByDefault,
+    sharingSetupAt: null,
+    remindersEnabled: false,
+    updatedAt: new Date('2026-12-01T00:00:00Z'),
+  }
+  storedProfile = {
+    name: page.initialName,
+    bio: page.initialBio,
+    massUnit: page.initialMassUnit,
+    distanceUnit: page.initialDistanceUnit,
+  }
   return render(
     <main>
       <SettingsForm {...DEFAULTS} {...props} />
@@ -131,8 +155,18 @@ async function selectOption(
 }
 
 beforeEach(() => {
-  vi.mocked(calendarActions.setCalendarWindow).mockReset()
-  vi.mocked(profileActions.updateProfile).mockReset()
+  vi.mocked(calendarActions.saveCalendarPrefs)
+    .mockReset()
+    .mockImplementation(async (input) => {
+      storedCalendar = { ...storedCalendar, ...(input as Partial<StoredCalendar>) }
+      return { data: storedCalendar }
+    })
+  vi.mocked(profileActions.saveProfile)
+    .mockReset()
+    .mockImplementation(async (input) => {
+      storedProfile = { ...storedProfile, ...input }
+      return storedProfile
+    })
   vi.mocked(profileActions.setUsername).mockReset()
   vi.mocked(dayRatingActions.setBirthYear).mockReset()
   vi.mocked(timeZoneActions.setTimeZone).mockReset()
@@ -231,52 +265,37 @@ describe('the save bar', () => {
 
   it('saves only the parts that changed', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     renderForm()
     await user.type(screen.getByLabelText('Bio'), '!')
     await save(user)
-    expect(profileActions.updateProfile).toHaveBeenCalledWith({
-      name: 'Ada Lovelace',
-      bio: 'Hello!',
-      massUnit: 'kg',
-      distanceUnit: 'km',
-    })
+    expect(profileActions.saveProfile).toHaveBeenCalledExactlyOnceWith({ bio: 'Hello!' })
     expect(profileActions.setUsername).not.toHaveBeenCalled()
-    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
   })
 
   // cybond-specs#39: the unit selects ride the profile save.
   it('saves a changed weight unit with the profile, and nothing else', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     renderForm({ initialDistanceUnit: 'mi' })
     await selectOption(user, 'Weight unit', 'Pounds (lb)')
     expect(bar()).not.toBeNull()
     await save(user)
-    expect(profileActions.updateProfile).toHaveBeenCalledWith({
-      name: 'Ada Lovelace',
-      bio: 'Hello',
-      massUnit: 'lb',
-      distanceUnit: 'mi',
-    })
+    expect(profileActions.saveProfile).toHaveBeenCalledExactlyOnceWith({ massUnit: 'lb' })
     expect(profileActions.setUsername).not.toHaveBeenCalled()
-    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
     expect(bar()).toBeNull()
   })
 
   it('on success toasts "Settings saved.", refreshes the route and hides the bar', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ data: null } as never)
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await user.type(screen.getByLabelText('Username'), 'x')
     await user.click(screen.getByLabelText('24-hour time'))
     await save(user)
     expect(profileActions.setUsername).toHaveBeenCalledWith('adax')
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
       use24h: true,
     })
     expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
@@ -296,7 +315,6 @@ describe('the save bar', () => {
 
   it('moves focus into the form when a successful Save removes the bar', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await save(user)
@@ -311,14 +329,14 @@ describe('the save bar', () => {
 
   it('clears the old error while a retry runs and re-announces a repeated failure', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await save(user)
     const first = within(bar()!).getByRole('alert')
     let fail: (e: Error) => void = () => undefined
-    vi.mocked(profileActions.updateProfile).mockReturnValueOnce(
-      new Promise<void>((_, reject) => {
+    vi.mocked(profileActions.saveProfile).mockReturnValueOnce(
+      new Promise<never>((_, reject) => {
         fail = reject
       }),
     )
@@ -333,12 +351,12 @@ describe('the save bar', () => {
   it('says "Saving…" and disables Save while the save runs', async () => {
     const user = userEvent.setup()
     let finish: () => void = () => undefined
-    vi.mocked(profileActions.updateProfile).mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        finish = resolve
+    renderForm()
+    vi.mocked(profileActions.saveProfile).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ ...storedProfile, name: 'Ada Lovelace!' })
       }),
     )
-    renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
@@ -348,7 +366,7 @@ describe('the save bar', () => {
 
   it('shows a profile failure in the bar and keeps the change', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await save(user)
@@ -362,7 +380,7 @@ describe('the save bar', () => {
 
   it('clears the errors on the next edit', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     await save(user)
@@ -372,7 +390,6 @@ describe('the save bar', () => {
 
   it('keeps what saved when another part fails, and retries only the failed part', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     vi.mocked(profileActions.setUsername)
       .mockResolvedValueOnce({ error: 'Username unavailable' })
       .mockResolvedValueOnce({ data: null } as never)
@@ -384,7 +401,7 @@ describe('the save bar', () => {
     expect(mockToastSuccess).not.toHaveBeenCalled()
     expect(within(bar()!).getByRole('alert')).toHaveTextContent("That username isn't available.")
     await save(user)
-    expect(profileActions.updateProfile).toHaveBeenCalledTimes(1)
+    expect(profileActions.saveProfile).toHaveBeenCalledTimes(1)
     expect(profileActions.setUsername).toHaveBeenCalledTimes(2)
     expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
   })
@@ -447,15 +464,183 @@ describe('the save bar', () => {
   ])('shows the calendar failure for %s save', async (outcome, kind) => {
     const user = userEvent.setup()
     if (kind === 'a thrown') {
-      vi.mocked(calendarActions.setCalendarWindow).mockRejectedValueOnce(outcome)
+      vi.mocked(calendarActions.saveCalendarPrefs).mockRejectedValueOnce(outcome)
     } else {
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce(outcome as never)
+      vi.mocked(calendarActions.saveCalendarPrefs).mockResolvedValueOnce(outcome as never)
     }
     renderForm()
     await user.click(screen.getByLabelText('24-hour time'))
     await save(user)
     expect(within(bar()!).getByRole('alert')).toHaveTextContent(CALENDAR_ERROR)
     expect(mockRefresh).not.toHaveBeenCalled()
+  })
+})
+
+// Each save names only the settings changed on this page, then takes up what is
+// stored for the ones it left alone.
+describe('a setting changed on another page since this one loaded', () => {
+  const SHARE_DETAILS = 'Share event details with people who can see the event'
+
+  it('sends only the calendar setting changed here', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialTtlDays: 7, initialDefaultVisibility: 'friends' })
+    await user.click(screen.getByLabelText('24-hour time'))
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledExactlyOnceWith({ use24h: true })
+  })
+
+  it('shows the stored value of every calendar setting left alone, with nothing to save', async () => {
+    const user = userEvent.setup()
+    renderForm({
+      initialTtlDays: 7,
+      initialDefaultVisibility: 'friends',
+      initialShareDetailsByDefault: true,
+    })
+    storedCalendar = {
+      ...storedCalendar,
+      workingHoursStart: 480,
+      workingHoursEnd: 1440,
+      dayOverrides: { '1': { wake: 360, sleep: 1200 } },
+      ttlDays: null,
+      defaultVisibility: 'private',
+      shareDetailsByDefault: false,
+    }
+    await user.click(screen.getByLabelText('24-hour time'))
+    await save(user)
+    expect(screen.getByLabelText('24-hour time')).toBeChecked()
+    expect(screen.getByRole('button', { name: 'Default hours, 08:00 – 00:00' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 20:00' })).toBeVisible()
+    expect(screen.getByLabelText('Auto-delete events')).not.toBeChecked()
+    expect(screen.getByRole('combobox', { name: 'Default visibility' })).toHaveTextContent(
+      'Private',
+    )
+    expect(screen.getByLabelText(SHARE_DETAILS)).not.toBeChecked()
+    expect(bar()).toBeNull()
+  })
+
+  it('saves the choice made here over the one made there', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialDefaultVisibility: 'friends' })
+    storedCalendar = { ...storedCalendar, defaultVisibility: 'busy' }
+    await selectOption(user, 'Default visibility', 'Public')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledExactlyOnceWith({
+      defaultVisibility: 'public',
+    })
+    expect(screen.getByRole('combobox', { name: 'Default visibility' })).toHaveTextContent('Public')
+  })
+
+  it('shows the stored profile fields left alone', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    storedProfile = { ...storedProfile, bio: null, massUnit: 'lb', distanceUnit: 'mi' }
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledExactlyOnceWith({ name: 'Ada Lovelace!' })
+    expect(screen.getByLabelText('Name')).toHaveValue('Ada Lovelace!')
+    expect(screen.getByLabelText('Bio')).toHaveValue('')
+    expect(screen.getByRole('combobox', { name: 'Weight unit' })).toHaveTextContent('lb')
+    expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent('mi')
+    expect(bar()).toBeNull()
+  })
+
+  it('shows an account without a name as an empty field after a bio save', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialName: '' })
+    storedProfile = { ...storedProfile, name: null }
+    await user.type(screen.getByLabelText('Bio'), '!')
+    await save(user)
+    expect(screen.getByLabelText('Name')).toHaveValue('')
+    expect(bar()).toBeNull()
+  })
+
+  it('keeps an unsaved username when the profile saves and the username does not', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await user.type(screen.getByLabelText('Username'), 'x')
+    await save(user)
+    expect(screen.getByLabelText('Username')).toHaveValue('adax')
+    expect(bar()).not.toBeNull()
+  })
+
+  it('keeps the number of days on screen for turning auto-delete back on', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialTtlDays: 7 })
+    await user.click(screen.getByLabelText('Auto-delete events'))
+    await save(user)
+    await user.click(screen.getByLabelText('Auto-delete events'))
+    expect(screen.getByLabelText('Delete after (days)')).toHaveValue(7)
+  })
+})
+
+describe('a setting edited while a save is on its way', () => {
+  /** Holds the calendar save open; the returned call answers it with the stored row. */
+  function holdCalendarSave(): () => Promise<void> {
+    let answer: () => void = () => undefined
+    vi.mocked(calendarActions.saveCalendarPrefs).mockImplementationOnce(
+      (input) =>
+        new Promise((resolve) => {
+          answer = () =>
+            resolve({ data: { ...storedCalendar, ...(input as Partial<StoredCalendar>) } })
+        }),
+    )
+    return () => act(async () => answer())
+  }
+
+  it('keeps the edits, takes up the rest, and sends only the edits next', async () => {
+    const user = userEvent.setup()
+    const answer = holdCalendarSave()
+    renderForm({ initialDefaultVisibility: 'friends' })
+    storedCalendar = { ...storedCalendar, shareDetailsByDefault: true }
+    await user.click(screen.getByLabelText('24-hour time'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(screen.getByLabelText('24-hour time'))
+    await selectOption(user, 'Default visibility', 'Public')
+    await answer()
+    expect(screen.getByLabelText('24-hour time')).not.toBeChecked()
+    expect(screen.getByRole('combobox', { name: 'Default visibility' })).toHaveTextContent('Public')
+    expect(
+      screen.getByLabelText('Share event details with people who can see the event'),
+    ).toBeChecked()
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenLastCalledWith({
+      use24h: false,
+      defaultVisibility: 'public',
+    })
+  })
+
+  it('keeps edited auto-delete days as one choice with the switch above them', async () => {
+    const user = userEvent.setup()
+    const answer = holdCalendarSave()
+    renderForm({ initialTtlDays: 7 })
+    storedCalendar = { ...storedCalendar, ttlDays: null }
+    await user.click(screen.getByLabelText('24-hour time'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const days = screen.getByLabelText('Delete after (days)').closest('div') as HTMLElement
+    await user.click(within(days).getByRole('button', { name: 'Increment' }))
+    await answer()
+    expect(screen.getByLabelText('Auto-delete events')).toBeChecked()
+    expect(screen.getByLabelText('Delete after (days)')).toHaveValue(8)
+    expect(bar()).not.toBeNull()
+  })
+
+  it('keeps a name typed on while the last one saves', async () => {
+    const user = userEvent.setup()
+    let answer: () => void = () => undefined
+    renderForm()
+    vi.mocked(profileActions.saveProfile).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = () => resolve({ ...storedProfile, name: 'Ada Lovelace!' })
+      }),
+    )
+    await user.type(screen.getByLabelText('Name'), '!')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.type(screen.getByLabelText('Name'), '?')
+    await act(async () => answer())
+    expect(screen.getByLabelText('Name')).toHaveValue('Ada Lovelace!?')
+    expect(bar()).not.toBeNull()
   })
 })
 
@@ -481,9 +666,9 @@ describe('Birth year', () => {
     await user.type(screen.getByLabelText('Birth year'), '1990')
     await save(user)
     expect(dayRatingActions.setBirthYear).toHaveBeenCalledWith(1990)
-    expect(profileActions.updateProfile).not.toHaveBeenCalled()
+    expect(profileActions.saveProfile).not.toHaveBeenCalled()
     expect(profileActions.setUsername).not.toHaveBeenCalled()
-    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
     expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
     expect(mockRefresh).toHaveBeenCalledTimes(1)
     expect(bar()).toBeNull()
@@ -511,14 +696,13 @@ describe('Birth year', () => {
 
   it('refuses a year out of range on the client, naming the range, and saves the rest', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
     renderForm()
     await user.type(screen.getByLabelText('Name'), '!')
     const input = screen.getByLabelText('Birth year')
     await user.type(input, '2020')
     await save(user)
     expect(dayRatingActions.setBirthYear).not.toHaveBeenCalled()
-    expect(profileActions.updateProfile).toHaveBeenCalledTimes(1)
+    expect(profileActions.saveProfile).toHaveBeenCalledTimes(1)
     expect(within(bar()!).getByRole('alert')).toHaveTextContent('Enter a year from 1906 to 2013.')
     expect(input).toHaveAttribute('aria-invalid', 'true')
     expect(input).toHaveAccessibleDescription(
@@ -602,9 +786,38 @@ describe('Calendar fields', () => {
     expect(screen.getByRole('button', { name: 'Default hours, 09:00 – 23:59' })).toBeInTheDocument()
   })
 
+  it('keeps a midnight end when only the wake time changes', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true, initialSleepMinutes: 1440 })
+    await openRange(user, /^Default hours, 09:00 – 00:00$/)
+    const wakeHour = screen.getByLabelText('Wake hour')
+    await user.clear(wakeHour)
+    await user.type(wakeHour, '6{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 360,
+      workingHoursEnd: 1440,
+    })
+  })
+
+  it('saves a sleep time of 00:00 as the end of the day', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await openRange(user, /^Default hours,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '0{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
+      workingHoursEnd: 1440,
+    })
+  })
+
   it('edits wake in the range popover and saves workingHoursStart 390', async () => {
     const user = userEvent.setup()
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm()
     await openRange(user, /^Default hours,/)
     const wakeHour = screen.getByLabelText('Wake hour')
@@ -615,15 +828,14 @@ describe('Calendar fields', () => {
     await user.type(wakeMinute, '30{Enter}')
     await user.keyboard('{Escape}')
     await save(user)
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
       workingHoursStart: 390,
+      workingHoursEnd: 1020,
     })
   })
 
   it('edits sleep in the range popover', async () => {
     const user = userEvent.setup()
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm({ initialUse24h: true })
     await openRange(user, /^Default hours,/)
     const sleepHour = screen.getByLabelText('Sleep hour')
@@ -631,9 +843,8 @@ describe('Calendar fields', () => {
     await user.type(sleepHour, '22{Enter}')
     await user.keyboard('{Escape}')
     await save(user)
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
-      use24h: true,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
       workingHoursEnd: 1320,
     })
   })
@@ -671,39 +882,34 @@ describe('Calendar fields', () => {
 
     it('turning it on saves the default 30 days', async () => {
       const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
       renderForm()
       await user.click(screen.getByLabelText('Auto-delete events'))
       expect(screen.getByLabelText('Delete after (days)')).toHaveValue(30)
       await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
+      expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
         ttlDays: 30,
       })
     })
 
     it('saves an edited day count', async () => {
       const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
       renderForm()
       await user.click(screen.getByLabelText('Auto-delete events'))
       const daysGroup = screen.getByLabelText('Delete after (days)').closest('div') as HTMLElement
       await user.click(within(daysGroup).getByRole('button', { name: 'Increment' }))
       await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
+      expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
         ttlDays: 31,
       })
     })
 
     it('turning it off saves ttlDays null', async () => {
       const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
       renderForm({ initialTtlDays: 45 })
       await user.click(screen.getByLabelText('Auto-delete events'))
       expect(screen.queryByLabelText('Delete after (days)')).toBeNull()
       await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith(CALENDAR_PAYLOAD)
+      expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({ ttlDays: null })
     })
   })
 
@@ -718,12 +924,10 @@ describe('Calendar fields', () => {
 
     it('saves the chosen visibility', async () => {
       const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
       renderForm()
       await selectOption(user, 'Default visibility', 'Friends')
       await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
+      expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
         defaultVisibility: 'friends',
       })
     })
@@ -743,12 +947,10 @@ describe('Calendar fields', () => {
 
     it('turning it on saves shareDetailsByDefault true', async () => {
       const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
       renderForm()
       await user.click(screen.getByRole('switch', { name: NAME }))
       await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
+      expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
         shareDetailsByDefault: true,
       })
     })
@@ -833,7 +1035,6 @@ describe('Day overrides section', () => {
 
   it('saves only the added day, with its edited hours', async () => {
     const user = userEvent.setup()
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm({ initialUse24h: true })
     await addDay(user, 'Monday')
     await openRange(user, /^Monday,/)
@@ -845,24 +1046,33 @@ describe('Day overrides section', () => {
     await user.type(sleepHour, '20{Enter}')
     await user.keyboard('{Escape}')
     await save(user)
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
-      use24h: true,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
       dayOverrides: { '1': { wake: 420, sleep: 1200 } },
     })
   })
 
-  it('clamps a migrated 1440-minute override sleep to 23:59', () => {
+  it('shows a day that ends at midnight as 00:00, and keeps it as another day is added', async () => {
+    const user = userEvent.setup()
     renderForm({
       initialUse24h: true,
+      initialSleepMinutes: 1380,
       initialDayOverrides: { '1': { wake: 360, sleep: 1440 } },
     })
-    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 23:59' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 00:00' })).toBeVisible()
+    await addDay(user, 'Tuesday')
+    await openRange(user, /^Tuesday,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '0{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      dayOverrides: { '1': { wake: 360, sleep: 1440 }, '2': { wake: 540, sleep: 1440 } },
+    })
   })
 
   it('Clear on a row removes just that day from the list and the save', async () => {
     const user = userEvent.setup()
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm({
       initialDayOverrides: {
         '1': { wake: 360, sleep: 1200 },
@@ -872,8 +1082,7 @@ describe('Day overrides section', () => {
     await user.click(screen.getByRole('button', { name: 'Clear Monday' }))
     expect(listedDays()).toEqual(['Wednesday'])
     await save(user)
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
       dayOverrides: { '3': { wake: 420, sleep: 1260 } },
     })
   })
@@ -923,7 +1132,6 @@ describe('Day overrides section', () => {
 
   it('Clear all removes every override and saves none', async () => {
     const user = userEvent.setup()
-    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm({
       initialDayOverrides: {
         '0': { wake: 600, sleep: 1380 },
@@ -934,8 +1142,7 @@ describe('Day overrides section', () => {
     expect(within(section()).getByText('No overrides yet.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Clear all overrides' })).toBeNull()
     await save(user)
-    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-      ...CALENDAR_PAYLOAD,
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
       dayOverrides: {},
     })
   })
@@ -998,8 +1205,8 @@ describe('time zone', () => {
     expect(timeZoneActions.setTimeZone).toHaveBeenCalledExactlyOnceWith({
       timeZone: 'Europe/Paris',
     })
-    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
-    expect(profileActions.updateProfile).not.toHaveBeenCalled()
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(profileActions.saveProfile).not.toHaveBeenCalled()
     expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
     expect(mockRefresh).toHaveBeenCalledTimes(1)
     expect(bar()).toBeNull()
@@ -1089,9 +1296,9 @@ describe('time zone', () => {
   it('keeps a zone taken up mid-save when the save was of another field', async () => {
     const user = userEvent.setup()
     let resolveProfile: () => void = () => {}
-    vi.mocked(profileActions.updateProfile).mockReturnValueOnce(
-      new Promise<undefined>((resolve) => {
-        resolveProfile = () => resolve(undefined)
+    vi.mocked(profileActions.saveProfile).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveProfile = () => resolve({ ...storedProfile, name: 'Ada Lovelace!' })
       }),
     )
     const { rerender } = renderForm({ initialTimeZone: '' })
@@ -1185,7 +1392,7 @@ describe('accessibility', () => {
 
 describe('a save refused because the session ended', () => {
   it.each([
-    ['Name', profileActions.updateProfile],
+    ['Name', profileActions.saveProfile],
     ['Username', profileActions.setUsername],
   ] as const)('shows only the signed-out notice for %s', async (label, action) => {
     const user = userEvent.setup()
@@ -1211,6 +1418,24 @@ describe('a save refused because the session ended', () => {
     expect(mockToastError).toHaveBeenCalledWith(SIGNED_OUT_NOTICE, expect.anything())
     expect(screen.queryByRole('alert')).toBeNull()
     expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(bar()).not.toBeNull()
+  })
+
+  // The action ids of an earlier build's saves are unknown to this one.
+  it.each([
+    ['profile', profileActions.saveProfile, 'Name'],
+    ['calendar', calendarActions.saveCalendarPrefs, '24-hour time'],
+  ] as const)('shows only the updated notice for an unknown %s save', async (_, action, label) => {
+    const user = userEvent.setup()
+    vi.mocked(action).mockRejectedValueOnce(
+      new UnrecognizedActionError('Server Action "abc" was not found on the server.'),
+    )
+    renderForm()
+    const field = screen.getByLabelText(label)
+    await (label === 'Name' ? user.type(field, 'x') : user.click(field))
+    await save(user)
+    expect(mockToastError).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything())
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(bar()).not.toBeNull()
   })
 

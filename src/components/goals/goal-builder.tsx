@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
-import { createGoal, updateGoal } from '@/server/actions/goals'
+import { createGoal, saveGoalChanges } from '@/server/actions/goals'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import {
   NEW_MEASURE,
@@ -42,6 +42,7 @@ import { TEMPLATES_BY_KEY, type HabitSuggestion, type MeasureSpec } from '@/lib/
 import {
   GOAL_AGGREGATIONS,
   GOAL_MEASURE_DIMENSIONS,
+  GOAL_SAVE_FAILED,
   GOAL_TARGET_WINDOWS,
   MAX_GOAL_TITLE,
   MAX_TARGETS_PER_GOAL,
@@ -50,6 +51,8 @@ import {
   type GoalKind,
   type TemplateKey,
 } from '@/lib/schemas/goals'
+import { UnsureSave } from '@/components/forms/unsure-save'
+import { mayBeStored } from '@/lib/may-be-stored'
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
 import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
@@ -103,6 +106,9 @@ const DIMENSION_LABEL: Readonly<Record<MeasureDimension, string>> = {
 }
 const FIRST_KEY = 't0'
 const SAVE_FAILED = 'Could not save the goal. Try again.'
+const UNANSWERED = { error: GOAL_SAVE_FAILED } as const
+const UNSURE_BUTTON =
+  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-primary'
 const BASELINE_KEPT_NOTE = 'Kept from when this target was made. Editing a goal never changes it.'
 
 interface GoalBuilderProps {
@@ -112,12 +118,17 @@ interface GoalBuilderProps {
   readonly today: string
   /**
    * The owner's stored goal to edit instead of making a new one: the form
-   * opens filled in from it and saves through `updateGoal`. Templates and the
+   * opens filled in from it and saves through `saveGoalChanges`. Templates and the
    * "Also add" follow-ups are for a new goal only.
    */
   readonly edit?: StoredGoal
   /** The owner's gear keys, for the habits that need gear; left out means none. */
   readonly gear?: readonly string[]
+}
+
+/** A save that threw: no answer when it may be stored, else what the notice says. */
+function settle(error: unknown): typeof UNANSWERED | typeof NOTICED {
+  return mayBeStored(error) ? UNANSWERED : noticeOrThrow(error)
 }
 
 /** The measures the picked templates read, once each, in template order. */
@@ -134,13 +145,19 @@ function templateMeasures(keys: readonly TemplateKey[]): MeasureSpec[] {
  */
 export function GoalBuilder({
   measures,
-  prefs,
+  prefs: livePrefs,
   today,
-  edit,
+  edit: editNow,
   gear = [],
 }: GoalBuilderProps): React.JSX.Element {
   const router = useRouter()
+  // What an edit changed is told from the goal and units the form opened with,
+  // so a refresh behind it cannot pass a newer value off as this person's.
+  const [edit] = React.useState(editNow)
+  const [openedPrefs] = React.useState(livePrefs)
+  const prefs = edit === undefined ? livePrefs : openedPrefs
   const nextKey = React.useRef(1)
+  const [saved, setSaved] = React.useState(false)
   const [templateKeys, setTemplateKeys] = React.useState<readonly TemplateKey[]>([])
   const [title, setTitle] = React.useState(edit?.title ?? '')
   const [kind, setKind] = React.useState<GoalKind>(edit?.kind ?? 'ongoing')
@@ -155,6 +172,8 @@ export function GoalBuilder({
   const [habitChoices, setHabitChoices] = React.useState<ReadonlyMap<string, boolean>>(new Map())
   const [errors, setErrors] = React.useState<DraftErrors>({})
   const [formError, setFormError] = React.useState<string | null>(null)
+  // A save with no clear answer may be stored: nothing more is sent until a reload.
+  const [unsure, setUnsure] = React.useState(false)
   const [pending, startTransition] = React.useTransition()
 
   const compose = (keys: readonly TemplateKey[], date: string): ComposedGoal =>
@@ -188,7 +207,6 @@ export function GoalBuilder({
     edit?.doneEventTitle != null && kind === 'ongoing' ? edit.doneEventTitle : null
 
   const newId = (): string => crypto.randomUUID()
-
   function freshKey(): string {
     const key = `t${nextKey.current}`
     nextKey.current += 1
@@ -276,6 +294,12 @@ export function GoalBuilder({
     return true
   }
 
+  /** Says a save failed, or that it may be stored, after which nothing more is sent. */
+  function fail(error: unknown, maybeStored: boolean): void {
+    setFormError(maybeStored ? null : actionErrorText(error, SAVE_FAILED))
+    setUnsure(maybeStored)
+  }
+
   function saveEdit(goal: StoredGoal): void {
     const sent = moveCheckpoints ? shiftCheckpoints(goal, drafts, movedDays) : drafts
     const built = buildGoalUpdate(goal, title, sent, measures, prefs, newId, {
@@ -286,12 +310,15 @@ export function GoalBuilder({
     const found = 'errors' in built ? explainShiftedDue(built.errors, drafts, sent) : null
     if (refused(found) || 'errors' in built) return
     startTransition(async () => {
-      const result = await updateGoal(built.input).catch(noticeOrThrow)
+      const result = await saveGoalChanges(built.input).catch(settle)
       if (result === NOTICED) return
       if ('error' in result) {
-        setFormError(actionErrorText(result.error, SAVE_FAILED))
+        // A failed write of an edit may be stored too, with only the database's answer lost.
+        fail(result.error, result === UNANSWERED || result.error === GOAL_SAVE_FAILED)
         return
       }
+      // The page is leaving, and what it was compared with is now old: no save after this one.
+      setSaved(true)
       // A raw push drops under view transitions (TESTING-TRAPS).
       React.startTransition(() => router.push(`/goals/${goal.id}`))
     })
@@ -299,6 +326,7 @@ export function GoalBuilder({
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
+    if (unsure) return
     if (edit !== undefined) {
       saveEdit(edit)
       return
@@ -317,10 +345,10 @@ export function GoalBuilder({
         : null
     const picked = composed.habits.filter(addsHabit)
     startTransition(async () => {
-      const result = await createGoal(built.input).catch(noticeOrThrow)
+      const result = await createGoal(built.input).catch(settle)
       if (result === NOTICED) return
       if ('error' in result) {
-        setFormError(actionErrorText(result.error, SAVE_FAILED))
+        fail(result.error, result === UNANSWERED)
         return
       }
       // The goal exists from here on: whatever else fails, the person lands on
@@ -428,7 +456,12 @@ export function GoalBuilder({
             Add target
           </Button>
         )}
-        <Button type="submit" className={TAP_CLASS} disabled={pending}>
+        <Button
+          type="submit"
+          className={`${TAP_CLASS} ${UNSURE_BUTTON}`}
+          disabled={pending || saved}
+          aria-disabled={unsure}
+        >
           {pending ? 'Saving…' : edit === undefined ? 'Create goal' : 'Save changes'}
         </Button>
         {edit !== undefined && (
@@ -437,7 +470,8 @@ export function GoalBuilder({
           </Button>
         )}
       </div>
-      {formError !== null && (
+      {unsure && <UnsureSave />}
+      {!unsure && formError !== null && (
         <p role="alert" className="text-destructive-text text-sm">
           {formError}
         </p>
@@ -722,10 +756,7 @@ function NumberField({
           <Input
             {...aria}
             {...(note === undefined ? {} : { readOnly: true, 'aria-describedby': noteId })}
-            type="number"
             inputMode="decimal"
-            min={0}
-            step="any"
             value={value}
             onChange={(e) => onChange(e.target.value)}
           />

@@ -16,7 +16,19 @@ export default defineConfig([
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/ban-ts-comment': 'error',
       '@typescript-eslint/explicit-module-boundary-types': 'error',
+      // `{ secret: _secret, ...rest }` is how a field is left out of a copy.
+      '@typescript-eslint/no-unused-vars': ['error', { ignoreRestSiblings: true }],
     },
+  },
+  {
+    // `expect(object.method)` hands the method over without calling it.
+    files: ['**/*.test.ts', '**/*.test.tsx'],
+    rules: { '@typescript-eslint/unbound-method': 'off' },
+  },
+  {
+    // An in-memory version of an async interface has nothing to wait for.
+    files: ['**/*.test.ts', '**/*.test.tsx', 'src/demo/**'],
+    rules: { '@typescript-eslint/require-await': 'off' },
   },
   reactHooks.configs.flat.recommended,
   {

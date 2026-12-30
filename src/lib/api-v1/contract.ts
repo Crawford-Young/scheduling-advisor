@@ -13,7 +13,9 @@
 import { z } from 'zod'
 import { daysBefore } from '@/lib/day-rating'
 import { STORED_EVENT_COLORS } from '@/lib/event-colors'
-import { hasStorableYear, STORABLE_YEAR_MESSAGE } from '@/lib/schemas/instant'
+import { changesTime, instantMs } from '@/lib/event-time-change'
+import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import type { EventTime } from '@/lib/time-changed'
 import { localDateSchema, namedZoneSchema } from '@/lib/schemas/local-date'
 import {
   MAX_ITEMS_PER_ROUTE,
@@ -39,6 +41,19 @@ export const MAX_MINUTES_AHEAD = 5
 /** An instant carries milliseconds, as `Date.toISOString()` writes it. */
 const INSTANT_PRECISION = 3
 
+/**
+ * The first year, in UTC, an instant of a request may be in. A year below 100
+ * is not read back from the database as itself, and no calendar entry needs one
+ * this early. Answers have no such floor: a read returns any stored event.
+ */
+export const MIN_REQUEST_YEAR = 1900
+const YEAR_DIGITS = 4
+const REQUEST_YEAR_RULE = `The year must be ${MIN_REQUEST_YEAR} or later`
+
+function hasRequestYear(instant: string): boolean {
+  return Number(instant.slice(0, YEAR_DIGITS)) >= MIN_REQUEST_YEAR
+}
+
 // ── Errors ────────────────────────────────────────────────────────────────────
 
 export const API_ERROR_CODES = [
@@ -50,6 +65,16 @@ export const API_ERROR_CODES = [
   'plan_mismatch',
   'session_check_in_exists',
   'clock_ahead',
+  'already_exists',
+  'not_saved',
+  'event_changed',
+  'event_fixed',
+  'not_in_series',
+  'series_has_fixed',
+  'series_merged',
+  'series_repeats_by_date',
+  'series_days_differ',
+  'series_past_midnight',
   'payload_too_large',
   'unsupported_media_type',
   'too_many_requests',
@@ -59,7 +84,7 @@ export const API_ERROR_CODES = [
 export const apiErrorCodeSchema = z
   .enum(API_ERROR_CODES)
   .describe(
-    'On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`.',
+    'On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`. On a calendar write they are final too: load the event again (`event_changed` and `already_exists` carry it), or ask the person (`event_fixed`), and make a new request from that.',
   )
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>
 
@@ -73,19 +98,21 @@ export const API_ERROR_STATUS = {
   plan_mismatch: 409,
   session_check_in_exists: 409,
   clock_ahead: 400,
+  already_exists: 409,
+  not_saved: 409,
+  event_changed: 409,
+  event_fixed: 409,
+  not_in_series: 409,
+  series_has_fixed: 409,
+  series_merged: 409,
+  series_repeats_by_date: 409,
+  series_days_differ: 409,
+  series_past_midnight: 409,
   payload_too_large: 413,
   unsupported_media_type: 415,
   too_many_requests: 429,
   server_error: 500,
 } as const satisfies Readonly<Record<ApiErrorCode, number>>
-
-export const apiErrorSchema = z.object({
-  error: z.object({
-    code: apiErrorCodeSchema,
-    message: z.string().describe('Plain English, for logs. Decide by `code`, never by this text.'),
-  }),
-})
-export type ApiError = z.infer<typeof apiErrorSchema>
 
 // ── Shared pieces ─────────────────────────────────────────────────────────────
 
@@ -104,6 +131,12 @@ const askedZoneSchema = namedZoneSchema
 // ── Profile ───────────────────────────────────────────────────────────────────
 
 export const profileSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .describe(
+      'An opaque string, stable for one person: it tells two accounts on one phone apart. Not usable in any other request.',
+    ),
   name: z.string().nullable(),
   timeZone: answeredZoneSchema,
   massUnit: z.enum(['kg', 'lb']),
@@ -166,9 +199,9 @@ function holdsStorableText(value: unknown): boolean {
 
 const checkedInAtSchema = z.iso
   .datetime({ precision: INSTANT_PRECISION, abort: true })
-  .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
+  .refine(hasRequestYear, REQUEST_YEAR_RULE)
   .describe(
-    `The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to ${MAX_MINUTES_AHEAD} minutes ahead of the server counts as now; one further ahead is refused with \`clock_ahead\`, and nothing is written.`,
+    `The moment the person tapped, a UTC instant with milliseconds, in the year ${MIN_REQUEST_YEAR} or later. Send the same one on every retry. One up to ${MAX_MINUTES_AHEAD} minutes ahead of the server counts as now; one further ahead is refused with \`clock_ahead\`, and nothing is written.`,
   )
 
 export const saveDayCheckInRequestSchema = z.strictObject({
@@ -281,6 +314,210 @@ export const scheduleSchema = z.object({
 })
 export type ApiSchedule = z.infer<typeof scheduleSchema>
 
+/** What went wrong, in the shape every refusal of `/api/v1` has. */
+export const apiErrorSchema = z.object({
+  error: z.object({
+    code: apiErrorCodeSchema,
+    message: z.string().describe('Plain English, for logs. Decide by `code`, never by this text.'),
+  }),
+  event: eventSchema
+    .optional()
+    .describe(
+      'The event as it is stored now. Only with `event_changed` and `already_exists`, and always there with them.',
+    ),
+})
+export type ApiError = z.infer<typeof apiErrorSchema>
+
+// ── Calendar writes ────────────────────────────────────────────────────
+
+const askedInstantSchema = z.iso
+  .datetime({ precision: INSTANT_PRECISION, abort: true })
+  .refine(hasRequestYear, REQUEST_YEAR_RULE)
+  .describe(
+    `A UTC instant with milliseconds, in the year ${MIN_REQUEST_YEAR} or later: 2027-01-04T15:30:00.000Z`,
+  )
+
+/** A text field of the form: trimmed, and null when nothing is left. */
+const optionalText = (maxLength: number) =>
+  z
+    .string()
+    .trim()
+    .max(maxLength)
+    .refine(storable, TEXT_RULE)
+    .transform((text) => (text === '' ? null : text))
+    .nullable()
+
+const askedTitleSchema = z
+  .string()
+  .max(MAX_TITLE_LENGTH)
+  .refine((title) => title.trim() !== '', 'Title required')
+  .refine(storable, TEXT_RULE)
+  .describe('Stored as typed; not blank')
+const askedAllDaySchema = z
+  .boolean()
+  .describe(
+    'An all-day event still carries both instants: 00:00 of its day to 23:59 of the same day, on the clock of the phone',
+  )
+const askedFieldsShape = {
+  location: optionalText(MAX_LOCATION_LENGTH).optional(),
+  description: optionalText(MAX_DESCRIPTION_LENGTH).optional(),
+  color: z.enum(STORED_EVENT_COLORS).nullable().optional().describe('Null: the default colour'),
+  fixed: z.boolean().optional().describe('Locked: later changes to it ask first (`allowFixed`)'),
+}
+
+interface AskedTime {
+  readonly startAt?: string
+  readonly endAt?: string
+  readonly allDay?: boolean
+}
+
+/** The time an edit asks for: what it sends, over the time it was made on. */
+export function editedTime(asked: AskedTime, seen: EventTime): EventTime {
+  return {
+    startAt: asked.startAt ?? seen.startAt,
+    endAt: asked.endAt ?? seen.endAt,
+    allDay: asked.allDay ?? seen.allDay,
+  }
+}
+
+function endsAfterStart({ startAt, endAt }: Pick<EventTime, 'startAt' | 'endAt'>): boolean {
+  return startAt !== null && endAt !== null && instantMs(endAt)! > instantMs(startAt)!
+}
+
+export const createEventRequestSchema = z
+  .strictObject({
+    id: z.uuid().describe('Made by the app, once per new event. Send the same one on every retry.'),
+    title: askedTitleSchema,
+    startAt: askedInstantSchema,
+    endAt: askedInstantSchema.describe('After `startAt`'),
+    allDay: askedAllDaySchema.optional(),
+    ...askedFieldsShape,
+  })
+  .refine(endsAfterStart, { message: 'endAt must be after startAt', path: ['endAt'] })
+export type CreateEventRequest = z.infer<typeof createEventRequestSchema>
+
+export const createEventResponseSchema = z.object({
+  event: eventSchema.describe('The event as stored: the same for the first request and a repeat'),
+})
+export type CreateEventResponse = z.infer<typeof createEventResponseSchema>
+
+const writeScopeSchema = z
+  .enum(['event', 'series'])
+  .describe(
+    '`event`: this event alone. `series`: "All in series", this event and the upcoming ones of its series',
+  )
+const seriesSeenSchema = idSchema
+  .optional()
+  .describe(
+    'The `seriesId` the person was shown. Sent with scope `series`, and only then; an event that is in another series by now answers `event_changed`',
+  )
+const SERIES_SEEN_RULE = 'Goes with scope series, and only with it'
+
+/** Whether the request names the series exactly when its scope is one. */
+function namesItsSeries({
+  scope,
+  seriesSeen,
+}: {
+  readonly scope: 'event' | 'series'
+  readonly seriesSeen?: string
+}): boolean {
+  return (scope === 'series') === (seriesSeen !== undefined)
+}
+
+const seenInstantSchema = askedInstantSchema.nullable()
+
+/** What an edit can change; the rest of its request says how. */
+const EDITED_KEYS = [
+  'title',
+  'startAt',
+  'endAt',
+  'allDay',
+  'location',
+  'description',
+  'color',
+  'fixed',
+] as const
+
+export const editEventRequestSchema = z
+  .strictObject({
+    scope: writeScopeSchema,
+    seriesSeen: seriesSeenSchema,
+    timeSeen: z
+      .strictObject({ startAt: seenInstantSchema, endAt: seenInstantSchema, allDay: z.boolean() })
+      .describe(
+        'The time of the event as the person saw it, before this change. Another one stored now answers `event_changed`.',
+      ),
+    title: askedTitleSchema.optional(),
+    startAt: askedInstantSchema
+      .optional()
+      .describe('The new start of THIS event, for both scopes. A series moves by the same shift.'),
+    endAt: askedInstantSchema.optional().describe('The new end of this event, after its start'),
+    allDay: askedAllDaySchema.optional(),
+    ...askedFieldsShape,
+    allowFixed: z
+      .boolean()
+      .optional()
+      .describe(
+        'True once the person confirmed changing this fixed event. Without it a fixed one answers `event_fixed`, unless the scope is `event` and `fixed` is all that is sent.',
+      ),
+  })
+  .refine(namesItsSeries, { message: SERIES_SEEN_RULE, path: ['seriesSeen'] })
+  .refine((asked) => EDITED_KEYS.some((key) => asked[key] !== undefined), 'Nothing to change')
+  .refine(
+    ({ timeSeen, ...asked }) =>
+      !changesTime(asked, timeSeen) || endsAfterStart(editedTime(asked, timeSeen)),
+    {
+      message:
+        'endAt must be after startAt; an event without a time takes startAt and endAt together',
+      path: ['endAt'],
+    },
+  )
+export type EditEventRequest = z.infer<typeof editEventRequestSchema>
+
+export const editEventResponseSchema = z.object({
+  outcome: z
+    .enum(['saved', 'unchanged'])
+    .describe('`unchanged`: the event, or its series, already was as asked; nothing was written'),
+  event: eventSchema.describe('The event as stored now'),
+})
+export type EditEventResponse = z.infer<typeof editEventResponseSchema>
+
+export const deleteEventQuerySchema = z
+  .strictObject({
+    scope: writeScopeSchema,
+    seriesSeen: seriesSeenSchema,
+    allowFixed: z
+      .enum(['true', 'false'])
+      .optional()
+      .describe(
+        '`true` once the person confirmed deleting this fixed event, or its fixed series. Without it that answers `event_fixed`.',
+      ),
+  })
+  .refine(namesItsSeries, { message: SERIES_SEEN_RULE, path: ['seriesSeen'] })
+export type DeleteEventQuery = z.infer<typeof deleteEventQuerySchema>
+
+export const deleteEventResponseSchema = z.object({
+  outcome: z.literal('deleted'),
+})
+export type DeleteEventResponse = z.infer<typeof deleteEventResponseSchema>
+
+export const seriesDeletePreviewSchema = z.object({
+  seriesId: idSchema,
+  title: z.string().describe('The title of the series, as typed'),
+  fixed: z
+    .boolean()
+    .describe('The whole series is fixed: its upcoming sessions go too, once confirmed'),
+  keptSessions: z
+    .int()
+    .nonnegative()
+    .describe('Upcoming sessions that stay as one-off events: fixed on their own, or checked in'),
+  keptAddedEvents: z
+    .int()
+    .nonnegative()
+    .describe('Events the person added to the series, which stay as one-off events'),
+})
+export type SeriesDeletePreview = z.infer<typeof seriesDeletePreviewSchema>
+
 // ── Habits ────────────────────────────────────────────────────────────────────
 
 export const habitSchema = z.object({
@@ -309,7 +546,7 @@ export type ApiHabits = z.infer<typeof habitsSchema>
 // ── Routes ────────────────────────────────────────────────────────────────────
 
 export interface ApiRoute {
-  readonly method: 'GET' | 'PUT'
+  readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   /** Under `API_V1_PATH`. */
   readonly path: string
   readonly query?: z.ZodType
@@ -346,6 +583,60 @@ export const API_ROUTES = {
     path: '/events/{eventId}',
     response: eventSchema,
     errors: ['invalid_request', 'not_found'],
+  },
+  createEvent: {
+    method: 'POST',
+    path: '/events',
+    body: createEventRequestSchema,
+    response: createEventResponseSchema,
+    errors: [
+      'invalid_request',
+      'already_exists',
+      'not_saved',
+      'payload_too_large',
+      'unsupported_media_type',
+    ],
+  },
+  editEvent: {
+    method: 'PATCH',
+    path: '/events/{eventId}',
+    body: editEventRequestSchema,
+    response: editEventResponseSchema,
+    errors: [
+      'invalid_request',
+      'not_found',
+      'event_changed',
+      'event_fixed',
+      'not_in_series',
+      'no_start_time',
+      'series_has_fixed',
+      'series_merged',
+      'series_repeats_by_date',
+      'series_days_differ',
+      'series_past_midnight',
+      'payload_too_large',
+      'unsupported_media_type',
+    ],
+  },
+  deleteEvent: {
+    method: 'DELETE',
+    path: '/events/{eventId}',
+    query: deleteEventQuerySchema,
+    response: deleteEventResponseSchema,
+    errors: [
+      'invalid_request',
+      'not_found',
+      'event_changed',
+      'event_fixed',
+      'not_in_series',
+      'series_merged',
+    ],
+  },
+  getSeriesDeletePreview: {
+    method: 'GET',
+    path: '/events/{eventId}/series-delete-preview',
+    response: seriesDeletePreviewSchema,
+    errors: ['invalid_request', 'not_found', 'not_in_series', 'series_merged'],
   },
   saveCheckIn: {
     method: 'PUT',

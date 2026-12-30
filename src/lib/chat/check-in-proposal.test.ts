@@ -269,7 +269,14 @@ describe('buildCheckInProposal', () => {
     const items = ALL_HOME.items.map((item) =>
       item.item === 'i4' ? { item: 'i4', status: 'done' as const, values: [2.5] } : item,
     )
-    expect(refusal({ items })).toBe('Enter a number of 0 or more in each field for Hills.')
+    expect(refusal({ items })).toBe('Enter a whole number in each field for Hills.')
+  })
+
+  it('takes minutes with three decimals, which typed text would have to write with four', () => {
+    const items = ALL_HOME.items.map((item) =>
+      item.item === 'i3' ? { item: 'i3', status: 'done' as const, values: [1.333] } : item,
+    )
+    expect(JSON.stringify(proposal({ items }))).toContain('1.333 min')
   })
 
   it.each([

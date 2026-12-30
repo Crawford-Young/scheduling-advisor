@@ -36,6 +36,15 @@ import {
   type ItemDraft,
   type SavedCheckIn,
 } from '@/lib/check-in-draft'
+import {
+  changedFields,
+  type ItemTouches,
+  type RouteTouches,
+  settleItem,
+  touchItem,
+  withTouches,
+} from '@/lib/check-in-touches'
+import { UnsureSave } from '@/components/forms/unsure-save'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
@@ -49,7 +58,7 @@ import { DAY_DID_LABEL, DAY_DIDNT_LABEL, readWholeEventCheckIn } from '@/lib/day
 import { CheckInFields, CheckInResultChoice } from './check-in-fields'
 import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
-import { afterPlanEdit, type RouteEdits } from './plan-edit-drafts'
+import { afterPlanEdit } from './plan-edit-drafts'
 import { PlanEditor } from './plan-editor'
 import { CircuitParts, CueList, formatIndex } from './plan-item'
 import { useCheckInSave } from './use-check-in-save'
@@ -128,29 +137,39 @@ interface OpenTimer {
   readonly run: number
 }
 
-/** Edited item drafts, by route id then item id; untouched items derive their draft. */
-type DraftEdits = Readonly<Record<string, RouteEdits>>
-
 /** What the plan editor started from, held while the page refreshes; both null for a first plan. */
 interface PlanEditing {
   readonly base: SessionPlan | null
   readonly route: SessionRoute | null
 }
 
-/**
- * True when the saved check-in has a result for every item of the route, each
- * still in the item's current kind and value count (see `matchesSavedResults`).
- */
-function coversRoute(plan: SessionPlan, routeId: string, checkIn: SavedCheckIn): boolean {
-  const route = plan.routes.find((r) => r.id === routeId)
-  if (route === undefined) return false
-  return matchesSavedResults(route.items, checkIn.results)
+/** Of the check-in the page was given and the one its last save answered with, the later. */
+function laterOf(checkIn: SavedCheckIn | null, answer: SavedCheckIn | null): SavedCheckIn | null {
+  if (checkIn === null || answer === null) return checkIn ?? answer
+  return checkIn.updatedAt < answer.updatedAt ? answer : checkIn
 }
 
-/** The route a saved check-in belongs to: its own, else (stored without one) the first. */
-function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): string | null {
-  if (plan === null || checkIn === null) return null
-  return checkIn.routeId ?? plan.routes[0]!.id
+/** The route with this id, else the first: a plan always has one. */
+function routeOf(plan: SessionPlan, routeId: string | null | undefined): SessionRoute {
+  return plan.routes.find((r) => r.id === routeId) ?? plan.routes[0]!
+}
+
+/**
+ * The item as a check-in holds it, or as the plan has it when that holds no
+ * result. One stored with no route, or on one the plan lost, reads as the first.
+ */
+function storedDraft(
+  plan: SessionPlan | null,
+  route: SessionRoute,
+  item: SessionItem,
+  checkIn: SavedCheckIn | null,
+): ItemDraft {
+  const isStored = plan !== null && routeOf(plan, checkIn?.routeId).id === route.id
+  const results = isStored ? checkIn?.results : undefined
+  return initialItemDraft(
+    item,
+    results?.find((result) => result.itemId === item.id),
+  )
 }
 
 /** True when an item's details hold anything: cues, a picture, circuit parts or check-in fields. */
@@ -246,8 +265,8 @@ function SaveStatus({
  * Details disclosure (cues, picture, circuit parts and the check-in numbers),
  * one open at a time — in the row on phones, in a second column from lg. Start
  * session and Save check-in sit in a sticky bar at the bottom. The route choice
- * is client state only (first route by default) — the check-in stores the route
- * taken. One timer runs at a time: opening another unmounts (and so resets) the
+ * is client state only (the saved route by default, else the first) — the check-in
+ * stores the route taken. One timer runs at a time: opening another unmounts (and so resets) the
  * open one.
  */
 export function SessionPlanView({
@@ -264,14 +283,15 @@ export function SessionPlanView({
   const isClient = useIsClient()
   const isWide = useMediaQuery(WIDE_QUERY)
   const [detailsRef, detailsScroll] = useIsScrollable()
-  const savedRoute = savedRouteOf(plan, checkIn)
-  // Open on the saved check-in's route; else the first (sessionPlanSchema
-  // guarantees at least one route, so routes[0] always exists).
-  const [routeId, setRouteId] = useState(() =>
-    plan === null ? '' : (plan.routes.find((r) => r.id === savedRoute) ?? plan.routes[0]!).id,
-  )
-  const route =
-    plan === null ? null : (plan.routes.find((r) => r.id === routeId) ?? plan.routes[0]!)
+  // The check-in as last read, which everything not changed here shows: what the
+  // page was given, or the last save's answer until something newer is given.
+  const [answer, setAnswer] = useState<SavedCheckIn | null>(null)
+  const latest = laterOf(checkIn, answer)
+  const [read, setRead] = useState(latest)
+  // The route chosen here and not yet saved.
+  const [chosenRouteId, setChosenRouteId] = useState<string | null>(null)
+  const readRoute = plan === null ? null : routeOf(plan, read?.routeId)
+  const route = plan === null ? null : routeOf(plan, chosenRouteId ?? read?.routeId)
   const hasChoice = plan !== null && plan.routes.length > 1
   const helpId = `${baseId}-route-help`
   const detailId = `${baseId}-detail`
@@ -281,10 +301,14 @@ export function SessionPlanView({
   const [announcement, setAnnouncement] = useState<Announcement>({ text: '', id: 0 })
   const [muted, setMuted] = useTimerMute()
   // Index-aligned with the route's items; null where the dose holds no time.
-  const itemSegments = useMemo(
-    () => (route?.items ?? []).map((item) => buildTimerSegments(item.dose)),
-    [route],
+  const segmentsByRoute = useMemo(
+    () =>
+      new Map(
+        plan?.routes.map((r) => [r.id, r.items.map((item) => buildTimerSegments(item.dose))]),
+      ),
+    [plan],
   )
+  const itemSegments = segmentsByRoute.get(route?.id ?? '') ?? []
   const timedItems = (route?.items ?? []).filter((_, index) => itemSegments[index] !== null)
 
   // The open row's details: undefined until a row is opened or closed. Wide,
@@ -294,28 +318,15 @@ export function SessionPlanView({
   const shownDetail = openDetail === undefined ? (isWide ? firstWithDetails?.id : null) : openDetail
   const detailItem = route?.items.find((item) => item.id === shownDetail) ?? null
 
-  // Check-in drafts live here, so a finished timer can mark its item done.
-  // `cleanRoute` is the route whose drafts match the saved check-in — only when
-  // that check-in covers every item in the plan's current kinds and value
-  // counts, since anything else can't be what a save of this form would send;
-  // any edit on it makes it unsaved. `editCount` versions the drafts: a save
-  // lands as clean only when no edit happened while it was in flight.
-  const [edits, setEdits] = useState<DraftEdits>({})
-  const [cleanRoute, setCleanRoute] = useState(() =>
-    plan !== null &&
-    checkIn !== null &&
-    savedRoute !== null &&
-    coversRoute(plan, savedRoute, checkIn)
-      ? savedRoute
-      : null,
-  )
+  // The changed fields live here, so a finished timer can mark its item done: by
+  // route id then item id, and only until they are saved. `editCount` tells an
+  // error raised before an edit from one raised after it.
+  const [touches, setTouches] = useState<Readonly<Record<string, RouteTouches>>>({})
   const [editCount, setEditCount] = useState(0)
-  const editCountRef = useRef(0)
-  const [savedHere, setSavedHere] = useState(false)
   // Goal values: edits and the drafts last saved; an untouched field shows its saved value.
   const [measureDrafts, setMeasureDrafts] = useState<MeasureDrafts>({})
   const [savedMeasures, setSavedMeasures] = useState<MeasureDrafts>({})
-  const checkedIn = checkIn !== null || savedHere
+  const [readFields, setReadFields] = useState(measureFields)
 
   const [editing, setEditing] = useState<PlanEditing | null>(null)
   // Closing the editor returns focus to the button that opens it. After a first
@@ -331,41 +342,39 @@ export function SessionPlanView({
     button.focus()
   })
 
+  function storedFor(r: SessionRoute, item: SessionItem): ItemDraft {
+    return storedDraft(plan, r, item, read)
+  }
+
+  function touchesOf(r: SessionRoute, item: SessionItem): ItemTouches {
+    return touches[r.id]?.[item.id] ?? {}
+  }
+
   function draftFor(r: SessionRoute, item: SessionItem): ItemDraft {
-    const edit = edits[r.id]?.[item.id]
-    const saved = savedRoute === r.id ? checkIn?.results : undefined
-    return (
-      edit ??
-      initialItemDraft(
-        item,
-        saved?.find((result) => result.itemId === item.id),
-      )
-    )
+    return withTouches(storedFor(r, item), touchesOf(r, item))
   }
 
   function countEdit(): void {
-    editCountRef.current += 1
-    setEditCount(editCountRef.current)
+    setEditCount((count) => count + 1)
   }
 
-  function markUnsaved(r: SessionRoute): void {
-    setCleanRoute((current) => (current === r.id ? null : current))
+  function touchRoute(r: SessionRoute, changed: RouteTouches): void {
+    setTouches((current) => ({ ...current, [r.id]: { ...current[r.id], ...changed } }))
+  }
+
+  function changeItem(r: SessionRoute, item: SessionItem, draft: ItemDraft): void {
+    touchRoute(r, { [item.id]: touchItem(storedFor(r, item), touchesOf(r, item), draft) })
     countEdit()
   }
 
-  function changeItem(r: SessionRoute, itemId: string, draft: ItemDraft): void {
-    setEdits((current) => ({ ...current, [r.id]: { ...current[r.id], [itemId]: draft } }))
-    markUnsaved(r)
-  }
-
-  /** Every exercise becomes Skipped; numbers already typed stay in the drafts. */
+  /** Every exercise becomes Skipped; numbers already typed stay at hand. */
   function skipSession(r: SessionRoute): void {
-    const skipped = r.items.map((item): [string, ItemDraft] => [
-      item.id,
-      { ...draftFor(r, item), status: 'skipped' },
-    ])
-    setEdits((current) => ({ ...current, [r.id]: Object.fromEntries(skipped) }))
-    markUnsaved(r)
+    const skipped = r.items.map((item): [string, ItemTouches] => {
+      const draft: ItemDraft = { ...draftFor(r, item), status: 'skipped' }
+      return [item.id, touchItem(storedFor(r, item), touchesOf(r, item), draft)]
+    })
+    touchRoute(r, Object.fromEntries(skipped))
+    countEdit()
     announce(SKIPPED_ANNOUNCEMENT)
   }
 
@@ -375,22 +384,98 @@ export function SessionPlanView({
   }
 
   const measures = { fields: measureFields, drafts: measureDrafts, saved: savedMeasures }
+  // Unused without a route: no bar renders, so save never runs.
+  const checkInRoute = route ?? { id: '', name: '', items: [] }
+  const changed = checkInRoute.items
+    .map((item) => ({
+      itemId: item.id,
+      fields: changedFields(storedFor(checkInRoute, item), touchesOf(checkInRoute, item)),
+    }))
+    .filter(({ fields }) => fields.length > 0)
+  // The stored check-in is what a save would send: the route is the stored one,
+  // nothing on it was changed, and it fits the plan as it is now.
+  const routeClean =
+    read !== null &&
+    route?.id === readRoute?.id &&
+    changed.length === 0 &&
+    matchesSavedResults(checkInRoute.items, read.results)
+
+  /** The changes left once the check-in is also known to be stored as `readings`. */
+  function touchesOver(
+    ...readings: readonly (SavedCheckIn | null)[]
+  ): Readonly<Record<string, RouteTouches>> {
+    const left = (r: SessionRoute, item: SessionItem): ItemTouches =>
+      readings.reduce(
+        (kept, reading) => settleItem(storedDraft(plan, r, item, reading), kept),
+        touchesOf(r, item),
+      )
+    return Object.fromEntries(
+      (plan?.routes ?? []).map((r) => [
+        r.id,
+        Object.fromEntries(r.items.map((item) => [item.id, left(r, item)])),
+      ]),
+    )
+  }
+
+  function sendCheckIn(): (stored: SavedCheckIn) => void {
+    const { id, items } = checkInRoute
+    const named = new Map(changed.map(({ itemId, fields }) => [itemId, fields]))
+    // A field put back to what is stored is no change, whatever the answer shows.
+    const before = touchesOver(read)
+    setTouches(before)
+    return (stored) => {
+      setAnswer(stored)
+      setRead(stored)
+      setChosenRouteId((current) => (current === id ? null : current))
+      const settled = (current: RouteTouches): RouteTouches =>
+        Object.fromEntries(
+          items.map((item) => [
+            item.id,
+            settleItem(
+              storedDraft(plan, checkInRoute, item, stored),
+              // None for an exercise a plan edit removed while the save ran.
+              current[item.id] ?? {},
+              before[id]?.[item.id],
+              named.get(item.id),
+            ),
+          ]),
+        )
+      setTouches((current) => ({ ...current, [id]: settled(current[id]!) }))
+    }
+  }
+
   const save = useCheckInSave({
     eventId,
-    // Unused without a route: no bar renders, so save never runs.
-    route: route ?? { id: '', name: '', items: [] },
-    drafts: route === null ? [] : route.items.map((item) => draftFor(route, item)),
+    route: checkInRoute,
+    routeChanged: route?.id !== readRoute?.id,
+    drafts: checkInRoute.items.map((item) => draftFor(checkInRoute, item)),
+    changed,
     editCount,
-    routeClean: route !== null && cleanRoute === route.id,
+    routeClean,
     measures,
-    onSaved: (atEdit) => {
-      setSavedHere(true)
-      if (route !== null && atEdit === editCountRef.current) setCleanRoute(route.id)
-    },
+    onSend: sendCheckIn,
     // A draft problem opens the item at fault, so its fields are in view.
     onItemProblem: setOpenDetail,
     onMeasuresSaved: setSavedMeasures,
   })
+
+  // A newer reading takes over between saves, and never after one that may be
+  // stored. What was changed here stays, unless it was put back or is stored now.
+  const isSettled = !save.pending && !save.unsure
+  if (isSettled && latest?.updatedAt !== read?.updatedAt) {
+    setTouches(touchesOver(read, latest))
+    const readRoutes = [read, latest].map((c) => plan && routeOf(plan, c?.routeId).id)
+    if (readRoutes.includes(chosenRouteId)) setChosenRouteId(null)
+    setRead(latest)
+  }
+  if (isSettled && JSON.stringify(measureFields) !== JSON.stringify(readFields)) {
+    const unsaved = readFields.filter((field) =>
+      measureDraftsDirty([field], measureDrafts, savedMeasures),
+    )
+    setMeasureDrafts(Object.fromEntries(unsaved.map(({ id }) => [id, measureDrafts[id]!])))
+    setSavedMeasures({})
+    setReadFields(measureFields)
+  }
 
   function announce(text: string): void {
     setAnnouncement((current) => ({ text, id: current.id + 1 }))
@@ -420,7 +505,7 @@ export function SessionPlanView({
     // Hand-off: a finished timer marks its item Done, unless already chosen.
     const current = draftFor(r, item)
     const next = markDoneIfUnset(current)
-    if (next !== current) changeItem(r, item.id, next)
+    if (next !== current) changeItem(r, item, next)
   }
 
   function renderTimer(
@@ -470,7 +555,7 @@ export function SessionPlanView({
     // A single ToggleGroup lets the pressed item un-press; a route must always
     // be chosen, so ignore the empty value.
     if (value === '') return
-    setRouteId(value)
+    setChosenRouteId(value)
     setOpenTimer(null)
     setOpenDetail(undefined)
     // The error belongs to the other route's drafts.
@@ -492,14 +577,10 @@ export function SessionPlanView({
 
   function handlePlanSaved(before: SessionRoute | null, after: SessionRoute): void {
     if (before !== null) {
-      const { edits: kept, keepsCheckIn } = afterPlanEdit(
-        before,
-        after,
-        edits[before.id] ?? {},
-        (item) => draftFor(before, item),
-      )
-      setEdits((current) => ({ ...current, [before.id]: kept }))
-      if (!keepsCheckIn) markUnsaved(before)
+      setTouches((current) => ({
+        ...current,
+        [before.id]: afterPlanEdit(before, after, current[before.id] ?? {}),
+      }))
     }
     closeEditor(editButtonRef)
     announce(PLAN_SAVED_ANNOUNCEMENT)
@@ -561,7 +642,7 @@ export function SessionPlanView({
                 <span>{route.name}</span>
               </Badge>
             )}
-            {checkedIn && (
+            {read !== null && (
               <Badge asChild variant="outline">
                 <span>Checked in</span>
               </Badge>
@@ -569,9 +650,9 @@ export function SessionPlanView({
           </p>
         )}
 
-        <DayCheckInAnswer checkIn={checkIn} />
+        <DayCheckInAnswer checkIn={read} />
 
-        {canCheckIn && route !== null && !checkedIn && <WalkThroughStart eventId={eventId} />}
+        {canCheckIn && route !== null && read === null && <WalkThroughStart eventId={eventId} />}
 
         {hasChoice && (
           <div className="space-y-2">
@@ -582,7 +663,7 @@ export function SessionPlanView({
               aria-describedby={helpId}
               variant="outline"
               size="lg"
-              value={routeId}
+              value={route?.id}
               onValueChange={chooseRoute}
               className="flex-wrap justify-start"
             >
@@ -708,7 +789,7 @@ export function SessionPlanView({
                                   status={draftFor(route, item).status}
                                   describedBy={save.error?.itemId === item.id ? errorId : undefined}
                                   onChange={(status) =>
-                                    changeItem(route, item.id, {
+                                    changeItem(route, item, {
                                       ...draftFor(route, item),
                                       status,
                                     })
@@ -749,7 +830,7 @@ export function SessionPlanView({
                                   ? {
                                       draft: draftFor(route, item),
                                       fieldId: `${baseId}-item-${index}`,
-                                      onChange: (draft) => changeItem(route, item.id, draft),
+                                      onChange: (draft) => changeItem(route, item, draft),
                                     }
                                   : null
                               }
@@ -797,7 +878,7 @@ export function SessionPlanView({
                               draft: draftFor(route, detailItem),
                               // Plan ids are free text, so the DOM id uses the position.
                               fieldId: `${baseId}-item-${route.items.indexOf(detailItem)}`,
-                              onChange: (draft) => changeItem(route, detailItem.id, draft),
+                              onChange: (draft) => changeItem(route, detailItem, draft),
                             }
                           : null
                       }
@@ -832,31 +913,40 @@ export function SessionPlanView({
                   type="button"
                   size="lg"
                   variant={timedItems.length > 0 ? 'outline' : 'default'}
-                  className="flex-1 px-4 sm:flex-none"
-                  aria-disabled={save.pending}
+                  className={cn(
+                    'flex-1 px-4 sm:flex-none',
+                    save.unsure && 'cursor-not-allowed opacity-50',
+                  )}
+                  aria-disabled={save.pending || save.unsure}
                   onClick={save.save}
                 >
                   <Check aria-hidden="true" className={ICON_CLASS} />
                   Save check-in
                 </Button>
                 <p aria-live="polite" className="w-full text-sm sm:w-auto">
-                  <SaveStatus
-                    pending={save.pending}
-                    saved={
-                      cleanRoute === route.id &&
-                      !measureDraftsDirty(measureFields, measureDrafts, savedMeasures)
-                    }
-                  />
+                  {!save.unsure && (
+                    <SaveStatus
+                      pending={save.pending}
+                      saved={
+                        routeClean &&
+                        !measureDraftsDirty(measureFields, measureDrafts, savedMeasures)
+                      }
+                    />
+                  )}
                 </p>
-                {/* Always mounted so it is a live region before text arrives; the text sits in a
-                    span keyed by a counter, so the same message twice is a new node, announced again. */}
-                <p
-                  id={errorId}
-                  role="alert"
-                  className="text-destructive-text w-full text-sm empty:hidden"
-                >
-                  {save.error !== null && <span key={save.error.id}>{save.error.text}</span>}
-                </p>
+                {save.unsure ? (
+                  <UnsureSave />
+                ) : (
+                  // Always mounted so it is a live region before text arrives; the text sits in a
+                  // span keyed by a counter, so the same message twice is a new node, announced again.
+                  <p
+                    id={errorId}
+                    role="alert"
+                    className="text-destructive-text w-full text-sm empty:hidden"
+                  >
+                    {save.error !== null && <span key={save.error.id}>{save.error.text}</span>}
+                  </p>
+                )}
               </>
             )}
           </div>

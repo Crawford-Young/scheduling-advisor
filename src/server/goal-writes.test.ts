@@ -6,7 +6,6 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   eq: (col: { name: string }, val: unknown) => ({ eq: [col.name, val] }),
   or: (...args: unknown[]) => ({ or: args }),
   inArray: (col: { name?: string }, vals: unknown) => ({ in: [col.name ?? 'lower(name)', vals] }),
-  notInArray: (col: { name: string }, vals: unknown) => ({ notIn: [col.name, vals] }),
   isNull: (col: { name: string }) => ({ isNull: col.name }),
 }))
 import { sql } from 'drizzle-orm'
@@ -15,9 +14,10 @@ import { goalTargets, goals, measures } from '@/db/schema'
 import {
   deleteUnusedMeasure,
   KeyedMeasureNameTaken,
-  replaceGoal,
   resolveKeyedMeasures,
+  writeGoalEdit,
   writeNewGoal,
+  type GoalEditPlan,
   type GoalWriteDb,
   type GoalWritePlan,
 } from './goal-writes'
@@ -34,7 +34,13 @@ function fakeDb(owned: unknown[] = []): {
   const db = {
     select: () => ({ from: () => ({ where: selectWhere }) }),
     insert: (table: unknown) => ({
-      values: (values: unknown) => ({ op: 'insert', table, values }),
+      values: (values: unknown) => ({
+        op: 'insert',
+        table,
+        values,
+        onConflictDoNothing: (ignored: unknown) => ({ op: 'insert', table, values, ignored }),
+        onConflictDoUpdate: (conflict: unknown) => ({ op: 'insert', table, values, conflict }),
+      }),
     }),
     update: (table: unknown) => ({
       set: (set: unknown) => ({
@@ -72,7 +78,7 @@ const TARGET = {
   startsOn: null,
   dueOn: null,
 } as const
-/** What Postgres answers when `replaceGoal`'s guard matched no goal (measured on Postgres 16). */
+/** What Postgres answers when `writeGoalEdit`'s guard matched no goal (measured on Postgres 16). */
 const GUARD_REFUSAL = Object.assign(
   new Error('invalid input syntax for type integer: "goal_not_editable"'),
   { code: '22P02' },
@@ -165,44 +171,111 @@ describe('writeNewGoal', () => {
   })
 })
 
-describe('replaceGoal', () => {
-  it('updates the title, swaps the targets and adds new measures in ONE batch, owner-bound', async () => {
+describe('writeGoalEdit', () => {
+  const READ = '2026-12-01 10:00:00.123456+00'
+  const OWN_TARGETS = { and: [{ eq: ['goal_id', 'g-1'] }, { eq: ['user_id', 'user-1'] }] }
+  const NOTHING = {
+    userId: 'user-1',
+    goalId: 'g-1',
+    now: NOW,
+    goal: {},
+    measures: [],
+    asRead: READ,
+  }
+  const EMPTY: GoalEditPlan = { ...NOTHING, edited: [], added: [], removed: [] }
+  const queriesOf = (batch: ReturnType<typeof vi.fn>): Array<Record<string, unknown>> =>
+    (batch.mock.calls[0] as [Array<Record<string, unknown>>])[0]
+
+  it('writes only the goal fields it is given, on the caller’s own active goal as it was read', async () => {
     const { db, batch } = fakeDb()
-    await replaceGoal(db, PLAN)
+    expect(await writeGoalEdit(db, { ...EMPTY, goal: { title: 'Spring' } })).toBe(true)
     expect(batch).toHaveBeenCalledTimes(1)
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    expect(queries.map((q) => [q.op, q.table])).toEqual([
-      ['update', goals],
-      ['delete', goalTargets],
-      ['insert', measures],
-      ['insert', goalTargets],
-    ])
-    // An ongoing goal has no target date and no done event; provenance is kept.
-    expect(queries[0]?.set).toEqual({
-      title: 'Run every week',
+    const [goal, ...rest] = queriesOf(batch)
+    expect(rest).toEqual([])
+    expect(goal?.set).toEqual({ title: 'Spring', updatedAt: NOW })
+    expect(goal?.where).toEqual({
+      and: [
+        { eq: ['id', 'g-1'] },
+        { eq: ['user_id', 'user-1'] },
+        { isNull: 'archived_at' },
+        expect.anything(),
+      ],
+    })
+    // The time it was read at goes as text: a JS Date would drop its microseconds.
+    const [, , , unchanged] = (goal?.where as { and: never[] }).and
+    expect(new PgDialect().sqlToQuery(unchanged as never)).toMatchObject({
+      sql: expect.stringMatching(/ = \$\d::timestamptz$/),
+      params: expect.arrayContaining([READ]),
+    })
+  })
+
+  it('drops the date and the done event only when the edit makes the goal ongoing', async () => {
+    const ongoing = fakeDb()
+    await writeGoalEdit(ongoing.db, { ...EMPTY, goal: { kind: 'ongoing' } })
+    expect(queriesOf(ongoing.batch)[0]?.set).toEqual({
       kind: 'ongoing',
       targetDate: null,
       doneEventId: null,
       updatedAt: NOW,
     })
-    // Both the update and the delete bind the goal id AND the session user; the
-    // update matches only a goal that is not archived.
-    expect(queries[0]?.where).toEqual({
-      and: [{ eq: ['id', 'g-1'] }, { eq: ['user_id', 'user-1'] }, { isNull: 'archived_at' }],
+    const milestone = fakeDb()
+    const goal = { kind: 'milestone', targetDate: '2027-04-04' } as const
+    await writeGoalEdit(milestone.db, { ...EMPTY, goal })
+    expect(queriesOf(milestone.batch)[0]?.set).toEqual({ ...goal, updatedAt: NOW })
+  })
+
+  it('deletes the targets named and no other, before it edits and adds', async () => {
+    const { db, batch } = fakeDb()
+    const added = { ...TARGET, id: 't-9' }
+    await writeGoalEdit(db, {
+      ...EMPTY,
+      measures: PLAN.measures,
+      removed: ['t-2'],
+      edited: [{ id: 't-1', set: { value: 40 } }],
+      added: [{ ...added, position: 2 }],
     })
-    expect(queries[1]?.where).toEqual({
-      and: [{ eq: ['goal_id', 'g-1'] }, { eq: ['user_id', 'user-1'] }],
+    const [, removed, measure, edited, inserted] = queriesOf(batch)
+    expect(removed).toMatchObject({
+      op: 'delete',
+      table: goalTargets,
+      where: { and: [OWN_TARGETS, { in: ['id', ['t-2']] }] },
     })
+    // A measure sent again is the one already there.
+    expect(measure).toMatchObject({
+      op: 'insert',
+      table: measures,
+      ignored: { target: measures.id },
+    })
+    expect(edited).toMatchObject({
+      op: 'update',
+      table: goalTargets,
+      where: { and: [{ eq: ['id', 't-1'] }, OWN_TARGETS] },
+    })
+    expect(edited?.set).toEqual({ value: 40, updatedAt: NOW })
+    const rows = inserted?.values as Array<Record<string, unknown>>
+    expect(rows[0]).toEqual({
+      ...added,
+      userId: 'user-1',
+      goalId: 'g-1',
+      position: 2,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+    // Sent twice, the request adds it once.
+    expect(inserted).toMatchObject({ ignored: { target: goalTargets.id } })
   })
 
   it('fails the whole batch when the goal update matched no row', async () => {
     const { db, batch } = fakeDb()
-    expect(await replaceGoal(db, PLAN)).toBe(true)
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    await writeGoalEdit(db, EMPTY)
     // The first statement casts a marker to an integer when the goal update
     // returned no row, in the update's own statement: zero rows raise, and the
     // transaction rolls back. A matched row casts null, which raises nothing.
-    const guard = queries[0] as { guard: { matched: never }; reads: boolean; returned: object }
+    const guard = queriesOf(batch)[0] as {
+      guard: { matched: never }
+      reads: boolean
+      returned: object
+    }
     expect(Object.keys(guard.returned)).toEqual(['id'])
     expect(guard.reads).toBe(true)
     expect(new PgDialect().sqlToQuery(guard.guard.matched)).toEqual({
@@ -214,10 +287,10 @@ describe('replaceGoal', () => {
   it('answers false, not a failure, when that guard refused the batch', async () => {
     const { db, batch } = fakeDb()
     batch.mockRejectedValueOnce(GUARD_REFUSAL)
-    expect(await replaceGoal(db, PLAN)).toBe(false)
+    expect(await writeGoalEdit(db, EMPTY)).toBe(false)
     // drizzle may wrap the driver's error.
     batch.mockRejectedValueOnce(new Error('Failed query', { cause: GUARD_REFUSAL }))
-    expect(await replaceGoal(db, PLAN)).toBe(false)
+    expect(await writeGoalEdit(db, EMPTY)).toBe(false)
   })
 
   it('propagates a failure that only looks like the guard’s: its code or its marker alone', async () => {
@@ -225,104 +298,25 @@ describe('replaceGoal', () => {
     // A division by zero anywhere in the batch is not the guard (#279).
     const division = Object.assign(new Error('division by zero'), { code: '22012' })
     batch.mockRejectedValueOnce(division)
-    await expect(replaceGoal(db, PLAN)).rejects.toBe(division)
+    await expect(writeGoalEdit(db, EMPTY)).rejects.toBe(division)
     // Another bad integer is not the guard either.
     const other = Object.assign(new Error('invalid input syntax for type integer: "x"'), {
       code: '22P02',
     })
     batch.mockRejectedValueOnce(other)
-    await expect(replaceGoal(db, PLAN)).rejects.toBe(other)
+    await expect(writeGoalEdit(db, EMPTY)).rejects.toBe(other)
     // Nor is the marker under another code.
     const marked = Object.assign(new Error(GUARD_REFUSAL.message), { code: '23514' })
     batch.mockRejectedValueOnce(new Error('Failed query', { cause: marked }))
-    await expect(replaceGoal(db, PLAN)).rejects.toThrow('Failed query')
+    await expect(writeGoalEdit(db, EMPTY)).rejects.toThrow('Failed query')
   })
 
   it('propagates any other batch failure (the caller maps it)', async () => {
     const { db, batch } = fakeDb()
     batch.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }))
-    await expect(replaceGoal(db, PLAN)).rejects.toThrow('duplicate key')
+    await expect(writeGoalEdit(db, EMPTY)).rejects.toThrow('duplicate key')
     batch.mockRejectedValueOnce(null)
-    await expect(replaceGoal(db, PLAN)).rejects.toBeNull()
-  })
-
-  it('skips the measures insert when there are no new measures', async () => {
-    const { db, batch } = fakeDb()
-    await replaceGoal(db, { ...PLAN, measures: [] })
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    expect(queries.map((q) => q.op)).toEqual(['update', 'delete', 'insert'])
-  })
-})
-
-describe('replaceGoal on a milestone', () => {
-  it('sets the kind, target date and sent template keys, and keeps the done event', async () => {
-    const { db, batch } = fakeDb()
-    await replaceGoal(db, {
-      ...PLAN,
-      kind: 'milestone',
-      targetDate: '2027-04-04',
-      templateKeys: ['marathon'],
-    })
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    expect(queries[0]?.set).toEqual({
-      title: 'Run every week',
-      kind: 'milestone',
-      targetDate: '2027-04-04',
-      templateKeys: ['marathon'],
-      updatedAt: NOW,
-    })
-  })
-})
-
-describe('replaceGoal keeping targets', () => {
-  const OWN_TARGETS = { and: [{ eq: ['goal_id', 'g-1'] }, { eq: ['user_id', 'user-1'] }] }
-  const kept = { ...TARGET, id: 't-1', label: 'Kept', baseline: 82 }
-  const added = { ...TARGET, label: 'Added' }
-
-  it('edits a kept target in place and deletes only the others, in ONE batch', async () => {
-    const { db, batch } = fakeDb()
-    await replaceGoal(db, { ...PLAN, measures: [], targets: [added, kept] })
-    expect(batch).toHaveBeenCalledTimes(1)
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    expect(queries.map((q) => [q.op, q.table])).toEqual([
-      ['update', goals],
-      ['delete', goalTargets],
-      ['update', goalTargets],
-      ['update', goalTargets],
-      ['insert', goalTargets],
-    ])
-    // Every target but the kept one goes, bound to the goal AND the user.
-    expect(queries[1]?.where).toEqual({
-      and: [OWN_TARGETS, { notIn: ['id', ['t-1']] }],
-    })
-    // The kept rows are parked past every final position, so no order of
-    // updates can trip the (goal_id, position) unique constraint.
-    expect(queries[2]?.where).toEqual(OWN_TARGETS)
-    expect(Object.keys(queries[2]?.set as object)).toEqual(['position'])
-    // The row keeps its id and created_at: neither is in the SET.
-    expect(queries[3]?.set).toEqual({
-      ...TARGET,
-      label: 'Kept',
-      baseline: 82,
-      position: 1,
-      updatedAt: NOW,
-    })
-    expect(queries[3]?.where).toEqual({ and: [{ eq: ['id', 't-1'] }, OWN_TARGETS] })
-    expect(queries[4]?.values).toEqual([
-      { ...added, userId: 'user-1', goalId: 'g-1', position: 0, createdAt: NOW, updatedAt: NOW },
-    ])
-  })
-
-  it('inserts nothing when every target is kept', async () => {
-    const { db, batch } = fakeDb()
-    await replaceGoal(db, { ...PLAN, measures: [], targets: [kept] })
-    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
-    expect(queries.map((q) => [q.op, q.table])).toEqual([
-      ['update', goals],
-      ['delete', goalTargets],
-      ['update', goalTargets],
-      ['update', goalTargets],
-    ])
+    await expect(writeGoalEdit(db, EMPTY)).rejects.toBeNull()
   })
 })
 

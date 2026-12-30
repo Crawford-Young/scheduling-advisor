@@ -2,7 +2,7 @@ import { asc, eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { eventTemplates } from '@/db/schema'
-import { templateDetails, templateNeeds, type EventTemplate } from '@/lib/event-templates'
+import { storedTemplate, type EventTemplate } from '@/lib/event-templates'
 
 // Plain module, not `'use server'`: called from the calendar page, the Events
 // page, the Templates page and Cy's read (cy-templates.ts) only, never
@@ -31,9 +31,5 @@ export async function getMyTemplates(): Promise<readonly EventTemplate[]> {
     .orderBy(asc(eventTemplates.createdAt), asc(eventTemplates.id))
   // Stored lists are re-validated on every read: invalid details read as no
   // blocks, and a need that is not a clean gear name is dropped.
-  return rows.map((row) => ({
-    ...row,
-    details: templateDetails(row.details) ?? [],
-    needs: templateNeeds(row.needs),
-  }))
+  return rows.map(storedTemplate)
 }

@@ -3,6 +3,9 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { BASE_SLOT, type DayVariant } from '@/lib/schemas/series-variants'
 import { STEPPED_DOSE_FIELDS } from '@/lib/session-progression'
 
+// Lives outside the core because the template actions read it too.
+export { detailsStill } from '@/server/details-still'
+
 // The Shared flags of a list of detail blocks, worked out in SQL so they are
 // read from the row as the statement writes it. A PLAIN module like the rest of
 // the core (docs/agents/mcp-core.md), never 'use server': it builds SQL and
@@ -172,10 +175,4 @@ export function withStoredShared(
     sql`${isOneOf([...offIds, ...keptIds])} and ${has} and not ${shares}`,
     keptIds.length === 0 ? undefined : sql`${isOneOf(keptIds)} and ${shares}`,
   )
-}
-
-/** The list in `column` (jsonb) is still `read`, a value as stored or SQL NULL. */
-export function detailsStill(column: Column | SQL, read: unknown): SQL {
-  const stored = read === null ? null : JSON.stringify(read)
-  return sql`${column} is not distinct from ${stored}::jsonb`
 }

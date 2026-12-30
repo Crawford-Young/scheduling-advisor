@@ -35,6 +35,9 @@ describe('the /api/v1 JSON Schema', () => {
       .map(([name]) => name)
     expect(closed).toEqual([
       'ScheduleQuery',
+      'CreateEventRequest',
+      'EditEventRequest',
+      'DeleteEventQuery',
       'SaveDayCheckInRequest',
       'SaveSessionCheckInRequest',
       'HabitsQuery',

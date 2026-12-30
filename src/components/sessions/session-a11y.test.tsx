@@ -10,7 +10,7 @@ import { SessionPlanView } from './session-plan-view'
 import { SessionWhen } from './session-when'
 
 vi.mock('@/server/actions/session-plan', () => ({ saveSessionPlan: vi.fn() }))
-vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckInChanges: vi.fn() }))
 vi.mock('@/server/actions/session-walk', () => ({ startSessionWalk: vi.fn() }))
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -18,6 +18,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
+const READ_AT = '2026-11-30T09:00:00.000Z'
 const THEMES = ['dark', 'light'] as const
 
 const PLAN: SessionPlan = {
@@ -177,6 +178,7 @@ describe('session surface accessibility', () => {
       <SessionSurface
         plan={PLAN}
         checkIn={{
+          updatedAt: READ_AT,
           routeId: 'bw',
           results: [
             { itemId: 'pushup', status: 'partial', actual: { kind: 'sets', reps: [5, 5, 3] } },

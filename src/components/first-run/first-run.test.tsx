@@ -1,8 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { FirstRun, type FirstRunProps } from './first-run'
@@ -12,8 +13,8 @@ import { FirstRun, type FirstRunProps } from './first-run'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const setUsernameMock = vi.hoisted(() => vi.fn())
-const updateProfileMock = vi.hoisted(() => vi.fn())
-const setCalendarWindowMock = vi.hoisted(() => vi.fn())
+const saveProfileMock = vi.hoisted(() => vi.fn())
+const saveCalendarPrefsMock = vi.hoisted(() => vi.fn())
 const completeFirstRunMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
@@ -24,9 +25,9 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/profile', () => ({
   setUsername: setUsernameMock,
-  updateProfile: updateProfileMock,
+  saveProfile: saveProfileMock,
 }))
-vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: setCalendarWindowMock }))
+vi.mock('@/server/actions/calendar-prefs', () => ({ saveCalendarPrefs: saveCalendarPrefsMock }))
 vi.mock('@/server/actions/first-run', () => ({ completeFirstRun: completeFirstRunMock }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
@@ -64,7 +65,6 @@ const PROPS: FirstRunProps = {
     name: 'Maya Rivera',
     username: 'maya_4821',
     image: 'https://example.test/maya.png',
-    bio: 'Runner',
     canRename: true,
   },
   wakeMinutes: 420,
@@ -83,6 +83,11 @@ function renderFirstRun(props: Partial<FirstRunProps> = {}) {
   return { user, ...utils }
 }
 
+async function changeWake(user: UserEvent): Promise<void> {
+  await user.clear(await screen.findByLabelText("I'm usually up"))
+  await user.type(screen.getByLabelText("I'm usually up"), '06:30')
+}
+
 /** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
 async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Next' }))
@@ -93,8 +98,8 @@ async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> 
 beforeEach(() => {
   vi.clearAllMocks()
   setUsernameMock.mockResolvedValue({ data: { username: 'maya' } })
-  updateProfileMock.mockResolvedValue(undefined)
-  setCalendarWindowMock.mockResolvedValue({ data: {} })
+  saveProfileMock.mockResolvedValue(undefined)
+  saveCalendarPrefsMock.mockResolvedValue({ data: {} })
   completeFirstRunMock.mockResolvedValue({ data: { firstRunDoneAt: new Date() } })
 })
 
@@ -116,10 +121,10 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
     expect(heading).toHaveFocus()
     expect(setUsernameMock).not.toHaveBeenCalled()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
-  it('saves a changed username and name, passing the bio back unchanged', async () => {
+  it('saves a changed username and name, sending the name alone', async () => {
     const { user } = renderFirstRun()
     await user.clear(screen.getByLabelText('Username'))
     await user.type(screen.getByLabelText('Username'), 'maya')
@@ -128,15 +133,7 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(setUsernameMock).toHaveBeenCalledWith('maya')
-    expect(updateProfileMock).toHaveBeenCalledWith({ name: 'Maya R.', bio: 'Runner' })
-  })
-
-  it('passes an empty bio when the user has none', async () => {
-    const { user } = renderFirstRun({ profile: { ...PROPS.profile, bio: null } })
-    await user.type(screen.getByLabelText('Name'), 'x')
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await screen.findByRole('heading', { level: 2, name: 'Your day' })
-    expect(updateProfileMock).toHaveBeenCalledWith({ name: 'Maya Riverax', bio: '' })
+    expect(saveProfileMock).toHaveBeenCalledWith({ name: 'Maya R.' })
   })
 
   it('stays on step 1 and says why when the username is taken', async () => {
@@ -146,7 +143,7 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText("That username isn't available. Try another.")).toBeVisible()
     expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
   it('reads a thrown username save as the generic error', async () => {
@@ -162,15 +159,70 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.clear(screen.getByLabelText('Name'))
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Enter your name.')).toBeVisible()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
+  })
+
+  it('caps the name field at the profile limit', () => {
+    renderFirstRun()
+    expect(screen.getByLabelText('Name')).toHaveAttribute('maxlength', String(PROFILE_NAME_MAX))
+  })
+
+  it('names the limit for an edited name that is still over it, without saving', async () => {
+    // A prefilled name can be longer than the field's cap, which only stops typing.
+    const name = 'a'.repeat(PROFILE_NAME_MAX + 5)
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name } })
+    await user.type(screen.getByLabelText('Name'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(`Use ${PROFILE_NAME_MAX} characters at most.`)).toBeVisible()
+    expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
+    expect(saveProfileMock).not.toHaveBeenCalled()
+  })
+
+  it('leaves an untouched long name alone and moves on', async () => {
+    const name = 'a'.repeat(PROFILE_NAME_MAX + 5)
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name } })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
   it('says so when the name save fails', async () => {
-    updateProfileMock.mockRejectedValueOnce(new Error('db'))
+    saveProfileMock.mockRejectedValueOnce(new Error('db'))
     const { user } = renderFirstRun()
     await user.type(screen.getByLabelText('Name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your name. Try again.')).toBeVisible()
+  })
+
+  it('sends the name put back after a save with no answer, as that save may be stored', async () => {
+    saveProfileMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Name'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your name. Try again.')
+    await user.type(screen.getByLabelText('Name'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(saveProfileMock).toHaveBeenLastCalledWith({ name: 'Maya Rivera' })
+  })
+
+  it('sends the username put back after a save with no answer', async () => {
+    setUsernameMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save username — try again.')
+    await user.type(screen.getByLabelText('Username'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(setUsernameMock).toHaveBeenLastCalledWith('maya_4821')
+  })
+
+  it('leaves an untouched name with spaces around it alone', async () => {
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name: ' Maya Rivera ' } })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
   it('shows the username read-only while the rename window is open', () => {
@@ -203,6 +255,7 @@ describe('FirstRun step 1: name, username, photo', () => {
 
   it('falls back to the first letter when there is no photo or name', () => {
     renderFirstRun({ profile: { ...PROPS.profile, image: null, name: null, username: null } })
+    expect(screen.queryByText('Photo from your Google account')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Name')).toHaveValue('')
     expect(screen.getByLabelText('Username')).toHaveValue('')
   })
@@ -220,7 +273,9 @@ describe('FirstRun step 2: awake hours', () => {
     await toStep2()
     expect(screen.getByLabelText("I'm usually up")).toHaveValue('07:00')
     expect(screen.getByLabelText('I wind down')).toHaveValue('23:00')
-    expect(screen.getByText('Used to plan; change anytime in Settings.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Sets the hours your calendar shows; change anytime in Settings.'),
+    ).toBeInTheDocument()
   })
 
   it('saves the hours as minutes on Next and moves to step 3', async () => {
@@ -229,7 +284,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Start' })
-    expect(setCalendarWindowMock).toHaveBeenCalledWith({
+    expect(saveCalendarPrefsMock).toHaveBeenCalledWith({
       workingHoursStart: 390,
       workingHoursEnd: 1380,
     })
@@ -241,20 +296,77 @@ describe('FirstRun step 2: awake hours', () => {
     await user.clear(screen.getByLabelText('I wind down'))
     await user.type(screen.getByLabelText('I wind down'), '05:00')
     await user.click(screen.getByRole('button', { name: 'Next' }))
-    expect(await screen.findByText('Pick a wind-down time after your wake-up time.')).toBeVisible()
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(
+      await screen.findByText('Pick a time after you wake up, midnight at the latest.'),
+    ).toBeVisible()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
+  })
+
+  it('sends no hours when none were changed here, and a second Next sends them only once', async () => {
+    // Another tab may have saved other hours since this page loaded.
+    const { user } = await toStep2()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await changeWake(user)
+    for (const again of [false, true]) {
+      if (again) await user.click(screen.getByRole('button', { name: 'Back' }))
+      await user.click(await screen.findByRole('button', { name: 'Next' }))
+      await screen.findByRole('heading', { level: 2, name: 'Start' })
+    }
+    expect(saveCalendarPrefsMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves a 12:00 AM wind-down as the end of the day', async () => {
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.clear(await screen.findByLabelText('I wind down'))
+    await user.type(screen.getByLabelText('I wind down'), '00:00')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(saveCalendarPrefsMock).toHaveBeenCalledWith({
+      workingHoursStart: 420,
+      workingHoursEnd: 1440,
+    })
+  })
+
+  it('shows a stored end-of-day wind-down as 00:00', async () => {
+    const { user } = renderFirstRun({ sleepMinutes: 1440 })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByLabelText('I wind down')).toHaveValue('00:00')
   })
 
   it('says so when the hours do not save', async () => {
-    setCalendarWindowMock.mockResolvedValueOnce({ error: 'Unauthorized' })
+    saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const { user } = await toStep2()
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
   })
 
+  it('sends the hours put back after a save with no answer, as that save may be stored', async () => {
+    saveCalendarPrefsMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await changeWake(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your hours. Try again.')
+    await user.clear(screen.getByLabelText("I'm usually up"))
+    await user.type(screen.getByLabelText("I'm usually up"), '07:00')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 3 of 3')
+    expect(saveCalendarPrefsMock).toHaveBeenLastCalledWith({
+      workingHoursStart: 420,
+      workingHoursEnd: 1380,
+    })
+  })
+
   it('reads a thrown hours save as the same error', async () => {
-    setCalendarWindowMock.mockRejectedValueOnce(new Error('network'))
+    saveCalendarPrefsMock.mockRejectedValueOnce(new Error('network'))
     const { user } = await toStep2()
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
   })
@@ -271,7 +383,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await screen.findByRole('heading', { level: 2, name: 'Your name' })
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(screen.getByLabelText("I'm usually up")).toHaveValue('06:30')
@@ -283,7 +395,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Skip setup' }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
   })
 })
 
@@ -373,7 +485,7 @@ describe('FirstRun in a tab from an older build', () => {
   })
 
   it('says only the notice when the name save fails', async () => {
-    updateProfileMock.mockRejectedValueOnce(stale())
+    saveProfileMock.mockRejectedValueOnce(stale())
     const { user } = renderFirstRun()
     await user.type(screen.getByLabelText('Name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Next' }))
@@ -385,7 +497,8 @@ describe('FirstRun in a tab from an older build', () => {
     const { user } = renderFirstRun()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
-    setCalendarWindowMock.mockRejectedValueOnce(stale())
+    saveCalendarPrefsMock.mockRejectedValueOnce(stale())
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await expectOnlyTheNotice('Could not save your hours. Try again.')
     expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
@@ -434,7 +547,7 @@ describe('FirstRun accessibility', () => {
 describe('FirstRun step card and field errors', () => {
   const NAME_REQUIRED = 'Enter your name.'
   const USERNAME_TAKEN = "That username isn't available. Try another."
-  const ORDER = 'Pick a wind-down time after your wake-up time.'
+  const ORDER = 'Pick a time after you wake up, midnight at the latest.'
 
   function expectCard(inside: HTMLElement): void {
     const card = inside.closest('.bg-card.border-border.rounded-xl.border')
@@ -534,9 +647,10 @@ describe('FirstRun step card and field errors', () => {
   })
 
   it('marks no field when saving the hours fails', async () => {
-    setCalendarWindowMock.mockResolvedValueOnce({ error: 'nope' })
+    saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'nope' })
     const { user } = renderFirstRun()
     await toStep2(user)
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText('Could not save your hours. Try again.')
     expectUnmarked(screen.getByLabelText("I'm usually up"), screen.getByLabelText('I wind down'))

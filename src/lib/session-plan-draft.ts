@@ -20,6 +20,7 @@ import {
   type SessionItem,
   type SessionRoute,
 } from '@/lib/schemas/session-plan'
+import { NOT_A_NUMBER, boxText, parseTypedNumber } from '@/lib/typed-number'
 
 // The hand editor's draft of one route (cybond-specs#2). Pure and client-safe.
 // Numbers stay strings while they are typed; `buildRoute` turns the drafts back
@@ -145,7 +146,10 @@ function linesOf(cues: readonly string[] | undefined): string {
 
 function doseDraftOf(dose: Dose): DoseDraft {
   const stored: Partial<Record<DoseField, string | number>> = dose
-  const typed = DOSE_FIELDS[dose.kind].map((field) => [field, String(stored[field] ?? '')])
+  const typed = DOSE_FIELDS[dose.kind].map((field) => {
+    const value = stored[field] ?? ''
+    return [field, typeof value === 'number' ? boxText(value) : value]
+  })
   return {
     ...EMPTY_DOSE,
     ...Object.fromEntries(typed),
@@ -268,7 +272,6 @@ const WHOLE_RANGES: Readonly<Record<WholeField, Range>> = {
 }
 
 const WHOLE_NUMBER = /^\d+$/
-const DECIMAL_NUMBER = /^(?:\d+\.?\d*|\.\d+)$/
 
 interface OptionalRest {
   readonly restSec?: number
@@ -296,9 +299,11 @@ class DoseReader {
   }
 
   minutes(): number {
-    const typed = this.dose.minutes.trim()
-    const value = Number(typed)
-    if (!DECIMAL_NUMBER.test(typed) || value < MIN_DOSE_MINUTES || value > MAX_MINUTES) {
+    const parsed = parseTypedNumber(this.dose.minutes)
+    const value = 'value' in parsed ? parsed.value : Number.NaN
+    if ('error' in parsed && parsed.error !== NOT_A_NUMBER) {
+      this.report('minutes', `${parsed.error}.`)
+    } else if (!(value >= MIN_DOSE_MINUTES && value <= MAX_MINUTES)) {
       this.report('minutes', `Time must be from 1 second to ${MAX_MINUTES} minutes.`)
     }
     return value

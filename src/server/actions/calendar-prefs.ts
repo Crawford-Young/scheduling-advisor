@@ -62,56 +62,58 @@ export async function upsertCalendarPrefs(input: unknown) {
   return { data: prefs }
 }
 
-export async function setCalendarWindow(input: unknown) {
+interface CalendarPrefsSaved {
+  readonly data: typeof calendarPrefs.$inferSelect
+}
+interface CalendarPrefsRefused {
+  readonly error: unknown
+}
+
+/**
+ * Saves the calendar settings in `input` and leaves every other column as it
+ * is; answers with the stored row, so the caller can show what is there now. A
+ * NEW row takes the app's awake hours when none are sent (the column defaults
+ * are not the app's), and the column defaults for the rest, which are what
+ * Settings shows while there is no row.
+ *
+ * The exported name is part of the action's id. A caller that sends fields its
+ * person did not change must not be answered, so a change to what a call means
+ * takes a new name: Next then refuses the old id and the tab says to reload.
+ */
+export async function saveCalendarPrefs(
+  input: unknown,
+): Promise<CalendarPrefsSaved | CalendarPrefsRefused> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
   const parsed = updateWakeSleepSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const fields = parsed.data
 
   const [prefs] = await db
     .insert(calendarPrefs)
     .values({
+      ...fields,
       userId: session.user.id,
-      workingHoursStart: parsed.data.workingHoursStart,
-      workingHoursEnd: parsed.data.workingHoursEnd,
-      ...(parsed.data.dayOverrides !== undefined && { dayOverrides: parsed.data.dayOverrides }),
-      ...(parsed.data.use24h !== undefined && { use24h: parsed.data.use24h }),
-      ...(parsed.data.ttlDays !== undefined && { ttlDays: parsed.data.ttlDays }),
-      ...(parsed.data.defaultVisibility !== undefined && {
-        defaultVisibility: parsed.data.defaultVisibility,
-      }),
-      ...(parsed.data.shareDetailsByDefault !== undefined && {
-        shareDetailsByDefault: parsed.data.shareDetailsByDefault,
-      }),
+      workingHoursStart: fields.workingHoursStart ?? DEFAULT_WAKE_MINUTES,
+      workingHoursEnd: fields.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES,
     })
     .onConflictDoUpdate({
       target: calendarPrefs.userId,
-      set: {
-        workingHoursStart: parsed.data.workingHoursStart,
-        workingHoursEnd: parsed.data.workingHoursEnd,
-        ...(parsed.data.dayOverrides !== undefined && { dayOverrides: parsed.data.dayOverrides }),
-        ...(parsed.data.use24h !== undefined && { use24h: parsed.data.use24h }),
-        ...(parsed.data.ttlDays !== undefined && { ttlDays: parsed.data.ttlDays }),
-        ...(parsed.data.defaultVisibility !== undefined && {
-          defaultVisibility: parsed.data.defaultVisibility,
-        }),
-        ...(parsed.data.shareDetailsByDefault !== undefined && {
-          shareDetailsByDefault: parsed.data.shareDetailsByDefault,
-        }),
-        updatedAt: new Date(),
-      },
+      set: { ...fields, updatedAt: new Date() },
     })
     .returning()
 
-  return { data: prefs }
+  // An upsert always returns its row.
+  return { data: prefs! }
 }
 
 /**
  * The reminders master switch (cybond-specs#5). Only the server flag: the
  * Settings switch subscribes the device to push BEFORE turning it on, and
  * unsubscribes the device itself AFTER turning it off. Upserts, since a user
- * who never saved Settings has no prefs row.
+ * who never saved Settings has no prefs row; the new row takes the app's awake
+ * hours, which are what they were shown.
  */
 export async function setRemindersEnabled(input: unknown): Promise<RemindersEnabledResult> {
   const session = await auth()
@@ -128,7 +130,12 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
   try {
     await db
       .insert(calendarPrefs)
-      .values({ userId, remindersEnabled })
+      .values({
+        userId,
+        workingHoursStart: DEFAULT_WAKE_MINUTES,
+        workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+        remindersEnabled,
+      })
       .onConflictDoUpdate({
         target: calendarPrefs.userId,
         set: { remindersEnabled, updatedAt: new Date() },
@@ -145,7 +152,7 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
 /**
  * The Me tab's "What friends see" controls (cybond-specs#17): writes ONLY
  * `defaultVisibility` and/or `shareDetailsByDefault`, the same columns the
- * Settings Calendar section saves through `setCalendarWindow`, so the prefs
+ * Settings Calendar section saves through `saveCalendarPrefs`, so the prefs
  * row stays the one source of truth. Never touches the awake hours: a NEW
  * row takes the app's defaults, as `answerSharingSetup` does. Rate-limited
  * (fails open), strict input, `{data}|{error}`, never throws.

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { everyChange } from '@/lib/check-in-merge'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 
-// saveCheckIn's call of the progression: when it runs, what it is handed, and
+// saveCheckInChanges' call of the progression: when it runs, what it is handed, and
 // that its failure never fails the save. The fake database answers by table,
 // so it holds whichever way the previous check-in is read.
 
@@ -75,9 +76,10 @@ import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
+import { CHECK_IN_GONE_ERROR } from '@/lib/refusals'
 import { readCheckInTimes } from '@/server/check-in-entry-days'
 import { progressUpcomingSessions } from '@/server/session-progression'
-import { saveCheckIn } from './check-ins'
+import { saveCheckInChanges } from './check-ins'
 
 const USER_ID = 'user-1'
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -113,11 +115,11 @@ const RESULTS: CheckInResults = [
 /** All a failed progression logs: ids and the error's name, nothing of its text. */
 const PROGRESSION_LOG = [
   { userId: USER_ID, eventId: EVENT_ID, seriesId: SERIES_ID, errorName: 'Error' },
-  'saveCheckIn: progression failed',
+  'saveCheckInChanges: progression failed',
 ] as const
 
-const save = (): ReturnType<typeof saveCheckIn> =>
-  saveCheckIn({ eventId: EVENT_ID, results: RESULTS })
+const save = (changed = everyChange(RESULTS)): ReturnType<typeof saveCheckInChanges> =>
+  saveCheckInChanges({ eventId: EVENT_ID, routeChanged: true, results: RESULTS, changed })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -135,14 +137,14 @@ beforeEach(() => {
   state.failUpdate = false
 })
 
-describe('saveCheckIn: progression of the upcoming sessions', () => {
+describe('saveCheckInChanges: progression of the upcoming sessions', () => {
   it('runs once, after both writes, with the saved session and no check-in before it', async () => {
     let writtenAtCall: string[] = []
     vi.mocked(progressUpcomingSessions).mockImplementation(async () => {
       writtenAtCall = [...state.written]
     })
 
-    expect(await save()).toEqual({ data: { savedAt: NOW.toISOString() } })
+    expect(await save()).toEqual({ data: { savedAt: NOW.toISOString(), results: RESULTS } })
 
     expect(progressUpcomingSessions).toHaveBeenCalledTimes(1)
     expect(progressUpcomingSessions).toHaveBeenCalledWith({
@@ -172,6 +174,19 @@ describe('saveCheckIn: progression of the upcoming sessions', () => {
     )
   })
 
+  it('hands over the merged results, not the ones the page sent', async () => {
+    state.checkIn = { id: 'ci-1', routeId: 'main', results: EARLIER }
+
+    await save([{ itemId: 'plank', fields: ['note'] }])
+
+    expect(progressUpcomingSessions).toHaveBeenCalledWith(
+      expect.objectContaining({
+        results: [{ ...EARLIER[0]!, note: NOTE }],
+        previous: { routeId: 'main', results: EARLIER },
+      }),
+    )
+  })
+
   it('hands over the check-in before this one when it was for another route', async () => {
     state.checkIn = { id: 'ci-1', routeId: 'other', results: EARLIER }
 
@@ -193,20 +208,20 @@ describe('saveCheckIn: progression of the upcoming sessions', () => {
   })
 
   it.each([
-    ['the check-in write wrote no row', { insertRows: 0 }],
-    ['the check-in write failed', { failInsert: true }],
-    ['the status write failed', { failUpdate: true }],
-  ])('does not run when %s', async (_name, failure) => {
+    ['the check-in write wrote no row', { insertRows: 0 }, CHECK_IN_GONE_ERROR],
+    ['the check-in write failed', { failInsert: true }, 'Failed to save check-in'],
+    ['the status write failed', { failUpdate: true }, 'Failed to save check-in'],
+  ])('does not run when %s', async (_name, failure, error) => {
     Object.assign(state, failure)
 
-    expect(await save()).toEqual({ error: 'Failed to save check-in' })
+    expect(await save()).toEqual({ error })
     expect(progressUpcomingSessions).not.toHaveBeenCalled()
   })
 
   it('a failure is logged with ids only and never fails the save', async () => {
     vi.mocked(progressUpcomingSessions).mockRejectedValueOnce(new Error('db down'))
 
-    expect(await save()).toEqual({ data: { savedAt: NOW.toISOString() } })
+    expect(await save()).toEqual({ data: { savedAt: NOW.toISOString(), results: RESULTS } })
 
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(...PROGRESSION_LOG)
     expect(revalidatePath).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
@@ -214,8 +229,8 @@ describe('saveCheckIn: progression of the upcoming sessions', () => {
   })
 })
 
-describe('saveCheckIn when the check-in before the save cannot be read', () => {
-  it('saves, leaves the upcoming sessions alone and logs ids only', async () => {
+describe('saveCheckInChanges when the check-in before the save cannot be read', () => {
+  it('saves nothing, since what is stored could not be kept', async () => {
     const { db } = await import('@/db')
     const { checkIns } = await import('@/db/schema')
     const select = db.select.bind(db)
@@ -226,12 +241,11 @@ describe('saveCheckIn when the check-in before the save cannot be read', () => {
       },
     })) as never)
 
-    const saved = await save()
+    await expect(save()).rejects.toThrow('db down')
     spy.mockRestore()
 
-    expect(saved).toEqual({ data: { savedAt: NOW.toISOString() } })
+    expect(state.written).toEqual([])
     expect(progressUpcomingSessions).not.toHaveBeenCalled()
-    expect(logger.error).toHaveBeenCalledExactlyOnceWith(...PROGRESSION_LOG)
   })
 
   it('takes earlier results that no longer parse as no check-in before this one', async () => {

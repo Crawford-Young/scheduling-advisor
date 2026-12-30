@@ -458,3 +458,36 @@ describe('two targets on one new measure', () => {
     })
   })
 })
+
+describe('typed amounts', () => {
+  const typed = (value: string): ReturnType<typeof buildGoalInput> =>
+    buildGoalInput('Lighter', [draft({ newName: 'Weight', value })], [], DEFAULT_UNIT_PREFS, newId)
+
+  it('reads a decimal comma as a decimal point', () => {
+    expect(typed('82,5')).toMatchObject({ input: { targets: [{ value: 82.5 }] } })
+  })
+
+  it('refuses a number that reads two ways', () => {
+    expect(typed('1.000')).toEqual({
+      errors: { [`${draft({}).key}.value`]: 'Write 1000 or 1 instead of 1.000' },
+    })
+  })
+})
+
+describe('a counted target switched to each entry', () => {
+  it('is typed and sent in the measure’s unit, since it reads the latest', () => {
+    const counted: GoalTargetDraft = {
+      ...newTargetDraft('t1', RUNS.id),
+      kind: 'above',
+      window: 'week',
+      aggregation: 'count',
+      value: '3',
+    }
+    const each: GoalTargetDraft = { ...counted, window: 'entry' }
+    expect(draftUnit(counted, [RUNS], IMPERIAL)).toBe('')
+    expect(draftUnit(each, [RUNS], IMPERIAL)).toBe('mi')
+    expect(buildGoalInput('Run', [each], [RUNS], IMPERIAL, newId)).toMatchObject({
+      input: { targets: [{ aggregation: 'latest', value: 3 * KM_PER_MILE }] },
+    })
+  })
+})

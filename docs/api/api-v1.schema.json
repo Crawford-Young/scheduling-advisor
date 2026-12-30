@@ -11,6 +11,16 @@
     "plan_mismatch": 409,
     "session_check_in_exists": 409,
     "clock_ahead": 400,
+    "already_exists": 409,
+    "not_saved": 409,
+    "event_changed": 409,
+    "event_fixed": 409,
+    "not_in_series": 409,
+    "series_has_fixed": 409,
+    "series_merged": 409,
+    "series_repeats_by_date": 409,
+    "series_days_differ": 409,
+    "series_past_midnight": 409,
     "payload_too_large": 413,
     "unsupported_media_type": 415,
     "too_many_requests": 429,
@@ -53,6 +63,81 @@
         "server_error",
         "invalid_request",
         "not_found"
+      ]
+    },
+    "createEvent": {
+      "method": "POST",
+      "path": "/api/v1/events",
+      "body": { "$ref": "#/$defs/CreateEventRequest" },
+      "response": { "$ref": "#/$defs/CreateEventResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "already_exists",
+        "not_saved",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "editEvent": {
+      "method": "PATCH",
+      "path": "/api/v1/events/{eventId}",
+      "body": { "$ref": "#/$defs/EditEventRequest" },
+      "response": { "$ref": "#/$defs/EditEventResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "event_changed",
+        "event_fixed",
+        "not_in_series",
+        "no_start_time",
+        "series_has_fixed",
+        "series_merged",
+        "series_repeats_by_date",
+        "series_days_differ",
+        "series_past_midnight",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "deleteEvent": {
+      "method": "DELETE",
+      "path": "/api/v1/events/{eventId}",
+      "query": { "$ref": "#/$defs/DeleteEventQuery" },
+      "response": { "$ref": "#/$defs/DeleteEventResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "event_changed",
+        "event_fixed",
+        "not_in_series",
+        "series_merged"
+      ]
+    },
+    "getSeriesDeletePreview": {
+      "method": "GET",
+      "path": "/api/v1/events/{eventId}/series-delete-preview",
+      "response": { "$ref": "#/$defs/SeriesDeletePreview" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "not_in_series",
+        "series_merged"
       ]
     },
     "saveCheckIn": {
@@ -103,6 +188,10 @@
             }
           },
           "required": ["code", "message"]
+        },
+        "event": {
+          "description": "The event as it is stored now. Only with `event_changed` and `already_exists`, and always there with them.",
+          "$ref": "#/$defs/Event"
         }
       },
       "required": ["error"]
@@ -118,12 +207,22 @@
         "plan_mismatch",
         "session_check_in_exists",
         "clock_ahead",
+        "already_exists",
+        "not_saved",
+        "event_changed",
+        "event_fixed",
+        "not_in_series",
+        "series_has_fixed",
+        "series_merged",
+        "series_repeats_by_date",
+        "series_days_differ",
+        "series_past_midnight",
         "payload_too_large",
         "unsupported_media_type",
         "too_many_requests",
         "server_error"
       ],
-      "description": "On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`."
+      "description": "On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`. On a calendar write they are final too: load the event again (`event_changed` and `already_exists` carry it), or ask the person (`event_fixed`), and make a new request from that."
     },
     "Id": {
       "type": "string",
@@ -146,13 +245,18 @@
     "Profile": {
       "type": "object",
       "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "An opaque string, stable for one person: it tells two accounts on one phone apart. Not usable in any other request."
+        },
         "name": { "type": ["string", "null"] },
         "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
         "massUnit": { "type": "string", "enum": ["kg", "lb"] },
         "distanceUnit": { "type": "string", "enum": ["km", "mi"] },
         "use24h": { "type": "boolean", "description": "Whether times are shown on a 24-hour clock" }
       },
-      "required": ["name", "timeZone", "massUnit", "distanceUnit", "use24h"]
+      "required": ["id", "name", "timeZone", "massUnit", "distanceUnit", "use24h"]
     },
     "ScheduleQuery": {
       "type": "object",
@@ -307,6 +411,246 @@
         "description",
         "plan"
       ]
+    },
+    "CreateEventRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "Made by the app, once per new event. Send the same one on every retry."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Stored as typed; not blank"
+        },
+        "startAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+          "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
+        },
+        "endAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+          "description": "After `startAt`"
+        },
+        "allDay": {
+          "type": "boolean",
+          "description": "An all-day event still carries both instants: 00:00 of its day to 23:59 of the same day, on the clock of the phone"
+        },
+        "location": { "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }] },
+        "description": { "anyOf": [{ "type": "string", "maxLength": 2000 }, { "type": "null" }] },
+        "color": {
+          "description": "Null: the default colour",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "blue",
+                "violet",
+                "indigo",
+                "teal",
+                "cyan",
+                "sky",
+                "green",
+                "lime",
+                "amber",
+                "orange",
+                "red",
+                "rose",
+                "pink",
+                "fuchsia"
+              ]
+            },
+            { "type": "null" }
+          ]
+        },
+        "fixed": {
+          "description": "Locked: later changes to it ask first (`allowFixed`)",
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "title", "startAt", "endAt"],
+      "additionalProperties": false
+    },
+    "CreateEventResponse": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "The event as stored: the same for the first request and a repeat",
+          "$ref": "#/$defs/Event"
+        }
+      },
+      "required": ["event"]
+    },
+    "EditEventRequest": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["event", "series"],
+          "description": "`event`: this event alone. `series`: \"All in series\", this event and the upcoming ones of its series"
+        },
+        "seriesSeen": {
+          "description": "The `seriesId` the person was shown. Sent with scope `series`, and only then; an event that is in another series by now answers `event_changed`",
+          "$ref": "#/$defs/Id"
+        },
+        "timeSeen": {
+          "type": "object",
+          "properties": {
+            "startAt": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+                  "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
+                },
+                { "type": "null" }
+              ]
+            },
+            "endAt": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
+                  "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
+                },
+                { "type": "null" }
+              ]
+            },
+            "allDay": { "type": "boolean" }
+          },
+          "required": ["startAt", "endAt", "allDay"],
+          "additionalProperties": false,
+          "description": "The time of the event as the person saw it, before this change. Another one stored now answers `event_changed`."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Stored as typed; not blank"
+        },
+        "startAt": {
+          "description": "The new start of THIS event, for both scopes. A series moves by the same shift.",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
+        },
+        "endAt": {
+          "description": "The new end of this event, after its start",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$"
+        },
+        "allDay": {
+          "type": "boolean",
+          "description": "An all-day event still carries both instants: 00:00 of its day to 23:59 of the same day, on the clock of the phone"
+        },
+        "location": { "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }] },
+        "description": { "anyOf": [{ "type": "string", "maxLength": 2000 }, { "type": "null" }] },
+        "color": {
+          "description": "Null: the default colour",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "blue",
+                "violet",
+                "indigo",
+                "teal",
+                "cyan",
+                "sky",
+                "green",
+                "lime",
+                "amber",
+                "orange",
+                "red",
+                "rose",
+                "pink",
+                "fuchsia"
+              ]
+            },
+            { "type": "null" }
+          ]
+        },
+        "fixed": {
+          "description": "Locked: later changes to it ask first (`allowFixed`)",
+          "type": "boolean"
+        },
+        "allowFixed": {
+          "description": "True once the person confirmed changing this fixed event. Without it a fixed one answers `event_fixed`, unless the scope is `event` and `fixed` is all that is sent.",
+          "type": "boolean"
+        }
+      },
+      "required": ["scope", "timeSeen"],
+      "additionalProperties": false
+    },
+    "EditEventResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["saved", "unchanged"],
+          "description": "`unchanged`: the event, or its series, already was as asked; nothing was written"
+        },
+        "event": { "description": "The event as stored now", "$ref": "#/$defs/Event" }
+      },
+      "required": ["outcome", "event"]
+    },
+    "DeleteEventQuery": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["event", "series"],
+          "description": "`event`: this event alone. `series`: \"All in series\", this event and the upcoming ones of its series"
+        },
+        "seriesSeen": {
+          "description": "The `seriesId` the person was shown. Sent with scope `series`, and only then; an event that is in another series by now answers `event_changed`",
+          "$ref": "#/$defs/Id"
+        },
+        "allowFixed": {
+          "description": "`true` once the person confirmed deleting this fixed event, or its fixed series. Without it that answers `event_fixed`.",
+          "type": "string",
+          "enum": ["true", "false"]
+        }
+      },
+      "required": ["scope"],
+      "additionalProperties": false
+    },
+    "DeleteEventResponse": {
+      "type": "object",
+      "properties": { "outcome": { "type": "string", "const": "deleted" } },
+      "required": ["outcome"]
+    },
+    "SeriesDeletePreview": {
+      "type": "object",
+      "properties": {
+        "seriesId": { "$ref": "#/$defs/Id" },
+        "title": { "type": "string", "description": "The title of the series, as typed" },
+        "fixed": {
+          "type": "boolean",
+          "description": "The whole series is fixed: its upcoming sessions go too, once confirmed"
+        },
+        "keptSessions": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Upcoming sessions that stay as one-off events: fixed on their own, or checked in"
+        },
+        "keptAddedEvents": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Events the person added to the series, which stay as one-off events"
+        }
+      },
+      "required": ["seriesId", "title", "fixed", "keptSessions", "keptAddedEvents"]
     },
     "Plan": {
       "type": "object",
@@ -777,7 +1121,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+          "description": "The moment the person tapped, a UTC instant with milliseconds, in the year 1900 or later. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "answer", "checkedInAt"],
@@ -799,7 +1143,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+          "description": "The moment the person tapped, a UTC instant with milliseconds, in the year 1900 or later. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "routeId", "results", "checkedInAt"],
