@@ -4,7 +4,7 @@ import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
 import { addDays } from '@/pure/days'
-import type { Schedule } from '@/pure/types'
+import type { Habits, Schedule } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import type { ApiFailure, ApiResult, CybondSource } from './source'
@@ -40,6 +40,11 @@ export async function dataOf<T>(call: Promise<ApiResult<T>>): Promise<T> {
   return answer.data
 }
 
+/** What a screen says about a failure: only a missing network has a name of its own. */
+export function reasonOf(error: Error | null): 'offline' | 'failed' {
+  return error instanceof LoadError && error.kind === 'offline' ? 'offline' : 'failed'
+}
+
 export function createQueryClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
@@ -60,8 +65,14 @@ export function createQueryClient(): QueryClient {
 
 /** The week as the queries hold it. */
 export interface LoadedSchedule extends Schedule {
-  /** When it was asked for. Habit counts from before this are not of the same load. */
+  /** When its load began, retries and all. Habits from before this are of an earlier load. */
   readonly askedAtMs: number
+  /** Read from the phone, and not loaded since. */
+  readonly kept?: boolean
+}
+
+/** The habits as the queries hold them. */
+export interface LoadedHabits extends Habits {
   /** Read from the phone, and not loaded since. */
   readonly kept?: boolean
 }
@@ -73,6 +84,32 @@ export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] =
 ]
 export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
 export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
+
+export interface HabitsQuery {
+  readonly queryKey: readonly string[]
+  readonly queryFn: () => Promise<LoadedHabits>
+}
+
+/** One definition, because every screen that reads the habits shares the one load. */
+export function habitsQuery(source: CybondSource, mode: CacheMode, timeZone: string): HabitsQuery {
+  return { queryKey: habitsKey(mode), queryFn: () => dataOf(source.getHabits({ timeZone })) }
+}
+
+const beganAtMs = new WeakMap<object, number>()
+
+/**
+ * When the running load of a query began. A second try is still that load: what came in with the
+ * first one is of the same load, not of an earlier one.
+ */
+export function loadBeganAt(client: QueryClient, queryKey: readonly unknown[]): number {
+  // It is loading, so it is there.
+  const query = client.getQueryCache().find({ queryKey, exact: true })!
+  const known = beganAtMs.get(query)
+  if (known !== undefined && query.state.fetchFailureCount > 0) return known
+  const nowMs = Date.now()
+  beganAtMs.set(query, nowMs)
+  return nowMs
+}
 
 /**
  * The seven days, and the day before them for what runs past midnight into the first. When only

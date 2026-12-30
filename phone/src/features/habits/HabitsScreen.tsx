@@ -39,14 +39,14 @@ const NOT_LOADED = {
   failed: 'Your habits did not load.',
 } as const
 
-function LoadFailed({ stale, retry }: Pick<HabitsProps, 'stale' | 'retry'>): ReactElement {
+function LoadFailed({ stale, refresh }: Pick<HabitsProps, 'stale' | 'refresh'>): ReactElement {
   return (
     <View className="flex-1 items-center justify-center gap-4">
       <Announced
-        text={NOT_LOADED[stale ?? 'failed']}
+        text={NOT_LOADED[stale === 'offline' ? 'offline' : 'failed']}
         className="text-center font-sans text-base text-foreground"
       />
-      <Button label="Try again" onPress={retry} />
+      <Button label="Try again" onPress={refresh} />
     </View>
   )
 }
@@ -92,9 +92,9 @@ function Loaded(props: LoadedProps): ReactElement {
 }
 
 function content(props: HabitsProps): ReactElement {
-  const { habits, status, stale, retry } = props
+  const { habits, status, stale, refresh } = props
   if (habits !== null) return <Loaded {...props} habits={habits} />
-  return status === 'loading' ? <Skeleton /> : <LoadFailed stale={stale} retry={retry} />
+  return status === 'loading' ? <Skeleton /> : <LoadFailed stale={stale} refresh={refresh} />
 }
 
 export function HabitsScreen(props: HabitsProps): ReactElement {

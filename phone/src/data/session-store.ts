@@ -39,7 +39,7 @@ export function createSessionStore(store: KeyValueStore): UseBoundStore<StoreApi
     async leave() {
       set({ mode: 'signed-out' })
       await quietly(store.removeItem(KEY))
-      await createWeekCache(store, 'demo').clear()
+      await quietly(createWeekCache(store, 'demo').clear())
     },
   }))
 }
