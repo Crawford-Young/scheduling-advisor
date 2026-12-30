@@ -1,0 +1,40 @@
+# Phone app (`phone/`)
+
+An Expo (React Native) app for iOS and Android, with Expo Router and NativeWind. It is its own
+pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and Jest setup.
+
+## Layout
+
+- `src/app/`: Expo Router routes only, kept thin. Every file here is a route, tests included, so
+  tests that drive the router sit outside it (`src/app.test.tsx`).
+- `src/pure/`: pure helpers.
+- `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
+  builds the class names from it.
+- `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+
+## Commands
+
+- `just phone`: everything CI runs (frozen install, types, lint, format, tests with coverage, iOS
+  and Android bundles into `phone/dist`).
+- In `phone/`: `pnpm start`, `pnpm test`, `pnpm typecheck`, `pnpm lint`.
+
+## Versions
+
+Expo pins the native packages of an SDK together. Take the versions the SDK lists
+(`node_modules/expo/bundledNativeModules.json`), not the newest on npm, and move them with the SDK
+by hand. Dependabot sends security updates only.
+
+## The pure wall
+
+Files under `src/pure/` import only from inside it: no React, no Expo, no app code.
+`eslint-rules/pure-imports.js` holds this.
+
+## Why the root tools skip `phone/`
+
+The root TypeScript, ESLint, Prettier and Vitest run against the web app's dependencies and
+settings, which the phone code does not share. `.vercelignore` leaves `phone/` out of the site's
+upload, which also keeps its class names out of the site's CSS.
+
+ESLint looks for its config beside each file, so the root pre-commit would lint a staged phone file
+with the phone's config and need `phone/` installed. `phone/.lintstagedrc.json` gives phone files no
+pre-commit tasks; `just phone` checks them.

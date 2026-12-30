@@ -1,0 +1,37 @@
+{
+  "expo": {
+    "name": "Cybond",
+    "slug": "cybond",
+    "version": "0.1.0",
+    "scheme": "dev.crawfordyoung.cybond",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "dev.crawfordyoung.cybond",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "dev.crawfordyoung.cybond",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#09090b"
+      }
+    },
+    "web": { "bundler": "metro", "output": "single" },
+    "plugins": [
+      "expo-router",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/adaptive-icon.png",
+          "imageWidth": 200,
+          "backgroundColor": "#ffffff",
+          "dark": { "image": "./assets/adaptive-icon.png", "backgroundColor": "#09090b" }
+        }
+      ]
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}

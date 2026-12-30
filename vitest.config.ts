@@ -14,8 +14,9 @@ export default defineConfig({
     globals: true,
     testTimeout: TEST_TIMEOUT_MS,
     setupFiles: ['./tests/setup.ts'],
+    // phone/ is its own project with its own Jest tests: `just phone`.
     // tests/integration needs a real Postgres: `just integration` (vitest.integration.config.ts).
-    exclude: ['**/node_modules/**', '**/tests/e2e/**', '**/tests/integration/**'],
+    exclude: ['**/node_modules/**', '**/tests/e2e/**', '**/tests/integration/**', 'phone/**'],
     coverage: {
       provider: 'v8',
       include: ['src/**', 'evals/**', 'extension/{src,build}/**'],
