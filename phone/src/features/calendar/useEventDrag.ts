@@ -44,7 +44,8 @@ interface Grab {
 
 /** What a block calls while a finger is on it. It stays the same for the life of the grid. */
 export interface DragHandle {
-  readonly grab: (grab: Grab) => void
+  /** False when no event can be picked up now. */
+  readonly grab: (grab: Grab) => boolean
   readonly move: (screen: Point) => void
   readonly drop: () => void
   readonly cancel: () => void
@@ -63,6 +64,8 @@ export interface DragGrid {
   readonly placeRef: RefObject<number | null>
   readonly scrollRef: RefObject<ScrollViewInstance | null>
   readonly onDrop: DropEvent | undefined
+  /** No event can be picked up, and one that is held goes back. */
+  readonly isLocked: boolean
 }
 
 export interface EventDrag {
@@ -163,8 +166,12 @@ export function useEventDrag(grid: DragGrid): EventDrag {
       cancel,
       isHeld: () => holdRef.current !== null,
       grab: ({ part, left, at, screen }) => {
+        if (gridRef.current.isLocked) return false
         // Two events held at once are two fingers.
-        if (holdRef.current !== null) return cancel()
+        if (holdRef.current !== null) {
+          cancel()
+          return true
+        }
         const { days, hour, placeRef } = gridRef.current
         const column = widthRef.current / days.length
         const index = days.findIndex((day) => day.date === part.date)
@@ -184,6 +191,7 @@ export function useEventDrag(grid: DragGrid): EventDrag {
         setHeld({ event: part.event, time: part.event })
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined)
         scrollOn(hold, performance.now())
+        return true
       },
       move: (screen) => {
         if (holdRef.current === null) return
@@ -204,7 +212,7 @@ export function useEventDrag(grid: DragGrid): EventDrag {
   useEffect(() => {
     gridRef.current = grid
     const hold = holdRef.current
-    if (hold !== null && current(hold, grid.days) === undefined) handle.cancel()
+    if (hold !== null && (grid.isLocked || current(hold, grid.days) === undefined)) handle.cancel()
   })
 
   useEffect(() => {
@@ -258,9 +266,8 @@ export function useBlockDrag(drag: DragHandle, { part, left, top }: BlockPlace):
     maxPointers: 1,
     disableReanimated: true,
     onActivate: ({ x, y, absoluteX, absoluteY }) => {
-      wasHeldRef.current = true
       const screen = { x: absoluteX, y: absoluteY }
-      drag.grab({ part, left, at: { x, y: top + y }, screen })
+      wasHeldRef.current = drag.grab({ part, left, at: { x, y: top + y }, screen })
     },
     onUpdate: ({ absoluteX, absoluteY, numberOfPointers }) => {
       if (numberOfPointers > 1) drag.cancel()

@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
@@ -16,6 +17,8 @@ import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 /** A finger that pulled the sheet down this far wants it gone. */
 const PULL_DISTANCE = 40
 const BOTTOM_ROOM = 16
+/** Long enough for an iPhone to have closed a modal that has no animation. */
+const CLOSING_MS = 250
 
 type SetBack = (onBack: (() => void) | null) => void
 
@@ -30,11 +33,24 @@ export function useSheetBack(onBack: () => void): void {
   }, [setBack, onBack])
 }
 
+export interface SheetHostProps {
+  readonly children: ReactNode
+}
+
 /**
  * The one native modal of the calendar. What is in it changes, the modal stays: an iPhone that is
- * still closing one doesn't show the next.
+ * still closing one doesn't show the next. So what comes right after it was closed, like the answer
+ * to a question, waits a moment. Null closes it.
  */
-export function SheetHost({ children }: { readonly children: ReactNode }): ReactElement {
+export function SheetHost({ children }: SheetHostProps): ReactElement | null {
+  const [state, setState] = useState<'closed' | 'open' | 'closing'>('closed')
+  if (state === 'closed' && children !== null) setState('open')
+  if (state === 'open' && children === null) setState('closing')
+  useEffect(() => {
+    if (state !== 'closing') return
+    const timer = setTimeout(() => setState('closed'), CLOSING_MS)
+    return () => clearTimeout(timer)
+  }, [state])
   const back = useRef<(() => void) | null>(null)
   const setBack = useMemo<SetBack>(
     () => (onBack) => {
@@ -43,6 +59,7 @@ export function SheetHost({ children }: { readonly children: ReactNode }): React
     [],
   )
 
+  if (state !== 'open') return null
   return (
     // No animation, so there is none to reduce.
     <ScreenModal

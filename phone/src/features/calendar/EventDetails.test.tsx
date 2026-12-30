@@ -110,6 +110,6 @@ it('closes, with a target that is large enough', async () => {
 
 it('closes by the escape of a screen reader', async () => {
   const { onClose } = await show()
-  await fireEvent(screen.getByRole('header', { name: 'Pottery class' }), 'accessibilityEscape')
+  await fireEvent(screen.getByTestId('event-details'), 'accessibilityEscape')
   expect(onClose).toHaveBeenCalledTimes(1)
 })

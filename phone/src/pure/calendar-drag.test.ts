@@ -128,6 +128,24 @@ describe('dropTime', () => {
     expect(dropTime(late, byTheEvening, UTC)?.startAt).toBe('2027-01-04T23:45:00.000Z')
   })
 
+  it('takes one from 11:45 PM on to midnight when its morning is dragged a little', () => {
+    const late = {
+      startAt: '2027-01-04T23:45:00.000Z',
+      endAt: '2027-01-05T01:00:00.000Z',
+      allDay: false,
+    }
+    const down = (minutes: number): DragTarget => ({
+      grabbed: { day: '2027-01-05', minute: 30 },
+      pointed: { day: '2027-01-05', minute: 30 + minutes },
+    })
+    expect(dropTime(late, down(8), UTC)).toEqual({
+      startAt: '2027-01-05T00:00:00.000Z',
+      endAt: '2027-01-05T01:15:00.000Z',
+      allDay: false,
+    })
+    expect(dropTime(late, down(7), UTC)).toBeNull()
+  })
+
   it('keeps the wall clock on a day the clocks change', () => {
     const zone = 'America/New_York'
     // 9 to 10 AM on the Saturday before the clocks go forward.

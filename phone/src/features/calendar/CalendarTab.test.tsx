@@ -14,7 +14,7 @@ import { CalendarTab } from './CalendarTab'
 import { at, makeEvent } from './testing'
 import type { CalendarProps } from './types'
 
-jest.mock('expo-router', () => ({ router: { navigate: jest.fn() } }))
+jest.mock('expo-router', () => ({ router: { navigate: jest.fn() }, useIsFocused: () => true }))
 /** Every `onDateChange` the screen was drawn with. */
 const mockDateChanges = new Set<unknown>()
 jest.mock('./CalendarScreen', () => {

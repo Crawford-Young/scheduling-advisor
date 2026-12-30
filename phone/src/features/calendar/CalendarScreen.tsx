@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ReactElement } from 'react'
 import { AccessibilityInfo, RefreshControl, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Announced } from '@/components/Announced'
 import { datesFor, rangeLabel, stepDate, type CalendarViewName } from '@/pure/calendar'
 import { showsCounts } from '@/pure/calendar-agenda'
 import { partsByDay } from '@/pure/calendar-parts'
@@ -13,10 +14,12 @@ import { AllDayRow } from './AllDayRow'
 import { CalendarHeader } from './CalendarHeader'
 import { DayHeader } from './DayHeader'
 import { Notices } from './Notices'
+import { Sign } from './Sign'
 import { gutterOf, SIZES } from './sizes'
 import { Loading, LoadFailed } from './states'
 import { TimeGrid } from './TimeGrid'
 import type { CalendarProps } from './types'
+import { UnsureNotice } from './UnsureNotice'
 import { useSwipe } from './useSwipe'
 import { ViewSwitch } from './ViewSwitch'
 
@@ -27,6 +30,7 @@ const AGENDA_SKELETON_INSET = 16
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
   const { habits, olderHabits, demo = false, proposed, onAdd, onPickDate, onDrop } = props
+  const { isLocked, sign, unsure } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
@@ -132,6 +136,7 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
             onOpenEvent={onOpenEvent}
             onAddAt={onAddAt}
             onDrop={onDrop}
+            isLocked={isLocked}
             proposed={proposed}
           />
           {ready ? null : <Loading gutter={gutter} />}
@@ -205,7 +210,13 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
       <ViewSwitch view={view} onViewChange={onViewChange} />
       <View testID="calendar-swipe" className="flex-1" {...swipeHandlers}>
         {view === 'agenda' ? <View className="h-2.5" /> : dayHeader(view)}
+        {unsure === null ? null : <UnsureNotice {...unsure} />}
         {body()}
+        {sign === null ? null : (
+          <Sign edge="bottom">
+            <Announced text={sign} className="font-sans-semibold text-sm text-foreground" />
+          </Sign>
+        )}
       </View>
     </View>
   )

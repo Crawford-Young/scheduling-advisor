@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
 import { AccessibilityInfo, View } from 'react-native'
+import { useIsFocused } from 'expo-router'
 
 import { useData } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
@@ -21,7 +22,7 @@ import { EventDetails } from './EventDetails'
 import { MonthPicker } from './MonthPicker'
 import { SheetHost, useSheetBack } from './Sheet'
 import type { EventDetailsProps, Proposed } from './types'
-import { useDrops } from './useDrops'
+import { useMove } from './useMove'
 
 const VIEW_KEY = 'cybond.calendar.view'
 
@@ -64,10 +65,12 @@ interface OpenedProps extends Pick<
 > {
   readonly onEdit: (event: AskedEvent) => void
   readonly onDelete: (event: AskedEvent) => void
+  /** Why no event can be changed now, or null. */
+  readonly blocked: string | null
 }
 
 /** The words kept with the event come later: the list of events leaves them out. */
-function Opened({ onEdit, onDelete, ...props }: OpenedProps): ReactElement {
+function Opened({ onEdit, onDelete, blocked, ...props }: OpenedProps): ReactElement {
   const state = useEvent(props.event.id)
   const [trouble, setTrouble] = useState<string | null>(null)
   useSheetBack(props.onClose)
@@ -78,6 +81,10 @@ function Opened({ onEdit, onDelete, ...props }: OpenedProps): ReactElement {
   if (reason !== null && reason !== failure) setFailure(reason)
   const failed = reason ?? (state.status === 'loading' ? failure : null)
 
+  if (blocked !== null) {
+    const description = state.status === 'ready' ? state.event.description : null
+    return <EventDetails {...props} description={description} trouble={blocked} />
+  }
   if (state.status === 'ready') {
     const { event } = state
     return (
@@ -141,8 +148,9 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     [close],
   )
 
-  const drops = useDrops()
-  const { placed } = drops
+  const isFocused = useIsFocused()
+  const move = useMove(loaded.loadedAtMs)
+  const { placed, isLocked, sign, unsure } = move
   const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
   const deleting = useChangeQuestions({ onDeleted: close })
   const clock = { timeZone, use24h }
@@ -206,14 +214,15 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
           onEdit={(event) => setEditor({ kind: 'edit', event })}
           onDelete={(event) => deleting.ask(event, null)}
           onClose={close}
+          blocked={move.trouble}
         />
       )
     }
-    // Last, so what is said of a drop waits until what is open is closed.
-    if (!isOnShow(drops.questions.stage)) return null
-    return <ChangeSheet {...clock} questions={drops.questions} onCancel={drops.onCancel} />
+    // Last, so what is said of a move waits until what is open is closed. A modal would also come up
+    // over another tab, or over a session.
+    if (move.sheet === null || !isFocused) return null
+    return <ChangeSheet {...clock} questions={move.sheet} onCancel={move.onCancel} />
   }
-  const content = sheet()
 
   return (
     <>
@@ -234,10 +243,13 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         onAdd={add}
         onPickDate={() => setPicking(true)}
         onAddAt={addAt}
-        onDrop={drops.onDrop}
+        onDrop={move.onDrop}
+        isLocked={isLocked}
+        sign={sign}
+        unsure={unsure}
         proposed={proposed}
       />
-      {content === null ? null : <SheetHost>{content}</SheetHost>}
+      <SheetHost>{sheet()}</SheetHost>
     </>
   )
 }

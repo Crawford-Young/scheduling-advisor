@@ -48,6 +48,7 @@ interface GridChange {
   readonly events?: readonly ScheduleEvent[]
   readonly dates?: readonly string[]
   readonly onDrop?: TimeGridProps['onDrop']
+  readonly isLocked?: boolean
 }
 
 let scrollTo: jest.Mock
@@ -404,6 +405,14 @@ describe('a drag that is cut off', () => {
     expect(onDrop).not.toHaveBeenCalled()
   })
 
+  it('puts it back when no event can be picked up any more, in the same grid', async () => {
+    const [grid, finger] = await moved()
+    const view = screen.getByTestId('calendar-grid')
+    await grid.update({ isLocked: true })
+    expect(screen.getByTestId('calendar-grid')).toBe(view)
+    await expectBack(grid, finger)
+  })
+
   it('goes on through a reload that changes nothing, and gives the newest event', async () => {
     const [{ update, onDrop }, finger] = await moved()
     const renamed = { ...POTTERY, title: 'Clay' }
@@ -421,4 +430,18 @@ describe('a drag that is cut off', () => {
     expect(scrollTo).not.toHaveBeenCalled()
     expect(onDrop).not.toHaveBeenCalled()
   })
+})
+
+it('picks up nothing while it is locked, and the next tap opens', async () => {
+  const haptics = jest.spyOn(Haptics, 'impactAsync')
+  haptics.mockClear()
+  const { onDrop, onOpenEvent } = await show({ isLocked: true })
+  const finger = await hold('pottery')
+  expect(ghost()).toBeNull()
+  expect(haptics).not.toHaveBeenCalled()
+  await finger.by(0, 100)
+  await finger.up()
+  expect(onDrop).not.toHaveBeenCalled()
+  await fireEvent.press(block())
+  expect(onOpenEvent).toHaveBeenCalledTimes(1)
 })

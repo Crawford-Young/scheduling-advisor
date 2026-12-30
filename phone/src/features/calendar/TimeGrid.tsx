@@ -52,6 +52,8 @@ export interface TimeGridProps {
   readonly proposed: Proposed | null
   /** An event was dragged to another time. Left out, events stay where they are. */
   readonly onDrop?: DropEvent
+  /** For now, no event can be picked up. */
+  readonly isLocked?: boolean
 }
 
 interface HoursProps {
@@ -100,7 +102,15 @@ function Hours({ sizes, gutter, use24h }: HoursProps): ReactElement {
 /** The hours of one or more days. A new view mounts a new one, at the same place. */
 export function TimeGrid(props: TimeGridProps): ReactElement {
   const { days, ready, sizes, gutter, today, nowMs, timeZone, use24h, openings } = props
-  const { placeRef, refreshControl, onOpenEvent, onAddAt, proposed, onDrop } = props
+  const {
+    placeRef,
+    refreshControl,
+    onOpenEvent,
+    onAddAt,
+    proposed,
+    onDrop,
+    isLocked = false,
+  } = props
   const { height: windowHeight } = useWindowDimensions()
   const scrollRef = useRef<ScrollViewInstance>(null)
   const now = zonedTime(nowMs, timeZone)
@@ -116,6 +126,7 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
     placeRef,
     scrollRef,
     onDrop,
+    isLocked,
   })
 
   function takePlace(): void {

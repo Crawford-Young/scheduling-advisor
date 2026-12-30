@@ -62,6 +62,7 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
 
   return (
     <View
+      testID="event-details"
       onAccessibilityEscape={onClose}
       className="flex-1 bg-background"
       style={{ paddingTop: insets.top }}

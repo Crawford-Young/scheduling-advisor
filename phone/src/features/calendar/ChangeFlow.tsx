@@ -1,5 +1,5 @@
 // The questions before a change, a move or a delete of an event, the sending, and the answer.
-// All ask through `useChangeQuestions`. A form shows `ChangeQuestion` in its place; a drop and a
+// All ask through `useChangeQuestions`. A form shows `ChangeQuestion` in its place; a move and a
 // delete, which have no form, a `ChangeSheet`.
 
 import { useEffect, useRef, useState, type ReactElement } from 'react'
@@ -48,6 +48,8 @@ export type Stage =
   | { readonly name: 'sending'; readonly asked: boolean }
   | { readonly name: 'changed_elsewhere'; readonly event: EventDetail }
   | { readonly name: 'refused'; readonly text: string }
+  /** Only for a move (`useMove`), which asks it all anew when it is tried again. */
+  | { readonly name: 'not_saved'; readonly event: EventDetail }
   /** Nobody knows whether it was written: `retry` sends the very same request. */
   | { readonly name: 'unknown'; readonly text: string }
 
@@ -62,16 +64,20 @@ export interface ChangeQuestions {
   /** The yes to `fixed` and to `delete`. */
   readonly confirm: () => void
   readonly retry: () => void
-  /** Drops the question or the answer. Nothing takes back what is being sent. */
-  readonly dismiss: () => void
+  /** Drops the question or the answer. Not what is being sent: then it answers false. */
+  readonly dismiss: () => boolean
 }
 
 export interface ChangeAnswers {
+  /** Before a change goes out, which waits for it. It must not reject. */
+  readonly beforeSend?: () => Promise<void>
   /** The next change may be asked for right here. */
   readonly onSaved?: (event: EventDetail) => void
   readonly onDeleted?: () => void
   /** Nothing was written, and the event is this now. The stage says so too. */
   readonly onChangedElsewhere?: (event: EventDetail) => void
+  /** Takes the place of the `unknown` stage. */
+  readonly onUnknown?: () => void
 }
 
 interface Asked {
@@ -131,6 +137,9 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
       answers.onChangedElsewhere?.(answer.event)
     } else if (answer.outcome === 'refused') {
       setStage({ name: 'refused', text: refusalText(answer.code, action) })
+    } else if (answers.onUnknown !== undefined) {
+      setStage(null)
+      answers.onUnknown()
     } else {
       setStage({ name: 'unknown', text: unknownText(answer.kind, action) })
     }
@@ -142,6 +151,7 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
     const request = changes === null ? null : editRequest(event, changes, options)
     const query = deleteQuery(event, options)
     send(hasAsked, async () => {
+      if (answers.beforeSend !== undefined) await answers.beforeSend()
       const answer = await (request === null
         ? writes.remove(event.id, query)
         : writes.edit(event.id, request))
@@ -207,7 +217,9 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
     },
     retry: () => again.current?.(),
     dismiss() {
-      if (!locked.current) setStage(null)
+      if (locked.current) return false
+      setStage(null)
+      return true
     },
   }
 }
@@ -357,6 +369,12 @@ export function ChangeQuestion(props: ChangeQuestionProps): ReactElement | null 
         }
       case 'refused':
         return { title: stage.text, choices: [close] }
+      case 'not_saved':
+        return {
+          title: `The move of “${stage.event.title}” was not saved`,
+          lines: [presentTimeText(stage.event, clock)],
+          choices: [{ label: 'Try again', look: 'solid', onPress: retry }, close],
+        }
       case 'unknown':
         return {
           title: stage.text,

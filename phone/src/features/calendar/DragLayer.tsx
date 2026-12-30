@@ -4,12 +4,11 @@ import { MIN_BLOCK_MINUTES } from '@/pure/calendar-layout'
 import { MINUTES_PER_HOUR, partsByDay, type DayParts } from '@/pure/calendar-parts'
 import { formatDayLabel, zonedTime } from '@/pure/days'
 import { formatTimeRange } from '@/pure/event-time'
-import { radii } from '@/theme/tokens'
 import { EventFace } from './EventFace'
+import { LIFT_SHADOW, Sign } from './Sign'
 import type { GridSizes } from './sizes'
 import type { Dragged } from './useEventDrag'
 
-const LIFT_SHADOW = '0 4px 12px rgba(0, 0, 0, 0.35)'
 const MAX_TIME_SCALE = 2
 
 interface Clock {
@@ -79,23 +78,14 @@ export function DragTime({ dragged, withDay, timeZone, use24h }: DragTimeProps):
   const day = formatDayLabel(zonedTime(startAt, timeZone).date)
 
   return (
-    <View
-      aria-hidden
-      className="absolute left-2 right-2 top-2 items-center"
-      style={{ pointerEvents: 'none' }}
-    >
-      <View
-        className="border border-border bg-surface-raised px-3 py-1.5"
-        style={{ borderRadius: radii.lg, boxShadow: LIFT_SHADOW }}
+    <Sign edge="top" isHidden>
+      <Text
+        testID="drag-time"
+        maxFontSizeMultiplier={MAX_TIME_SCALE}
+        className="text-center font-sans-semibold text-sm text-foreground"
       >
-        <Text
-          testID="drag-time"
-          maxFontSizeMultiplier={MAX_TIME_SCALE}
-          className="text-center font-sans-semibold text-sm text-foreground"
-        >
-          {withDay ? `${day}, ${time}` : time}
-        </Text>
-      </View>
-    </View>
+        {withDay ? `${day}, ${time}` : time}
+      </Text>
+    </Sign>
   )
 }

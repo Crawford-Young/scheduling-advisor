@@ -49,8 +49,10 @@ export function dropTime(
   if (days === 0 && Math.abs(minutes) < SNAP_MINUTES / 2) return null
   const start = slotOf(event.startAt, timeZone)
   const minute = start.minute + minutes
-  // Held by its morning, an event over midnight can move down until it starts on that day.
-  const over = grabbed.day !== start.day && minute >= MINUTES_PER_DAY
+  // Held by its morning, an event over midnight can move down until it starts on that day. The
+  // quarter it lands on decides, or one from 11:45 PM on would stick there.
+  const landing = Math.round(minute / SNAP_MINUTES) * SNAP_MINUTES
+  const over = grabbed.day !== start.day && landing >= MINUTES_PER_DAY
   const slot = over
     ? { day: addDays(start.day, days + 1), minute: minute - MINUTES_PER_DAY }
     : { day: addDays(start.day, days), minute }

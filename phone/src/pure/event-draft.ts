@@ -81,7 +81,7 @@ function kept(text: string | null | undefined): string | null {
   return trimmed === '' ? null : trimmed
 }
 
-const sameInstant = (one: string | null, other: string | null): boolean =>
+export const sameInstant = (one: string | null, other: string | null): boolean =>
   one === other || (one !== null && other !== null && Date.parse(one) === Date.parse(other))
 
 /** Only the fields the draft changes, or null when it changes none. */

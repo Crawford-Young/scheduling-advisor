@@ -138,3 +138,18 @@ it.each([
   expect(await pull(dx, dy)).toBe(false)
   expect(onClose).not.toHaveBeenCalled()
 })
+
+it('waits a moment with what comes right after it was closed, and loses nothing', async () => {
+  jest.useFakeTimers()
+  const inside = (text: string | null) => (
+    <SheetHost>{text === null ? null : <Text>{text}</Text>}</SheetHost>
+  )
+  const { rerender } = await render(inside('Question'))
+  await rerender(inside(null))
+  await rerender(inside('Answer'))
+  expect(screen.queryByText('Answer')).toBeNull()
+
+  await act(() => jest.advanceTimersByTimeAsync(250))
+  expect(screen.getByText('Answer')).toBeOnTheScreen()
+  jest.useRealTimers()
+})
