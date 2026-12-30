@@ -207,7 +207,9 @@ export function createDemoWrites({ events, series, now, zone }: DemoState): Writ
       const isLockAlone = !isSeries && Object.keys(changes).join() === 'fixed'
       if (event.fixed && !allowFixed && !isLockAlone) return refused(CONFLICT, 'event_fixed')
       const meetsFixed = others.some((one) => one.fixed && one.id !== event.id)
-      if (isMoved && meetsFixed && !allowFixed && changes.fixed !== false) {
+      // A yes is about this event, so it covers other fixed ones only from a fixed one.
+      const isConfirmed = allowFixed && event.fixed
+      if (isMoved && meetsFixed && !isConfirmed && changes.fixed !== false) {
         return refused(CONFLICT, 'series_has_fixed')
       }
 

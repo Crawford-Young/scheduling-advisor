@@ -48,7 +48,17 @@ export function snapped(minute: number): number {
   return Math.max(0, Math.min(nearest, MINUTES_PER_DAY - SNAP_MINUTES))
 }
 
-/** An event with a time of day, `minutes` long on the wall clock. */
+/** Whether a clock that shows this instant's time shows it again `laterMs` after. */
+function isShownAgain(startMs: number, laterMs: number, timeZone: string): boolean {
+  const first = slotOf(startMs, timeZone)
+  const again = slotOf(startMs + laterMs, timeZone)
+  return first.day === again.day && first.minute === again.minute
+}
+
+/**
+ * An event with a time of day, `minutes` long on the wall clock. One that starts in the hour the
+ * clocks show twice is that long in real time, or it would get the second pass on top.
+ */
 export function timedAt(
   slot: Slot,
   timeZone: string,
@@ -57,7 +67,14 @@ export function timedAt(
   const startAt = instantOf(slot, timeZone)
   // Counted from what the clock shows then: a start that the clocks skip is a later one.
   const { day, minute } = slotOf(startAt, timeZone)
-  return { startAt, endAt: instantOf({ day, minute: minute + minutes }, timeZone), allDay: false }
+  const onTheWall = instantOf({ day, minute: minute + minutes }, timeZone)
+  const startMs = Date.parse(startAt)
+  const extraMs = Date.parse(onTheWall) - startMs - minutes * MINUTE_MS
+  const endAt =
+    extraMs > 0 && isShownAgain(startMs, extraMs, timeZone)
+      ? new Date(startMs + minutes * MINUTE_MS).toISOString()
+      : onTheWall
+  return { startAt, endAt, allDay: false }
 }
 
 /** An all-day event: midnight of its first day to 23:59 of its last. */
@@ -69,30 +86,43 @@ export function allDayOn(first: string, last: string, timeZone: string): EventTi
   }
 }
 
-/** How many minutes an event takes on the wall clock: 1 at least. */
+/** How many minutes an event takes on the wall clock, as `timedAt` counts them: 1 at least. */
 export function lengthOf(startAt: string, endAt: string, timeZone: string): number {
   const start = slotOf(startAt, timeZone)
   const end = slotOf(endAt, timeZone)
   const onTheWall = daysBetween(start.day, end.day) * MINUTES_PER_DAY + end.minute - start.minute
-  if (onTheWall > 0) return onTheWall
-  return Math.max(1, Math.round((Date.parse(endAt) - Date.parse(startAt)) / MINUTE_MS))
+  const startMs = Date.parse(startAt)
+  const realMs = Date.parse(endAt) - startMs
+  const extraMs = realMs - onTheWall * MINUTE_MS
+  const isReal = onTheWall <= 0 || (extraMs > 0 && isShownAgain(startMs, extraMs, timeZone))
+  return isReal ? Math.max(1, Math.round(realMs / MINUTE_MS)) : onTheWall
 }
 
-/** The event dropped on a slot: a new start on a quarter hour, and the length it had. */
+/**
+ * The event dropped on a slot: a new start on a quarter hour, and the length it had. Dropped where
+ * it is, it stays as it is, also on the second pass of a repeated hour.
+ */
 export function movedBy(time: StoredTime, to: Slot, timeZone: string): EventTime {
   const { startAt, endAt, allDay } = time
   if (allDay) {
     if (startAt === null || endAt === null) return allDayOn(to.day, to.day, timeZone)
     const [first, last] = allDayDates(Date.parse(startAt), Date.parse(endAt), timeZone)
+    if (to.day === first) return { startAt, endAt, allDay }
     return allDayOn(to.day, addDays(to.day, daysBetween(first, last)), timeZone)
   }
   const slot = { day: to.day, minute: snapped(to.minute) }
   if (startAt === null || endAt === null) return timedAt(slot, timeZone)
+  const own = slotOf(startAt, timeZone)
+  const isOwn = own.day === to.day && (own.minute === to.minute || own.minute === slot.minute)
+  if (isOwn) return { startAt, endAt, allDay }
   return timedAt(slot, timeZone, lengthOf(startAt, endAt, timeZone))
 }
 
 /** The next quarter of an hour from now, for an event made with a button. */
 export function nextFreeStart(nowMs: number, timeZone: string): Slot {
   const quarter = SNAP_MINUTES * MINUTE_MS
-  return slotOf(Math.ceil(nowMs / quarter) * quarter, timeZone)
+  let atMs = Math.ceil(nowMs / quarter) * quarter
+  // A slot in the repeated hour means its first pass, which may be over.
+  while (Date.parse(instantOf(slotOf(atMs, timeZone), timeZone)) < nowMs) atMs += quarter
+  return slotOf(atMs, timeZone)
 }

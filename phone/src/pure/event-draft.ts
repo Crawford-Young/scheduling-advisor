@@ -102,11 +102,33 @@ export function changesOf(event: EditedEvent, draft: EventDraft): EventChanges |
   return Object.keys(changes).length === 0 ? null : changes
 }
 
+/**
+ * What the person typed over `seen`, laid over the event as it is `now`, so that the next save
+ * holds only their own changes. Start, end and all-day go together: half of a time is none.
+ */
+export function rebased(seen: EditedEvent, now: EditedEvent, draft: EventDraft): EventDraft {
+  const changes = changesOf(seen, draft) ?? {}
+  const latest = draftOf(now)
+  const isRetimed = ['startAt', 'endAt', 'allDay'].some((key) => key in changes)
+  const { startAt, endAt, allDay } = isRetimed ? draft : latest
+  return {
+    title: 'title' in changes ? draft.title : latest.title,
+    startAt,
+    endAt,
+    allDay,
+    location: 'location' in changes ? draft.location : latest.location,
+    description: 'description' in changes ? draft.description : latest.description,
+    color: 'color' in changes ? draft.color : latest.color,
+    fixed: 'fixed' in changes ? draft.fixed : latest.fixed,
+  }
+}
+
 export type DraftProblem =
   | 'title_blank'
   | 'title_too_long'
   | 'location_too_long'
   | 'description_too_long'
+  | 'text_unstorable'
   | 'time_missing'
   | 'end_not_after_start'
 
@@ -115,6 +137,7 @@ const PROBLEM_TEXTS: Readonly<Record<DraftProblem, string>> = {
   title_too_long: `The title can have ${MAX_TITLE} characters at most.`,
   location_too_long: `The location can have ${MAX_LOCATION} characters at most.`,
   description_too_long: `The description can have ${MAX_DESCRIPTION} characters at most.`,
+  text_unstorable: "Some of the text has a character that can't be saved. Please remove it.",
   time_missing: 'Choose a start and an end.',
   end_not_after_start: 'The end must be after the start.',
 }
@@ -122,6 +145,10 @@ const PROBLEM_TEXTS: Readonly<Record<DraftProblem, string>> = {
 export function problemText(problem: DraftProblem): string {
   return PROBLEM_TEXTS[problem]
 }
+
+/** The server stores neither U+0000 nor half of a surrogate pair. */
+const isUnstorable = (text: string): boolean =>
+  text.includes('\u0000') || /[\uD800-\uDFFF]/u.test(text)
 
 /**
  * Why the draft can't be saved. With the event it changes, only what changed counts: an older
@@ -146,6 +173,10 @@ export function draftProblems(draft: EventDraft, event?: EditedEvent): readonly 
   }
   if (isTooLong('location', MAX_LOCATION)) problems.push('location_too_long')
   if (isTooLong('description', MAX_DESCRIPTION)) problems.push('description_too_long')
+  const texts = ['title', 'location', 'description'] as const
+  if (texts.some((field) => isNew(field) && isUnstorable(draft[field]))) {
+    problems.push('text_unstorable')
+  }
   if (hasNewTime) {
     if (startAt === null || endAt === null) problems.push('time_missing')
     else if (Date.parse(endAt) <= Date.parse(startAt)) problems.push('end_not_after_start')

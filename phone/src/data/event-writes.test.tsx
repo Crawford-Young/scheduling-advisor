@@ -13,6 +13,7 @@ import { newEventId, useEventWrites, type EventWrites } from './event-writes'
 import { eventKey } from './queries'
 import type { ApiFailure, ApiResult, CybondSource } from './source'
 import type { CalendarRange } from './calendar-range'
+import { appGoes } from './testing-stays'
 import { useCalendarRange } from './useCalendarRange'
 import { useEvent, type EventState } from './useEvent'
 import { useHabits, type HabitsState } from './useHabits'
@@ -107,6 +108,9 @@ async function stored(title: string, day = THIS_WEEK): Promise<EventDetail> {
   return event.data
 }
 
+/** The demo's own create, for a server that writes and whose answer is lost. */
+let createDemoWrite: CybondSource['createEvent']
+
 /** From now on nothing that is asked for comes, so only what the write shows is there. */
 function stopLoads(): void {
   jest.spyOn(source, 'getSchedule').mockReturnValue(NEVER)
@@ -126,6 +130,7 @@ beforeEach(() => {
   // A Tuesday, noon where the tests run.
   jest.setSystemTime(new Date(2027, 0, 5, 12, 0))
   source = createDemoSource()
+  createDemoWrite = source.createEvent
   store = createMemoryStore()
 })
 
@@ -458,6 +463,33 @@ describe('remove', () => {
     expect(seen.current.client.getQueryData(eventKey('demo', session.id))).toBeUndefined()
   })
 
+  it('reads as gone on an open screen when no reload works, also later', async () => {
+    const run = await stored('Grocery run')
+    const seen = await open(run.id)
+    const offline = fails({ kind: 'offline' })
+    jest.spyOn(source, 'getSchedule').mockResolvedValue(offline)
+    const event = jest.spyOn(source, 'getEvent').mockResolvedValue(offline)
+
+    await write(() => seen.current.writes.remove(run.id, deleteQuery(run, { scope: 'event' })))
+    await pass(5_000)
+
+    expect(seen.current.event).toMatchObject({ status: 'error', reason: 'gone' })
+    await appGoes('background')
+    await pass(120_000)
+    await appGoes('active')
+    await pass(5_000)
+    expect(seen.current.event).toMatchObject({ status: 'error', reason: 'gone' })
+    expect(event).not.toHaveBeenCalled()
+  })
+
+  it('makes no copy of an event that had none', async () => {
+    const run = await stored('Grocery run')
+    const seen = await open()
+    await write(() => seen.current.writes.remove(run.id, deleteQuery(run, { scope: 'event' })))
+    expect(named(seen.current.now, run.title)).toEqual([])
+    expect(seen.current.client.getQueryState(eventKey('demo', run.id))).toBeUndefined()
+  })
+
   it('counts an event that is gone already as deleted', async () => {
     const run = await stored('Grocery run')
     const seen = await open(run.id)
@@ -545,6 +577,23 @@ describe('remove', () => {
 })
 
 describe('previewSeriesDelete', () => {
+  it.each(['not_found', 'not_in_series'] as const)(
+    'loads the week and the habits again after %s',
+    async (code) => {
+      const session = await stored('Read a chapter')
+      const seen = await open(session.id)
+      jest.spyOn(source, 'getSeriesDeletePreview').mockResolvedValue(refused(code))
+      const week = jest.spyOn(source, 'getSchedule')
+      const habits = jest.spyOn(source, 'getHabits')
+
+      await write(() => seen.current.writes.previewSeriesDelete(session.id))
+      await pass()
+
+      expect(week).toHaveBeenCalled()
+      expect(habits).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('says what would stay', async () => {
     const session = await stored('Read a chapter')
     const seen = await open(session.id)
@@ -558,6 +607,89 @@ describe('previewSeriesDelete', () => {
     jest.spyOn(source, 'getSeriesDeletePreview').mockResolvedValue(fails({ kind: 'server' }))
     expect(await write(preview)).toEqual({ outcome: 'unknown', kind: 'server' })
   })
+})
+
+describe('a write that no answer came to', () => {
+  const lost = fails({ kind: 'offline' })
+
+  it('loads again the weeks a new event would be in', async () => {
+    const seen = await open()
+    jest.spyOn(source, 'createEvent').mockImplementation(async (request) => {
+      await createDemoWrite(request)
+      return lost
+    })
+    const habits = jest.spyOn(source, 'getHabits')
+    await write(() => seen.current.writes.create(NEW))
+    await pass()
+    expect(named(seen.current.now, NEW.title)).toHaveLength(1)
+    expect(seen.current.event).toMatchObject({ status: 'ready' })
+    expect(habits).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['kept its time', {}],
+    [
+      'was moved to another week',
+      { startAt: `${NEXT_WEEK}T18:00:00.000Z`, endAt: `${NEXT_WEEK}T18:45:00.000Z` },
+    ],
+  ])('loads again what an edit touches, of an event that %s', async (_, time) => {
+    const run = await stored('Grocery run')
+    const seen = await open(run.id)
+    const { editEvent } = source
+    jest.spyOn(source, 'editEvent').mockImplementation(async (...args) => {
+      await editEvent(...args)
+      return lost
+    })
+    const answer = await write(() =>
+      seen.current.writes.edit(run.id, change(run, { title: 'Market', ...time })),
+    )
+    await pass()
+    expect(answer).toEqual({ outcome: 'unknown', kind: 'offline' })
+    const [range, other] =
+      'startAt' in time
+        ? [seen.current.next, seen.current.now]
+        : [seen.current.now, seen.current.next]
+    expect(named(range, 'Market')).toHaveLength(1)
+    expect(named(other, run.title)).toEqual([])
+  })
+
+  it.each(['server', 'unreadable'] as const)(
+    'loads again after a delete, and keeps what is loaded, after %s',
+    async (kind) => {
+      const run = await stored('Grocery run')
+      const seen = await open(run.id)
+      jest.spyOn(source, 'deleteEvent').mockResolvedValue(fails({ kind }))
+      const week = jest.spyOn(source, 'getSchedule').mockReturnValue(NEVER)
+      await write(() => seen.current.writes.remove(run.id, { scope: 'event' }))
+      await pass()
+      expect(week).toHaveBeenCalled()
+      expect(named(seen.current.now, run.title)).toHaveLength(1)
+    },
+  )
+
+  it('loads nothing again when the server did not take the request', async () => {
+    const seen = await open()
+    jest.spyOn(source, 'createEvent').mockResolvedValue(fails({ kind: 'rate_limited' }))
+    const week = jest.spyOn(source, 'getSchedule')
+    await write(() => seen.current.writes.create(NEW))
+    await pass()
+    expect(week).not.toHaveBeenCalled()
+  })
+})
+
+it('keeps the line about a failed refresh on a week that a write patches', async () => {
+  const run = await stored('Grocery run')
+  const seen = await open(run.id)
+  jest.spyOn(source, 'getSchedule').mockResolvedValue(fails({ kind: 'server' }))
+  await act(() => seen.current.now.refresh())
+  await pass(5_000)
+  expect(seen.current.now.stale).toBe('failed')
+  jest.spyOn(source, 'getSchedule').mockReturnValue(NEVER)
+
+  await write(() => seen.current.writes.edit(run.id, change(run, { title: 'Market' })))
+
+  expect(named(seen.current.now, 'Market')).toHaveLength(1)
+  expect(seen.current.now.stale).toBe('failed')
 })
 
 it('gives each new event an id of its own', () => {

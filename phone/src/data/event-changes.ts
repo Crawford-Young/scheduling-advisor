@@ -6,16 +6,25 @@ import type { EventDetail, ScheduleEvent, WriteScope } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
 
 import { loadedEvent } from './check-in-changes'
-import { eventKey, wouldBring, type LoadedSchedule } from './queries'
+import { eventKey, LoadError, wouldBring, type LoadedSchedule } from './queries'
+import type { ApiFailure } from './source'
 
 /** A series is in every week, in the habits, and in the plans of its sessions. */
 const OF_A_SERIES: readonly unknown[] = ['week', 'habits', 'event']
+
+const GONE: ApiFailure = { kind: 'refused', status: 404, code: 'not_found' }
+/** The one error of an event that a write took away, told apart from a load that found none. */
+const DELETED = new LoadError(GONE)
+
+export const isDeleted = (error: Error | null): boolean => error === DELETED
 
 export interface Written {
   readonly eventId: string
   readonly scope: WriteScope['scope']
   /** The event as the server holds it now, `gone`, or null when only a reload can tell. */
   readonly now: EventDetail | 'gone' | null
+  /** The time that was asked for, when no answer came: the weeks it is in are loaded again too. */
+  readonly wanted?: Pick<EventDetail, 'startAt' | 'endAt'>
 }
 
 /** The event as this week lists it, or null when it is not in this week. */
@@ -43,8 +52,10 @@ const withoutEvent = (week: LoadedSchedule, eventId: string): LoadedSchedule => 
 
 /** The hashes of the queries whose answer is another one since the write. */
 function touchedBy(client: QueryClient, mode: CacheMode, written: Written): ReadonlySet<string> {
-  const { eventId, scope, now } = written
+  const { eventId, scope, now, wanted } = written
   const after = now === 'gone' ? null : now
+  // Only its times say which weeks would list it.
+  const listable = after ?? (wanted && ({ ...wanted, id: eventId } as EventDetail))
   const isInSeries = [after, loadedEvent(client, mode, eventId)].some((event) => event?.seriesId)
 
   const isTouched = ({ queryKey: [kind, ofMode, name], state }: Query): boolean => {
@@ -58,7 +69,7 @@ function touchedBy(client: QueryClient, mode: CacheMode, written: Written): Read
     if (week === undefined || state.fetchStatus === 'fetching') return true
     return (
       week.events.some(({ id }) => id === eventId) ||
-      (after !== null && listedIn(week, after) !== null)
+      (listable !== undefined && listedIn(week, listable) !== null)
     )
   }
   const queries = client.getQueryCache().findAll({ predicate: isTouched })
@@ -75,11 +86,32 @@ function apply(client: QueryClient, mode: CacheMode, { eventId, now }: Written):
     const changed = now === 'gone' ? withoutEvent(week, eventId) : withEvent(week, now)
     // Keeps the time of the load: this is not a newer one.
     client.setQueryData(queryKey, changed, { updatedAt: state.dataUpdatedAt })
+    // Nor was it loaded now, so a failed refresh still says so.
+    const { error, errorUpdatedAt, status } = state
+    if (error !== null) {
+      client
+        .getQueryCache()
+        .find({ queryKey, exact: true })
+        ?.setState({ error, errorUpdatedAt, status })
+    }
   }
   const queryKey = eventKey(mode, eventId)
   if (now !== 'gone') client.setQueryData(queryKey, now)
-  // A screen that shows it hears from the reload that it is gone.
-  else client.removeQueries({ queryKey, type: 'inactive' })
+  else forget(client, queryKey)
+}
+
+/** Drops the copy of a deleted event. A screen that shows it reads that it is gone. */
+function forget(client: QueryClient, queryKey: readonly string[]): void {
+  const cache = client.getQueryCache()
+  const query = cache.find({ queryKey, exact: true })
+  if (query === undefined) return
+  if (query.getObserversCount() === 0) return cache.remove(query)
+  query.setState({
+    data: undefined,
+    error: DELETED,
+    errorUpdatedAt: Date.now(),
+    status: 'error',
+  })
 }
 
 /** After the server answered a write: shows what it holds, and loads all it touches again. */

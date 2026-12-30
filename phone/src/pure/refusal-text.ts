@@ -18,6 +18,8 @@ const TEXTS = new Map<string, Text>([
   ['not_found', 'This event is not there any more.'],
   ['already_exists', 'This event was already saved.'],
   ['not_saved', 'The event could not be saved. Please try again.'],
+  ['invalid_request', 'The server did not accept this, so nothing was changed.'],
+  ['payload_too_large', 'There is too much text here to send. Please shorten it.'],
   ['event_changed', 'This event was changed somewhere else in the meantime.'],
   [
     'event_fixed',

@@ -71,6 +71,9 @@ function failed({ kind, code }: ApiFailure): Refused | Unknown {
   return kind === 'refused' ? { outcome: 'refused', code } : { outcome: 'unknown', kind }
 }
 
+/** The server may have written, or not: no answer says which. */
+const UNANSWERED: readonly ApiFailure['kind'][] = ['offline', 'server', 'unreadable']
+
 /** The one way an event is made, changed or deleted. Nothing waits here: each needs the server. */
 export function useEventWrites(): EventWrites {
   const { mode, source } = useData()
@@ -84,14 +87,24 @@ export function useEventWrites(): EventWrites {
       return { outcome: 'saved', event }
     }
 
+    /** After a write: what it would have touched is loaded again when no answer says. */
+    async function lost(
+      written: Omit<Written, 'now'>,
+      error: ApiFailure,
+    ): Promise<Refused | Unknown> {
+      if (UNANSWERED.includes(error.kind)) await show({ ...written, now: null })
+      return failed(error)
+    }
+
     /** Of a change or a delete: what was refused is shown as the server holds it. */
     async function notWritten(
       eventId: string,
       scope: Written['scope'],
       error: ApiFailure,
+      wanted?: Written['wanted'],
     ): Promise<ChangedElsewhere | Refused | Unknown> {
       const { kind, code, event } = error
-      if (kind !== 'refused') return failed(error)
+      if (kind !== 'refused') return lost({ eventId, scope, ...(wanted && { wanted }) }, error)
       if (code === 'event_changed' && event !== undefined) {
         await show({ eventId, scope, now: event })
         return { outcome: 'changed_elsewhere', event }
@@ -107,14 +120,16 @@ export function useEventWrites(): EventWrites {
         const { code, event } = answer.error
         // An earlier try made it, and only its answer was lost.
         if (code === 'already_exists' && event !== undefined) return saved(event, 'event')
-        return failed(answer.error)
+        const { id: eventId, startAt, endAt } = request
+        return lost({ eventId, scope: 'event', wanted: { startAt, endAt } }, answer.error)
       },
 
       async edit(eventId, request) {
         const answer = await source.editEvent(eventId, request)
-        return answer.ok
-          ? saved(answer.data.event, request.scope)
-          : notWritten(eventId, request.scope, answer.error)
+        const { scope, timeSeen } = request
+        if (answer.ok) return saved(answer.data.event, scope)
+        const { startAt = timeSeen.startAt, endAt = timeSeen.endAt } = request
+        return notWritten(eventId, scope, answer.error, { startAt, endAt })
       },
 
       async remove(eventId, query) {
@@ -135,7 +150,12 @@ export function useEventWrites(): EventWrites {
 
       async previewSeriesDelete(eventId) {
         const answer = await source.getSeriesDeletePreview(eventId)
-        return answer.ok ? { outcome: 'loaded', preview: answer.data } : failed(answer.error)
+        if (answer.ok) return { outcome: 'loaded', preview: answer.data }
+        const { code } = answer.error
+        if (code === 'not_found' || code === 'not_in_series') {
+          await show({ eventId, scope: 'event', now: code === 'not_found' ? 'gone' : null })
+        }
+        return failed(answer.error)
       },
     }
   }, [client, mode, source])

@@ -13,9 +13,7 @@ const GENERAL = [
   'unauthorized',
   'too_many_requests',
   'server_error',
-  'invalid_request',
   'method_not_allowed',
-  'payload_too_large',
   'unsupported_media_type',
 ]
 
