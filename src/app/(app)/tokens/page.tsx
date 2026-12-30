@@ -22,17 +22,30 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
 import { getKnownViewerTimeZone } from '@/server/viewer-zone'
-import { PlanLine, SwitchNote } from './plan-line'
+import { LatePaymentLine, PlanLine, SwitchNote } from './plan-line'
 import { BillingButton, CheckoutButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { cn } from '@/lib/utils'
+import { env } from '@/env'
 
 const TIERS = [
-  { tier: 'starter', name: 'Starter', price: '$5/mo', credits: 200 },
-  { tier: 'growth', name: 'Growth', price: '$12/mo', credits: 600 },
-  { tier: 'pro', name: 'Pro', price: '$25/mo', credits: 1500 },
+  {
+    tier: 'starter',
+    name: 'Starter',
+    price: '$5/mo',
+    credits: 200,
+    priceId: env.STRIPE_PRICE_ID_STARTER,
+  },
+  {
+    tier: 'growth',
+    name: 'Growth',
+    price: '$12/mo',
+    credits: 600,
+    priceId: env.STRIPE_PRICE_ID_GROWTH,
+  },
+  { tier: 'pro', name: 'Pro', price: '$25/mo', credits: 1500, priceId: env.STRIPE_PRICE_ID_PRO },
 ] as const
 
 const PACKS = [
@@ -97,6 +110,13 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
               </h2>
               <TokenChip balance={balance} className="text-2xl" />
             </div>
+            {user?.stripeCustomerId && (
+              <LatePaymentLine
+                customerId={user.stripeCustomerId}
+                hasPlan={user.plan !== null}
+                plans={TIERS}
+              />
+            )}
             {paidTier && (
               <PlanLine
                 planName={paidTier.name}
