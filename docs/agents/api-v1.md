@@ -26,7 +26,7 @@ The phone app reads a person's week, one session with its plan, their habits and
 2. **Budgets read before the lookup**, caller IP then bearer; an empty one → 429 `Retry-After: 60`.
 3. **The token.** Unknown, expired, revoked, for another resource, held by another client, or with any scope but `app:use` alone: one 401 `unauthorized` with `WWW-Authenticate: Bearer`, which never says which, and never a redirect to the login page. A failed bearer spends the caller IP's budget.
 4. **The user's limit**; a refusal spends the bearer's budget. A write then counts against the write limit too.
-5. **The body** of a write: not `application/json` → 415, over 256 KiB → 413, off the contract → 400.
+5. **The query, then the body** of a write. A query parameter the route does not know, or one given twice, → 400. A body that is not `application/json` → 415, over 256 KiB → 413, off the contract → 400: an unknown key, or text with U+0000 or half a surrogate pair, which Postgres cannot store (`src/lib/storable-text.ts`, the MCP tools' rule).
 6. **The route**, with the `userId` of the verified token row. No route reads an identity from the request.
 
 | Limiter (`src/lib/redis.ts`) | Key                | Window    | Outage |
@@ -59,7 +59,7 @@ The app is one of Cybond's own OAuth clients (`src/server/oauth/first-party-clie
 - **No plan is needed**, as on the website: `mayConnect` says so to the consent page, its action, the code exchange and the refresh. MCP clients and the browser extension still need one.
 - **One token, one door.** `serveApi` checks the token with `verifyClientToken(token, APP_ACCESS)`: this client, this resource and exactly this scope. The app's token opens nothing at `/api/mcp` or `/api/site-blocking`, and theirs open nothing here.
 - **Settings → Connected apps** lists it as "Cybond phone app" and Disconnect signs it out. A person has one grant per client, so that is every phone they signed in on.
-- **What a custom scheme does not prove.** Another app on the phone could claim it. PKCE stops that app from using a code it catches, but not from starting a sign-in of its own under this name, so consent is asked every time and says to go on only when the person just started it.
+- **PKCE and consent, every time.** The code is traded only with the verifier of the sign-in that asked for it. The consent page is shown at every sign-in, with no remembered answer, and says to go on only when the person just started it.
 
 ## The check-in
 
@@ -68,22 +68,26 @@ An event holds one check-in: `day`, a yes or no with a note, or `session`, a pla
 | What the event holds                                    | Answer                                       | Written |
 | ------------------------------------------------------- | -------------------------------------------- | ------- |
 | nothing                                                 | `saved`                                      | yes     |
-| the same content                                        | `unchanged`                                  | nothing |
+| the same content, saved at or after `checkedInAt`       | `unchanged`                                  | nothing |
 | another one, saved or changed at or after `checkedInAt` | `kept_newer`, with that one                  | nothing |
-| an older one                                            | `saved`                                      | yes     |
+| an older one, the same content or another               | `saved`                                      | yes     |
 | an older session check-in, and a `day` one is sent      | 409 `session_check_in_exists`, as on the web | nothing |
 
-Without a stored answer to give, an event with no start is refused with 409 `no_start_time`, and results that do not fit the plan it holds now with 409 `plan_mismatch`. A moved session takes its check-in on its new time.
+A tap that would write is refused with 409 `no_start_time` on an event with no start, and with 409 `plan_mismatch` when its results do not fit the plan the event holds now. A moved session takes its check-in on its new time.
+
+- **The same content tapped again later is a new tap.** It writes its own moment, so another answer tapped in between and sent late does not replace it, and it sets the event's status again.
+- **A tick on the web calendar is a status only.** It carries no check-in and no moment, so a phone tap that arrives after it sets the status.
+- **A stored check-in that no longer reads** never blocks the phone: a later tap writes over it, and any other gets `kept_newer` with its kind and moment, the yes or no the event's status stands for, no note and empty `results`.
 
 - **The moment is `check_ins.updated_at`.** This save stores the tap there; every other save of a check-in stores the time it ran. A new one must keep setting `updated_at`, or a late tap could write over it.
-- **The rule is in the write.** neon-http has no interactive transaction, so `writeCheckIn` puts it in the `ON CONFLICT … DO UPDATE … WHERE`: the row is still the one that was read, and older than the tap. The same statement sets the event's status from the row it wrote, so neither changes without the other. When it writes nothing, the save reads and decides again, at most 3 times. The locks before it follow the order in `src/server/check-in-writes.ts`.
-- **Upcoming sessions move once.** `progressUpcomingSessions` runs only after a session save that wrote, so a resend never runs it.
+- **The rule is in the write.** neon-http has no interactive transaction, so `writeCheckIn` puts it in the `ON CONFLICT … DO UPDATE … WHERE`: the row is still the one that was read, and older than the tap. The start and the series come from the event's row in that statement, so an event moved since the read is checked in where it is now, and one deleted or left without a time writes nothing. The same statement sets the event's status from the row it wrote, so neither changes without the other. When it writes nothing, the save reads and decides again, at most 3 times. The locks before it follow the order in `src/server/check-in-writes.ts`.
+- **Upcoming sessions move once.** `progressUpcomingSessions` runs only after a session save that wrote, so a resend never runs it. The same results tapped again later run it as the web does, as a check-in saved over itself, which moves nothing a second time.
 - **Rules shared with the web.** `src/lib/session-results.ts` holds what results fit a plan and what status they give; `saveCheckIn` uses the same functions.
 
 ## Known limits
 
-- **A stop between the two steps of a check-in.** If the function ends after the check-in is stored and before the upcoming sessions progress, they stay as they were: the resend answers `unchanged` and does not progress them.
-- **"Newer" is by the phone's clock.** A slow clock can lose to an older web check-in, and a fast one is held to now. The same content tapped again later keeps the first moment.
+- **A stop between the two steps of a check-in.** If the function ends after the check-in is stored and before the upcoming sessions progress, they stay as they were: the resend answers `unchanged` and does not progress them. Checking in again does.
+- **"Newer" is by the phone's clock.** A slow clock can lose to an older web check-in, and a fast one is held to now, so its resend is a new tap until that moment has passed.
 - **One grant per person, not per phone.** Disconnect in Settings signs out every phone they signed in on.
 - **An event belongs to the date it starts on.** One that runs past midnight is in the first day's schedule only; a client that shows it asks for the day before too.
 

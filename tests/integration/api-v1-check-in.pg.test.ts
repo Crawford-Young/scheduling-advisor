@@ -44,6 +44,7 @@ import {
 import { logger } from '@/lib/logger'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { saveCheckIn } from '@/server/actions/check-ins'
+import { updateEvent } from '@/server/actions/events'
 import { mintAccessToken } from '@/server/oauth/crypto'
 import { revokeConnection } from '@/server/oauth/store'
 import { resetDatabase } from '../e2e/support/database'
@@ -257,6 +258,49 @@ describe('sent twice', () => {
   })
 })
 
+describe('the same content tapped again later', () => {
+  it.each([
+    ['a yes or no', (at: string) => day(at)],
+    ['a session', (at: string) => session(at)],
+  ])('%s: an event unticked on the calendar in between is done again', async (_, body) => {
+    await saved(body(tap(1)))
+    const before = await rowsOf()
+    // The calendar's tick: the event's status alone, the check-in untouched.
+    expect(await updateEvent({ id: eventId, status: 'pending' })).toHaveProperty('data')
+    expect(await statusOf()).toBe('pending')
+    expect(await rowsOf()).toEqual(before)
+    // The first tap sent again is not a new one.
+    expect(await saved(body(tap(1)))).toMatchObject({ outcome: 'unchanged' })
+    expect(await statusOf()).toBe('pending')
+
+    expect(await saved(body(tap(2)))).toMatchObject({
+      outcome: 'saved',
+      checkIn: { checkedInAt: tap(2) },
+    })
+    expect(await statusOf()).toBe('completed')
+    expect(await rowsOf()).toEqual([{ ...before[0]!, updatedAt: new Date(tap(2)) }])
+  })
+
+  it('holds its moment against another answer tapped before it and sent after it', async () => {
+    await saved(day(tap(1)))
+    await saved(day(tap(5)))
+    expect(await saved(day(tap(3), 'didnt'))).toMatchObject({
+      outcome: 'kept_newer',
+      checkIn: { answer: 'did', checkedInAt: tap(5) },
+    })
+    expect(await statusOf()).toBe('completed')
+  })
+
+  it('moves the plan of the upcoming sessions no second time', async () => {
+    await saved(session(tap(1), EARNED_HOLD_SEC))
+    const moved = await nextHold()
+    expect(moved).toBeGreaterThan(HOLD_SEC)
+    expect(await saved(session(tap(2), EARNED_HOLD_SEC))).toMatchObject({ outcome: 'saved' })
+    expect(await nextHold()).toBe(moved)
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+})
+
 describe('against another check-in', () => {
   it('a late tap changes nothing after a newer web check-in, and answers the stored one', async () => {
     const { routeId, results } = session(tap(0), EARNED_HOLD_SEC)
@@ -361,11 +405,78 @@ describe('against another check-in', () => {
   })
 })
 
+describe('a stored check-in that no longer reads', () => {
+  const broken = async (values: Partial<typeof checkIns.$inferInsert>): Promise<void> => {
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId,
+      occurredAt: START,
+      results: [{ itemId: 'plank', status: 'unknown' }] as never,
+      ...values,
+    })
+  }
+
+  it('answers an earlier tap the same each time, and keeps the row', async () => {
+    await broken({ routeId: ROUTE, updatedAt: new Date(tap(2)) })
+    const before = await rowsOf()
+    for (let sent = 0; sent < 2; sent += 1) {
+      expect(await saved(session(tap(1)))).toEqual({
+        outcome: 'kept_newer',
+        checkIn: {
+          kind: 'session',
+          answer: 'didnt',
+          routeId: ROUTE,
+          results: [],
+          checkedInAt: tap(2),
+        },
+      })
+    }
+    expect(await rowsOf()).toEqual(before)
+  })
+
+  it.each([
+    ['a session', ROUTE, session(tap(3))],
+    ['a yes or no', null, day(tap(3))],
+  ])('is written over by a later tap: %s', async (_, routeId, body) => {
+    await broken({ routeId, updatedAt: new Date(tap(2)) })
+    expect(await saved(body)).toMatchObject({ outcome: 'saved' })
+    expect(await rowsOf()).toMatchObject([{ updatedAt: new Date(tap(3)) }])
+    expect(await statusOf()).toBe('completed')
+  })
+})
+
+describe('text that cannot be stored', () => {
+  it.each([
+    ['U+0000', 'a\u0000b'],
+    ['half a surrogate pair', 'a\ud83d'],
+  ])('%s in a note is refused, not a fault', async (_, note) => {
+    await refused(await put({ ...day(tap(1)), note }), 400, 'invalid_request')
+    const [result] = session(tap(1)).results
+    const noted = { ...session(tap(1)), results: [{ ...result!, note }] }
+    await refused(await put(noted), 400, 'invalid_request')
+    expect(await rowsOf()).toEqual([])
+  })
+})
+
 describe('the event', () => {
   it('moved since the tap still takes its check-in, on its new time', async () => {
     const moved = new Date(START.getTime() + 2 * MS_PER_HOUR)
     await db.update(events).set({ startAt: moved }).where(eq(events.id, eventId))
     expect(await saved(session(tap(1)))).toMatchObject({ outcome: 'saved' })
+    expect(await rowsOf()).toMatchObject([{ occurredAt: moved }])
+  })
+
+  it.each([
+    ['a first check-in', false],
+    ['one over an older check-in', true],
+  ])('moved between the read and the write: %s is on its new time', async (_, older) => {
+    if (older) await saved(day(tap(0)))
+    const moved = new Date(START.getTime() + 2 * MS_PER_HOUR)
+    const ran = justBefore('select "id" from "event_series"', () =>
+      db.update(events).set({ startAt: moved }).where(eq(events.id, eventId)),
+    )
+    expect(await saved(day(tap(1), 'didnt'))).toMatchObject({ outcome: 'saved' })
+    expect(ran()).toBe(true)
     expect(await rowsOf()).toMatchObject([{ occurredAt: moved }])
   })
 
@@ -392,14 +503,23 @@ describe('the event', () => {
     expect(await statusOf(theirs)).toBe('pending')
   })
 
-  it('deleted between the read and the write writes nothing', async () => {
+  it('deleted between the read and the write is not found, and nothing is written', async () => {
     const ran = justBefore('select "id" from "event_series"', () =>
       db.delete(events).where(eq(events.id, eventId)),
     )
     const answer = await put(day(tap(1)))
     expect(ran()).toBe(true)
-    expect(answer.ok).toBe(false)
+    await refused(answer, 404, 'not_found')
     expect(await db.select().from(checkIns)).toEqual([])
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('that loses its time between the read and the write is refused', async () => {
+    justBefore('select "id" from "event_series"', () =>
+      db.update(events).set({ startAt: null, endAt: null }).where(eq(events.id, eventId)),
+    )
+    await refused(await put(day(tap(1))), 409, 'no_start_time')
+    expect(await rowsOf()).toEqual([])
   })
 
   it('without a start, or with another plan, is refused', async () => {

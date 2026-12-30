@@ -20,7 +20,13 @@
       "method": "GET",
       "path": "/api/v1/profile",
       "response": { "$ref": "#/$defs/Profile" },
-      "errors": ["unauthorized", "method_not_allowed", "too_many_requests", "server_error"]
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
     },
     "getSchedule": {
       "method": "GET",
@@ -44,6 +50,7 @@
         "method_not_allowed",
         "too_many_requests",
         "server_error",
+        "invalid_request",
         "not_found"
       ]
     },
@@ -780,7 +787,7 @@
         "outcome": {
           "type": "string",
           "enum": ["saved", "unchanged", "kept_newer"],
-          "description": "`saved`: this check-in was written. `unchanged`: the same one was already stored. `kept_newer`: the stored one was checked in or changed at or after `checkedInAt`, and was kept. All three mean the request is done and must not be sent again."
+          "description": "`saved`: this check-in was written. `unchanged`: the same one was already stored, at or after `checkedInAt`. `kept_newer`: the stored one was checked in or changed at or after `checkedInAt`, and was kept. All three mean the request is done and must not be sent again."
         },
         "checkIn": { "description": "The check-in the event holds now", "$ref": "#/$defs/CheckIn" }
       },

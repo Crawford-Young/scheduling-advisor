@@ -14,10 +14,11 @@ import {
 
 const TAP = '2027-01-04T15:30:00.000Z'
 const DAY = { kind: 'day', answer: 'did', checkedInAt: TAP }
+const RESULT = { itemId: 'squat', status: 'done' }
 const SESSION = {
   kind: 'session',
   routeId: 'main',
-  results: [{ itemId: 'squat', status: 'done' }],
+  results: [RESULT],
   checkedInAt: TAP,
 }
 const HTTP_ERROR_MIN = 400
@@ -51,6 +52,18 @@ describe('the schedule query', () => {
   })
 })
 
+const NUL = 'a\u0000b'
+const HALF_PAIR = 'a\ud83d'
+/** A circuit's one part, lifted with `weight`: the deepest text a result holds. */
+const lifted = (weight: string): object => ({
+  ...RESULT,
+  actual: {
+    kind: 'circuit',
+    rounds: 1,
+    parts: [{ partId: 'press', actual: { kind: 'sets', reps: [5], weight } }],
+  },
+})
+
 describe('the check-in request', () => {
   const ask = (body: object): boolean => saveCheckInRequestSchema.safeParse(body).success
 
@@ -58,6 +71,9 @@ describe('the check-in request', () => {
     expect(ask(DAY)).toBe(true)
     expect(ask({ ...DAY, note: null })).toBe(true)
     expect(ask(SESSION)).toBe(true)
+    expect(ask({ ...DAY, note: 'Easy 😀' })).toBe(true)
+    expect(ask({ ...SESSION, results: [lifted('10 kg')] })).toBe(true)
+    expect(ask({ ...SESSION, results: [{ ...RESULT, note: 'Easy 😀' }] })).toBe(true)
   })
 
   it.each([
@@ -68,6 +84,13 @@ describe('the check-in request', () => {
     ['an unknown answer', { ...DAY, answer: 'maybe' }],
     ['a user id', { ...DAY, userId: 'someone' }],
     ['a note past the cap', { ...DAY, note: 'x'.repeat(501) }],
+    ['a note with U+0000', { ...DAY, note: NUL }],
+    ['a note with half a surrogate pair', { ...DAY, note: HALF_PAIR }],
+    ['a result note with U+0000', { ...SESSION, results: [{ ...RESULT, note: NUL }] }],
+    ['a result note with half a pair', { ...SESSION, results: [{ ...RESULT, note: HALF_PAIR }] }],
+    ['a typed weight with U+0000', { ...SESSION, results: [lifted(NUL)] }],
+    ['an item id with U+0000', { ...SESSION, results: [{ ...RESULT, itemId: NUL }] }],
+    ['a route id with half a pair', { ...SESSION, routeId: HALF_PAIR }],
     ['no results', { ...SESSION, results: [] }],
     ['an item twice', { ...SESSION, results: [...SESSION.results, ...SESSION.results] }],
     ['no route', { ...SESSION, routeId: undefined }],
@@ -126,6 +149,11 @@ describe('the errors', () => {
   it('give every code one failing status', () => {
     expect(Object.keys(API_ERROR_STATUS).sort()).toEqual([...API_ERROR_CODES].sort())
     expect(Object.values(API_ERROR_STATUS).every((status) => status >= HTTP_ERROR_MIN)).toBe(true)
+  })
+
+  // Every route refuses a query parameter it does not know.
+  it('name invalid_request on every route', () => {
+    for (const { errors } of Object.values(API_ROUTES)) expect(errors).toContain('invalid_request')
   })
 
   it('are unique per route', () => {

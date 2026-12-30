@@ -1,5 +1,5 @@
 import { after } from 'next/server'
-import type { z } from 'zod'
+import { z } from 'zod'
 import { API_ERROR_STATUS, type ApiError, type ApiErrorCode } from '@/lib/api-v1/contract'
 import { clientIp } from '@/lib/client-ip'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -136,14 +136,30 @@ export function readResponse<T>(result: ReadResult<T>): Response {
   return apiError(result.error === NOT_FOUND ? 'not_found' : 'server_error')
 }
 
-/** `serveApi` for a read with query parameters: `read` gets them parsed by the contract. */
+/** The query of a route that takes no parameter. */
+export const noQuerySchema = z.strictObject({})
+
+/**
+ * The request's query, held to `schema`. A parameter given more than once is a
+ * list there, so it is refused as one that is not text.
+ */
+function parseQuery<Query>(req: Request, schema: z.ZodType<Query>): z.ZodSafeParseResult<Query> {
+  const { searchParams } = new URL(req.url)
+  const given = [...new Set(searchParams.keys())].map((name) => {
+    const [value, ...more] = searchParams.getAll(name)
+    return [name, more.length === 0 ? value : [value, ...more]]
+  })
+  return schema.safeParse(Object.fromEntries(given))
+}
+
+/** `serveApi` for a read: `read` gets the query parsed by the contract. */
 export function serveQuery<Query, T>(
   req: Request,
   schema: z.ZodType<Query>,
   read: (userId: string, query: Query) => Promise<ReadResult<T>>,
 ): Promise<Response> {
   return serveApi(req, async (userId) => {
-    const query = schema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+    const query = parseQuery(req, schema)
     if (!query.success) return invalidRequest(query.error)
     return readResponse(await read(userId, query.data))
   })
@@ -159,8 +175,8 @@ function parsedJson(text: string): unknown {
 }
 
 /**
- * `serveApi` for a write with a JSON body: `write` gets it parsed by the
- * contract. The user's write limit counts on top of the one every request
+ * `serveApi` for a write with a JSON body and no query: `write` gets the body
+ * parsed by the contract. The user's write limit counts on top of the one every request
  * counts against, and the body is read only once both let it through.
  */
 export function serveWrite<Body>(
@@ -170,6 +186,8 @@ export function serveWrite<Body>(
 ): Promise<Response> {
   return serveApi(req, async (userId) => {
     if ((await apiWriteLimit(userId)) !== 'ok') return apiError('too_many_requests')
+    const query = parseQuery(req, noQuerySchema)
+    if (!query.success) return invalidRequest(query.error)
     if (!hasContentType(req, JSON_CONTENT_TYPE)) return apiError('unsupported_media_type')
     const text = await readCappedText(req, API_BODY_MAX_BYTES)
     if (text === null) return apiError('payload_too_large')

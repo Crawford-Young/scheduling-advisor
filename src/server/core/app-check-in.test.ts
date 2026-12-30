@@ -18,6 +18,8 @@ const proxy = vi.hoisted(() => ({
   stored: [null] as (unknown[] | null)[],
   /** The rows each write changed, in turn; the last one stays. */
   written: [1],
+  /** The start the event has inside the write. */
+  startInWrite: '',
   writeError: null as Error | null,
 }))
 const stubs = vi.hoisted(() => ({
@@ -41,7 +43,7 @@ vi.mock('@/db', async () => {
     proxy.calls.push({ sql, params })
     if (sql.startsWith('with "written"')) {
       if (proxy.writeError !== null) throw proxy.writeError
-      return { rows: Array.from({ length: next(proxy.written) }, () => ['e1']) }
+      return { rows: Array.from({ length: next(proxy.written) }, () => [proxy.startInWrite]) }
     }
     if (/for (?:key share|no key update)$/.test(sql)) return { rows: [] }
     const row = sql.includes('from "check_ins"') ? next(proxy.stored) : proxy.event
@@ -68,7 +70,7 @@ vi.mock('@/server/core/read-rows', async (importOriginal) => ({
   storedTimeZone: stubs.storedTimeZone,
 }))
 
-import type { SaveCheckInRequest } from '@/lib/api-v1/contract'
+import { saveCheckInResponseSchema, type SaveCheckInRequest } from '@/lib/api-v1/contract'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { saveAppCheckInFor } from '@/server/core/app-check-in'
 
@@ -114,11 +116,18 @@ const SESSION: SaveCheckInRequest = {
   checkedInAt: TAP,
 }
 
-const event = (over: { startAt?: string | null; details?: unknown; series?: null } = {}) => [
+interface EventColumns {
+  readonly startAt?: string | null
+  readonly details?: unknown
+  readonly series?: null
+  readonly status?: 'pending' | 'completed'
+}
+const event = (over: EventColumns = {}): unknown[] => [
   EVENT,
   over.series === undefined ? SERIES : over.series,
   over.startAt === undefined ? START : over.startAt,
   over.details ?? DETAILS,
+  over.status ?? 'pending',
 ]
 const stored = (routeId: string | null, results: unknown, updatedAt: string): unknown[] => [
   'c1',
@@ -137,6 +146,7 @@ beforeEach(() => {
   proxy.event = event()
   proxy.stored = [null]
   proxy.written = [1]
+  proxy.startInWrite = START
   proxy.writeError = null
 })
 afterEach(() => {
@@ -238,7 +248,7 @@ describe('a first check-in', () => {
 describe('over a stored check-in', () => {
   it.each([
     ['a yes or no', DAY, stored(null, wholeEventResults('did', 'ok'), AFTER_TAP)],
-    ['an older yes or no', DAY, stored(null, wholeEventResults('did', 'ok'), BEFORE_TAP)],
+    ['a yes or no of that very tap', DAY, stored(null, wholeEventResults('did', 'ok'), TAP)],
     ['a session', SESSION, stored('gym', RESULTS, TAP)],
   ])('writes nothing when %s is there with the same content', async (_, request, row) => {
     proxy.stored = [row]
@@ -247,6 +257,30 @@ describe('over a stored check-in', () => {
     })
     expect(writes()).toEqual([])
     expect(stubs.progressUpcomingSessions).not.toHaveBeenCalled()
+  })
+
+  // The web calendar can untick an event and leave its check-in: a later tap ticks it again.
+  it('writes the same yes or no tapped later: its moment, and the event done again', async () => {
+    proxy.stored = [stored(null, wholeEventResults('did', 'ok'), BEFORE_TAP)]
+    expect(await save(DAY)).toMatchObject({
+      data: { outcome: 'saved', checkIn: { answer: 'did', checkedInAt: TAP } },
+    })
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0]!.params).toEqual(expect.arrayContaining([TAP, 'completed']))
+  })
+
+  it('writes the same session tapped later, as a save over itself, so no step is taken twice', async () => {
+    proxy.stored = [stored('gym', RESULTS, BEFORE_TAP)]
+    expect(await save(SESSION)).toMatchObject({
+      data: { outcome: 'saved', checkIn: { checkedInAt: TAP } },
+    })
+    expect(writes()).toHaveLength(1)
+    expect(stubs.progressUpcomingSessions).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        results: RESULTS,
+        previous: { routeId: 'gym', results: RESULTS },
+      }),
+    )
   })
 
   it('answers the same content though the event has lost its time and its plan', async () => {
@@ -310,17 +344,43 @@ describe('over a stored check-in', () => {
     expect(writes()).toEqual([])
   })
 
-  it('writes over an older one it cannot read, and answers a fault for a newer one', async () => {
+  it('writes over an older one it cannot read', async () => {
     proxy.stored = [stored('gym', 'broken', BEFORE_TAP)]
     expect(await save(SESSION)).toMatchObject({ data: { outcome: 'saved' } })
     expect(stubs.progressUpcomingSessions).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ previous: null }),
     )
-    proxy.stored = [stored('gym', 'broken', AFTER_TAP)]
-    expect(await save(SESSION)).toEqual({ refusal: 'server_error' })
-    expect(stubs.reportMessage).toHaveBeenCalledOnce()
-    expect(writes()).toHaveLength(1)
+    proxy.stored = [stored(null, 'broken', BEFORE_TAP)]
+    expect(await save(DAY)).toMatchObject({ data: { outcome: 'saved' } })
+    expect(writes()).toHaveLength(2)
   })
+
+  // A fault here would have the phone send the same tap forever.
+  it.each([
+    [
+      'a session',
+      'gym',
+      'completed',
+      { kind: 'session', answer: 'did', routeId: 'gym', results: [] },
+    ],
+    ['a yes', null, 'completed', { kind: 'day', answer: 'did', note: null }],
+    ['a no', null, 'pending', { kind: 'day', answer: 'didnt', note: null }],
+  ] as const)(
+    'keeps a newer one it cannot read, answered as %s by the event',
+    async (_, routeId, status, checkIn) => {
+      proxy.event = event({ status })
+      for (const updatedAt of [TAP, AFTER_TAP]) {
+        proxy.stored = [stored(routeId, 'broken', updatedAt)]
+        const answer = await save(SESSION)
+        expect(answer).toEqual({
+          data: { outcome: 'kept_newer', checkIn: { ...checkIn, checkedInAt: updatedAt } },
+        })
+        if ('data' in answer) saveCheckInResponseSchema.parse(answer.data)
+      }
+      expect(stubs.reportMessage).toHaveBeenCalledTimes(2)
+      expect(writes()).toEqual([])
+    },
+  )
 })
 
 describe('a write that finds the check-in changed', () => {
@@ -340,6 +400,19 @@ describe('a write that finds the check-in changed', () => {
     expect(await save(SESSION)).toMatchObject({ data: { outcome: 'saved' } })
     expect(writes()).toHaveLength(2)
     expect(stubs.progressUpcomingSessions).toHaveBeenCalledOnce()
+  })
+
+  it('takes the start the event has inside the write, for the row and for the series', async () => {
+    const moved = '2027-01-05T11:00:00.000Z'
+    proxy.startInWrite = moved
+    expect(await save(SESSION)).toMatchObject({ data: { outcome: 'saved' } })
+    const [write] = writes()
+    expect(write!.sql).toContain('"events"."start_at"')
+    expect(write!.sql).toContain('"occurred_at" = excluded.occurred_at')
+    expect(write!.params).not.toContain(START)
+    expect(stubs.progressUpcomingSessions).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ startAt: new Date(moved) }),
+    )
   })
 
   it('gives up after three tries', async () => {

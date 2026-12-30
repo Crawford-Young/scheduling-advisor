@@ -1,5 +1,5 @@
 import { habitsQuerySchema, scheduleQuerySchema } from '@/lib/api-v1/contract'
-import { readResponse, serveApi, serveQuery } from '@/server/api-v1/endpoint'
+import { noQuerySchema, serveQuery } from '@/server/api-v1/endpoint'
 import {
   getAppEventFor,
   getAppHabitsFor,
@@ -14,7 +14,7 @@ import type { SyncLifetime } from '@/lib/google-import'
 // which one they serve. Each hands its read the user the token names.
 
 export function getProfile(req: Request): Promise<Response> {
-  return serveApi(req, async (userId) => readResponse(await getAppProfileFor(userId)))
+  return serveQuery(req, noQuerySchema, (userId) => getAppProfileFor(userId))
 }
 
 /**
@@ -34,5 +34,5 @@ export function getHabits(req: Request): Promise<Response> {
 }
 
 export function getEvent(req: Request, eventId: string): Promise<Response> {
-  return serveApi(req, async (userId) => readResponse(await getAppEventFor(userId, eventId)))
+  return serveQuery(req, noQuerySchema, (userId) => getAppEventFor(userId, eventId))
 }

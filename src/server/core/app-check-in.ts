@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
-import { and, eq, lt, sql, type SQL } from 'drizzle-orm'
+import { and, eq, isNotNull, lt, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
@@ -14,8 +14,8 @@ import { checkInResultsSchema, type CheckInResults } from '@/lib/schemas/session
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { resolveRoute, resultsMismatch, sessionStatus } from '@/lib/session-results'
 import { restampCheckInEntries } from '@/server/check-in-entry-days'
-import { currentSeriesId, lockEvents, lockSeriesOfEvents } from '@/server/check-in-writes'
-import { toApiCheckIn } from '@/server/core/app-check-in-shape'
+import { lockEvents, lockSeriesOfEvents } from '@/server/check-in-writes'
+import { toApiCheckIn, unreadableCheckIn } from '@/server/core/app-check-in-shape'
 import { SINGLE_ROW_LIMIT, storedTimeZone } from '@/server/core/read-rows'
 import { progressUpcomingSessions, type RouteResults } from '@/server/session-progression'
 
@@ -46,8 +46,9 @@ const refusals = {
 
 /**
  * How often one save reads and decides. A write that finds the check-in
- * changed since the read decides again on what is there now; each time, another
- * save got through, so this many in a row is a fault, not a queue.
+ * changed since the read, or its event gone, decides again on what is there
+ * now; each time, another write got through, so this many in a row is a fault,
+ * not a queue.
  */
 const MAX_TRIES = 3
 
@@ -59,11 +60,12 @@ interface StoredCheckIn {
   readonly updatedAt: Date
 }
 
-interface CheckedInEvent {
+interface ReadEvent {
   readonly id: string
   readonly seriesId: string | null
-  readonly startAt: Date
+  readonly startAt: Date | null
   readonly details: readonly DetailBlock[]
+  readonly status: 'pending' | 'completed'
 }
 
 /** The check-in to store, whichever kind it is. */
@@ -107,17 +109,23 @@ function readAnswer(stored: StoredCheckIn): RouteResults | null {
   return results === undefined ? null : { routeId: stored.routeId, results }
 }
 
-/** The answer that nothing was written: the check-in the event holds, and why it stays. */
-function kept(stored: StoredCheckIn, outcome: 'unchanged' | 'kept_newer'): AppCheckInResult {
-  const checkIn = toApiCheckIn(stored)
-  // Already reported there. It is not older than the tap, so it is not written over either.
-  return checkIn === null ? refusals.serverError : { data: { outcome, checkIn } }
-}
-
-/** The outcome a stored check-in already decides, or null when the tap goes on to the write. */
-function decidedBy(stored: StoredCheckIn, { answer, at }: Tap): AppCheckInResult | null {
-  if (isDeepStrictEqual(readAnswer(stored), answer)) return kept(stored, 'unchanged')
-  if (stored.updatedAt >= at) return kept(stored, 'kept_newer')
+/**
+ * The outcome a stored check-in already decides, or null when the tap goes on
+ * to the write. One tapped after the stored moment goes on even when it says
+ * the same: its moment counts against other taps, and the event may have been
+ * marked not done in between, which leaves its check-in as it was.
+ */
+function decidedBy(
+  stored: StoredCheckIn,
+  { answer, at }: Tap,
+  { status }: ReadEvent,
+): AppCheckInResult | null {
+  if (stored.updatedAt >= at) {
+    const outcome = isDeepStrictEqual(readAnswer(stored), answer) ? 'unchanged' : 'kept_newer'
+    // One that no longer reads is answered too: a fault would have the phone send this tap forever.
+    const checkIn = toApiCheckIn(stored) ?? unreadableCheckIn(stored, status)
+    return { data: { outcome, checkIn } }
+  }
   // As on the web: a yes or no never replaces a session checked in item by item.
   return answer.routeId === null && stored.routeId !== null ? refusals.sessionCheckInExists : null
 }
@@ -149,57 +157,75 @@ function stillDecided(stored: StoredCheckIn | null, { userId, at }: Tap): SQL | 
 }
 
 /**
- * Writes the check-in and, in the same statement, its event's status; false
- * when the check-in changed since it was read, and then neither is written.
- * The locks come first, in the order every check-in's write takes them
- * (src/server/check-in-writes.ts).
+ * Writes the check-in and, in the same statement, its event's status. Answers
+ * the start the check-in was stored with, or null when nothing was written: the
+ * check-in changed since it was read, or the event is gone or lost its time.
+ * Its start and series come from the event's row inside the write, so an event
+ * moved since the read is checked in where it is now. The locks come first, in
+ * the order every check-in's write takes them (src/server/check-in-writes.ts).
  */
 async function writeCheckIn(
   tap: Tap,
-  event: CheckedInEvent,
+  eventId: string,
   stored: StoredCheckIn | null,
-): Promise<boolean> {
+): Promise<Date | null> {
   const { userId, at, now, answer } = tap
-  const fields = { ...answer, occurredAt: event.startAt, updatedAt: at }
+  const moment = sql<Date>`${sql.param(at, checkIns.updatedAt)}::timestamptz`
   const written = db.$with('written').as(
     db
       .insert(checkIns)
-      .values({
-        userId,
-        eventId: event.id,
-        seriesId: currentSeriesId(userId, event.id),
-        ...fields,
-        createdAt: at,
-      })
+      .select((qb) =>
+        qb
+          .select({
+            // drizzle's insert ... select takes every column, in the table's order.
+            id: sql<string>`gen_random_uuid()`.as('id'),
+            userId: events.userId,
+            eventId: events.id,
+            seriesId: events.seriesId,
+            routeId: sql<string | null>`${answer.routeId}::text`.as('route_id'),
+            occurredAt: sql<Date>`${events.startAt}`.as('occurred_at'),
+            results: sql<CheckInResults>`${JSON.stringify(answer.results)}::jsonb`.as('results'),
+            createdAt: moment.as('created_at'),
+            updatedAt: moment.as('updated_at'),
+          })
+          .from(events)
+          .where(and(eq(events.id, eventId), eq(events.userId, userId), isNotNull(events.startAt))),
+      )
       .onConflictDoUpdate({
         target: checkIns.eventId,
-        set: { seriesId: sql.raw('excluded.series_id'), ...fields },
+        set: {
+          ...answer,
+          seriesId: sql.raw('excluded.series_id'),
+          occurredAt: sql.raw('excluded.occurred_at'),
+          updatedAt: at,
+        },
         setWhere: stillDecided(stored, tap),
       })
-      .returning({ eventId: checkIns.eventId }),
+      .returning({ eventId: checkIns.eventId, startAt: checkIns.occurredAt }),
   )
   const [, , rows] = await db.batch([
-    lockSeriesOfEvents(userId, [event.id]),
-    lockEvents(userId, [event.id], 'no key update'),
+    lockSeriesOfEvents(userId, [eventId]),
+    lockEvents(userId, [eventId], 'no key update'),
     db
       .with(written)
       .update(events)
       .set({ status: sessionStatus(answer.results), updatedAt: now })
       .from(written)
       .where(and(eq(events.id, written.eventId), eq(events.userId, userId)))
-      .returning({ id: events.id }),
+      .returning({ startAt: written.startAt }),
   ])
-  return rows.length > 0
+  return rows[0]?.startAt ?? null
 }
 
 /** Moves the plan of the series to what a session check-in earned. Extra to the save: never throws. */
 async function progress(
   { userId, answer: { routeId, results }, now }: Tap,
-  event: CheckedInEvent,
+  event: ReadEvent,
+  startAt: Date,
   stored: StoredCheckIn | null,
 ): Promise<void> {
   if (routeId === null) return
-  const { id: eventId, seriesId, startAt, details } = event
+  const { id: eventId, seriesId, details } = event
   const previous = stored === null ? null : readAnswer(stored)
   try {
     await progressUpcomingSessions({
@@ -221,7 +247,7 @@ async function progress(
   }
 }
 
-/** Reads, decides and writes once; null when the check-in changed in between. */
+/** Reads, decides and writes once; null when the check-in or its event changed in between. */
 async function saveOnce(tap: Tap, eventId: string): Promise<AppCheckInResult | null> {
   const { userId, answer, at, now } = tap
   const [event] = await db
@@ -230,6 +256,7 @@ async function saveOnce(tap: Tap, eventId: string): Promise<AppCheckInResult | n
       seriesId: events.seriesId,
       startAt: events.startAt,
       details: events.details,
+      status: events.status,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -238,23 +265,23 @@ async function saveOnce(tap: Tap, eventId: string): Promise<AppCheckInResult | n
 
   // Before the plan is asked: a check-in already stored stays an answer when the plan has changed.
   const stored = await storedCheckIn(userId, eventId)
-  const decided = stored === null ? null : decidedBy(stored, tap)
+  const decided = stored === null ? null : decidedBy(stored, tap, event)
   if (decided !== null) return decided
   // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
-  const { startAt } = event
-  if (startAt === null) return refusals.noStartTime
+  if (event.startAt === null) return refusals.noStartTime
   if (!fitsPlan(event.details, answer)) return refusals.planMismatch
 
-  const timed = { ...event, startAt }
+  let startAt: Date | null
   try {
-    if (!(await writeCheckIn(tap, timed, stored))) return null
+    startAt = await writeCheckIn(tap, eventId, stored)
   } finally {
     // After any attempted write, a failed one too: its answer may be lost after it was stored.
     if (stored !== null) {
       await restampCheckInEntries(userId, [stored], now, () => storedTimeZone(userId))
     }
   }
-  await progress(tap, timed, stored)
+  if (startAt === null) return null
+  await progress(tap, event, startAt, stored)
   revalidatePath(`/sessions/${eventId}`)
   revalidatePath('/check-in')
   revalidatePath('/calendar')
@@ -267,10 +294,11 @@ async function saveOnce(tap: Tap, eventId: string): Promise<AppCheckInResult | n
 
 /**
  * Saves `userId`'s check-in on one of their events, as the phone app sends it.
- * Safe to send twice: the same content again writes nothing (`unchanged`), and
- * so does one tapped no later than the stored check-in's own moment
- * (`kept_newer`). Only a save that wrote moves the plan of upcoming sessions,
- * so a resend never moves it again. Never throws.
+ * Safe to send twice: one tapped no later than the stored check-in's own moment
+ * writes nothing, whether it says the same (`unchanged`) or not (`kept_newer`).
+ * Only a save that wrote goes on to the plan of upcoming sessions. The same
+ * content tapped again later does write, and moves that plan no second time: to
+ * the progression it is a check-in saved over itself. Never throws.
  */
 export async function saveAppCheckInFor(
   userId: string,

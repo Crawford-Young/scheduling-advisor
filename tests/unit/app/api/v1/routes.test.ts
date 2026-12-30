@@ -110,6 +110,15 @@ describe.each(ROUTES)('/api/v1/%s', (_, route, GET, path, read, args) => {
     expect(syncAfterRead).not.toHaveBeenCalled()
   })
 
+  it('answers 400 and reads nothing with a parameter it does not know', async () => {
+    const url = new URL(path, 'https://cybond.test')
+    url.searchParams.set('userId', 'user-2')
+    const answer = await GET(get(`${url.pathname}${url.search}`))
+    expect(answer.status).toBe(400)
+    expect(await answer.json()).toMatchObject({ error: { code: 'invalid_request' } })
+    expect(read).not.toHaveBeenCalled()
+  })
+
   it('exports GET, the refused methods and the duration cap only', async () => {
     expect(Object.keys(route).sort()).toEqual(
       ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT', 'maxDuration'].sort(),
@@ -155,8 +164,8 @@ describe('/api/v1/events/[eventId]/check-in', () => {
     checkIn: { kind: 'day', answer: 'did', note: null, checkedInAt: BODY.checkedInAt },
   }
 
-  function put(body: unknown, token: string | null = TOKEN): Promise<Response> {
-    const req = new Request(`https://cybond.test/api/v1/events/${EVENT_ID}/check-in`, {
+  function put(body: unknown, token: string | null = TOKEN, query = ''): Promise<Response> {
+    const req = new Request(`https://cybond.test/api/v1/events/${EVENT_ID}/check-in${query}`, {
       method: 'PUT',
       headers: {
         'content-type': 'application/json',
@@ -186,8 +195,9 @@ describe('/api/v1/events/[eventId]/check-in', () => {
     expect(await answer.json()).toMatchObject({ error: { code: 'plan_mismatch' } })
   })
 
-  it('saves nothing with no token, a dead one, or a body that names a user', async () => {
+  it('saves nothing with no token, a dead one, or a request that names a user', async () => {
     expect((await put({ ...BODY, userId: 'user-2' })).status).toBe(400)
+    expect((await put(BODY, TOKEN, '?userId=user-2')).status).toBe(400)
     store.findAccessToken.mockResolvedValue(null)
     expect((await put(BODY)).status).toBe(401)
     expect((await put(BODY, null)).status).toBe(401)

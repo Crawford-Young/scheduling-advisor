@@ -36,3 +36,16 @@ export function toApiCheckIn(row: CheckInRow): ApiCheckIn | null {
     checkedInAt,
   }
 }
+
+/**
+ * What a save answers for a stored check-in that `toApiCheckIn` cannot read and
+ * that it must keep: its kind and moment, the yes or no its event's status
+ * stands for, and nothing of what no longer reads.
+ */
+export function unreadableCheckIn(row: CheckInRow, status: 'pending' | 'completed'): ApiCheckIn {
+  const answer = status === 'completed' ? 'did' : 'didnt'
+  const checkedInAt = row.updatedAt.toISOString()
+  return row.routeId === null
+    ? { kind: 'day', answer, note: null, checkedInAt }
+    : { kind: 'session', answer, routeId: row.routeId, results: [], checkedInAt }
+}

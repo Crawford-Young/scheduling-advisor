@@ -215,14 +215,28 @@ describe('serveQuery', () => {
     await expectError(answer, 'invalid_request')
     expect(read).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['a parameter given twice', '?day=2026-01-05&day=2026-01-06', /^day: /],
+    ['a parameter given twice alike', '?day=2026-01-05&day=2026-01-05', /^day: /],
+    ['an unknown parameter', '?day=2026-01-05&week=1', /"week"/],
+  ])('answers 400 to %s, and reads nothing', async (_, query, message) => {
+    const read = vi.fn()
+    const answer = await serveQuery(request(undefined, `${URL_BASE}${query}`), schema, read)
+    expect(await answer.clone().json()).toMatchObject({
+      error: { message: expect.stringMatching(message) as string },
+    })
+    await expectError(answer, 'invalid_request')
+    expect(read).not.toHaveBeenCalled()
+  })
 })
 
 describe('serveWrite', () => {
   const schema = z.strictObject({ day: z.iso.date() })
   const write = vi.fn<(userId: string, body: { day: string }) => Promise<Response>>()
 
-  function put(body: string, type = 'application/json; charset=utf-8'): Request {
-    return new Request(URL_BASE, {
+  function put(body: string, type = 'application/json; charset=utf-8', url = URL_BASE): Request {
+    return new Request(url, {
       method: 'PUT',
       headers: { 'content-type': type, authorization: `Bearer ${TOKEN}` },
       body,
@@ -247,6 +261,13 @@ describe('serveWrite', () => {
     ['a body over the cap', put(' '.repeat(API_BODY_MAX_BYTES + 1)), 'payload_too_large'],
   ] as const)('refuses %s, writing nothing', async (_, req, code) => {
     await expectError(await serveWrite(req, schema, write), code)
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it('refuses any query parameter before it reads the body', async () => {
+    const req = put('{"day":"2026-01-05"}', undefined, `${URL_BASE}?dryRun=1`)
+    await expectError(await serveWrite(req, schema, write), 'invalid_request')
+    expect(req.bodyUsed).toBe(false)
     expect(write).not.toHaveBeenCalled()
   })
 

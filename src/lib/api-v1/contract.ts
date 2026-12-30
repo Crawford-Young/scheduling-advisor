@@ -23,6 +23,7 @@ import {
   sessionPlanSchema,
   sessionRouteSchema,
 } from '@/lib/schemas/session-plan'
+import { storable, TEXT_RULE } from '@/lib/storable-text'
 
 export const API_V1_PATH = '/api/v1'
 
@@ -146,6 +147,13 @@ export const checkInSchema = z
   .describe('An event holds at most one check-in: a yes or no, or a plan checked in by item.')
 export type ApiCheckIn = z.infer<typeof checkInSchema>
 
+/** Whether every text anywhere in `value` can be stored. */
+function holdsStorableText(value: unknown): boolean {
+  if (typeof value === 'string') return storable(value)
+  if (typeof value !== 'object' || value === null) return true
+  return Object.values(value).every(holdsStorableText)
+}
+
 const checkedInAtSchema = z.iso
   .datetime({ precision: INSTANT_PRECISION, abort: true })
   .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
@@ -156,15 +164,18 @@ const checkedInAtSchema = z.iso
 export const saveDayCheckInRequestSchema = z.strictObject({
   kind: z.literal('day'),
   answer: answerSchema,
-  note: z.string().trim().max(MAX_NOTE_LENGTH).nullable().optional(),
+  note: z.string().trim().max(MAX_NOTE_LENGTH).refine(storable, TEXT_RULE).nullable().optional(),
   checkedInAt: checkedInAtSchema,
 })
 export type SaveDayCheckInRequest = z.infer<typeof saveDayCheckInRequestSchema>
 
 export const saveSessionCheckInRequestSchema = z.strictObject({
   kind: z.literal('session'),
-  routeId: sessionRouteSchema.shape.id,
-  results: checkInResultsSchema.min(1).describe('One entry per item, each `itemId` at most once'),
+  routeId: sessionRouteSchema.shape.id.refine(storable, TEXT_RULE),
+  results: checkInResultsSchema
+    .min(1)
+    .refine(holdsStorableText, TEXT_RULE)
+    .describe('One entry per item, each `itemId` at most once'),
   checkedInAt: checkedInAtSchema,
 })
 export type SaveSessionCheckInRequest = z.infer<typeof saveSessionCheckInRequestSchema>
@@ -179,7 +190,7 @@ export const saveCheckInResponseSchema = z.object({
   outcome: z
     .enum(['saved', 'unchanged', 'kept_newer'])
     .describe(
-      '`saved`: this check-in was written. `unchanged`: the same one was already stored. `kept_newer`: the stored one was checked in or changed at or after `checkedInAt`, and was kept. All three mean the request is done and must not be sent again.',
+      '`saved`: this check-in was written. `unchanged`: the same one was already stored, at or after `checkedInAt`. `kept_newer`: the stored one was checked in or changed at or after `checkedInAt`, and was kept. All three mean the request is done and must not be sent again.',
     ),
   checkIn: checkInSchema.describe('The check-in the event holds now'),
 })
@@ -294,7 +305,12 @@ export const COMMON_API_ERRORS: readonly ApiErrorCode[] = [
 ]
 
 export const API_ROUTES = {
-  getProfile: { method: 'GET', path: '/profile', response: profileSchema, errors: [] },
+  getProfile: {
+    method: 'GET',
+    path: '/profile',
+    response: profileSchema,
+    errors: ['invalid_request'],
+  },
   getSchedule: {
     method: 'GET',
     path: '/schedule',
@@ -306,7 +322,7 @@ export const API_ROUTES = {
     method: 'GET',
     path: '/events/{eventId}',
     response: eventSchema,
-    errors: ['not_found'],
+    errors: ['invalid_request', 'not_found'],
   },
   saveCheckIn: {
     method: 'PUT',
