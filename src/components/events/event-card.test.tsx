@@ -517,13 +517,17 @@ describe('EventCard — a one-off event', () => {
   it('holds the delete button while a delete is in flight (#258)', () => {
     eventActions.isPending = true
     renderCard(eventTableRow())
-    expect(screen.getByRole('button', { name: 'Delete event: Dentist' })).toBeDisabled()
+    const button = screen.getByRole('button', { name: 'Delete event: Dentist' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toBeEnabled()
   })
 
   it('holds a series delete button while a delete is in flight (#258)', () => {
     seriesActions.isPending = true
     renderCard(seriesTableRow())
-    expect(screen.getByRole('button', { name: 'Delete series: Morning run' })).toBeDisabled()
+    const button = screen.getByRole('button', { name: 'Delete series: Morning run' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toBeEnabled()
   })
 })
 

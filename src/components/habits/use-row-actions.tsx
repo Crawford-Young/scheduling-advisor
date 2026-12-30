@@ -300,6 +300,8 @@ export interface UseEventActionsArgs {
   readonly shareDetailsByDefault?: boolean
   /** Told when a complete or pending save lands, before the page refreshes. */
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
+  /** Called once the event is deleted, before the list is read again. */
+  readonly onDeleted?: () => void
 }
 
 export interface UseEventActionsResult {
@@ -329,6 +331,7 @@ export function useEventActions({
   use24h,
   shareDetailsByDefault,
   onCompleteSaved,
+  onDeleted,
 }: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
@@ -429,6 +432,7 @@ export function useEventActions({
         toast.error('Could not delete event')
         return
       }
+      onDeleted?.()
       router.refresh()
     })
   }
@@ -614,6 +618,8 @@ export interface UseSeriesActionsArgs {
   readonly onEditClosed?: () => void
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean
+  /** Called once the series is deleted, before the list is read again. */
+  readonly onDeleted?: () => void
 }
 
 export interface UseSeriesActionsResult {
@@ -989,6 +995,7 @@ export function useSeriesActions({
   initialEditOpen,
   onEditClosed,
   shareDetailsByDefault,
+  onDeleted,
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpenState] = useState(initialEditOpen ?? false)
@@ -1251,6 +1258,7 @@ export function useSeriesActions({
         )
         return
       }
+      onDeleted?.()
       router.refresh()
     })
   }

@@ -43,15 +43,23 @@ vi.mock('./add-friend-dialog', () => ({
   AddFriendDialog: ({
     relations,
     onOpenChange,
+    onCloseAutoFocus,
   }: {
     relations: ReadonlyMap<string, string>
     onOpenChange: (open: boolean) => void
+    onCloseAutoFocus: (event: Event) => void
   }) => (
     <div
       data-testid="add-friend-dialog"
       data-relations={[...relations.entries()].map(([id, view]) => `${id}:${view}`).join(',')}
     >
-      <button type="button" onClick={() => onOpenChange(false)}>
+      <button
+        type="button"
+        onClick={() => {
+          onOpenChange(false)
+          onCloseAutoFocus(new Event('close', { cancelable: true }))
+        }}
+      >
         Close dialog
       </button>
     </div>
@@ -355,6 +363,18 @@ describe('FriendsTabs when a list empties', () => {
     render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
 
     await user.click(screen.getByRole('button', { name: 'Empty the list' }))
+
+    expect(screen.getByRole('button', { name: 'Add friend' })).toHaveFocus()
+  })
+})
+
+describe('FriendsTabs when the Add friend dialog closes', () => {
+  it('returns focus to "Add friend"', async () => {
+    const user = userEvent.setup()
+    render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
+    await user.click(screen.getByRole('button', { name: 'Add friend' }))
+
+    await user.click(screen.getByRole('button', { name: 'Close dialog' }))
 
     expect(screen.getByRole('button', { name: 'Add friend' })).toHaveFocus()
   })

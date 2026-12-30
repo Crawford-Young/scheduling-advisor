@@ -224,8 +224,13 @@ export function GoalBuilder({
   }
 
   function removeTarget(key: string): void {
-    setDrafts((prev) => prev.filter((d) => d.key !== key))
+    const index = drafts.findIndex((d) => d.key === key)
+    // Applied at once, so focus can move off the button that leaves with the target.
+    flushSync(() => setDrafts((prev) => prev.filter((d) => d.key !== key)))
     if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
+    const left = document.querySelectorAll<HTMLElement>('[data-remove-target]')
+    const next = left[Math.min(index, left.length - 1)]
+    ;(next ?? document.querySelector<HTMLElement>('[data-add-target]'))?.focus()
   }
 
   function changeKind(next: GoalKind): void {
@@ -459,7 +464,13 @@ export function GoalBuilder({
       />
       <div className="flex flex-wrap items-center gap-3">
         {drafts.length < MAX_TARGETS_PER_GOAL && (
-          <Button type="button" variant="outline" className={TAP_CLASS} onClick={addTarget}>
+          <Button
+            type="button"
+            variant="outline"
+            className={TAP_CLASS}
+            onClick={addTarget}
+            data-add-target=""
+          >
             <Plus aria-hidden="true" />
             Add target
           </Button>
@@ -530,7 +541,7 @@ function TargetFields({
       <legend className="px-1 text-base font-semibold">{`Target ${index + 1}`}</legend>
       {onRemove !== undefined && (
         <div className="flex justify-end">
-          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove} data-remove-target="">
             <Trash2 aria-hidden="true" />
             {`Remove target ${index + 1}`}
           </Button>

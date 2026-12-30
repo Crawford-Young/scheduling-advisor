@@ -139,6 +139,7 @@ describe('friends surfaces accessibility', () => {
     // role="dialog" is its own top-level container for axe's region rule.
     render(
       <AddFriendDialog
+        onCloseAutoFocus={vi.fn()}
         open
         onOpenChange={vi.fn()}
         relations={

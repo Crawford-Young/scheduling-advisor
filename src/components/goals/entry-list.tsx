@@ -8,6 +8,7 @@ import { deleteMeasureEntry } from '@/server/actions/measures'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import type { EntryView } from '@/lib/goals/view'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import { useRowFocus } from '@/components/friends/use-row-focus'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -71,6 +72,11 @@ export function EntryList({
   const deleting = React.useRef(new Set<string>())
   // Neither dialog has a Trigger, so each hands focus back to its row's button itself.
   const returnFocus = useReturnFocus()
+  const emptyRef = React.useRef<HTMLDivElement>(null)
+  const { listRef, announcement, leaving } = useRowFocus(
+    entries.map(({ id }) => id),
+    () => emptyRef.current?.focus(),
+  )
 
   function openEdit(entry: EntryView): void {
     if (unsureDeletes.includes(entry.id)) return
@@ -105,8 +111,10 @@ export function EntryList({
     try {
       const result = await deleteMeasureEntry({ id })
       // Gone already is what was asked: the read below takes the row off.
-      if (!('error' in result) || result.error === ENTRY_GONE) router.refresh()
-      else if (result.error === ENTRY_DELETE_FAILED) markUnsureDelete(id)
+      if (!('error' in result) || result.error === ENTRY_GONE) {
+        leaving(id, 'Entry deleted.')
+        router.refresh()
+      } else if (result.error === ENTRY_DELETE_FAILED) markUnsureDelete(id)
       else toast.error(DELETE_ERROR)
     } catch (error) {
       noticeActionError(error)
@@ -115,11 +123,7 @@ export function EntryList({
     deleting.current.delete(id)
   }
 
-  if (entries.length === 0) {
-    return <EmptyPanel icon={NotebookPen} title="No entries yet." className="py-6" />
-  }
-
-  return (
+  const log = (
     <div className="space-y-2">
       <ul aria-label={`${measure.name} entries`} className="divide-y rounded-lg border">
         {entries.map((entry) => (
@@ -141,6 +145,7 @@ export function EntryList({
                 type="button"
                 variant="ghost"
                 size="icon"
+                data-row-control=""
                 aria-label={`Edit ${describeEntry(entry)}`}
                 aria-disabled={unsureDeletes.includes(entry.id)}
                 className={UNSURE_ROW_CLASS}
@@ -225,6 +230,23 @@ export function EntryList({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+    </div>
+  )
+
+  // One root for both states, so the live region outlives the last entry's delete.
+  return (
+    <div ref={listRef}>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+      {entries.length === 0 ? (
+        // Focusable from script only: where focus goes when a delete empties the log.
+        <div ref={emptyRef} tabIndex={-1} className="outline-none">
+          <EmptyPanel icon={NotebookPen} title="No entries yet." className="py-6" />
+        </div>
+      ) : (
+        log
+      )}
     </div>
   )
 }

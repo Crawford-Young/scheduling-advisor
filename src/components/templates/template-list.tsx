@@ -36,6 +36,7 @@ import {
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
 import { colorName, knownColor, storedColor } from './template-color'
+import { useReturnFocus } from '@/lib/use-return-focus'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -148,7 +149,14 @@ export function TemplateList({
     finishEdit(id)
   }
 
+  // The form has no Radix trigger and no close-focus prop, so focus goes back once it closes.
+  const { remember, restore } = useReturnFocus()
+  React.useEffect(() => {
+    if (!dialog.open) restore()
+  }, [dialog.open, restore])
+
   function openDialog(template: EventTemplate | null): void {
+    remember()
     startAction()
     setEditingId(null)
     setDialog((current) => ({ open: true, template, key: current.key + 1 }))

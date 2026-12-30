@@ -56,6 +56,8 @@ export interface EntryDisplayProps {
   readonly timeZone: string
   /** Told when marking a one-off complete (or pending again) has been saved. */
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
+  /** Told when a row's series or one-off has been deleted. */
+  readonly onDeleted?: (kind: 'series' | 'event', id: string, title: string) => void
 }
 
 function yearIn(instant: Date, timeZone: string): string {
@@ -180,7 +182,7 @@ export interface SeriesEntry extends EntryActions {
 /** A series entry's tracking, pattern and edit/delete wiring. */
 export function useSeriesEntry(
   row: SeriesListRowData,
-  { use24h, shareDetailsByDefault }: EntryDisplayProps,
+  { use24h, shareDetailsByDefault, onDeleted }: EntryDisplayProps,
 ): SeriesEntry {
   const { series, zoneNote } = row
   const [tracked, toggleTracked] = useTrackToggle(series.title, series.tracked, (next) =>
@@ -192,6 +194,7 @@ export function useSeriesEntry(
     series: shown,
     use24h,
     shareDetailsByDefault,
+    onDeleted: () => onDeleted?.('series', series.id, series.title),
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
@@ -227,7 +230,7 @@ export interface OneOffEntry extends EntryActions {
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
   row: EventListRowData,
-  { use24h, shareDetailsByDefault, timeZone, onCompleteSaved }: EntryDisplayProps,
+  { use24h, shareDetailsByDefault, timeZone, onCompleteSaved, onDeleted }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
   const add = useAddToSeries()
@@ -235,7 +238,14 @@ export function useOneOffEntry(
     updateEvent({ id: event.id, tracked: next }),
   )
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event, tracked, use24h, shareDetailsByDefault, onCompleteSaved })
+    useEventActions({
+      event,
+      tracked,
+      use24h,
+      shareDetailsByDefault,
+      onCompleteSaved,
+      onDeleted: () => onDeleted?.('event', event.id, event.title),
+    })
   return {
     id: event.id,
     tracked,
@@ -471,7 +481,6 @@ interface IconActionProps {
   readonly tooltip: string
   readonly label: string
   readonly onClick: () => void
-  readonly disabled?: boolean
   /** Still working on the press: it stays enabled, so focus stays on it. */
   readonly busy?: boolean
   /** A save is running: looks and acts disabled, but keeps its focus. */
@@ -485,7 +494,6 @@ function IconAction({
   tooltip,
   label,
   onClick,
-  disabled,
   busy,
   saving,
   completes,
@@ -501,7 +509,6 @@ function IconAction({
         className={ROW_ACTION_CLASS}
         aria-label={label}
         onClick={onClick}
-        disabled={disabled}
         aria-busy={busy}
       >
         {children}
@@ -530,7 +537,7 @@ export function SeriesActions({
         tooltip="Delete"
         label={`Delete series: ${title}`}
         onClick={entry.openDelete}
-        disabled={entry.isPending}
+        saving={entry.isPending}
         busy={entry.isCheckingDelete}
       >
         {/* The press lands on the button: these two swap as it lands (a second
@@ -579,7 +586,7 @@ export function OneOffActions({
         tooltip="Delete"
         label={`Delete event: ${title}`}
         onClick={entry.openDelete}
-        disabled={entry.isPending}
+        saving={entry.isPending}
       >
         <Trash2 className="h-4 w-4" aria-hidden />
       </IconAction>

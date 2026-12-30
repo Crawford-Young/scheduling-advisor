@@ -264,3 +264,29 @@ describe('GoalBuilder', () => {
     },
   )
 })
+
+describe('GoalBuilder — focus after removing a target', () => {
+  it.each([
+    [1, 'Remove target 1'],
+    [3, 'Remove target 2'],
+  ])('removing target %i focuses %s', async (removed, next) => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+
+    await user.click(screen.getByRole('button', { name: `Remove target ${removed}` }))
+
+    expect(screen.getByRole('button', { name: next })).toHaveFocus()
+  })
+
+  it('focuses Add target when one target is left', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+
+    await user.click(screen.getByRole('button', { name: 'Remove target 2' }))
+
+    expect(screen.getByRole('button', { name: 'Add target' })).toHaveFocus()
+  })
+})
