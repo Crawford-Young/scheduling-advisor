@@ -6,8 +6,8 @@ import { reportError } from '@/lib/report-error'
 import { chargeableSubscriptions } from '@/server/stripe-account'
 import { isLive, periodEndDate } from '@/server/stripe-plan'
 
-// A plain module (never 'use server'): what comes next for a paid plan, read
-// from Stripe because no row says whether a subscription is set to end. The
+// A plain module (never 'use server'): what comes next for a paid plan and
+// whether a payment is late, read from Stripe because no row says either. The
 // caller takes the customer id from the signed-in person's own row.
 
 export interface PlanSchedule {
@@ -15,6 +15,17 @@ export interface PlanSchedule {
   readonly next: 'tokens' | 'end'
   readonly on: Date
 }
+
+export interface LatePayment {
+  /** The price of the late subscription, undefined when Stripe names none. */
+  readonly priceId: string | undefined
+}
+
+/** The statuses of a subscription that started and whose last payment is still owed. */
+const LATE_STATUSES: readonly string[] = [
+  'past_due',
+  'unpaid',
+] satisfies Stripe.Subscription.Status[]
 
 /** A page waits this long at most, and says less without an answer. */
 const STRIPE_TIME_LIMIT_MS = 3_000
@@ -37,8 +48,28 @@ function upcoming(dates: readonly (Date | null)[]): Date[] {
     .sort((a, b) => a.getTime() - b.getTime())
 }
 
-async function readSchedule(customerId: string): Promise<PlanSchedule | null> {
-  const live = (await chargeableSubscriptions([customerId])).filter(isLive)
+/**
+ * The customer's subscriptions that have not ended. Null when Stripe fails
+ * (reported) or takes too long. It never throws. One page asks Stripe once,
+ * however many of its lines read this.
+ */
+const subscriptionsNow = cache(
+  async (customerId: string): Promise<readonly Stripe.Subscription[] | null> => {
+    try {
+      return await inTime(chargeableSubscriptions([customerId]), STRIPE_TIME_LIMIT_MS)
+    } catch (error) {
+      reportError(error)
+      return null
+    }
+  },
+)
+
+/**
+ * What comes next for this customer's plan. Null when Stripe names no date
+ * ahead or gives no answer.
+ */
+export async function planSchedule(customerId: string): Promise<PlanSchedule | null> {
+  const live = ((await subscriptionsNow(customerId)) ?? []).filter(isLive)
   const renewing = live.filter((subscription) => !isEnding(subscription))
   // One that renews keeps the plan, whatever the others do.
   if (renewing.length > 0) {
@@ -50,15 +81,12 @@ async function readSchedule(customerId: string): Promise<PlanSchedule | null> {
 }
 
 /**
- * What comes next for this customer's plan. Null when Stripe names no date
- * ahead, fails (reported) or takes too long. It never throws. One page asks
- * Stripe once, however many of its lines read this.
+ * The payment this customer still owes for a subscription, of the newest one
+ * when there are several. Null when there is none or Stripe gives no answer.
  */
-export const planSchedule = cache(async (customerId: string): Promise<PlanSchedule | null> => {
-  try {
-    return await inTime(readSchedule(customerId), STRIPE_TIME_LIMIT_MS)
-  } catch (error) {
-    reportError(error)
-    return null
-  }
-})
+export async function latePayment(customerId: string): Promise<LatePayment | null> {
+  const [late] = ((await subscriptionsNow(customerId)) ?? [])
+    .filter(({ status }) => LATE_STATUSES.includes(status))
+    .sort((a, b) => b.created - a.created)
+  return late ? { priceId: late.items.data[0]?.price.id } : null
+}

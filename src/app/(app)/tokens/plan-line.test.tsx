@@ -1,11 +1,24 @@
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { renderToReadableStream } from 'react-dom/server.browser'
+import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const planScheduleMock = vi.hoisted(() => vi.fn())
-vi.mock('@/server/plan-schedule', () => ({ planSchedule: planScheduleMock }))
+const latePaymentMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/plan-schedule', () => ({
+  planSchedule: planScheduleMock,
+  latePayment: latePaymentMock,
+}))
 
-import { PlanDates, PlanLine, RenewingSwitchNote, SwitchNote } from './plan-line'
+import {
+  LatePaymentLine,
+  LatePaymentNote,
+  PlanDates,
+  PlanLine,
+  RenewingSwitchNote,
+  SwitchNote,
+} from './plan-line'
 
 const JAN_23 = new Date('2027-01-23T02:00:00Z')
 const EITHER_WAY = 'Your Growth plan adds tokens each time it renews.'
@@ -14,6 +27,7 @@ const props = { planName: 'Growth', customerId: 'cus_1', timeZone: 'UTC' } as co
 
 beforeEach(() => {
   planScheduleMock.mockReset()
+  latePaymentMock.mockReset()
 })
 
 describe('PlanDates', () => {
@@ -113,5 +127,78 @@ describe('SwitchNote', () => {
     const later = new TextDecoder().decode((await reader.read()).value)
     expect(later).toContain('If you switch plans')
     expect(later).not.toContain('invisible')
+  })
+})
+
+describe('LatePaymentLine', () => {
+  const late = {
+    customerId: 'cus_1',
+    hasPlan: false,
+    plans: [
+      { name: 'Starter', priceId: 'price_starter' },
+      { name: 'Pro', priceId: 'price_pro' },
+    ],
+  } as const
+
+  it('names the plan of the late payment, what to do, and opens billing', async () => {
+    latePaymentMock.mockResolvedValue({ priceId: 'price_pro' })
+    const { container } = render(await LatePaymentNote(late))
+    expect(
+      screen.getByText(
+        "The last payment for Pro didn't go through. To get Pro back, pay it or update your card in billing.",
+      ),
+    ).toBeInTheDocument()
+    expect(latePaymentMock).toHaveBeenCalledExactlyOnceWith('cus_1')
+    expect(await axe(container)).toHaveNoViolations()
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    await userEvent.click(screen.getByRole('button', { name: 'Open billing' }))
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/stripe/portal', { method: 'POST' })
+    fetchMock.mockRestore()
+  })
+
+  it.each(['price_old', undefined])('says "your plan" for the price %j', async (priceId) => {
+    latePaymentMock.mockResolvedValue({ priceId })
+    render(await LatePaymentNote(late))
+    expect(
+      screen.getByText(
+        "The last payment for your plan didn't go through. To get your plan back, pay it or update your card in billing.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('never says a plan is gone to a person who has one', async () => {
+    latePaymentMock.mockResolvedValue({ priceId: 'price_pro' })
+    const { container } = render(await LatePaymentNote({ ...late, hasPlan: true }))
+    expect(
+      screen.getByText(
+        "The last payment for Pro didn't go through. Pay it or update your card in billing.",
+      ),
+    ).toBeInTheDocument()
+    expect(container).not.toHaveTextContent('back')
+  })
+
+  it('shows nothing without a late payment', async () => {
+    latePaymentMock.mockResolvedValue(null)
+    const { container } = render(await LatePaymentNote(late))
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('sends the page before Stripe answers, then the line', async () => {
+    let answer!: (payment: unknown) => void
+    latePaymentMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const stream = await renderToReadableStream(
+      <main>
+        <LatePaymentLine {...late} />
+      </main>,
+    )
+    const reader = stream.getReader()
+    const first = new TextDecoder().decode((await reader.read()).value)
+    expect(first).toContain('</main>')
+    expect(first).not.toContain('last payment')
+
+    answer({ priceId: 'price_pro' })
+    const later = new TextDecoder().decode((await reader.read()).value)
+    expect(later).toContain('The last payment for Pro')
   })
 })

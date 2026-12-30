@@ -13,7 +13,7 @@ vi.mock('@/db', () => ({ db: {} }))
 const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
-import { planSchedule } from '@/server/plan-schedule'
+import { latePayment, planSchedule } from '@/server/plan-schedule'
 
 const NOW = new Date('2026-12-24T12:00:00Z')
 const JAN_10 = new Date('2027-01-10T09:00:00Z')
@@ -127,5 +127,64 @@ describe('planSchedule', () => {
     await vi.advanceTimersByTimeAsync(1)
     await answer
     expect(settled).toHaveBeenCalledExactlyOnceWith(null)
+  })
+})
+
+describe('latePayment', () => {
+  it.each(['past_due', 'unpaid'])(
+    'answers the price of a subscription that is %s',
+    async (status) => {
+      fake.addSubscription(customer, status, { items: itemsOn('price_growth') })
+      expect(await latePayment(customer)).toEqual({ priceId: 'price_growth' })
+    },
+  )
+
+  it.each(['active', 'trialing', 'canceled', 'paused', 'incomplete', 'incomplete_expired'])(
+    'answers nothing for a %s one',
+    async (status) => {
+      fake.addSubscription(customer, status)
+      expect(await latePayment(customer)).toBeNull()
+    },
+  )
+
+  it('answers nothing without a subscription', async () => {
+    expect(await latePayment(customer)).toBeNull()
+  })
+
+  it('answers the newest of several late ones, beside one that is paid', async () => {
+    fake.addSubscription(customer, 'past_due', { items: itemsOn('price_starter'), created: 1 })
+    fake.addSubscription(customer, 'past_due', { items: itemsOn('price_growth'), created: 3 })
+    fake.addSubscription(customer, 'past_due', { items: itemsOn('price_starter'), created: 2 })
+    fake.addSubscription(customer, 'active', { created: 4 })
+    expect(await latePayment(customer)).toEqual({ priceId: 'price_growth' })
+  })
+
+  it('answers a late one that names no price', async () => {
+    fake.addSubscription(customer, 'past_due', { items: { data: [] } })
+    expect(await latePayment(customer)).toEqual({ priceId: undefined })
+  })
+
+  it("only reads, and only this customer's subscriptions", async () => {
+    fake.addSubscription(fake.addCustomer(), 'past_due')
+    expect(await latePayment(customer)).toBeNull()
+    expect(fake.calls.map(({ method, path, params }) => [method, path, params.customer])).toEqual([
+      ['GET', 'subscriptions', customer],
+    ])
+  })
+
+  it('reports a Stripe error and answers nothing', async () => {
+    fake.before = () => {
+      throw new FakeApiError(500, { type: 'api_error', message: 'try later' })
+    }
+    expect(await latePayment(customer)).toBeNull()
+    expect(reportErrorMock).toHaveBeenCalledOnce()
+  })
+
+  it('answers nothing once Stripe has taken three seconds', async () => {
+    fake.addSubscription(customer, 'past_due')
+    fake.before = () => new Promise(() => undefined)
+    const answer = latePayment(customer)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await answer).toBeNull()
   })
 })

@@ -143,6 +143,17 @@ vi.mock('./plan-line', () => ({
   SwitchNote: ({ customerId }: { customerId: string }) => (
     <p data-testid="switch-note">{customerId}</p>
   ),
+  LatePaymentLine: (props: { customerId: string; plans: readonly unknown[] }) => (
+    <p data-testid="late-payment-line">{JSON.stringify(props)}</p>
+  ),
+}))
+
+vi.mock('@/env', () => ({
+  env: {
+    STRIPE_PRICE_ID_STARTER: 'price_starter',
+    STRIPE_PRICE_ID_GROWTH: 'price_growth',
+    STRIPE_PRICE_ID_PRO: 'price_pro',
+  },
 }))
 
 vi.mock('@/server/viewer-zone', () => ({
@@ -429,6 +440,34 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(screen.queryByTestId('switch-note')).not.toBeInTheDocument()
+  })
+
+  it.each([null, 'comped', 'growth'])(
+    "looks for a late payment of the row's own customer with the plan %j",
+    async (plan) => {
+      mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan, stripeCustomerId: 'cus_test' })
+      const { default: TokensPage } = await import('./page')
+      render(await TokensPage({ searchParams: Promise.resolve({}) }))
+      const line = within(screen.getByRole('region', { name: 'Your balance' })).getByTestId(
+        'late-payment-line',
+      )
+      expect(JSON.parse(line.textContent)).toEqual({
+        customerId: 'cus_test',
+        hasPlan: plan !== null,
+        plans: [
+          expect.objectContaining({ name: 'Starter', priceId: 'price_starter' }),
+          expect.objectContaining({ name: 'Growth', priceId: 'price_growth' }),
+          expect.objectContaining({ name: 'Pro', priceId: 'price_pro' }),
+        ],
+      })
+    },
+  )
+
+  it('looks for no late payment without a Stripe customer', async () => {
+    mockFindFirst.mockResolvedValueOnce({ id: 'user-1', plan: null, stripeCustomerId: null })
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('late-payment-line')).not.toBeInTheDocument()
   })
 
   it('shows empty ledger message when no entries', async () => {
