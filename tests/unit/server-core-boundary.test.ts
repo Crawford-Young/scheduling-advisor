@@ -774,7 +774,7 @@ function attended(source: string): string[] {
 }
 
 /** The keys that set, clear or override the fixed flag in a core input. */
-const FIXED_KEYS: ReadonlySet<string> = new Set(['fixed', 'allowFixed'])
+const FIXED_KEYS: ReadonlySet<string> = new Set(['fixed', 'allowFixed', 'confirmedFixed'])
 /** The option that puts the fixed check in a core write's own WHERE. */
 const GUARD_KEY = 'unlessFixed'
 const WRITE_OPTIONS_TYPE = 'WriteOptions'
@@ -1256,6 +1256,10 @@ describe('the fixed rule in src/server/mcp', () => {
     [
       'an allowFixed key',
       `updateSeriesOccurrencesFor(actor.userId, { eventId: input.id, allowFixed: true }, ${UNLESS})`,
+    ],
+    [
+      'a confirmedFixed key',
+      'updateEventFor(actor.userId, { id: input.id }, { unlessFixed: true, confirmedFixed: true })',
     ],
     ['a quoted key', "createEventFor(actor.userId, { title: input.title, 'fixed': false })"],
     ['a computed key', "createEventFor(actor.userId, { ['allowFixed']: true })"],

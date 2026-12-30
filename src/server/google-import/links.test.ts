@@ -164,7 +164,7 @@ describe('importedTargets', () => {
 })
 
 // #674 part C: the Google calendar colour of the person's own imported rows,
-// for their own calendar page only.
+// for their own calendar page and phone app only.
 describe('importedColors', () => {
   it("reads one person's links in one statement", async () => {
     await importedColors(USER)

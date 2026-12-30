@@ -23,7 +23,12 @@ import {
   updateEventSchema,
   deleteEventSchema,
 } from '@/lib/schemas/event'
-import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
+import {
+  TIME_CHANGED_ELSEWHERE,
+  timeChangedSince,
+  type EventTime,
+  type TimeChangedElsewhere,
+} from '@/lib/time-changed'
 import {
   blocksSql,
   detailsStill,
@@ -32,6 +37,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
+import { everyRowWritable } from '@/server/event-moves'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -82,6 +88,14 @@ export interface WriteOptions {
    * the TTL sweep. One option for both, so no caller can ask for half of it.
    */
   readonly unlessFixed?: boolean
+  /**
+   * Whether the person at the screen confirmed changing or deleting a fixed
+   * event, for a client whose question is asked away from this server (the phone
+   * app's API). `false`: a fixed row is left alone, whatever the change. `true`:
+   * it may be written, its time included. Either way the write's own WHERE holds
+   * it, and an update's holds its `timeSeen` too. Absent, the web app's rules.
+   */
+  readonly confirmedFixed?: boolean
 }
 
 /** What `updateEventFor` alone can also be asked: a delete has no answer for it. */
@@ -110,20 +124,34 @@ function ownedEvent(userId: string, id: string): SQL | undefined {
   return and(eq(events.id, id), eq(events.userId, userId))
 }
 
-/** The row a single-event write may touch: the caller's, and with `unlessFixed` only while not fixed. */
+/** The row a single-event write may touch: the caller's, and only while not fixed when an option says so. */
 function writableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {
   const owned = ownedEvent(userId, id)
-  return options.unlessFixed === true ? and(owned, eq(events.fixed, false)) : owned
+  const onlyUnfixed = options.unlessFixed === true || options.confirmedFixed === false
+  return onlyUnfixed ? and(owned, eq(events.fixed, false)) : owned
 }
 
 /**
- * The row an update may change: a writable one, and with `ifDetails` only while
- * its details are still those (jsonb equality, so key order never matters).
+ * The row an update may change: a writable one, with `ifDetails` only while its
+ * details are still those (jsonb equality, so key order never matters), and with
+ * `confirmedFixed` only at the time `seen`, once no write of it is in flight.
  */
-function updatableEvent(userId: string, id: string, options: UpdateEventOptions): SQL | undefined {
-  const writable = writableEvent(userId, id, options)
-  if (options.ifDetails === undefined) return writable
-  return and(writable, sql`${events.details} = ${JSON.stringify(options.ifDetails)}::jsonb`)
+function updatableEvent(
+  userId: string,
+  id: string,
+  options: UpdateEventOptions,
+  seen: EventTime | undefined,
+): SQL | undefined {
+  const { ifDetails, confirmedFixed } = options
+  const conditions = [writableEvent(userId, id, options)]
+  if (ifDetails !== undefined) {
+    conditions.push(sql`${events.details} = ${JSON.stringify(ifDetails)}::jsonb`)
+  }
+  if (confirmedFixed !== undefined) {
+    const time = seen === undefined ? [] : [{ id, time: seen }]
+    conditions.push(everyRowWritable({ userId, ids: [id], allowFixed: confirmedFixed, seen: time }))
+  }
+  return conditions.length === 1 ? conditions[0] : and(...conditions)
 }
 
 /** Whether the caller's row is still there with other details than `read`. */
@@ -160,24 +188,27 @@ function deletableEvent(userId: string, id: string, options: WriteOptions): SQL 
 /**
  * Why an update touched no row. Without an option only a missing row can be the
  * reason. With one, a row that is still there was fixed, or its details were
- * no longer `ifDetails`, when the statement ran: one read tells them apart,
- * after the write and never as its guard.
+ * no longer `ifDetails`, or its time no longer the one seen, when the statement
+ * ran: one read tells them apart, after the write and never as its guard.
  */
 async function untouchedReason(
   userId: string,
   id: string,
   options: UpdateEventOptions,
 ): Promise<string> {
-  const { unlessFixed, ifDetails } = options
-  if (unlessFixed !== true && ifDetails === undefined) return NOT_FOUND
+  const { unlessFixed, ifDetails, confirmedFixed } = options
+  if (unlessFixed !== true && ifDetails === undefined && confirmedFixed === undefined) {
+    return NOT_FOUND
+  }
   const [row] = await db
     .select({ fixed: events.fixed })
     .from(events)
     .where(ownedEvent(userId, id))
     .limit(1)
   if (!row) return NOT_FOUND
-  if (ifDetails === undefined || (unlessFixed === true && row.fixed)) return FIXED_EVENT_ERROR
-  return PLAN_CHANGED
+  if (row.fixed && (unlessFixed === true || confirmedFixed === false)) return FIXED_EVENT_ERROR
+  if (ifDetails !== undefined) return PLAN_CHANGED
+  return confirmedFixed === undefined ? FIXED_EVENT_ERROR : TIME_CHANGED_ELSEWHERE
 }
 
 /**
@@ -186,14 +217,14 @@ async function untouchedReason(
  * The row's own flag tells the two apart, so no goal is read.
  */
 async function undeletedReason(userId: string, id: string, options: WriteOptions): Promise<string> {
-  if (options.unlessFixed !== true) return NOT_FOUND
+  if (options.unlessFixed !== true && options.confirmedFixed !== false) return NOT_FOUND
   const [row] = await db
     .select({ fixed: events.fixed })
     .from(events)
     .where(ownedEvent(userId, id))
     .limit(1)
   if (!row) return NOT_FOUND
-  return row.fixed ? FIXED_EVENT_ERROR : GOAL_DONE_EVENT_ERROR
+  return row.fixed || options.unlessFixed !== true ? FIXED_EVENT_ERROR : GOAL_DONE_EVENT_ERROR
 }
 
 async function ownEvent(userId: string, id: string): Promise<EventRow | undefined> {
@@ -294,10 +325,13 @@ export async function updateEventFor(
   // Cy calls this path too, so the guard lives here, not only in the client;
   // calendar moves/resizes are refused here as well (the library blocks them
   // client-side first via `locked`).
+  // With `confirmedFixed` the person's answer decides, for every change alike.
   const movesTime = changesTime(fields, current)
-  if (current.fixed && fields.fixed !== false && movesTime) {
-    return { error: FIXED_EVENT_ERROR }
-  }
+  const refusesFixed =
+    options.confirmedFixed === undefined
+      ? fields.fixed !== false && movesTime
+      : !options.confirmedFixed
+  if (current.fixed && refusesFixed) return { error: FIXED_EVENT_ERROR }
 
   // A form's list goes over the one stored now: what the person left alone stays
   // as stored, and the write below holds the list this was worked out over.
@@ -393,14 +427,13 @@ export async function updateEventFor(
     updateValues.movedFromAt = sql`coalesce(${events.movedFromAt}, ${events.startAt})`
   }
 
+  const writable = updatableEvent(userId, id, options, timeSeen)
   const [updated] = await saveSessionsFor(
     userId,
     {
       ids: [id],
       set: updateValues,
-      where: typedOver
-        ? and(updatableEvent(userId, id, options), detailsStill(events.details, current.details))
-        : updatableEvent(userId, id, options),
+      where: typedOver ? and(writable, detailsStill(events.details, current.details)) : writable,
       sent: current.seriesId === null ? null : fields,
     },
     now,

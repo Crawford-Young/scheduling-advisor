@@ -3,13 +3,21 @@ import type { z } from 'zod'
 import type { EventDetail, Habits, Profile, Schedule } from '@/pure/types'
 
 import {
+  createEventResponseSchema,
+  deleteEventResponseSchema,
+  editEventResponseSchema,
   errorSchema,
   eventDetailSchema,
   habitsSchema,
   profileSchema,
   saveCheckInResponseSchema,
   scheduleSchema,
+  seriesDeletePreviewSchema,
+  type CreateEventResponse,
+  type DeleteEventResponse,
+  type EditEventResponse,
   type SaveCheckInResponse,
+  type SeriesDeletePreview,
 } from './contract'
 import schema from './schema.json'
 import { schemaErrors } from './testing'
@@ -26,7 +34,11 @@ const readersMatchTheTypes: [
   Reads<typeof eventDetailSchema, EventDetail>,
   Reads<typeof habitsSchema, Habits>,
   Reads<typeof saveCheckInResponseSchema, SaveCheckInResponse>,
-] = [true, true, true, true, true]
+  Reads<typeof createEventResponseSchema, CreateEventResponse>,
+  Reads<typeof editEventResponseSchema, EditEventResponse>,
+  Reads<typeof deleteEventResponseSchema, DeleteEventResponse>,
+  Reads<typeof seriesDeletePreviewSchema, SeriesDeletePreview>,
+] = [true, true, true, true, true, true, true, true, true]
 
 // Node's own names, declared here so its types don't spread into the app.
 declare const __dirname: string
@@ -41,6 +53,10 @@ const READERS: Readonly<Record<string, z.ZodType>> = {
   Event: eventDetailSchema,
   Habits: habitsSchema,
   SaveCheckInResponse: saveCheckInResponseSchema,
+  CreateEventResponse: createEventResponseSchema,
+  EditEventResponse: editEventResponseSchema,
+  DeleteEventResponse: deleteEventResponseSchema,
+  SeriesDeletePreview: seriesDeletePreviewSchema,
   Error: errorSchema,
 }
 
@@ -160,7 +176,7 @@ it('keeps the copy of the schema byte for byte', () => {
 })
 
 it('has a reader for every answer the schema names', () => {
-  expect(readersMatchTheTypes).toHaveLength(5)
+  expect(readersMatchTheTypes).toHaveLength(9)
   const answered = Object.values(schema.routes).map((route) =>
     route.response.$ref.replace('#/$defs/', ''),
   )

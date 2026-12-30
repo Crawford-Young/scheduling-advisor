@@ -42,6 +42,9 @@ vi.mock('@/db', () => ({
   db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 
+vi.mock('@/server/event-moves', () => ({
+  everyRowWritable: vi.fn((rows: unknown) => ({ op: 'every row writable', rows })),
+}))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
@@ -588,6 +591,147 @@ describe('updateEventFor with the list a form opened with', () => {
 
     expect(await updateEventFor(USER_B, save)).toEqual({ error: DETAILS_FULL })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateEventFor with confirmedFixed', () => {
+  const SEEN = {
+    startAt: '2026-01-05T18:00:00.000Z',
+    endAt: '2026-01-05T19:00:00.000Z',
+    allDay: false,
+  }
+  const EARLIER = { startAt: '2026-01-05T17:00:00.000Z', endAt: '2026-01-05T18:00:00.000Z' }
+  const held = (allowFixed: boolean): object => ({
+    op: 'and',
+    args: [
+      allowFixed ? OWNED_BY_B : OWNED_BY_B_AND_NOT_FIXED,
+      {
+        op: 'every row writable',
+        rows: {
+          userId: USER_B,
+          ids: [EVENT_ID],
+          allowFixed,
+          seen: [{ id: EVENT_ID, time: SEEN }],
+        },
+      },
+    ],
+  })
+
+  it('moves a fixed event the person confirmed, held to the time they saw', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ fixed: true })])
+    const updated = storedRow({ fixed: true })
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, ...EARLIER, timeSeen: SEEN },
+      { confirmedFixed: true },
+    )
+
+    expect(result).toEqual({ data: updated })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(held(true))
+  })
+
+  it('refuses any change of a fixed event that was not confirmed, before it writes', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ fixed: true })])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Long run', timeSeen: SEEN },
+      { confirmedFixed: false },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['fixed', { fixed: true }, FIXED_EVENT_ERROR],
+    ['moved', { fixed: false }, TIME_CHANGED_ELSEWHERE],
+  ])('says the row was %s after it was read, and writes nothing', async (_, row, error) => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()]).mockResolvedValueOnce([row])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, ...EARLIER, timeSeen: SEEN },
+      { confirmedFixed: false },
+    )
+
+    expect(result).toEqual({ error })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(held(false))
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('holds the fixed rule alone when no time was sent as seen', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow()])
+
+    await updateEventFor(USER_B, { id: EVENT_ID, title: 'Run' }, { confirmedFixed: false })
+
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        OWNED_BY_B_AND_NOT_FIXED,
+        {
+          op: 'every row writable',
+          rows: { userId: USER_B, ids: [EVENT_ID], allowFixed: false, seen: [] },
+        },
+      ],
+    })
+  })
+})
+
+describe('updateEventFor with confirmedFixed beside another option', () => {
+  const PLAN = [{ id: 'b1', kind: 'text', text: 'Easy' }]
+
+  it.each([
+    ['unlessFixed', { unlessFixed: true }, { fixed: true }, FIXED_EVENT_ERROR],
+    ['ifDetails', { ifDetails: PLAN }, { fixed: false }, PLAN_CHANGED],
+  ])('keeps the condition of %s in the write', async (_, option, row, error) => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()]).mockResolvedValueOnce([row])
+    mockUpdateReturning.mockResolvedValueOnce([])
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Run' },
+      { confirmedFixed: true, ...option },
+    )
+    expect(result).toEqual({ error })
+    const where = JSON.stringify(mockUpdateWhere.mock.calls[0]![0])
+    expect(where).toContain('every row writable')
+    expect(where).toContain(
+      'unlessFixed' in option ? JSON.stringify(OWNED_BY_B_AND_NOT_FIXED) : '::jsonb',
+    )
+  })
+})
+
+describe('deleteEventFor with confirmedFixed', () => {
+  it('holds an unconfirmed delete to a row that is not fixed, and to no goal rule', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([{ fixed: true }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { confirmedFixed: false })
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+  })
+
+  it('deletes a fixed event the person confirmed', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { confirmedFixed: true })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B)
+  })
+
+  it('answers the fixed refusal for a row unfixed again since the DELETE ran', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([{ fixed: false }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { confirmedFixed: false })
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
   })
 })
 
