@@ -10,13 +10,20 @@ import {
   gt,
   desc,
   asc,
+  inArray,
   notInArray,
   sql,
   type SQL,
 } from 'drizzle-orm'
-import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL, DENY_SIGNAL_PREFIX } from '@/lib/chat/card-signal'
+import {
+  CONFIRMED_SIGNAL_PREFIX,
+  DENY_SIGNAL,
+  DENY_SIGNAL_PREFIX,
+  PROPOSED_PREFIX,
+} from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE, shownCutOffs } from '@/lib/chat/cut-off'
 import { dropAdjacentDuplicateUserTurns } from '@/lib/chat/duplicate-turns'
+import { savedCardLines } from '@/lib/chat/saved-card-lines'
 import { SESSION_LINK_ROLE } from '@/lib/chat/session-link'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 import { isWalkChat } from '@/server/queries/walk-chats'
@@ -75,28 +82,76 @@ export interface ConversationRow {
   readonly walkThrough?: boolean
 }
 
+/** A row's content as text; a plain string reads as itself. */
+function contentText(): SQL {
+  return sql`coalesce(${messages.content} #>> '{}', '')`
+}
+
+/** A card's signal line: the hidden confirm signal or a denial. */
+function signalLine(): SQL | undefined {
+  return or(
+    sql`starts_with(${contentText()}, ${CONFIRMED_SIGNAL_PREFIX})`,
+    sql`${contentText()} = ${DENY_SIGNAL}`,
+    sql`starts_with(${contentText()}, ${DENY_SIGNAL_PREFIX})`,
+  )
+}
+
 // What a preview may show. Not a cut-off marker (#894) or a session marker
 // (cybond-specs#5), not the empty reply row of a charged tool-only turn
 // (cybond-specs#48), not a card's signal line: the
 // hidden confirm signal (#50) or a denial (cybond-specs#52). Any number of
 // those can be newest, so the query leaves them out.
 function seenIn(conversationId: string): SQL | undefined {
-  const contentText = sql`coalesce(${messages.content} #>> '{}', '')`
-  const signalLine = or(
-    sql`starts_with(${contentText}, ${CONFIRMED_SIGNAL_PREFIX})`,
-    sql`${contentText} = ${DENY_SIGNAL}`,
-    sql`starts_with(${contentText}, ${DENY_SIGNAL_PREFIX})`,
-  )
   return and(
     eq(messages.conversationId, conversationId),
     notInArray(messages.role, [CUT_OFF_ROLE, SESSION_LINK_ROLE]),
-    sql`${contentText} <> ''`,
-    sql`not (${messages.role} = 'user' and ${signalLine})`,
+    sql`${contentText()} <> ''`,
+    sql`not (${messages.role} = 'user' and ${signalLine()})`,
+  )
+}
+
+/**
+ * The replies of `ids` as the chat shows them once their cards are saved, by
+ * row id: one query for all of them, read as the transcript reads them.
+ */
+async function savedRepliesOf(ids: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  if (ids.length === 0) return new Map()
+  const rows = await db
+    .select()
+    .from(messages)
+    .where(
+      and(
+        inArray(messages.conversationId, [...ids]),
+        or(
+          and(
+            eq(messages.role, 'assistant'),
+            sql`strpos(${contentText()}, ${PROPOSED_PREFIX}) > 0`,
+          ),
+          and(eq(messages.role, 'user'), signalLine()),
+        ),
+      ),
+    )
+    .orderBy(asc(messages.createdAt))
+
+  return new Map(
+    ids.flatMap((id) => [
+      ...savedCardLines(
+        rows
+          .filter((row) => row.conversationId === id)
+          .map((row) => ({
+            id: row.id,
+            role: row.role as 'user' | 'assistant',
+            parts: [{ type: 'text' as const, text: extractTextContent(row.content) }],
+          })),
+      ),
+    ]),
   )
 }
 
 /** The most conversations a list shows. */
 const LISTED_CONVERSATIONS = 50
+/** How much of its newest row a conversation's preview shows. */
+const PREVIEW_LENGTH = 80
 
 /** A user's listed conversations: live, unexpired and used. */
 function listedConversationsOf(userId: string): SQL | undefined {
@@ -121,8 +176,7 @@ export async function listConversations(): Promise<ConversationRow[]> {
     .orderBy(desc(conversations.updatedAt))
     .limit(LISTED_CONVERSATIONS)
 
-  const result: ConversationRow[] = []
-
+  const previewed = []
   for (const row of rows) {
     const [newest] = await db
       .select()
@@ -130,23 +184,26 @@ export async function listConversations(): Promise<ConversationRow[]> {
       .where(seenIn(row.id))
       .orderBy(desc(messages.createdAt))
       .limit(1)
-
     // '' when the newest content is not plain text.
-    const preview = typeof newest?.content === 'string' ? newest.content.slice(0, 80) : ''
-
-    result.push({
-      id: row.id,
-      type: row.type,
-      model: row.model,
-      title: row.title,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      lastMessagePreview: preview,
-      walkThrough: row.walkThrough,
-    })
+    const content = typeof newest?.content === 'string' ? newest.content : ''
+    const proposes = newest?.role === 'assistant' && content.includes(PROPOSED_PREFIX)
+    previewed.push({ row, newestId: newest?.id, content, proposes })
   }
 
-  return result
+  const saved = await savedRepliesOf(
+    previewed.filter(({ proposes }) => proposes).map(({ row }) => row.id),
+  )
+
+  return previewed.map(({ row, newestId, content }) => ({
+    id: row.id,
+    type: row.type,
+    model: row.model,
+    title: row.title,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    lastMessagePreview: (saved.get(newestId ?? '') ?? content).slice(0, PREVIEW_LENGTH),
+    walkThrough: row.walkThrough,
+  }))
 }
 
 export interface ConversationTitle {

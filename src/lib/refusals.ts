@@ -13,7 +13,11 @@ export const EVENT_GONE = 'This event has been deleted.'
 export const SERIES_GONE = 'This series has been deleted.'
 /** What a drag or Move to… of `count` events says when one of them has gone. */
 export function movesGoneText(count: number): string {
-  return count > 1 ? 'Nothing was moved: an event has been deleted.' : EVENT_GONE
+  return bulkGoneText('moved', count)
+}
+/** The same for a change to several events at once, which writes all of them or none. */
+export function bulkGoneText(undone: 'moved' | 'deleted' | 'changed', count: number): string {
+  return count > 1 ? `Nothing was ${undone}: an event has been deleted.` : EVENT_GONE
 }
 /** The event is all-day, or has no start, so a time-based write cannot place it. */
 export const NO_TIME = 'This event has no time'

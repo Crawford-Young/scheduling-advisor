@@ -43,7 +43,8 @@ import {
   type TimeRefusal,
 } from '@/components/forms/save-on-current-time'
 import { NOTHING_MOVED } from '@/lib/time-changed'
-import { NOT_FOUND, movesGoneText } from '@/lib/refusals'
+import { NOT_FOUND, bulkGoneText, movesGoneText } from '@/lib/refusals'
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { noticeActionError } from '@/lib/action-error-notice'
 
 export interface SelectionToolbarProps {
@@ -180,11 +181,12 @@ export function SelectionToolbar({
   // Runs one bulk call: an error result or a thrown call (network, server
   // crash) toasts; success clears the selection; either way the grid resyncs.
   // A move refused for a time changed elsewhere says that instead of `failure`,
-  // and one of an event that has gone says `gone`.
+  // a call naming an event that has gone says `gone`, and one refused for a
+  // fixed event says so.
   async function run(
     call: () => Promise<BulkResult | TimeRefusal>,
     failure: string,
-    gone: string = failure,
+    gone: string,
   ): Promise<void> {
     if (inFlightRef.current) return
     inFlightRef.current = true
@@ -192,8 +194,9 @@ export function SelectionToolbar({
     try {
       const result = await call()
       if (timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
-      else if ('error' in result) toast.error(result.error === NOT_FOUND ? gone : failure)
-      else ctx.clear()
+      else if (!('error' in result)) ctx.clear()
+      else if (result.error === NOT_FOUND) toast.error(gone)
+      else toast.error(result.error === FIXED_EVENT_ERROR ? FIXED_EVENT_ERROR : failure)
     } catch (error) {
       if (!noticeActionError(error)) toast.error(failure)
     } finally {
@@ -232,7 +235,11 @@ export function SelectionToolbar({
   async function remove(): Promise<void> {
     const gate = await fixedGate('delete')
     if (gate === null) return
-    await run(() => deleteEvents({ ids, ...gate }), 'Could not delete events — calendar restored')
+    await run(
+      () => deleteEvents({ ids, ...gate }),
+      'Could not delete events — calendar restored',
+      bulkGoneText('deleted', ids.length),
+    )
   }
 
   function askDelete(): void {
@@ -249,6 +256,7 @@ export function SelectionToolbar({
     await run(
       () => editEvents({ ids, patch, ...gate }),
       'Could not edit events — calendar restored',
+      bulkGoneText('changed', ids.length),
     )
   }
 

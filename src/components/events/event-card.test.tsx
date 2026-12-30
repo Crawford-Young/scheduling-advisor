@@ -125,6 +125,30 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
   })
 
+  // sa#1173: several times or per-day variants read as short separate pieces.
+  it('lists the times, variants and end of a series that has several, under its days', () => {
+    renderCard(
+      seriesTableRow({
+        series: seriesActionsRow({
+          slots: [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }],
+          dayVariants: [{ weekday: 3, title: 'Drills' }],
+          until: '2026-08-01T12:00:00.000Z',
+        }),
+      }),
+    )
+    const days = screen.getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    expect(days.parentElement).toHaveTextContent(/^Habit · Mon, Wed, Fri$/)
+    const pieces = [...days.parentElement!.parentElement!.querySelectorAll('li')].map(
+      (item) => item.textContent,
+    )
+    expect(pieces).toEqual(['7:00 AM · 30m', '6:00 PM · 45m (Mon)', '1 variant', 'ends 8/1/2026'])
+  })
+
+  it('keeps a series with one time and no variants on one line, with no list', () => {
+    renderCard(seriesTableRow())
+    expect(card().querySelectorAll('li')).toHaveLength(0)
+  })
+
   it('types an untracked series "Repeating", not "Habit"', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
     expect(card()).toHaveTextContent(/Repeating · /)
