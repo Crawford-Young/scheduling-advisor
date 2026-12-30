@@ -8,6 +8,7 @@ import {
   editRequest,
   newDraft,
   problemText,
+  rebased,
   type DraftProblem,
   type EditedEvent,
 } from './event-draft'
@@ -170,7 +171,26 @@ describe('draftProblems', () => {
     ])
   })
 
+  it.each([
+    ['title', 'a\u0000b'],
+    ['location', 'a\ud800'],
+    ['description', '\udc00b'],
+  ])('finds text in the %s that the server cannot store', (field, text) => {
+    expect(problems({ [field]: text })).toEqual(['text_unstorable'])
+    expect(problems({ [field]: text }, event)).toEqual(['text_unstorable'])
+    expect(createRequest(ID, { ...draft, [field]: text })).toBeNull()
+  })
+
+  it('takes a whole surrogate pair, and leaves alone what was stored already', () => {
+    expect(problems({ title: 'Plants \ud83c\udf31' })).toEqual([])
+    const odd = { ...event, location: 'a\u0000' }
+    expect(draftProblems({ ...draftOf(odd), color: 'red' }, odd)).toEqual([])
+  })
+
   it('has a plain sentence for each', () => {
+    expect(problemText('text_unstorable')).toBe(
+      "Some of the text has a character that can't be saved. Please remove it.",
+    )
     expect(problemText('title_blank')).toBe('Give the event a title.')
     expect(problemText('end_not_after_start')).toBe('The end must be after the start.')
   })
@@ -229,6 +249,54 @@ describe('editRequest and deleteQuery', () => {
 
   it('are about the event alone when it is in no series', () => {
     expect(deleteQuery(event, { scope: 'series' })).toEqual({ scope: 'event' })
+  })
+})
+
+describe('rebased', () => {
+  /** Somewhere else the event was moved a day on, and given another place. */
+  const now: EditedEvent = {
+    ...event,
+    startAt: '2027-01-06T18:00:00.000Z',
+    endAt: '2027-01-06T19:00:00.000Z',
+    location: 'Shed',
+  }
+  const next = (typed: object, seen: EditedEvent = event) => {
+    const laid = rebased(seen, now, { ...draftOf(seen), ...typed })
+    const changes = changesOf(now, laid)
+    return changes && editRequest(now, changes, { scope: 'event' })
+  }
+
+  it('sends only the title when only that was typed, never the old time or place', () => {
+    expect(next({ title: 'Water all plants' })).toEqual({
+      scope: 'event',
+      timeSeen: { startAt: now.startAt, endAt: now.endAt, allDay: false },
+      title: 'Water all plants',
+    })
+  })
+
+  it('sends nothing when nothing was typed', () => {
+    expect(rebased(event, now, draft)).toEqual(draftOf(now))
+    expect(next({ location: ' Balcony ', startAt: '2027-01-05T16:00:00Z' })).toBeNull()
+  })
+
+  it('keeps every field the person changed', () => {
+    const typed = { location: 'Roof', description: '', color: null, fixed: true }
+    expect(next(typed)).toMatchObject({ location: 'Roof', description: null, fixed: true })
+    expect(rebased(event, now, { ...draft, ...typed })).toEqual({ ...draftOf(now), ...typed })
+  })
+
+  it.each([
+    ['start', { startAt: '2027-01-05T15:30:00.000Z' }],
+    ['end', { endAt: '2027-01-05T17:30:00.000Z' }],
+    ['being all day', { allDay: true }],
+  ])('keeps the whole time of the person who changed its %s', (_, typed) => {
+    const { startAt, endAt, allDay } = { ...draft, ...typed }
+    expect(rebased(event, now, { ...draft, ...typed })).toMatchObject({ startAt, endAt, allDay })
+  })
+
+  it('does not take what a list left out for a change', () => {
+    const { description: _, ...listed } = event
+    expect(rebased(listed, now, draftOf(listed)).description).toBe('Two cans')
   })
 })
 
