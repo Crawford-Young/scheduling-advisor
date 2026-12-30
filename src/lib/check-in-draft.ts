@@ -184,12 +184,17 @@ export function markDoneIfUnset(draft: ItemDraft): ItemDraft {
   return draft.status === null ? { ...draft, status: 'done' } : draft
 }
 
-/** Digits with something among or after them: "7.5", "1,000", "30,". */
-const MARKED_NUMBER = /^\d[\d\s.,']*$/
+/** Digits with a mark or a space around them: "7.5", ",5", "1,000", "30,". */
+const MARKED_NUMBER = /^[.,]?\d[\d\s.,']*$/
 const NOT_WHOLE = 'Enter a whole number in each field'
 
-/** One typed field, read by `parseTypedNumber`; a decimal only where the field takes one. */
-function parseValue(field: CheckInField, typed: string): number | { readonly error?: string } {
+/** Text that is no number: its own refusal, or none when the form's general one fits. */
+interface UnreadValue {
+  readonly error?: string
+}
+
+/** One typed field: a whole number, or what `parseTypedNumber` reads where decimals fit. */
+function parseValue(field: CheckInField, typed: string): number | UnreadValue {
   const text = typed.trim()
   if (field.inputMode === 'numeric') {
     if (WHOLE_NUMBER.test(text)) return Number(text)
@@ -202,10 +207,7 @@ function parseValue(field: CheckInField, typed: string): number | { readonly err
 }
 
 /** An item's numbers, or its refusal when the typed text has one of its own. */
-function parseValues(
-  dose: Dose,
-  values: readonly string[],
-): number[] | { readonly error?: string } {
+function parseValues(dose: Dose, values: readonly string[]): number[] | UnreadValue {
   const numbers: number[] = []
   for (const [i, field] of checkInFieldGroup(dose).fields.entries()) {
     const value = parseValue(field, values[i] ?? '')

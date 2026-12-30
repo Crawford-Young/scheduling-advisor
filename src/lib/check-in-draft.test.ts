@@ -425,6 +425,8 @@ describe('buildCheckInResults — typed minutes', () => {
     ['30.5', 'Enter a whole number in each field for Plank.'],
     ['1,234', 'Enter a whole number in each field for Plank.'],
     ['30,', 'Enter a whole number in each field for Plank.'],
+    [',5', 'Enter a whole number in each field for Plank.'],
+    ['1 000', 'Enter a whole number in each field for Plank.'],
     ['-1,000', 'Enter a number of 0 or more in each field for Plank.'],
   ])('refuses %s in a whole-number field, saying why', (value, error) => {
     expect(buildCheckInResults([HOLD], [draft({ status: 'done', values: [value, '30'] })])).toEqual(

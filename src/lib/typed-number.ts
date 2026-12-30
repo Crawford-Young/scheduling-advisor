@@ -10,7 +10,13 @@ const PLAIN = /^-?(?:\d+[.,]?\d*|[.,]\d+)$/
 const READS_TWO_WAYS = /^-?[1-9]\d{0,2}[.,]\d{3}$/
 const GROUPED = /^-?\d[\d\s.,']*$/
 
-export type TypedNumber = { readonly value: number } | { readonly error: string }
+interface ReadNumber {
+  readonly value: number
+}
+interface UnreadNumber {
+  readonly error: string
+}
+export type TypedNumber = ReadNumber | UnreadNumber
 
 /** What to type instead of a number such as "1,500": the whole number, or the decimal. */
 function twoWaysError(text: string): string {
