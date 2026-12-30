@@ -121,7 +121,7 @@ describe('PrivacyPage', () => {
     it('says what it keeps on the device', () => {
       const text = extensionText()
       expect(text).toContain(
-        'your sign-in to Cybond, your blocked sites, the last event times and titles it read, when it last checked and any pause you started',
+        'your sign-in to Cybond, your blocked sites, the last event times and titles it read, when it last checked, any pause you started and, at most until you close the browser, which tabs it has asked to move',
       )
       expect(text).toContain('stay in the browser')
     })

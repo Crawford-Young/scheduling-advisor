@@ -100,4 +100,4 @@ The extension signs in through the MCP OAuth server (`docs/agents/mcp-oauth.md`)
 
 ## What the privacy page promises
 
-`/privacy#browser-extension` is written for a store listing to link to. It says the extension reads the blocked sites and open times, keeps its token, the last answer and a pause on the device, and the numbers of the tabs it asked to move until the browser closes, roughly how often it asks Cybond, what site access and the access to Cybond let the browser tell it, and that it sends nothing about the sites visited. Change the extension or this endpoint and that section together, with its date.
+`/privacy#browser-extension` is written for a store listing to link to. It says the extension reads the blocked sites and open times, keeps its token, the last answer and a pause on the device, and, at most until the browser closes, the numbers of the tabs it asked to move, roughly how often it asks Cybond, what site access and the access to Cybond let the browser tell it, and that it sends nothing about the sites visited. Change the extension or this endpoint and that section together, with its date.
