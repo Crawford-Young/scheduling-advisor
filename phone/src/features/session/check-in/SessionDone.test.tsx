@@ -1,0 +1,111 @@
+import { screen, userEvent } from '@testing-library/react-native'
+import { useReducedMotion } from 'react-native-reanimated'
+import { SessionDone, type SessionDoneProps } from './SessionDone'
+import { renderScreen } from './testing'
+
+// Its native half is missing in Jest.
+jest.mock('react-native-reanimated', () => ({
+  __esModule: true,
+  default: { View: jest.requireActual<typeof import('react-native')>('react-native').View },
+  useReducedMotion: jest.fn(),
+}))
+
+const WAITING = "Saved on this phone. It will be sent when you're online."
+const onClose = jest.fn()
+
+async function show(props: Partial<SessionDoneProps> = {}): Promise<void> {
+  await renderScreen(
+    <SessionDone
+      answer="did"
+      progress={{ text: '2 of 3 this week', segments: 3, filled: 2 }}
+      next="Read a chapter at 7:15 PM"
+      delivery="sent"
+      onClose={onClose}
+      {...props}
+    />,
+  )
+}
+
+function confetti(): number {
+  return screen.queryAllByTestId('confetti', { includeHiddenElements: true }).length
+}
+
+function circles(state: 'filled' | 'open'): number {
+  return screen.queryAllByTestId(`circle-${state}`, { includeHiddenElements: true }).length
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  jest.mocked(useReducedMotion).mockReturnValue(false)
+})
+
+describe('SessionDone', () => {
+  it('counts the week in words and circles, and names what is next', async () => {
+    await show()
+
+    expect(screen.getByRole('header', { name: "That's 2 of 3" })).toBeOnTheScreen()
+    expect(circles('filled')).toBe(2)
+    expect(circles('open')).toBe(1)
+    expect(screen.getByText('Read a chapter at 7:15 PM')).toBeOnTheScreen()
+  })
+
+  it('leaves the circles out for a target too large to draw', async () => {
+    await show({ progress: { text: '4 of 9 this week', segments: null, filled: 4 } })
+
+    expect(screen.getByRole('header', { name: "That's 4 of 9" })).toBeOnTheScreen()
+    expect(circles('filled') + circles('open')).toBe(0)
+  })
+
+  it('has a plain line without a weekly count, and nothing for no next', async () => {
+    await show({ progress: null, next: null })
+
+    expect(screen.getByRole('header', { name: "That's done" })).toBeOnTheScreen()
+    expect(screen.queryByText('Next')).toBeNull()
+  })
+
+  it('does not celebrate a session that was skipped', async () => {
+    await show({ answer: 'didnt' })
+
+    expect(screen.getByRole('header', { name: 'Checked in' })).toBeOnTheScreen()
+    expect(screen.getByText('2 of 3 this week')).toBeOnTheScreen()
+    expect(confetti()).toBe(0)
+
+    await show({ answer: 'didnt', progress: null })
+    expect(screen.queryByText('2 of 3 this week')).toBeNull()
+  })
+
+  it('says where the check-in is', async () => {
+    await show()
+    expect(screen.getByText('Your check-in is saved.')).toBeOnTheScreen()
+
+    await show({ delivery: 'waiting' })
+    expect(screen.getByText(WAITING)).toBeOnTheScreen()
+    expect(screen.queryByText('Your check-in is saved.')).toBeNull()
+  })
+
+  it('has a little confetti, hidden from the screen reader and from touches', async () => {
+    await show()
+
+    expect(confetti()).toBe(1)
+    expect(screen.queryByTestId('confetti')).toBeNull()
+    expect(
+      screen.getByTestId('confetti', { includeHiddenElements: true }).props.pointerEvents,
+    ).toBe('none')
+  })
+
+  it('has none with reduced motion', async () => {
+    jest.mocked(useReducedMotion).mockReturnValue(true)
+
+    await show()
+
+    expect(confetti()).toBe(0)
+  })
+
+  it('goes back to Today', async () => {
+    await show()
+
+    await userEvent.press(screen.getByRole('button', { name: 'Back to Today' }))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
