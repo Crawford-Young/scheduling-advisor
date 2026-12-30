@@ -1,0 +1,214 @@
+import {
+  changesOf,
+  draftOf,
+  newDraft,
+  rebased,
+  type EditedEvent,
+  type EventDraft,
+} from './event-draft'
+import {
+  dayTimeText,
+  endedAt,
+  lengthsWith,
+  minuteLabel,
+  minutesWith,
+  quarterAt,
+  startedAt,
+  withAllDay,
+} from './event-form'
+
+const ZONE = 'Europe/Berlin'
+const DAY = '2027-01-05'
+const NEXT = '2027-01-06'
+
+/** A draft from 22:30 on, 45 minutes long. */
+const LATE = newDraft({ day: DAY, minute: 22 * 60 + 30, timeZone: ZONE })
+const instant = (text: string): string => new Date(text).toISOString()
+const timeOf = ({ startAt, endAt, allDay }: EventDraft): object => ({ startAt, endAt, allDay })
+
+describe('startedAt', () => {
+  it('moves the end along, to the minute', () => {
+    expect(timeOf(startedAt(LATE, { day: NEXT, minute: 7 * 60 + 5 }, ZONE))).toEqual({
+      startAt: instant('2027-01-06T07:05+01:00'),
+      endAt: instant('2027-01-06T07:50+01:00'),
+      allDay: false,
+    })
+  })
+
+  it('gives an event without an end the usual length', () => {
+    const open = { ...LATE, endAt: null }
+    expect(startedAt(open, { day: DAY, minute: 600 }, ZONE).endAt).toBe(
+      instant('2027-01-05T10:45+01:00'),
+    )
+    const none = { ...LATE, startAt: null, endAt: null }
+    expect(startedAt(none, { day: DAY, minute: 600 }, ZONE).startAt).toBe(
+      instant('2027-01-05T10:00+01:00'),
+    )
+  })
+
+  it('keeps the days of an all-day event', () => {
+    const trip = endedAt(withAllDay(LATE, true, ZONE, 0), { day: NEXT, minute: 0 }, ZONE)
+    expect(timeOf(startedAt(trip, { day: '2027-01-10', minute: 0 }, ZONE))).toEqual({
+      startAt: instant('2027-01-10T00:00+01:00'),
+      endAt: instant('2027-01-11T23:59+01:00'),
+      allDay: true,
+    })
+  })
+})
+
+describe('endedAt', () => {
+  it('takes a time after the start on the same day', () => {
+    expect(endedAt(LATE, { day: DAY, minute: 23 * 60 }, ZONE).endAt).toBe(
+      instant('2027-01-05T23:00+01:00'),
+    )
+  })
+
+  it('takes a time before the start as one of the next day', () => {
+    const over = endedAt(LATE, { day: DAY, minute: 30 }, ZONE)
+    expect(over.endAt).toBe(instant('2027-01-06T00:30+01:00'))
+    // And comes back from there when the time is after the start again.
+    expect(endedAt(over, { day: NEXT, minute: 23 * 60 }, ZONE).endAt).toBe(
+      instant('2027-01-05T23:00+01:00'),
+    )
+  })
+
+  it('takes a day that was chosen as it is', () => {
+    const later = endedAt(LATE, { day: '2027-01-07', minute: 23 * 60 }, ZONE)
+    expect(later.endAt).toBe(instant('2027-01-07T23:00+01:00'))
+    expect(endedAt(later, { day: '2027-01-07', minute: 60 }, ZONE).endAt).toBe(
+      instant('2027-01-07T01:00+01:00'),
+    )
+    expect(endedAt(LATE, { day: '2027-01-04', minute: 23 * 60 }, ZONE).endAt).toBe(
+      instant('2027-01-04T23:00+01:00'),
+    )
+  })
+
+  it('ends an all-day event at the end of the day', () => {
+    const day = withAllDay(LATE, true, ZONE, 0)
+    expect(endedAt(day, { day: NEXT, minute: 0 }, ZONE).endAt).toBe(
+      instant('2027-01-06T23:59+01:00'),
+    )
+  })
+
+  it('has nothing to end without a start', () => {
+    const none = { ...LATE, startAt: null, endAt: null }
+    expect(endedAt(none, { day: DAY, minute: 600 }, ZONE)).toBe(none)
+  })
+})
+
+describe('withAllDay', () => {
+  it('takes the days the event is on, and comes back to a time', () => {
+    const over = endedAt(LATE, { day: DAY, minute: 30 }, ZONE)
+    const day = withAllDay(over, true, ZONE, 0)
+    expect(timeOf(day)).toEqual({
+      startAt: instant('2027-01-05T00:00+01:00'),
+      endAt: instant('2027-01-06T23:59+01:00'),
+      allDay: true,
+    })
+    expect(timeOf(withAllDay(day, false, ZONE, 600))).toEqual({
+      startAt: instant('2027-01-05T10:00+01:00'),
+      endAt: instant('2027-01-05T10:45+01:00'),
+      allDay: false,
+    })
+  })
+
+  it('keeps an event that ends at midnight on its own day', () => {
+    const toMidnight = endedAt(LATE, { day: NEXT, minute: 0 }, ZONE)
+    expect(withAllDay(toMidnight, true, ZONE, 0).endAt).toBe(instant('2027-01-05T23:59+01:00'))
+  })
+
+  it('takes the day of the start when there is no end, and nothing without a start', () => {
+    const open = { ...LATE, endAt: null }
+    expect(withAllDay(open, true, ZONE, 0).endAt).toBe(instant('2027-01-05T23:59+01:00'))
+    const none = { ...LATE, startAt: null, endAt: null }
+    expect(withAllDay(none, true, ZONE, 0)).toBe(none)
+  })
+})
+
+describe('a draft whose event was changed elsewhere (rebased)', () => {
+  const OLD: EditedEvent = {
+    title: 'Pottery',
+    startAt: instant('2027-01-05T17:00Z'),
+    endAt: instant('2027-01-05T18:00Z'),
+    allDay: false,
+    location: 'Mill Lane',
+    description: null,
+    color: null,
+    fixed: false,
+    seriesId: null,
+  }
+  const NOW: EditedEvent = {
+    ...OLD,
+    startAt: instant('2027-01-05T19:00Z'),
+    endAt: instant('2027-01-05T20:00Z'),
+    location: 'Oak Street',
+    color: 'teal',
+  }
+  const draft = { ...OLD, location: 'Mill Lane', description: '' }
+
+  it('keeps what the person changed, and takes the rest as it is now', () => {
+    expect(rebased(OLD, NOW, { ...draft, title: 'Clay' })).toMatchObject({
+      title: 'Clay',
+      startAt: NOW.startAt,
+      endAt: NOW.endAt,
+      location: 'Oak Street',
+      color: 'teal',
+      fixed: false,
+    })
+  })
+
+  it('keeps a time as a whole', () => {
+    const longer = { ...draft, endAt: instant('2027-01-05T18:30Z') }
+    expect(rebased(OLD, NOW, longer)).toMatchObject({
+      startAt: OLD.startAt,
+      endAt: longer.endAt,
+      allDay: false,
+    })
+  })
+
+  it('sends only the title a second time after the time was changed elsewhere', () => {
+    const draft = rebased(OLD, NOW, { ...draftOf(OLD), title: 'Clay' })
+
+    expect(changesOf(NOW, draft)).toEqual({ title: 'Clay' })
+    expect(draft.startAt).toBe(NOW.startAt)
+  })
+})
+
+describe('the words', () => {
+  it.each([
+    [DAY, 'Tue, 6:30 PM'],
+    ['2027-01-11', 'Mon, 6:30 PM'],
+    ['2027-01-12', 'Tue, Jan 12, 6:30 PM'],
+    ['2027-01-04', 'Mon, Jan 4, 6:30 PM'],
+    ['2028-01-05', 'Wed, Jan 5, 2028, 6:30 PM'],
+  ])('names %s shortly while no other day has that name', (day, text) => {
+    const { startAt } = newDraft({ day, minute: 18 * 60 + 30, timeZone: ZONE })
+    expect(dayTimeText(startAt, { today: DAY, timeZone: ZONE, use24h: false })).toBe(text)
+  })
+
+  it('leaves out the time of an all-day event, and has words for none', () => {
+    const clock = { today: DAY, timeZone: ZONE, use24h: true }
+    expect(dayTimeText(LATE.startAt, clock)).toBe('Tue, 22:30')
+    expect(dayTimeText(LATE.startAt, clock, true)).toBe('Tue')
+    expect(dayTimeText(null, clock)).toBe('Not set')
+  })
+
+  it('has two digits for a minute', () => {
+    expect([0, 5, 45].map(minuteLabel)).toEqual(['00', '05', '45'])
+  })
+})
+
+it('offers a length or a minute that is not on the list where it belongs', () => {
+  expect(lengthsWith(45)).toEqual([15, 30, 45, 60, 90, 120, 180, 240])
+  expect(lengthsWith(50)).toEqual([15, 30, 45, 50, 60, 90, 120, 180, 240])
+  expect(minutesWith(30)).toEqual([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55])
+  expect(minutesWith(59)).toHaveLength(13)
+})
+
+it('finds the quarter hour under a finger', () => {
+  expect(quarterAt(0)).toBe(0)
+  expect(quarterAt(629.9)).toBe(615)
+  expect(quarterAt(630)).toBe(630)
+  expect(quarterAt(-3)).toBe(0)
+  expect(quarterAt(1500)).toBe(1425)
+})

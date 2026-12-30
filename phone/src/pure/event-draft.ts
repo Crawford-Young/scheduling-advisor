@@ -102,6 +102,26 @@ export function changesOf(event: EditedEvent, draft: EventDraft): EventChanges |
   return Object.keys(changes).length === 0 ? null : changes
 }
 
+/**
+ * The draft of an event that is another one by now: what the person changed of the event they saw,
+ * laid over the event as it is. A time is one thing: with any part of it changed, it is theirs.
+ */
+export function rebased(seen: EditedEvent, now: EditedEvent, draft: EventDraft): EventDraft {
+  const changes = changesOf(seen, draft) ?? {}
+  const { startAt, endAt, allDay } = draft
+  const isTimed = 'startAt' in changes || 'endAt' in changes || 'allDay' in changes
+  return {
+    ...draftOf(now),
+    ...(isTimed && { startAt, endAt, allDay }),
+    // As typed, with the spaces still at the end of it.
+    ...('title' in changes && { title: draft.title }),
+    ...('location' in changes && { location: draft.location }),
+    ...('description' in changes && { description: draft.description }),
+    ...('color' in changes && { color: draft.color }),
+    ...('fixed' in changes && { fixed: draft.fixed }),
+  }
+}
+
 export type DraftProblem =
   | 'title_blank'
   | 'title_too_long'
