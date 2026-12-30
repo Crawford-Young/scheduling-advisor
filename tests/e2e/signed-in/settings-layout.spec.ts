@@ -11,6 +11,7 @@ const PHONE_VIEWPORT = { width: 375, height: 812 }
 const SIDEWAYS_VIEWPORT = { width: 844, height: 340 }
 // Under 18rem tall (400% zoom), where a stuck bar would cover most of the page.
 const ZOOMED_VIEWPORT = { width: 320, height: 256 }
+const LARGE_TEXT_VIEWPORT = { width: 390, height: 844 }
 const MIN_TOUCH_TARGET_PX = 44
 // Each hydration probe waits this long for the bar before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
@@ -125,30 +126,42 @@ test('the save bar scrolls with the page only in a very short window', async ({ 
   await saveBar(page).getByRole('button', { name: 'Discard' }).click()
 })
 
-test('a control reached by Tab is never under the save bar', async ({ page }) => {
-  await addDayAfterHydration(page, 'Wednesday')
-  const last = page.getByRole('button', { name: 'Delete account' })
-  await page.getByRole('textbox', { name: 'Name', exact: true }).focus()
-  for (const key of ['Tab', 'Shift+Tab']) {
-    const end = key === 'Tab' ? last : page.getByRole('textbox', { name: 'Name', exact: true })
-    for (let press = 0; press < MAX_TAB_PRESSES; press += 1) {
-      await page.keyboard.press(key)
-      // Polled: the scroller scrolls smoothly.
-      await expect
-        .poll(() =>
-          saveBar(page).evaluate((bar) => {
-            const focused = document.activeElement as HTMLElement
-            if (focused.closest('[data-settings-form]') === null || bar.contains(focused)) return 0
-            return focused.getBoundingClientRect().bottom - bar.getBoundingClientRect().top
-          }),
-        )
-        .toBeLessThanOrEqual(EPSILON_PX)
-      if (await end.evaluate((el) => el === document.activeElement)) break
+for (const [name, fontPx] of [
+  ['normal', 16],
+  ['200%', 32],
+] as const) {
+  test(`a control reached by Tab is never under the save bar at ${name} text`, async ({ page }) => {
+    await page.setViewportSize(LARGE_TEXT_VIEWPORT)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Page.setFontSizes', { fontSizes: { standard: fontPx, fixed: fontPx } })
+    await addDayAfterHydration(page, 'Wednesday')
+    await expect(saveBar(page).getByRole('button', { name: 'Discard' })).toBeInViewport({
+      ratio: 1,
+    })
+    const last = page.getByRole('button', { name: 'Delete account' })
+    await page.getByRole('textbox', { name: 'Name', exact: true }).focus()
+    for (const key of ['Tab', 'Shift+Tab']) {
+      const end = key === 'Tab' ? last : page.getByRole('textbox', { name: 'Name', exact: true })
+      for (let press = 0; press < MAX_TAB_PRESSES; press += 1) {
+        await page.keyboard.press(key)
+        // Polled: the scroller scrolls smoothly.
+        await expect
+          .poll(() =>
+            saveBar(page).evaluate((bar) => {
+              const focused = document.activeElement as HTMLElement
+              if (focused.closest('[data-settings-form]') === null || bar.contains(focused))
+                return 0
+              return focused.getBoundingClientRect().bottom - bar.getBoundingClientRect().top
+            }),
+          )
+          .toBeLessThanOrEqual(EPSILON_PX)
+        if (await end.evaluate((el) => el === document.activeElement)) break
+      }
+      await expect(end).toBeFocused()
     }
-    await expect(end).toBeFocused()
-  }
-  await saveBar(page).getByRole('button', { name: 'Discard' }).click()
-})
+    await saveBar(page).getByRole('button', { name: 'Discard' }).click()
+  })
+}
 
 test('nothing in Day overrides runs past its right edge with a day open for editing', async ({
   page,

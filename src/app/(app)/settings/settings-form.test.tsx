@@ -322,6 +322,19 @@ describe('the save bar', () => {
     expect(document.activeElement).toHaveAttribute('data-settings-form')
   })
 
+  it('scrolls a field that takes focus into view, whose own scroll follows only the caret', async () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    renderForm()
+    const name = screen.getByRole('textbox', { name: 'Name' })
+    await userEvent.click(name)
+    expect(scroll.mock.contexts).toEqual([name])
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+    scroll.mockClear()
+    act(() => document.querySelector<HTMLElement>('[data-settings-form]')!.focus())
+    expect(scroll).not.toHaveBeenCalled()
+    scroll.mockRestore()
+  })
+
   it('does not take focus on first render', () => {
     renderForm()
     expect(document.body).toHaveFocus()
