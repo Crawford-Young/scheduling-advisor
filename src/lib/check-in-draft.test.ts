@@ -405,3 +405,41 @@ describe('buildCheckInResults', () => {
     })
   })
 })
+
+describe('buildCheckInResults — typed minutes', () => {
+  const typed = (value: string): ReturnType<typeof buildCheckInResults> =>
+    buildCheckInResults([DURATION], [draft({ status: 'done', values: [value], weight: '' })])
+
+  it.each(['22,5', '22.5'])('reads %s as 22.5', (value) => {
+    expect(typed(value)).toMatchObject({ results: [{ actual: { minutes: 22.5 } }] })
+  })
+
+  it('says what to type for a number that reads two ways', () => {
+    expect(typed('1,000')).toEqual({
+      error: 'Write 1000 or 1 instead of 1,000 for Walk.',
+      itemId: 'walk',
+    })
+  })
+
+  it('refuses a comma in a whole-number field', () => {
+    expect(
+      buildCheckInResults([HOLD], [draft({ status: 'done', values: ['30,5', '30'] })]),
+    ).toMatchObject({ itemId: HOLD.id })
+  })
+
+  it('pre-fills planned minutes so that they read back as planned', () => {
+    const planned = item({ id: 'walk', name: 'Walk', dose: { kind: 'duration', minutes: 1.125 } })
+    const started = { ...initialItemDraft(planned, undefined), status: 'done' as const }
+    expect(buildCheckInResults([planned], [started])).toMatchObject({
+      results: [{ actual: { minutes: 1.125 } }],
+    })
+  })
+})
+
+describe('buildCheckInResults — minutes that are no number', () => {
+  it.each(['', 'abc', '-5'])('refuses %j in the field’s own words', (value) => {
+    expect(
+      buildCheckInResults([DURATION], [draft({ status: 'done', values: [value], weight: '' })]),
+    ).toEqual({ error: 'Enter a number of 0 or more in each field for Walk.', itemId: 'walk' })
+  })
+})

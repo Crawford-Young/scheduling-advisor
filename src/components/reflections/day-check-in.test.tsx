@@ -958,7 +958,7 @@ describe('DayCheckIn — goal values', () => {
   }
 
   function distance(): HTMLElement {
-    return screen.getByRole('spinbutton', { name: 'Run distance (km), Walk' })
+    return screen.getByRole('textbox', { name: 'Run distance (km), Walk' })
   }
 
   it('shows "For your goals" under each linked row, named for the row', () => {
@@ -972,7 +972,7 @@ describe('DayCheckIn — goal values', () => {
 
   it('gives the same measure on two rows its own name and id per row', () => {
     renderGoals([WALK, READ], { [WALK_ID]: DISTANCE, [READ_ID]: DISTANCE })
-    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    const read = screen.getByRole('textbox', { name: 'Run distance (km), Read' })
     expect(distance().id).not.toBe(read.id)
   })
 
@@ -981,7 +981,7 @@ describe('DayCheckIn — goal values', () => {
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.click(choice('Read', 'Did'))
     fireEvent.change(distance(), { target: { value: '8' } })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Pages read (pages), Read' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pages read (pages), Read' }), {
       target: { value: '30' },
     })
     await pressSave()
@@ -1107,7 +1107,7 @@ describe('DayCheckIn — goal values', () => {
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.click(choice('Read', 'Did'))
     fireEvent.change(distance(), { target: { value: '8' } })
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Pages read (pages), Read' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pages read (pages), Read' }), {
       target: { value: '30' },
     })
     await pressSave()
@@ -1138,7 +1138,7 @@ describe('DayCheckIn — goal values', () => {
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.click(choice('Read', 'Did'))
     fireEvent.change(distance(), { target: { value: '8' } })
-    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    const read = screen.getByRole('textbox', { name: 'Run distance (km), Read' })
     fireEvent.change(read, { target: { value: '9' } })
     await pressSave()
     expect(alertText()).toBe('Enter zero or more for Run distance')
@@ -1151,7 +1151,7 @@ describe('DayCheckIn — goal values', () => {
     renderGoals([WALK, READ], { [WALK_ID]: DISTANCE, [READ_ID]: DISTANCE })
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.click(choice('Read', 'Did'))
-    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    const read = screen.getByRole('textbox', { name: 'Run distance (km), Read' })
     fireEvent.change(read, { target: { value: '-2' } })
     await pressSave()
     expect(read).toHaveAttribute('aria-invalid', 'true')

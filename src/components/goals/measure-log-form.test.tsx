@@ -67,7 +67,7 @@ describe('MeasureLogForm', () => {
       note: 'After run',
     })
     expect(f.getByRole('status')).toHaveTextContent('Logged.')
-    expect(f.getByLabelText('Value (lb)')).toHaveValue(null)
+    expect(f.getByLabelText('Value (lb)')).toHaveValue('')
     expect(f.getByLabelText('Note (optional)')).toHaveValue('')
   })
 
@@ -155,7 +155,7 @@ describe('MeasureLogForm', () => {
       </>,
     )
     expect(form('Log Reading').getByLabelText('Value (pages)')).toBeInTheDocument()
-    expect(form('Log Push-ups').getByLabelText('Value')).toHaveAttribute('step', '1')
+    expect(form('Log Push-ups').getByLabelText('Value')).toHaveAttribute('inputmode', 'numeric')
   })
 
   it('refuses an empty or negative value next to the field without calling the server', async () => {
@@ -238,7 +238,7 @@ describe('MeasureLogForm', () => {
     await user.type(f.getByLabelText('Value (lb)'), '170')
     await user.click(f.getByRole('button', { name: 'Log' }))
     expect(await f.findByRole('alert')).toHaveTextContent('You can only log the last 365 days')
-    expect(f.getByLabelText('Value (lb)')).toHaveValue(170)
+    expect(f.getByLabelText('Value (lb)')).toHaveValue('170')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
@@ -252,7 +252,7 @@ describe('MeasureLogForm', () => {
     expect(await f.findByRole('alert')).toHaveTextContent('Could not log the entry. Try again.')
     // The error renders inside the transition; `pending` clears on a later commit.
     await waitFor(() => expect(f.getByRole('button', { name: 'Log' })).toBeEnabled())
-    expect(f.getByLabelText('Value (lb)')).toHaveValue(170)
+    expect(f.getByLabelText('Value (lb)')).toHaveValue('170')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
@@ -272,7 +272,7 @@ describe('MeasureLogForm', () => {
       const onSaved = vi.fn()
       render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} onSaved={onSaved} />)
       const f = form(EDIT)
-      expect(f.getByLabelText('Value (lb)')).toHaveValue(176.4)
+      expect(f.getByLabelText('Value (lb)')).toHaveValue('176.4')
       expect(f.getByLabelText('Date')).toHaveValue('2027-02-14')
       expect(f.getByLabelText('Note (optional)')).toHaveValue('Morning')
       await user.clear(f.getByLabelText('Note (optional)'))
@@ -346,7 +346,7 @@ describe('MeasureLogForm', () => {
         />,
       )
       const f = form('Edit Run entry')
-      expect(f.getByLabelText('Value (mi)')).toHaveValue(11.18)
+      expect(f.getByLabelText('Value (mi)')).toHaveValue('11.18')
       expect(f.getByLabelText('Note (optional)')).toHaveValue('')
       await user.click(f.getByRole('button', { name: 'Save' }))
       await waitFor(() => expect(updateMock).toHaveBeenCalled())
@@ -363,8 +363,8 @@ describe('MeasureLogForm', () => {
         />,
       )
       const f = form('Edit Sleep entry')
-      expect(f.getByLabelText('Hours')).toHaveValue(7)
-      expect(f.getByLabelText('Minutes')).toHaveValue(30)
+      expect(f.getByLabelText('Hours')).toHaveValue('7')
+      expect(f.getByLabelText('Minutes')).toHaveValue('30')
       await user.click(f.getByRole('button', { name: 'Save' }))
       await waitFor(() => expect(updateMock).toHaveBeenCalled())
       expect(updateMock.mock.lastCall?.[0]).toEqual({
@@ -422,5 +422,93 @@ describe('MeasureLogForm', () => {
       expect(onSaved).not.toHaveBeenCalled()
       expect(refreshMock).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('MeasureLogForm typed numbers', () => {
+  it.each(['82,5', '82.5'])('logs %s as 82.5', async (typed) => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure({ inputUnit: 'kg' })} today={TODAY} />)
+    const value = form().getByLabelText('Value (kg)')
+    expect(value).toHaveAttribute('inputmode', 'decimal')
+    await user.type(value, typed)
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    await waitFor(() => expect(logMock).toHaveBeenCalled())
+    expect(logMock.mock.calls[0]![0]).toMatchObject({ value: 82.5 })
+  })
+
+  it.each([
+    ['1,000', 'Write 1000 or 1 instead of 1,000'],
+    ['1.000,5', 'Write it without thousands marks, like 1000.5'],
+    ['abc', 'Enter a number'],
+  ])('keeps %s in the box and says why it is not saved', async (typed, message) => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure({ inputUnit: 'kg' })} today={TODAY} />)
+    const value = form().getByLabelText('Value (kg)')
+    await user.type(value, typed)
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    expect(form().getByText(message)).toBeInTheDocument()
+    expect(value).toHaveValue(typed)
+    expect(value).toHaveAttribute('aria-invalid', 'true')
+    expect(logMock).not.toHaveBeenCalled()
+  })
+
+  it('reads a comma in hours, and marks only the box it cannot read', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    const hours = form().getByLabelText('Hours')
+    const minutes = form().getByLabelText('Minutes')
+    await user.type(hours, '1,5')
+    await user.type(minutes, 'x')
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    expect(form().getByText('Enter a number')).toBeInTheDocument()
+    expect(minutes).toHaveAttribute('aria-invalid', 'true')
+    expect(hours).not.toHaveAttribute('aria-invalid')
+    expect(logMock).not.toHaveBeenCalled()
+
+    await user.clear(minutes)
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    await waitFor(() => expect(logMock).toHaveBeenCalled())
+    expect(logMock.mock.calls[0]![0]).toMatchObject({ value: 90 })
+  })
+
+  it('saves an edit of the note on an entry with three decimals', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ dimension: 'free', freeUnit: 'l', inputUnit: null })}
+        today={TODAY}
+        entry={{ ...ENTRY, value: 1.125, typed: 1.125 }}
+      />,
+    )
+    const f = form('Edit Weight entry')
+    await user.type(f.getByLabelText('Note (optional)'), '!')
+    await user.click(f.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateMock).toHaveBeenCalled())
+    expect(updateMock.mock.calls[0]![0]).toMatchObject({ value: 1.125 })
+  })
+
+  it.each([
+    ['Hours', 'x', 'Enter a number'],
+    ['Minutes', '-5', 'Enter zero or more'],
+    ['Hours', '-1', 'Enter zero or more'],
+  ])('refuses %s of %s and marks that box', async (label, typed, message) => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    await user.type(form().getByLabelText(label), typed)
+    await user.click(form().getByRole('button', { name: 'Log' }))
+    expect(form().getByText(message)).toBeInTheDocument()
+    expect(form().getByLabelText(label)).toHaveAttribute('aria-invalid', 'true')
+    expect(logMock).not.toHaveBeenCalled()
   })
 })

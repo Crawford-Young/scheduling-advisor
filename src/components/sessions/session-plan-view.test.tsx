@@ -1245,7 +1245,7 @@ describe('SessionPlanView — check-in', () => {
       'aria-checked',
       'true',
     )
-    expect(within(goblet).getByLabelText('Set 3')).toHaveValue(4)
+    expect(within(goblet).getByLabelText('Set 3')).toHaveValue('4')
     expect(within(goblet).getByLabelText('Weight')).toHaveValue('30 lb')
     expect(within(goblet).getByLabelText('Note (optional)')).toHaveValue('Grip')
     // An item the saved check-in lacks starts from the plan, unchosen.
@@ -1408,7 +1408,7 @@ describe('SessionPlanView — check-in', () => {
       />,
     )
     // Set 4 prefills from the plan, so the draft is not what was saved.
-    expect(within(checkInItem('Goblet squat')).getByLabelText('Set 4')).toHaveValue(8)
+    expect(within(checkInItem('Goblet squat')).getByLabelText('Set 4')).toHaveValue('8')
     expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
     unmount()
 
@@ -1856,7 +1856,7 @@ describe('SessionPlanView — details column on wide screens', () => {
     setWide(true)
     const details = screen.getByRole('group', { name: 'Details, Push-up' })
     fireEvent.change(within(details).getByLabelText('Set 1'), { target: { value: '4' } })
-    expect(within(details).getByLabelText('Set 1')).toHaveValue(4)
+    expect(within(details).getByLabelText('Set 1')).toHaveValue('4')
   })
 
   it('shows cues but no check-in fields, in the row or the column, without a time', () => {
@@ -1871,11 +1871,11 @@ describe('SessionPlanView — details column on wide screens', () => {
         durationMin={null}
       />,
     )
-    expect(within(openDetails('Push-up')).queryByRole('spinbutton')).not.toBeInTheDocument()
+    expect(within(openDetails('Push-up')).queryByRole('textbox')).not.toBeInTheDocument()
     setWide(true)
     const column = screen.getByRole('group', { name: 'Details, Push-up' })
     expect(screen.getByRole('list', { name: 'Plan items' })).not.toContainElement(column)
-    expect(within(column).queryByRole('spinbutton')).not.toBeInTheDocument()
+    expect(within(column).queryByRole('textbox')).not.toBeInTheDocument()
   })
 
   it('says how to fill the column once its row is closed', () => {
@@ -2168,7 +2168,7 @@ describe('SessionPlanView — goal values', () => {
     const user = userEvent.setup()
     renderView()
     await user.click(screen.getByRole('radio', { name: 'Done' }))
-    await user.type(screen.getByRole('spinbutton', { name: 'Run distance (km)' }), '8')
+    await user.type(screen.getByRole('textbox', { name: 'Run distance (km)' }), '8')
     vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: 'Failed to save measures' })
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Failed to save measures')).toBeInTheDocument()
@@ -2193,7 +2193,7 @@ describe('SessionPlanView — goal values', () => {
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
     expect(logCheckInMeasures).not.toHaveBeenCalled()
 
-    await user.type(screen.getByRole('spinbutton', { name: 'Run distance (km)' }), '8')
+    await user.type(screen.getByRole('textbox', { name: 'Run distance (km)' }), '8')
     expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Saved.')).toBeInTheDocument()
@@ -2206,7 +2206,7 @@ describe('SessionPlanView — goal values', () => {
     const user = userEvent.setup()
     renderView()
     await user.click(screen.getByRole('radio', { name: 'Done' }))
-    const distance = screen.getByRole('spinbutton', { name: 'Run distance (km)' })
+    const distance = screen.getByRole('textbox', { name: 'Run distance (km)' })
     await user.type(distance, '-2')
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Enter zero or more for Run distance')).toBeInTheDocument()
@@ -2469,7 +2469,7 @@ describe('SessionPlanView — editing the plan', () => {
       press('Skip session')
       const result = screen.getByRole('radiogroup', { name: 'Result, Push-up' })
       fireEvent.click(within(result).getByRole('radio', { name: 'Done' }))
-      expect(screen.getByLabelText('Set 1')).toHaveValue(7)
+      expect(screen.getByLabelText('Set 1')).toHaveValue('7')
 
       press('Skip session')
       await act(async () => press('Save check-in'))
@@ -2521,9 +2521,9 @@ describe('SessionPlanView — editing the plan', () => {
       await saveAndRefresh(rerender)
 
       expect(result('Push-up', 'Partly')).not.toBeChecked()
-      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(5)
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue('5')
       expect(result('Side plank', 'Partly')).toBeChecked()
-      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue(22)
+      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue('22')
     })
 
     it('keeps typed results when only the name and a cue were fixed', async () => {
@@ -2537,7 +2537,7 @@ describe('SessionPlanView — editing the plan', () => {
       await saveAndRefresh(rerender)
 
       expect(result('Press-up', 'Partly')).toBeChecked()
-      expect(within(openDetails('Press-up')).getByLabelText('Set 1')).toHaveValue(7)
+      expect(within(openDetails('Press-up')).getByLabelText('Set 1')).toHaveValue('7')
     })
 
     it('forgets a check-in error once the editor opens, since it can name an old exercise', () => {
@@ -2565,7 +2565,7 @@ describe('SessionPlanView — editing the plan', () => {
 
       expect(result('Bench press', 'Partly')).not.toBeChecked()
       expect(result('Side plank', 'Partly')).toBeChecked()
-      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue(22)
+      expect(within(openDetails('Side plank')).getByLabelText('Hold 1 left')).toHaveValue('22')
     })
 
     it('keeps every draft after Cancel', () => {
@@ -2576,7 +2576,7 @@ describe('SessionPlanView — editing the plan', () => {
       press('Cancel')
 
       expect(result('Push-up', 'Partly')).toBeChecked()
-      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(7)
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue('7')
     })
 
     const COVERING: SavedCheckIn = {
@@ -2618,7 +2618,7 @@ describe('SessionPlanView — editing the plan', () => {
       await saveAndRefresh(rerender, stored)
 
       expect(result('Push-up', 'Done')).not.toBeChecked()
-      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue(5)
+      expect(within(openDetails('Push-up')).getByLabelText('Set 1')).toHaveValue('5')
       expect(result('Side plank', 'Skipped')).toBeChecked()
     })
 
@@ -2756,7 +2756,7 @@ describe('SessionPlanView — editing the plan', () => {
 
       route('Bodyweight')
       expect(result('Air squat', 'Partly')).toBeChecked()
-      expect(within(openDetails('Air squat')).getByLabelText('Minutes')).toHaveValue(1)
+      expect(within(openDetails('Air squat')).getByLabelText('Minutes')).toHaveValue('1')
     })
 
     it('stays unsaved when a check-in sent before the plan edit lands after it', async () => {
