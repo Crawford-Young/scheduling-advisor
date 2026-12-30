@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -65,20 +65,59 @@ const SERIES: SeriesActionsRow = {
   slots: [],
 }
 
-function Harness(): React.JSX.Element {
-  const { openEdit, openDelete, isCheckingDelete, dialogs } = useSeriesActions({ series: SERIES })
+interface HarnessProps {
+  readonly series?: SeriesActionsRow
+  /** Tells a second series' buttons from the first's. */
+  readonly suffix?: string
+}
+
+function Harness({ series = SERIES, suffix = '' }: HarnessProps): React.JSX.Element {
+  const { openEdit, openDelete, isCheckingDelete, dialogs } = useSeriesActions({ series })
   return (
     <main>
       <button type="button" onClick={openDelete} aria-busy={isCheckingDelete}>
-        delete-series
+        {`delete-series${suffix}`}
       </button>
       <button type="button" onClick={openEdit}>
-        edit-series
+        {`edit-series${suffix}`}
       </button>
       {dialogs}
     </main>
   )
 }
+
+const OTHER: SeriesActionsRow = {
+  ...SERIES,
+  id: '22222222-2222-4222-8222-222222222222',
+  title: 'Swim',
+}
+const NO_ADDED = { count: 0, deletable: 0, kept: [] }
+const TWO_ADDED = { count: 2, deletable: 2, kept: [] }
+// How long the question waits for its count before it opens without one.
+const COUNT_WAIT_MS = 2_000
+
+/** Every count request, held until the test lands it. */
+function heldCounts(): ((added: AddedAtDeleteCount) => Promise<void>)[] {
+  const lands: ((added: AddedAtDeleteCount) => Promise<void>)[] = []
+  countAddedMock.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        lands.push((added) => act(async () => resolve({ data: added })))
+      }),
+  )
+  return lands
+}
+
+function TwoSeries(): React.JSX.Element {
+  return (
+    <>
+      <Harness />
+      <Harness series={OTHER} suffix="-2" />
+    </>
+  )
+}
+
+const press = (name: string): HTMLElement => screen.getByRole('button', { name })
 
 function counted(added: AddedAtDeleteCount): void {
   countAddedMock.mockResolvedValue({ data: added })
@@ -198,7 +237,6 @@ describe('deleting a series with events added to it', () => {
     const button = screen.getByRole('button', { name: 'delete-series' })
     expect(button).toHaveAttribute('aria-busy', 'false')
     await user.click(button)
-    await user.click(button)
 
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(button).toHaveAttribute('aria-busy', 'true')
@@ -266,5 +304,115 @@ describe('deleting a series with events added to it', () => {
       document.documentElement.className = theme
       expect(await axe(dialog)).toHaveNoViolations()
     }
+  })
+})
+
+describe('the delete question while its count is on its way', () => {
+  it.each([
+    ['Run', 'Run'],
+    ['   ', '(No title)'],
+  ])('names the series titled %j', async (title, name) => {
+    counted(NO_ADDED)
+    const user = userEvent.setup()
+    render(<Harness series={{ ...SERIES, title }} />)
+    const dialog = await openDelete(user)
+    expect(within(dialog).getByText(name)).toHaveClass('line-clamp-2', 'wrap-anywhere')
+    expect(dialog.getAttribute('aria-describedby')).not.toBeNull()
+    expect(dialog).toHaveAccessibleDescription(new RegExp(name.replace(/[()]/g, '\\$&')))
+  })
+
+  it('is dropped by Edit on another series, so it never opens over that editor', async () => {
+    const lands = heldCounts()
+    const user = userEvent.setup()
+    render(<TwoSeries />)
+    await user.click(press('delete-series'))
+    await user.click(press('edit-series-2'))
+    expect(press('delete-series')).toHaveAttribute('aria-busy', 'false')
+    await lands[0]!(TWO_ADDED)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('gives way to Delete on another series: one question, naming that one', async () => {
+    const lands = heldCounts()
+    const user = userEvent.setup()
+    render(<TwoSeries />)
+    await user.click(press('delete-series'))
+    await user.click(press('delete-series-2'))
+    expect(press('delete-series')).toHaveAttribute('aria-busy', 'false')
+    expect(press('delete-series-2')).toHaveAttribute('aria-busy', 'true')
+    for (const land of lands) await land(NO_ADDED)
+    const question = screen.getByRole('alertdialog')
+    expect(within(question).getByText('Swim')).toBeInTheDocument()
+    expect(within(question).queryByText('Run')).toBeNull()
+    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1)
+  })
+
+  // A screen reader can activate a button with a click alone.
+  it('gives way to a click that came with no pointer or key press', async () => {
+    const lands = heldCounts()
+    render(<TwoSeries />)
+    fireEvent.click(press('delete-series'))
+    fireEvent.click(press('delete-series-2'))
+    for (const land of lands) await land(NO_ADDED)
+    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1)
+  })
+
+  it.each([
+    ['a press elsewhere', (user: ReturnType<typeof userEvent.setup>) => user.click(document.body)],
+    ['Escape', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
+    ['another key', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('a')],
+  ])('is dropped by %s, and a late answer opens nothing', async (_, input) => {
+    const lands = heldCounts()
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(press('delete-series'))
+    await input(user)
+    expect(press('delete-series')).toHaveAttribute('aria-busy', 'false')
+    await lands[0]!(TWO_ADDED)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('is asked again by the same Delete, pointer or keyboard', async () => {
+    const lands = heldCounts()
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(press('delete-series'))
+    await user.click(press('delete-series'))
+    await user.keyboard('{Enter}')
+    expect(press('delete-series')).toHaveAttribute('aria-busy', 'true')
+    for (const land of lands) await land(NO_ADDED)
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+  })
+
+  describe('and no answer comes', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    const wait = (ms: number): Promise<void> => act(async () => void vi.advanceTimersByTime(ms))
+
+    it('opens without the choice after two seconds, and a later answer changes nothing', async () => {
+      const lands = heldCounts()
+      render(<Harness />)
+      fireEvent.click(press('delete-series'))
+      await wait(COUNT_WAIT_MS - 1)
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+      await wait(1)
+      const question = screen.getByRole('alertdialog')
+      await lands[0]!(TWO_ADDED)
+      expect(within(question).queryByRole('radio')).toBeNull()
+      expect(within(question).queryByText(/You added/)).toBeNull()
+      fireEvent.click(within(question).getByRole('button', { name: 'Keep events' }))
+      await wait(0)
+      expect(deleteSeriesMock).toHaveBeenCalledExactlyOnceWith({ id: SERIES_ID, mode: 'keep' })
+    })
+
+    it('opens nothing after two seconds once dropped', async () => {
+      heldCounts()
+      render(<Harness />)
+      fireEvent.click(press('delete-series'))
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await wait(COUNT_WAIT_MS)
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    })
   })
 })

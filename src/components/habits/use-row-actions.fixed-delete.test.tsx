@@ -260,7 +260,7 @@ describe('useSeriesActions: deleting a fixed series (issue #256)', () => {
 
     expect(dialog).toHaveAccessibleName('Delete this series?')
     expect(within(dialog).getByText(SERIES_FIXED_LINE)).toBeInTheDocument()
-    expect(dialog).toHaveAccessibleDescription(`${SERIES_FIXED_LINE} ${SERIES_KEPT_LINE}`)
+    expect(dialog).toHaveAccessibleDescription(`Work ${SERIES_FIXED_LINE} ${SERIES_KEPT_LINE}`)
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
     expect(deleteSeriesMock).not.toHaveBeenCalled()
   })
@@ -306,7 +306,7 @@ describe('useSeriesActions: deleting a fixed series (issue #256)', () => {
     const { dialog } = await openSeriesDelete(makeSeries({ fixed: false }))
 
     expect(dialog).toHaveAccessibleName('Delete this series?')
-    expect(dialog).toHaveAccessibleDescription(SERIES_KEPT_LINE)
+    expect(dialog).toHaveAccessibleDescription(`Work ${SERIES_KEPT_LINE}`)
     expect(screen.queryByText(SERIES_FIXED_LINE)).not.toBeInTheDocument()
     expect(buttonNames(dialog)).toEqual(SERIES_BUTTONS)
   })

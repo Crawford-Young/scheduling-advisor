@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
@@ -525,6 +525,8 @@ export function useEventActions({
 // ── Series rows ───────────────────────────────────────────────────────────────
 
 const DELETE_SERIES_TITLE = 'Delete this series?'
+// A series with a blank title, as an untitled event is named.
+const UNNAMED_SERIES = '(No title)'
 const DELETE_SERIES_DESCRIPTION = 'Past and completed events are always kept.'
 const DELETE_SERIES_FIXED_LINE = 'This series is fixed.'
 const SERIES_REQUIRES_RECURRENCE_MESSAGE = 'A series must repeat — choose a repeat option'
@@ -825,6 +827,8 @@ function AddedEventsChoice({
 }
 
 interface ConfirmDeleteSeriesDialogProps {
+  /** The series asked about, by its title. */
+  readonly name: string
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onKeep: () => void
@@ -855,6 +859,7 @@ function ConfirmDeleteSeriesDialog({
   onOpenChange,
   onKeep,
   onDeleteFuture,
+  name,
   fixed,
   keptFixedCount,
   added,
@@ -871,6 +876,10 @@ function ConfirmDeleteSeriesDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{DELETE_SERIES_TITLE}</AlertDialogTitle>
           <AlertDialogDescription>
+            {/* Which series: two lines at most, however long its title. */}
+            <span className="text-foreground line-clamp-2 font-medium wrap-anywhere">
+              {name}
+            </span>{' '}
             {fixed && (
               <>
                 <span className="text-foreground block font-medium">
@@ -950,6 +959,25 @@ function seriesSaveRefusal(error: unknown): string {
   return refusedTitle(error) ? TITLE_TOO_LONG : 'Could not save series'
 }
 
+// What drops a delete question that has not opened yet. `click` too: a screen
+// reader can press a button with no pointer or key event before it.
+const DROPS_WAITING_QUESTION = ['pointerdown', 'keydown', 'click'] as const
+
+/**
+ * While a question is `waiting` to open, any other press or key on the page
+ * drops it, so it never opens over what that input opened. The input itself
+ * still does its own thing.
+ */
+function useDropWhileWaiting(waiting: boolean, drop: () => void): void {
+  useEffect(() => {
+    if (!waiting) return
+    for (const type of DROPS_WAITING_QUESTION) document.addEventListener(type, drop, true)
+    return () => {
+      for (const type of DROPS_WAITING_QUESTION) document.removeEventListener(type, drop, true)
+    }
+  }, [waiting, drop])
+}
+
 /** Edit (EventFormDialog → updateSeries) + delete (deleteSeries, both modes) wiring for a series row. */
 export function useSeriesActions({
   series,
@@ -987,6 +1015,9 @@ export function useSeriesActions({
   // The question opens once it is counted, so nothing in it moves.
   const added = useAddedCount(series.id, deleteOpen)
   const [addedChoice, setAddedChoice] = useState<AddedAtDelete>('keep')
+  const isCheckingDelete = deleteOpen && added === null
+  const dropDelete = useCallback(() => setDeleteOpen(false), [])
+  useDropWhileWaiting(isCheckingDelete, dropDelete)
 
   // Closing drops what a refused save left, so none of it reaches a later open.
   function setEditOpen(open: boolean): void {
@@ -1250,6 +1281,7 @@ export function useSeriesActions({
         onOpenChange={setDeleteOpen}
         onKeep={() => handleConfirmDelete('keep')}
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
+        name={series.title.trim() || UNNAMED_SERIES}
         fixed={series.fixed}
         keptFixedCount={keptFixedCount}
         added={added ?? NONE_ADDED}
@@ -1262,10 +1294,10 @@ export function useSeriesActions({
 
   return {
     isPending,
-    isCheckingDelete: deleteOpen && added === null,
+    isCheckingDelete,
     openEdit: () => {
       // A delete question still waiting is dropped: it must not open over the editor.
-      setDeleteOpen(false)
+      dropDelete()
       returnFocus.remember()
       openOn(withSavedRule(series))
       // A save answered after its dialog closed leaves these set.

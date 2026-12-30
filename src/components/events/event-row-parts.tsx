@@ -470,10 +470,12 @@ export function SeriesActions({
         disabled={entry.isPending}
         busy={entry.isCheckingDelete}
       >
+        {/* The press lands on the button: these two swap as it lands (a second
+            press drops the waiting question), and a swapped target gets no click. */}
         {entry.isCheckingDelete ? (
-          <Spinner size="sm" aria-hidden="true" />
+          <Spinner size="sm" aria-hidden="true" className="pointer-events-none" />
         ) : (
-          <Trash2 className="h-4 w-4" aria-hidden />
+          <Trash2 className="pointer-events-none h-4 w-4" aria-hidden />
         )}
       </IconAction>
       {entry.dialogs}

@@ -55,6 +55,9 @@ const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
 const MIN_TAP_PX = 44
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
 const LAYOUT_ROUNDING_PX = 0.01
+// Past the two seconds the delete question waits for its count.
+const PAST_COUNT_WAIT_MS = 3_000
+const OTHER_SERIES = EVENTS_TABLE_TITLES.reading
 const VIEWPORTS = [
   { width: 390, height: 844 },
   { width: 1280, height: 800 },
@@ -108,6 +111,17 @@ async function holdActions(page: Page): Promise<() => void> {
     await route.continue()
   })
   return () => gate.resolve()
+}
+
+const deleteSeriesButton = (page: Page, title: string): Locator =>
+  page.getByRole('button', { name: `Delete series: ${title}`, exact: true })
+// By attribute: a question under another one is hidden from the accessibility tree.
+const openQuestions = (page: Page): Locator => page.locator('[role="alertdialog"]')
+
+/** Presses Delete on a series while its counts are held: the row stays busy. */
+async function askWhileHeld(page: Page, title: string): Promise<void> {
+  await deleteSeriesButton(page, title).click()
+  await expect(deleteSeriesButton(page, title)).toHaveAttribute('aria-busy', 'true')
 }
 
 /** The background a button of the delete question is painted with. */
@@ -298,6 +312,42 @@ for (const viewport of VIEWPORTS) {
         })
         .not.toContain(eventsUser.firstOneOffId)
       await expect(addButton(page, SECOND)).toBeVisible()
+    })
+
+    test('drops a waiting delete question for Edit on another series', async ({ page }) => {
+      await openEvents(page)
+      const release = await holdActions(page)
+      await askWhileHeld(page, SERIES)
+      await page.getByRole('button', { name: `Edit series: ${OTHER_SERIES}`, exact: true }).click()
+      const editor = page.getByRole('dialog')
+      await expect(editor).toBeVisible()
+      release()
+      await page.waitForTimeout(PAST_COUNT_WAIT_MS)
+      await expect(openQuestions(page)).toHaveCount(0)
+      await expect(editor).toBeVisible()
+    })
+
+    test('asks only about the series whose Delete was pressed last', async ({ page }) => {
+      await openEvents(page)
+      const release = await holdActions(page)
+      await askWhileHeld(page, SERIES)
+      await askWhileHeld(page, OTHER_SERIES)
+      await expect(deleteSeriesButton(page, SERIES)).toHaveAttribute('aria-busy', 'false')
+      release()
+      await page.waitForTimeout(PAST_COUNT_WAIT_MS)
+      await expect(openQuestions(page)).toHaveCount(1)
+      await expect(openQuestions(page).getByText(OTHER_SERIES, { exact: true })).toBeVisible()
+    })
+
+    test('asks again for the same Delete, and opens without an answer', async ({ page }) => {
+      await openEvents(page)
+      const release = await holdActions(page)
+      await askWhileHeld(page, SERIES)
+      await askWhileHeld(page, SERIES)
+      // Still held: the question opens by itself.
+      await expect(openQuestions(page)).toHaveCount(1, { timeout: SETTLE_TIMEOUT_MS })
+      await expect(openQuestions(page).getByText(SERIES, { exact: true })).toBeVisible()
+      release()
     })
   })
 }
