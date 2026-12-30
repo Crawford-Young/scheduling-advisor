@@ -20,7 +20,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 vi.mock('@/server/goal-writes', () => ({
   writeNewGoal: vi.fn(),
-  replaceGoal: vi.fn(),
+  writeGoalEdit: vi.fn(),
   resolveKeyedMeasures: vi.fn(),
   KeyedMeasureNameTaken: class extends Error {
     constructor(readonly measureName: string) {
@@ -88,6 +88,8 @@ vi.mock('drizzle-orm', () => ({
   eq: (col: unknown, val: unknown) => ({ eq: [col, val] }),
   inArray: (col: unknown, vals: unknown) => ({ in: [col, vals] }),
   isNull: (col: unknown) => ({ isNull: col }),
+  not: (condition: unknown) => ({ not: condition }),
+  sql: () => 'sql',
 }))
 
 import { auth } from '@/auth'
@@ -98,18 +100,23 @@ import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import {
   KeyedMeasureNameTaken,
-  replaceGoal,
+  writeGoalEdit,
   resolveKeyedMeasures,
   writeNewGoal,
 } from '@/server/goal-writes'
-import { MAX_ACTIVE_GOALS, MAX_BACKFILL_DAYS, MAX_MEASURES } from '@/lib/schemas/goals'
+import {
+  GOAL_SAVE_FAILED,
+  MAX_ACTIVE_GOALS,
+  MAX_BACKFILL_DAYS,
+  MAX_MEASURES,
+} from '@/lib/schemas/goals'
 import {
   archiveGoal,
   createGoal,
   deleteGoal,
   setGoalDoneEvent,
   setGoalShareLevel,
-  updateGoal,
+  saveGoalChanges,
 } from './goals'
 
 const USER = 'user-1'
@@ -184,7 +191,7 @@ beforeEach(() => {
   m.count.mockResolvedValue(0)
   m.returning.mockResolvedValue([{ id: GOAL_ID }])
   vi.mocked(writeNewGoal).mockResolvedValue(undefined)
-  vi.mocked(replaceGoal).mockResolvedValue(true)
+  vi.mocked(writeGoalEdit).mockResolvedValue(true)
   vi.mocked(resolveKeyedMeasures).mockImplementation((_db, _userId, rows) => Promise.resolve(rows))
 })
 
@@ -376,327 +383,140 @@ describe('createGoal', () => {
   })
 })
 
-describe('updateGoal', () => {
-  const update = {
-    ...INPUT,
-    id: GOAL_ID,
-    measures: [],
-    targets: [{ ...WEEKLY, measureId: EXISTING_ID }],
+describe('saveGoalChanges', () => {
+  const TARGET_ID = '55555555-5555-4555-8555-555555555555'
+  const ADDED_ID = '66666666-6666-4666-8666-666666666666'
+  const OWNED = {
+    kind: 'milestone',
+    startedOn: '2026-11-01',
+    targetDate: '2027-06-01',
+    archivedAt: null,
+    asRead: '2026-12-01 10:00:00.123456+00',
   }
-
-  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null, archivedAt: null }
-  const DATE_ERROR = { error: 'The target date must be after the goal starts' }
-  const TARGET_ID = '55555555-5555-4555-8555-555555555555'
-
-  it('turns a goal into a milestone dated after today in the zone', async () => {
-    const milestone = { ...update, kind: 'milestone', targetDate: '2026-12-08' }
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...milestone, templateKeys: ['marathon'] })).toHaveProperty('data')
-    expect(vi.mocked(replaceGoal).mock.calls[0]![1]).toMatchObject({
-      kind: 'milestone',
-      targetDate: '2026-12-08',
-      templateKeys: ['marathon'],
-    })
-    // A date the goal did not have is a changed one: today is too early.
-    m.selectRows = [[OWNED]]
-    expect(await updateGoal({ ...milestone, targetDate: TODAY })).toEqual(DATE_ERROR)
-    expect(replaceGoal).toHaveBeenCalledTimes(1)
-  })
-
-  it('saves a milestone whose own date has passed, as long as the date is not changed', async () => {
-    const past = { ...OWNED, targetDate: '2026-12-01' }
-    const milestone = { ...update, kind: 'milestone', targetDate: '2026-12-01' }
-    m.selectRows = [[past], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...milestone, title: 'Renamed' })).toHaveProperty('data')
-    expect(vi.mocked(replaceGoal).mock.calls[0]![1]).toMatchObject({
-      title: 'Renamed',
-      targetDate: '2026-12-01',
-    })
-    // Moving it, even later, to a day that is not after today is refused.
-    m.selectRows = [[past]]
-    expect(await updateGoal({ ...milestone, targetDate: '2026-12-05' })).toEqual(DATE_ERROR)
-    m.selectRows = [[past], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...milestone, targetDate: '2026-12-08' })).toHaveProperty('data')
-    expect(replaceGoal).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps a changed date after the goal’s own start when that is later than today', async () => {
-    // The viewer moved zones since the goal was made, so its start is ahead of their today.
-    const ahead = { ...OWNED, startedOn: '2026-12-09' }
-    const milestone = { ...update, kind: 'milestone', targetDate: '2026-12-09' }
-    m.selectRows = [[ahead]]
-    expect(await updateGoal(milestone)).toEqual(DATE_ERROR)
-    expect(replaceGoal).not.toHaveBeenCalled()
-  })
-
-  it('resolves keyed measures for the session user before the replace', async () => {
-    vi.mocked(resolveKeyedMeasures).mockResolvedValueOnce({
-      measures: [],
-      targets: [{ ...TARGET_ROW, measureId: EXISTING_ID }],
-    })
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    const keyed = { ...INPUT, id: GOAL_ID, measures: [{ ...INPUT.measures[0], key: 'sleep' }] }
-    expect(await updateGoal(keyed)).toHaveProperty('data')
-    expect(vi.mocked(resolveKeyedMeasures).mock.calls[0]![1]).toBe(USER)
-    expect(vi.mocked(replaceGoal).mock.calls[0]![1]).toMatchObject({
-      measures: [],
-      targets: [{ measureId: EXISTING_ID }],
-    })
-    m.selectRows = [[OWNED]]
-    vi.mocked(resolveKeyedMeasures).mockRejectedValueOnce(new Error('db down'))
-    expect(await updateGoal(keyed)).toEqual({ error: 'Failed to save goal' })
-  })
-
-  it('refuses an archived goal, as its edit page does, and writes nothing', async () => {
-    m.selectRows = [[{ ...OWNED, archivedAt: new Date('2026-12-01T12:00:00Z') }]]
-    expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
-    expect(replaceGoal).not.toHaveBeenCalled()
-    expect(revalidatePath).not.toHaveBeenCalled()
-  })
-
-  it('refuses a checkpoint outside the goal, from its stored start to the date sent', async () => {
-    const RACE = { ...OWNED, startedOn: '2026-06-01', targetDate: '2027-04-04' }
-    const dated = (dueOn: string): unknown => ({
-      ...update,
-      kind: 'milestone',
-      targetDate: '2027-04-04',
-      targets: [{ ...CHECKPOINT, id: TARGET_ID, measureId: EXISTING_ID, dueOn }],
-    })
-    const kept = { id: TARGET_ID, measureId: EXISTING_ID, baseline: null, startsOn: null }
-    m.selectRows = [[RACE]]
-    expect(await updateGoal(dated('2026-05-31'))).toEqual({
-      error: 'A checkpoint cannot be before the goal starts',
-    })
-    m.selectRows = [[RACE]]
-    expect(await updateGoal(dated('2027-04-05'))).toEqual({
-      error: 'A checkpoint cannot be after the target date',
-    })
-    expect(replaceGoal).not.toHaveBeenCalled()
-    // A checkpoint already behind today is still inside the goal: an old goal has them.
-    m.selectRows = [[RACE], [kept], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(dated('2026-07-01'))).toEqual({ data: { id: GOAL_ID } })
-  })
-
-  it('refuses a goal archived after the read: the batch itself matched no active goal', async () => {
-    // The re-read after the refusal still finds the caller's goal: it was archived.
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }], [{ id: GOAL_ID }]]
-    vi.mocked(replaceGoal).mockResolvedValueOnce(false)
-    expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
-    expect(m.selectWhere).toHaveBeenLastCalledWith({
-      and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }],
-    })
-    expect(revalidatePath).not.toHaveBeenCalled()
-  })
-
-  it('answers that a goal deleted mid-edit is gone, not that it needs restoring', async () => {
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }], []]
-    vi.mocked(replaceGoal).mockResolvedValueOnce(false)
-    expect(await updateGoal(update)).toEqual({ error: 'Goal not found' })
-    expect(m.selectWhere).toHaveBeenLastCalledWith({
-      and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }],
-    })
-    expect(revalidatePath).not.toHaveBeenCalled()
-  })
-
-  it('names a template measure’s taken name on an edit too, and writes nothing', async () => {
-    m.selectRows = [[OWNED]]
-    vi.mocked(resolveKeyedMeasures).mockRejectedValueOnce(new KeyedMeasureNameTaken('Run Distance'))
-    expect(await updateGoal(update)).toEqual({ error: TAKEN_IN_ANOTHER_DIMENSION })
-    expect(replaceGoal).not.toHaveBeenCalled()
-  })
-
-  it('refuses a goal that is not the caller’s', async () => {
-    m.selectRows = [[]]
-    expect(await updateGoal(update)).toEqual({ error: 'Goal not found' })
-    expect(m.selectWhere).toHaveBeenCalledWith({
-      and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }],
-    })
-    expect(replaceGoal).not.toHaveBeenCalled()
-  })
-
-  it('replaces title and targets for the session user in one batch', async () => {
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toEqual({ data: { id: GOAL_ID } })
-    expect(replaceGoal).toHaveBeenCalledWith(db, {
-      userId: USER,
-      goalId: GOAL_ID,
-      title: 'Run every week',
-      kind: 'ongoing',
-      targetDate: null,
-      measures: [],
-      // A target with no stored row behind it is new to the goal: it counts from today.
-      targets: [{ ...TARGET_ROW, measureId: EXISTING_ID, startsOn: TODAY }],
-      now: NOW,
-    })
-    expect(m.count).not.toHaveBeenCalled()
-  })
-
-  it('caps new measures and validates input first', async () => {
-    expect(await updateGoal({ ...update, userId: USER })).toHaveProperty('error')
-    m.selectRows = [[OWNED]]
-    m.count.mockResolvedValueOnce(MAX_MEASURES)
-    expect(await updateGoal({ ...INPUT, id: GOAL_ID })).toEqual({
-      error: `You can have ${MAX_MEASURES} measures`,
-    })
-  })
-
-  it('refuses a new target sent with a start further back than the backfill window', async () => {
-    const old = {
-      ...update,
-      targets: [{ ...WEEKLY, measureId: EXISTING_ID, startsOn: '2025-12-06' }],
-    }
-    m.selectRows = [[OWNED]]
-    expect(await updateGoal(old)).toEqual({
-      error: `A target can start at most ${MAX_BACKFILL_DAYS} days before today`,
-    })
-    expect(replaceGoal).not.toHaveBeenCalled()
-  })
-
-  it('starts a new target today, whatever start the client sent', async () => {
-    const sent = {
-      ...update,
-      targets: [
-        { ...WEEKLY, measureId: EXISTING_ID, startsOn: '2026-06-01' },
-        { ...WEEKLY, measureId: EXISTING_ID, label: 'Second', startsOn: '2027-03-01' },
-      ],
-    }
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(sent)).toEqual({ data: { id: GOAL_ID } })
-    const [, plan] = vi.mocked(replaceGoal).mock.calls[0]!
-    expect(plan.targets.map((t) => t.startsOn)).toEqual([TODAY, TODAY])
-  })
-
-  it('refuses a new target due today or earlier: it starts today', async () => {
-    const due = (dueOn: string): unknown => ({
-      ...update,
-      targets: [{ ...CHECKPOINT, measureId: EXISTING_ID, kind: 'reach', dueOn }],
-    })
-    m.selectRows = [[OWNED]]
-    expect(await updateGoal(due(TODAY))).toEqual({
-      error: 'The due date must be after the start date',
-    })
-    expect(replaceGoal).not.toHaveBeenCalled()
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(due('2026-12-08'))).toEqual({ data: { id: GOAL_ID } })
-  })
-
-  it('refuses when unauthorized and reports a failed write', async () => {
-    vi.mocked(auth).mockResolvedValueOnce(null as never)
-    expect(await updateGoal(update)).toEqual({ error: 'Unauthorized' })
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    vi.mocked(replaceGoal).mockRejectedValueOnce(new Error('db down'))
-    expect(await updateGoal(update)).toEqual({ error: 'Failed to save goal' })
-  })
-})
-
-describe('updateGoal keeping targets', () => {
-  const TARGET_ID = '55555555-5555-4555-8555-555555555555'
-  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null, archivedAt: null }
-  const CHANGE = {
+  const STORED = {
     id: TARGET_ID,
+    position: 3,
     measureId: EXISTING_ID,
-    label: 'Lose 5 kg',
-    kind: 'change',
+    label: 'Main',
+    kind: 'reach',
     window: 'entry',
     aggregation: 'latest',
-    value: -5,
-    baseline: 90,
-  } as const
-  const update = { title: 'Lose weight', id: GOAL_ID, targets: [CHANGE] }
-  const stored = (fields: Record<string, unknown> = {}): Record<string, unknown> => ({
-    id: TARGET_ID,
-    measureId: EXISTING_ID,
-    baseline: 82,
+    comparator: 'lte',
+    value: 75,
+    valueHi: null,
+    baseline: null,
     startsOn: null,
-    ...fields,
-  })
-  const written = (): Record<string, unknown> =>
-    vi.mocked(replaceGoal).mock.calls.at(-1)![1].targets[0] as unknown as Record<string, unknown>
+    dueOn: null,
+  }
+  const ADDED = {
+    id: ADDED_ID,
+    replaces: TARGET_ID,
+    measureId: EXISTING_ID,
+    label: 'Stretch',
+    kind: 'reach',
+    window: 'entry',
+    aggregation: 'latest',
+    comparator: 'lte',
+    value: 70,
+  }
+  const written = (): unknown => vi.mocked(writeGoalEdit).mock.calls[0]?.[1]
 
-  it('edits a stored target in place and never re-captures its baseline', async () => {
-    m.selectRows = [[OWNED], [stored()], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toEqual({ data: { id: GOAL_ID } })
-    expect(written()).toMatchObject({ id: TARGET_ID, value: -5, baseline: 82 })
-    // The stored targets are read by the goal AND the session user.
-    expect(m.selectWhere).toHaveBeenCalledWith({
-      and: [{ eq: ['goalTargets.goalId', GOAL_ID] }, { eq: ['goalTargets.userId', USER] }],
-    })
-  })
-
-  it('treats a change of measure as a delete and an add, capturing the sent baseline', async () => {
-    m.selectRows = [[OWNED], [stored({ measureId: MEASURE_ID })], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toHaveProperty('data')
-    // The added target counts from today, not from the goal's start.
-    expect(written()).toMatchObject({ measureId: EXISTING_ID, baseline: 90, startsOn: TODAY })
-    expect(written()).not.toHaveProperty('id')
+  beforeEach(() => {
+    vi.mocked(writeGoalEdit).mockResolvedValue(true)
+    m.selectRows = [[OWNED], [STORED], [{ id: EXISTING_ID }]]
   })
 
-  it('keeps a stored target’s own start, however old, and ignores the one sent', async () => {
-    // 400 days before today: past the backfill bound a new target is held to.
-    const longAgo = '2025-11-02'
-    m.selectRows = [[OWNED], [stored({ startsOn: longAgo })], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: longAgo }] })).toEqual({
+  it('writes only what the edit names, as the session user', async () => {
+    const shown = { label: 'Main', kind: 'reach', aggregation: 'latest' }
+    const edited = [{ id: TARGET_ID, shown, value: 72 }]
+    expect(await saveGoalChanges({ id: GOAL_ID, title: 'Spring', edited })).toEqual({
       data: { id: GOAL_ID },
     })
-    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: longAgo })
-    // A start the client made up is not stored, set or unset.
-    m.selectRows = [[OWNED], [stored({ startsOn: longAgo })], [{ id: EXISTING_ID }]]
-    expect(
-      await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: '2026-12-01' }] }),
-    ).toHaveProperty('data')
-    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: longAgo })
-    m.selectRows = [[OWNED], [stored()], [{ id: EXISTING_ID }]]
-    expect(
-      await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: '2026-12-01' }] }),
-    ).toHaveProperty('data')
-    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: null })
-  })
-
-  it('refuses a kept target due on or before its stored start, writing nothing', async () => {
-    // Zod saw no start, so only the stored one can refuse this due date.
-    m.selectRows = [[OWNED], [stored({ startsOn: '2026-12-01' })]]
-    expect(await updateGoal({ ...update, targets: [{ ...CHANGE, dueOn: '2026-12-01' }] })).toEqual({
-      error: 'The due date must be after the start date',
+    expect(written()).toMatchObject({
+      userId: 'user-1',
+      goalId: GOAL_ID,
+      asRead: OWNED.asRead,
+      goal: { title: 'Spring' },
+      edited: [{ id: TARGET_ID, set: { value: 72 } }],
+      added: [],
+      removed: [],
+      measures: [],
     })
-    expect(replaceGoal).not.toHaveBeenCalled()
   })
 
-  it('never edits a target id the caller’s goal does not hold', async () => {
-    // Another user's target, or another goal's: the owner-bound read does not return it.
-    m.selectRows = [[OWNED], [], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toHaveProperty('data')
-    expect(written()).not.toHaveProperty('id')
+  it('adds a target from today, in the place of the one it replaces', async () => {
+    expect(await saveGoalChanges({ id: GOAL_ID, added: [ADDED] })).toHaveProperty('data')
+    expect(written()).toMatchObject({
+      added: [{ id: ADDED_ID, position: 3, startsOn: TODAY, label: 'Stretch' }],
+      removed: [TARGET_ID],
+    })
+    vi.mocked(writeGoalEdit).mockClear()
+    m.selectRows = [[OWNED], [STORED], [{ id: EXISTING_ID }]]
+    const last = { ...ADDED, replaces: undefined }
+    expect(await saveGoalChanges({ id: GOAL_ID, added: [last] })).toHaveProperty('data')
+    expect(written()).toHaveProperty('added.0.position', 4)
   })
 
-  it('captures a baseline the stored target never had', async () => {
-    m.selectRows = [[OWNED], [stored({ baseline: null })], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toHaveProperty('data')
-    expect(written()).toMatchObject({ id: TARGET_ID, baseline: 90 })
+  it('refuses a measure that is not the caller’s, and an edit that no longer fits', async () => {
+    m.selectRows = [[OWNED], [STORED], []]
+    expect(await saveGoalChanges({ id: GOAL_ID, added: [ADDED] })).toHaveProperty('error')
+    m.selectRows = [[OWNED], [STORED]]
+    expect(await saveGoalChanges({ id: GOAL_ID, removed: [TARGET_ID] })).toHaveProperty('error')
+    expect(writeGoalEdit).not.toHaveBeenCalled()
   })
 
-  it('keeps the baseline on a reach and drops it for a maintain kind', async () => {
-    const reach = { ...CHANGE, kind: 'reach', comparator: 'lte', value: 77, baseline: undefined }
-    m.selectRows = [[OWNED], [stored()], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...update, targets: [reach] })).toHaveProperty('data')
-    expect(written()).toMatchObject({ id: TARGET_ID, kind: 'reach', baseline: 82 })
-    const below = { ...CHANGE, kind: 'below', value: 77, baseline: undefined }
-    m.selectRows = [[OWNED], [stored()], [{ id: EXISTING_ID }]]
-    expect(await updateGoal({ ...update, targets: [below] })).toHaveProperty('data')
-    expect(written()).toMatchObject({ id: TARGET_ID, kind: 'below', baseline: null })
+  it('refuses a signed-out caller and a bad input, whole goals of an older page included', async () => {
+    expect(await saveGoalChanges({ id: GOAL_ID, targets: [] })).toHaveProperty('error')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await saveGoalChanges({ id: GOAL_ID })).toHaveProperty('error')
+    expect(writeGoalEdit).not.toHaveBeenCalled()
   })
 
-  it('refuses a change that ends below zero from the stored baseline, writing nothing', async () => {
-    m.selectRows = [[OWNED], [stored({ baseline: 3 })], [{ id: EXISTING_ID }]]
-    expect(await updateGoal(update)).toEqual({ error: 'The target value is out of range' })
-    expect(replaceGoal).not.toHaveBeenCalled()
+  it('answers not found or archived, also when that happened since the first read', async () => {
+    m.selectRows = [[]]
+    const missing = await saveGoalChanges({ id: GOAL_ID })
+    m.selectRows = [[{ ...OWNED, archivedAt: new Date() }]]
+    const archived = await saveGoalChanges({ id: GOAL_ID })
+    expect(archived).not.toEqual(missing)
+    expect(writeGoalEdit).not.toHaveBeenCalled()
+    vi.mocked(writeGoalEdit).mockResolvedValue(false)
+    m.selectRows = [[OWNED], [STORED], [{ ...OWNED, archivedAt: new Date() }]]
+    expect(await saveGoalChanges({ id: GOAL_ID })).toEqual(archived)
+    m.selectRows = [[OWNED], [STORED], []]
+    expect(await saveGoalChanges({ id: GOAL_ID })).toEqual(missing)
   })
 
-  it('reads no stored targets when none is named', async () => {
-    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
-    const fresh = { ...CHANGE, id: undefined }
-    expect(await updateGoal({ ...update, targets: [fresh] })).toHaveProperty('data')
-    expect(m.selectWhere).toHaveBeenCalledTimes(2)
-    expect(written()).toMatchObject({ baseline: 90 })
+  it('merges again with the goal as it is now when another write came first', async () => {
+    vi.mocked(writeGoalEdit).mockResolvedValueOnce(false)
+    const now = { ...OWNED, asRead: 'later' }
+    m.selectRows = [[OWNED], [STORED], [now], [{ ...STORED, position: 5 }]]
+    const measure = { id: MEASURE_ID, name: 'Laps', dimension: 'count' }
+    const last = { ...ADDED, replaces: undefined, measureId: MEASURE_ID }
+    const edit = { id: GOAL_ID, measures: [measure], added: [last] }
+    expect(await saveGoalChanges(edit)).toEqual({ data: { id: GOAL_ID } })
+    expect(vi.mocked(writeGoalEdit).mock.calls.map(([, plan]) => plan)).toMatchObject([
+      { asRead: OWNED.asRead, added: [{ position: 4 }] },
+      { asRead: 'later', added: [{ position: 6 }] },
+    ])
+    // A new measure an earlier save stored already does not count twice.
+    expect(m.count).toHaveBeenCalledWith(expect.anything(), {
+      and: [{ eq: ['measures.userId', USER] }, { not: { in: ['measures.id', [MEASURE_ID]] } }],
+    })
+  })
+
+  it('gives up after three tries, and logs it', async () => {
+    vi.mocked(writeGoalEdit).mockResolvedValue(false)
+    m.selectRows = [1, 2, 3, 4].flatMap(() => [[OWNED], [STORED]])
+    expect(await saveGoalChanges({ id: GOAL_ID, title: 'Spring' })).toEqual({
+      error: GOAL_SAVE_FAILED,
+    })
+    expect(writeGoalEdit).toHaveBeenCalledTimes(3)
+    expect(logger.error).toHaveBeenCalledOnce()
+  })
+
+  it('answers a failed write plainly', async () => {
+    vi.mocked(writeGoalEdit).mockRejectedValue(new Error('down'))
+    expect(await saveGoalChanges({ id: GOAL_ID })).toHaveProperty('error')
   })
 })
 

@@ -1,6 +1,6 @@
-// How the Settings form saves: a save names only the fields changed on the
-// page, and a field left alone then shows what is stored. Pure helpers over
-// flat records of fields.
+// How a form saves only what the person changed.
+// A save names only the fields changed on the page, and a field left alone
+// then shows what is stored. Pure helpers over flat records of fields.
 
 /** Values are plain data, so equal content is an equal value. */
 function sameValue(a: unknown, b: unknown): boolean {
