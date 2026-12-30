@@ -46,7 +46,8 @@ export function formatTimeRange(
   return `${shared ? start.time : joined(start)} to ${joined(end)}`
 }
 
-function lengthText(minutes: number): string {
+/** "45 min", "1 hr 15 min". */
+export function lengthText(minutes: number): string {
   const hours = Math.floor(minutes / MINUTES_PER_HOUR)
   const rest = minutes % MINUTES_PER_HOUR
   if (hours === 0) return `${rest} min`

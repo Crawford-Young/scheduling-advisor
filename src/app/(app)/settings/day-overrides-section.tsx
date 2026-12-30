@@ -5,7 +5,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { HeldButton } from '@/components/common/held-button'
 import { Row } from '@/components/ui-shims/row'
 import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
-import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import {
+  minutesToTimeString,
+  timeStringToMinutes,
+  windDownMinutes,
+  windDownTime,
+} from '@/lib/time-of-day'
 import { SettingsSection } from './settings-section'
 import { WEEKDAYS, type DayHours, type DayOverrideState } from './calendar-section'
 
@@ -92,12 +97,12 @@ export function DayOverridesSection({
                           startLabel="Wake"
                           endLabel="Sleep"
                           start={minutesToTimeString(hours.wake)}
-                          end={minutesToTimeString(hours.sleep)}
+                          end={windDownTime(hours.sleep)}
                           onStartChange={(next) =>
                             setDay(key, { wake: timeStringToMinutes(next), sleep: hours.sleep })
                           }
                           onEndChange={(next) =>
-                            setDay(key, { wake: hours.wake, sleep: timeStringToMinutes(next) })
+                            setDay(key, { wake: hours.wake, sleep: windDownMinutes(next) })
                           }
                           use24h={use24h}
                         />

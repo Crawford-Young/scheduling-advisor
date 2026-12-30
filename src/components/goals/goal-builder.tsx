@@ -722,10 +722,7 @@ function NumberField({
           <Input
             {...aria}
             {...(note === undefined ? {} : { readOnly: true, 'aria-describedby': noteId })}
-            type="number"
             inputMode="decimal"
-            min={0}
-            step="any"
             value={value}
             onChange={(e) => onChange(e.target.value)}
           />

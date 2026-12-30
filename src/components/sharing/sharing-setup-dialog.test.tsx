@@ -31,7 +31,7 @@ vi.mock('@/components/splash/splash-provider', () => ({
 
 const TITLE = 'Share with friends?'
 const BODY =
-  'Show your events and their details to friends. You can change this any time in Settings.'
+  'New events and habits you make start shared with friends, details included. Ones already made stay as they are, copies and later weeks of them too, and imported calendars stay private. You can change this any time in Settings.'
 const THEMES = ['dark', 'light'] as const
 // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design (the
 // focus trap); the same disable every dialog axe test in this repo documents.

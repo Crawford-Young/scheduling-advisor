@@ -9,6 +9,7 @@ import type {
   TargetInput,
   TemplateKey,
 } from '@/lib/schemas/goals'
+import { parseTypedNumber } from '@/lib/typed-number'
 import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 
 // The goal builder's form state and its conversion to `createGoal` input
@@ -179,11 +180,9 @@ interface AmountError {
 type Parsed = ParsedAmount | AmountError
 
 function parseAmount(raw: string): Parsed {
-  const text = raw.trim()
-  const value = Number(text)
-  if (text === '' || !Number.isFinite(value)) return { error: 'Enter a number' }
-  if (value < 0) return { error: 'Enter 0 or more' }
-  return { value }
+  const parsed = parseTypedNumber(raw)
+  if ('value' in parsed && parsed.value < 0) return { error: 'Enter 0 or more' }
+  return parsed
 }
 
 interface Converted {

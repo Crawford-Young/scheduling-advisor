@@ -1,6 +1,7 @@
 import {
   crossedBoundaries,
   pauseTimer,
+  carryOver,
   readTimer,
   resumeTimer,
   skipSegment,
@@ -111,6 +112,21 @@ describe('pauseTimer and resumeTimer', () => {
     expect(pauseTimer(paused, SEGMENTS, at(20))).toBe(paused)
     expect(resumeTimer(running, at(20))).toBe(running)
     expect(pauseTimer(running, SEGMENTS, at(100))).toBe(running)
+  })
+})
+
+describe('carryOver', () => {
+  it('goes on from the last known time when the clock was set back', () => {
+    const clock = carryOver(startTimer(at(0)), at(10), at(-500))
+    expect(read(clock, -500).remainingSeconds).toBe(20)
+    expect(read(clock, -495).remainingSeconds).toBe(15)
+  })
+
+  it('leaves a paused timer, and one whose clock went on, as they are', () => {
+    const running = startTimer(at(0))
+    expect(carryOver(running, at(10), at(11))).toBe(running)
+    const paused = pauseTimer(running, SEGMENTS, at(5))
+    expect(carryOver(paused, at(10), at(-500))).toBe(paused)
   })
 })
 

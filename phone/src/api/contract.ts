@@ -176,6 +176,7 @@ const eventFields = {
 }
 
 export const profileSchema = z.object({
+  id: z.string().optional(),
   name: z.string().nullable(),
   timeZone: z.string(),
   massUnit: z.enum(['kg', 'lb']),

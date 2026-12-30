@@ -21,6 +21,7 @@ import {
   type TemplateKey,
   type UpdateGoalRequest,
 } from '@/lib/schemas/goals'
+import { boxText } from '@/lib/typed-number'
 import type { UnitPrefs } from '@/lib/units'
 
 // How the goal builder's form state follows its templates (cybond-specs#39
@@ -140,7 +141,7 @@ function targetToDraft(
   const amount = (canonical: number | null): string => {
     if (canonical === null) return ''
     const size = Math.abs(canonical)
-    return convert ? typedAmount(measure.dimension, size, prefs) : String(size)
+    return convert ? typedAmount(measure.dimension, size, prefs) : boxText(size)
   }
   return {
     ...newTargetDraft(target.id, target.measureId),

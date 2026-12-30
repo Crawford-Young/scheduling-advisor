@@ -6,7 +6,16 @@ Nothing here needs a paid account. None of it has been tried on a real phone yet
 | -------------------- | -------------------------------------- | -------------------------------------- |
 | How                  | Expo Go, with the app served from a PC | An APK file you download               |
 | Works without the PC | No                                     | Yes                                    |
+| Demo mode            | Yes                                    | Yes                                    |
+| Signing in           | Probably, in Expo Go                   | Should work in the APK, not in Expo Go |
 | Accounts             | A free Expo account                    | A GitHub account, to download the file |
+
+**Try the demo** on the first screen shows made-up events. It needs no Cybond account, and what you do
+in it is gone when the app closes.
+
+**Sign in with Cybond** opens the browser and comes back to the app. If it doesn't come back, close the
+browser and try once more; the demo works either way. Check-ins made without a network wait on the
+phone and are sent later. Removing the app deletes the ones still waiting.
 
 ## Android
 

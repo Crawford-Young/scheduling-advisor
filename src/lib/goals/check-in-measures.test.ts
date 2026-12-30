@@ -245,23 +245,6 @@ describe('changedMeasureEntries — refusals named for the measure (#249)', () =
     })
   })
 
-  it('reports text the number field could not read instead of skipping it', () => {
-    expect(
-      changedMeasureEntries(
-        fields,
-        { 'm-pages': draft({ amount: '', unreadable: { amount: true } }) },
-        {},
-      ),
-    ).toEqual({ error: 'Enter a number for Pages read', measureId: 'm-pages' })
-    expect(
-      changedMeasureEntries(
-        fields,
-        { 'm-sleep': draft({ hours: '1', minutes: '', unreadable: { minutes: true } }) },
-        {},
-      ),
-    ).toEqual({ error: 'Enter a number for Sleep', measureId: 'm-sleep' })
-  })
-
   it('words a typed value that is not a number as one, not as a negative', () => {
     expect(changedMeasureEntries(fields, { 'm-pages': draft({ amount: 'abc' }) }, {})).toEqual({
       error: 'Enter a number for Pages read',
@@ -273,19 +256,40 @@ describe('changedMeasureEntries — refusals named for the measure (#249)', () =
     })
   })
 
-  it('sends a field again once its text reads as a number', () => {
+  it('reads a decimal comma as a decimal point', () => {
     expect(
       changedMeasureEntries(
         fields,
-        { 'm-pages': draft({ amount: '12', unreadable: { amount: false } }) },
+        { 'm-weight': draft({ amount: '82,5' }), 'm-sleep': draft({ hours: '1,5' }) },
         {},
       ),
-    ).toEqual({ entries: [{ measureId: 'm-pages', value: 12 }] })
+    ).toEqual({
+      entries: [
+        { measureId: 'm-weight', value: 82.5, unit: 'lb' },
+        { measureId: 'm-sleep', value: 90 },
+      ],
+    })
+  })
+
+  it('refuses a number that reads two ways, naming the measure', () => {
+    expect(changedMeasureEntries(fields, { 'm-pages': draft({ amount: '1,000' }) }, {})).toEqual({
+      error: 'Write 1000 or 1 instead of 1,000 for Pages read',
+      measureId: 'm-pages',
+    })
+  })
+
+  it('takes a field of spaces as blank', () => {
+    expect(
+      changedMeasureEntries(
+        fields,
+        { 'm-pages': draft({ amount: ' ' }), 'm-sleep': draft({ hours: ' ', minutes: '5' }) },
+        {},
+      ),
+    ).toEqual({ entries: [{ measureId: 'm-sleep', value: 5 }] })
   })
 
   it('is dirty while a field holds unreadable text', () => {
-    const unread = { 'm-pages': draft({ unreadable: { amount: true } }) }
-    expect(measureDraftsDirty(fields, unread, {})).toBe(true)
+    expect(measureDraftsDirty(fields, { 'm-pages': draft({ amount: 'abc' }) }, {})).toBe(true)
   })
 })
 

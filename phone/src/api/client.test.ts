@@ -26,7 +26,7 @@ function setup(
   responses: readonly (FetchResponse | Error)[],
   auth: {
     getAccessToken?: () => Promise<string | null>
-    onUnauthorized?: () => Promise<string | null>
+    onUnauthorized?: (failedToken: string) => Promise<string | null>
   } = {},
 ) {
   const queue = [...responses]
@@ -261,7 +261,7 @@ describe('401', () => {
   it('renews once and retries with the new token', async () => {
     const { client, fetch, onUnauthorized } = setup([refused(), reply(200, PROFILE)])
     expect(await client.getProfile()).toEqual({ ok: true, data: PROFILE })
-    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+    expect(onUnauthorized.mock.calls).toEqual([[TOKEN]])
     expect(fetch.mock.calls[1]![1].headers.Authorization).toBe(`Bearer ${RENEWED}`)
   })
 

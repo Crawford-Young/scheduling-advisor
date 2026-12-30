@@ -16,7 +16,7 @@ describe('calendarInitial', () => {
     })
   })
 
-  it('shows a stored row, with a 24:00 end as 23:59', () => {
+  it('shows a stored row, a midnight end as it is', () => {
     expect(
       calendarInitial({
         workingHoursStart: 480,
@@ -29,7 +29,7 @@ describe('calendarInitial', () => {
       }),
     ).toEqual({
       initialWakeMinutes: 480,
-      initialSleepMinutes: 1439,
+      initialSleepMinutes: 1440,
       initialUse24h: true,
       initialDayOverrides: { '1': { wake: 360, sleep: 1200 } },
       initialTtlDays: 7,

@@ -60,21 +60,6 @@ function errorAria(invalid: boolean, describedBy: string | undefined): ErrorAria
   return invalid ? { 'aria-invalid': true, 'aria-describedby': describedBy } : {}
 }
 
-/**
- * `draft` with one box's text, and whether the browser could read it. The mark
- * is written only once a box was unreadable, so a plain edit hands up the bare draft.
- */
-function withText(
-  draft: MeasureDraft,
-  part: MeasureDraftPart,
-  text: string,
-  unreadable: boolean,
-): MeasureDraft {
-  const edited = { ...draft, [part]: text }
-  if (!unreadable && draft.unreadable?.[part] !== true) return edited
-  return { ...edited, unreadable: { ...draft.unreadable, [part]: unreadable } }
-}
-
 /** A labelled number input; the accessible name repeats the visible label first. */
 function NumberField({
   id,
@@ -95,8 +80,6 @@ function NumberField({
   readonly aria: ReturnType<typeof errorAria>
   readonly onChange: (draft: MeasureDraft) => void
 }): React.JSX.Element {
-  const value = draft[part]
-  const marked = draft.unreadable?.[part] === true
   return (
     <div className="w-28 space-y-1">
       <Label htmlFor={id} className={`text-sm ${NAME_CLASS}`}>
@@ -106,23 +89,11 @@ function NumberField({
         id={id}
         aria-label={name}
         {...aria}
-        type="number"
-        min={0}
-        step={integer ? 1 : 'any'}
+        // Text, not type="number": what was typed stays readable, a decimal comma included.
         inputMode={integer ? 'numeric' : 'decimal'}
         className={FIELD_CLASS}
-        value={value}
-        onChange={(e) =>
-          onChange(withText(draft, part, e.target.value, e.target.validity.badInput))
-        }
-        // A number box reports '' for text it cannot read ("abc"), so typing it
-        // into an empty box changes no value and fires no onChange: only the
-        // input event tells the draft, so it is reported, not skipped as blank.
-        onInput={(e) => {
-          const box = e.currentTarget
-          if (box.value !== value || box.validity.badInput === marked) return
-          onChange(withText(draft, part, value, box.validity.badInput))
-        }}
+        value={draft[part]}
+        onChange={(e) => onChange({ ...draft, [part]: e.target.value })}
       />
     </div>
   )

@@ -85,10 +85,10 @@ vi.mock('drizzle-orm', () => ({
   sql: (strings: TemplateStringsArray) => ({ sql: strings.join('?') }),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
-vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/server/queries/user-time-zone', () => ({ getStoredTimeZone: vi.fn() }))
 
 import { auth } from '@/auth'
-import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getStoredTimeZone } from '@/server/queries/user-time-zone'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
 import { getFriendGoalPreview, getFriendGoalProgress } from './friend-goals'
 
@@ -172,7 +172,7 @@ beforeEach(() => {
   state.rows.clear()
   state.chains.length = 0
   vi.mocked(auth).mockResolvedValue({ user: { id: VIEWER } } as never)
-  vi.mocked(getViewerTimeZone).mockResolvedValue('UTC')
+  vi.mocked(getStoredTimeZone).mockResolvedValue('UTC')
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(`${TODAY}T15:00:00Z`))
 })
@@ -212,6 +212,32 @@ describe('getFriendGoalProgress', () => {
         targetDate: '2027-03-01',
       },
     ])
+  })
+
+  it("judges the goal on the owner's own date, for a friend and in the preview", async () => {
+    // 11:00 UTC on Jan 20 is already Jan 21 at UTC+14; the owner's newest run is dated there.
+    vi.setSystemTime(new Date(`${TODAY}T11:00:00Z`))
+    vi.mocked(getStoredTimeZone).mockResolvedValue('Pacific/Kiritimati')
+    const ownDay = (): void => {
+      queueSharedGoals()
+      state.rows.set('measureEntries', [[entry('2027-01-21', 12), entry('2027-01-18', 9)]])
+    }
+    ownDay()
+    const [seen] = await getFriendGoalProgress(OWNER)
+    expect(seen).toMatchObject({ progressPercent: 70 })
+    expect(getStoredTimeZone).toHaveBeenLastCalledWith(OWNER)
+
+    ownDay()
+    vi.mocked(auth).mockResolvedValue({ user: { id: OWNER } } as never)
+    expect(await getFriendGoalPreview()).toContainEqual(seen)
+    expect(getStoredTimeZone).toHaveBeenLastCalledWith(OWNER)
+  })
+
+  it('reads a stored zone that names none as UTC', async () => {
+    vi.mocked(getStoredTimeZone).mockResolvedValue('Not/AZone')
+    queueSharedGoals()
+    const [seen] = await getFriendGoalProgress(OWNER)
+    expect(seen).toMatchObject({ progressPercent: 70 })
   })
 
   it('binds the friendship check, the owner, the share level and the active state into the WHERE', async () => {

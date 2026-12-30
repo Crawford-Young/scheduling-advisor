@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedValues, settleFields } from './field-changes'
+import { changedValues, settleFields } from '@/lib/field-changes'
 
 describe('changedValues', () => {
   it('holds only the fields that differ, comparing maps by content', () => {

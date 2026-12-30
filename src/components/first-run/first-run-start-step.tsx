@@ -158,7 +158,7 @@ export function FirstRunStartStep({
           <span className="flex flex-col">
             <span className="text-foreground font-medium">Connect Google Calendar</span>
             <span className="text-muted-foreground text-sm">
-              So Cy can add the events you accept to it.
+              So you can add times Cy suggests to it.
             </span>
           </span>
         </button>

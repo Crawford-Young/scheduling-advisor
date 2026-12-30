@@ -23,7 +23,7 @@ import {
 } from './calendar-section'
 import { calendarInitial } from './calendar-initial'
 import { DayOverridesSection } from './day-overrides-section'
-import { changedValues, settleFields } from './field-changes'
+import { changedValues, settleFields } from '@/lib/field-changes'
 import { ProfileSection, type ProfileDraft } from './profile-section'
 import { noticeActionError } from '@/lib/action-error-notice'
 

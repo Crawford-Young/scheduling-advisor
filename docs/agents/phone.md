@@ -11,12 +11,112 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+- `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
+  never from the week. The Cy tab is still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
   differ).
-- `src/data/`: the one interface the screens read from. `src/demo/`: made-up data that answers as
-  the API would. `src/storage/`: the key-value store and the week cache.
+- `src/features/calendar/`: the Calendar tab, read only. `CalendarTab` holds the view (kept on the
+  phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
+- `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
+  layout keeps a signed-out phone out, not this layout.
+- `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
+  and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`),
+  `useEvent` (one event with its plan and notes: the one way to load it), `useOpenedEvent` (which
+  event the calendar has open, read from the loaded weeks, so it shows at once and without a
+  network), `useHabits`, `useProfile`, `session-store.ts` (who uses the app: nobody, the demo or a
+  signed-in person) and `signed-in.ts` (that person's API and storage). `src/demo/`: made-up data
+  that answers as the API would. `src/storage/`: the key-value store and the phone's copy
+  (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only
+  `data/keep-loaded.ts` writes to the copy, as each load comes in; `clear()` removes all of it and
+  rejects when something stays behind.
+- **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
+  another screen's state never hides it; a small line says it is old or that the refresh failed.
+  Only what was never loaded shows the loading shape or the error, and that includes today when its
+  week is new (Saturday to Sunday at midnight, or a restart in a new week): last week's day isn't
+  today. Every screen that loads holds this with `describeStays` from `src/data/testing-stays.tsx`.
+  A week whose earlier days did not load is `incomplete`: the screen says so, never that nothing is
+  planned, and it is asked for again every minute.
+- `src/auth/`: signing in and out, without React. See "Signing in".
 - `src/config.ts`: the API's address.
+
+## Signing in
+
+- Only `src/auth/tokens.ts` refreshes the tokens: one refresh at a time, and nobody gets the new
+  tokens before the phone tried to store them (if that fails, they work from memory and are saved
+  again after 5 s). The server has no grace window, so a refresh token used twice ends the
+  sign-in. Use `getPhoneAuth()`, and never make a second instance.
+- Tokens and the sign-in under way live only in the phone's secure storage. No result, error, log
+  line or test name carries a token, a code or a verifier.
+- The API and the token server are asked through `src/api/phone-fetch.ts` only: Expo's `fetch` by
+  name, with `redirect: 'error'`, so a token never follows a redirect. Read in its iOS and Android
+  source for SDK 58, not tried on a phone; look again at each SDK step.
+- Screens use `useSession` (`src/data/session-store.ts`): its calls never reject, and `mode` and
+  `notice` say how it went. `src/features/sign-in/notice-text.ts` has the sentence for each notice.
+- Each sign-in opens its own data (`openData()`) under its own `DataProvider`, keyed by `signIns`
+  in `src/app/(app)/_layout.tsx`. An answer that was asked for by one person never reaches the next,
+  and once a sign-in is over its data source sends nothing.
+- Whatever works for one person stops before the tokens change: `session.beforeChange` holds the one
+  job that a sign-in (once it has its tokens) and a sign-out wait for. If it fails, a sign-in ends
+  as `storage` with nobody signed in, and a sign-out goes on but says something stayed behind.
+- A sign-out ends the sign-in it was asked for. If a newer one has landed before every `confirm`
+  hook answered, the newer one stays (`kept`).
+- On Android any link to the app ends the wait for the browser, so one that isn't ours is `ignored`
+  there and the real one can still come.
+- `src/app/oauth/callback.tsx` is where Android hands over the browser's answer. It is outside both
+  guards and last in the root layout. `src/app/+native-intent.ts` gives the router that route
+  without the query, so the code never gets into the router's state; the screen reads the raw link.
+- A keychain that does not open leaves the splash screen up; after three tries `UnreadableScreen`
+  offers to try again or to sign in again (`src/data/useRestore.ts`).
+- The browser version has no safe place for tokens, so it has only the demo. Expo Go on Android
+  has only the demo, too: the browser probably cannot come back to it. On an iPhone, signing in
+  inside Expo Go probably works. Neither was tried on a real phone.
+
+## Check-ins waiting to be sent
+
+- One queue (`src/features/check-in-queue/`) per sign-in: `openData().queue`, made in
+  `src/data/signed-in.ts`. `openData()` gives the same object for as long as the sign-in lasts. Never
+  make a second queue. Its API client gets only its own sign-in's tokens, null once that is over.
+- `src/data/check-ins-on-phone.ts` knows whose check-ins are whose. Before the tokens change it
+  stops the queue (`stop()`) and moves what is left out of the live list
+  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id` (the API
+  sends none yet), else to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the
+  queue; the next sign-in does the move.
+- `openData().earlier` is for the unknown ones, which are never sent before the person says so:
+  `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
+  Today asks, in `EarlierCheckIns`.
+- Screens get the queue from `useData().checkIns` or, with `earlier`, from `useSignedInData()` (both
+  null in the demo), never from `openData()`.
+- `src/data/check-in-sync.ts` decides when the queue is flushed: when the app starts, comes
+  back to the front or gets its network back, on pull to refresh, on a save, on "Send" for the
+  earlier ones, at `retryAt` while the app is in front, and when check-ins join the list without a
+  tap. `DataProvider` makes it (`useData().checkIns`). Only a sign-out calls `flush()` besides it.
+  `queue.onAnswer` tells the sync of every final answer as it comes, whoever began the round, and
+  that is the one way answers get into the loaded data: another caller of `flush()` has nothing to do
+  about them. `onRound` is only for `retryAt`.
+- What waits is laid over the loaded weeks, habits and event when they are read
+  (`useWaitingCheckIns.ts`), never written into them, so a reload can't lose it. Before the queue lets
+  go of a check-in, its answer is written into every loaded week, also those only the calendar showed,
+  and a new load of what it touches is begun (`check-in-changes.ts`). The done screen follows the
+  queue: waiting, saved, a newer one stays, or, when refused, the event loaded again. The calendar
+  draws no done marks; its Agenda has the habit counts.
+- A refused one comes up over whatever screen is open (`RefusedCheckIns`), one at a time; closing it
+  drops it. Today and the event say "Waiting to be sent"; for the open event `SayWaiting`
+  says it aloud once, and the headers only show it. Today also says when one is stuck, and that
+  some can't be read. Only a sign-out offers to delete those: a later version may read them.
+- A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits, a
+  session check-in was refused, or something can't be read, it asks: try again (only when
+  something can still be sent), sign out and delete them, or stay signed in. A refused yes or no is
+  dropped without a question. The question is `signOutQuestion` in `useSession`, and `SignOutDialog`
+  draws it over every screen. It closes by itself when everything got sent (the sign-out goes on) or
+  when that sign-in is over (no sign-out).
+- `RefusedCheckIns` and `SignOutDialog` are an `Overlay` (`src/components/Overlay.tsx`), a View over
+  the screens in `(app)/_layout.tsx`, never a native `Modal`: an iPhone that is still closing one
+  doesn't show the next. Anything that listens to Android's back asks `isCovered()` first. A refusal
+  ignores OK and back for its first 400 ms, and the sign-out question its delete button
+  (`useNotAtOnce`). A refusal stays away while a sign-out runs and comes up after it
+  if the person stays signed in. A screen's own `Modal` is a `ScreenModal` (`src/components/`): an
+  overlay would lie unseen under it, so both wait until it is closed.
 
 ## Commands
 
@@ -55,3 +155,13 @@ upload, which also keeps its class names out of the site's CSS.
 ESLint looks for its config beside each file, so the root pre-commit would lint a staged phone file
 with the phone's config and need `phone/` installed. `phone/.lintstagedrc.json` gives phone files no
 pre-commit tasks; `just phone` checks them.
+
+## Session
+
+- `features/session/way-in.ts` says what the button to a session is called and how it opens. Today's path has it on the steps that are next or were missed. The calendar has it in an event's details, answered or not, for the events `hasSession` names.
+- `/session/[eventId]` is one route (`features/session/SessionScreen.tsx`). The exercises, the check-in, the done screen and a refusal are phases inside it, so nothing typed travels in a URL. An event without a plan starts at the day check-in. From the check-in on, the event is the one the form was opened with: a reload never changes a form that is being filled in, and an event on the screen stays there when a reload fails.
+- `features/session/` holds the exercises and the run, `features/session/check-in/` the forms, the done screen and the refusal, `pure/after-check-in.ts` what the done screen says.
+- **Saving a check-in has one seam: `data/useSaveCheckIn.ts`.** No screen calls `source.saveCheckIn` itself. Signed in, every save goes through the queue, which owns the `checkedInAt`; the demo saves straight to its source. It answers `sent`, `waiting` (no final answer, or none within 4 seconds), refused, or not kept when the phone couldn't store it.
+- A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before.
+- `setDone`, `markDone`, `skip` and `startOver` say what they were tapped on, and the run ignores one that comes too late. `useSessionRun` also takes two such taps within 400 ms for one (`src/pure/double-tap.ts`), because another button can take the first one's place. A test leaves time between its presses.
+- `gestureEnabled` is off from the check-in on, because the iPhone's swipe can't ask before it leaves. A new way out of a form goes through `useGuardedBack`.

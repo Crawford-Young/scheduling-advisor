@@ -1,5 +1,7 @@
 // Plain server module, NOT 'use server': it takes a userId, so it must never
-// become client-callable. Callers pass the session user's id.
+// become client-callable. Callers pass the session user's id, with one exception:
+// the shared goals of a profile (friend-goals.ts) pass the owner's, after the
+// friendship check, and use the zone on the server only.
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { users } from '@/db/schema'

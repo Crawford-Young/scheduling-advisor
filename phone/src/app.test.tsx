@@ -1,8 +1,10 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
 import { act, screen, userEvent } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
-import { renderRouter } from 'expo-router/testing-library'
+import { renderRouter, testRouter } from 'expo-router/testing-library'
 import { useFonts } from 'expo-font'
 import * as SplashScreen from 'expo-splash-screen'
+import { useSession } from '@/data/session-store'
 import { colors, rgb } from '@/theme/tokens'
 
 jest.mock('expo-font', () => ({
@@ -28,16 +30,29 @@ function spoken(name: (typeof TABS)[number]): string {
   return `${name}, tab, ${TABS.indexOf(name) + 1} of 5`
 }
 
-async function openApp(): Promise<void> {
-  await renderRouter('./src/app')
-  await act(() => jest.runOnlyPendingTimersAsync())
+/** Long enough for the kept choice and the demo's answers to be read. */
+async function settle(): Promise<void> {
+  await act(() => jest.advanceTimersByTimeAsync(100))
+}
+
+async function openApp(initialUrl = '/'): Promise<void> {
+  await renderRouter('./src/app', { initialUrl })
+  await settle()
+}
+
+/** As the phone is after the demo was started and the app closed. */
+async function chooseDemo(): Promise<void> {
+  await useSession.getState().startDemo()
+  useSession.setState({ mode: 'starting' })
 }
 
 afterEach(() => jest.restoreAllMocks())
 
-beforeEach(() => {
+beforeEach(async () => {
   jest.clearAllMocks()
   mockUseFonts.mockReturnValue([true, null])
+  await AsyncStorage.clear()
+  await chooseDemo()
 })
 
 describe('the app', () => {
@@ -48,8 +63,7 @@ describe('the app', () => {
       expect(screen.getByRole('button', { name: spoken(name) })).toBeOnTheScreen()
     }
     expect(screen.getByRole('button', { name: spoken('Today') })).toBeSelected()
-    expect(screen.getByRole('header', { name: 'Today' })).toBeOnTheScreen()
-    expect(screen.getByText('Not here yet')).toBeOnTheScreen()
+    expect(await screen.findByText('Morning stretch')).toBeOnTheScreen()
   })
 
   it('leaves the word "tab" to Android, whose tabs have that role', async () => {
@@ -60,17 +74,24 @@ describe('the app', () => {
     expect(screen.getByLabelText('Calendar')).toBeOnTheScreen()
   })
 
-  it.each(['Calendar', 'Habits', 'Cy'] as const)(
-    'opens %s, which is not here yet',
-    async (name) => {
-      await openApp()
+  it('opens Calendar on the demo’s day', async () => {
+    await openApp()
 
-      await userEvent.press(screen.getByRole('button', { name: spoken(name) }))
+    await userEvent.press(screen.getByRole('button', { name: spoken('Calendar') }))
+    await settle()
 
-      expect(screen.getByRole('header', { name })).toBeOnTheScreen()
-      expect(screen.getByText('Not here yet')).toBeOnTheScreen()
-    },
-  )
+    expect(screen.getByRole('radio', { name: 'Day' })).toBeChecked()
+    expect(screen.getByRole('button', { name: /^Morning stretch, / })).toBeOnTheScreen()
+  })
+
+  it('opens Cy, which is not here yet', async () => {
+    await openApp()
+
+    await userEvent.press(screen.getByRole('button', { name: spoken('Cy') }))
+
+    expect(screen.getByRole('header', { name: 'Cy' })).toBeOnTheScreen()
+    expect(screen.getByText('Not here yet')).toBeOnTheScreen()
+  })
 
   it.each(['light', 'dark'] as const)(
     'colours the selected tab as foreground and the others as muted in %s',
@@ -79,7 +100,6 @@ describe('the app', () => {
 
       await openApp()
 
-      // The label "Today" is in the tree twice: the screen's heading and the tab's own label.
       expect(screen.getAllByText('Today').at(-1)).toHaveStyle({
         color: rgb(colors[scheme].foreground),
       })
@@ -111,6 +131,19 @@ describe('the app', () => {
     expect(screen.getAllByText('Cy').at(-1)).toHaveProp('maxFontSizeMultiplier', 1.4)
   })
 
+  it('shows the made-up habits on Habits, marked as the demo', async () => {
+    await openApp()
+
+    await userEvent.press(screen.getByRole('button', { name: spoken('Habits') }))
+    await settle()
+
+    expect(screen.getByRole('header', { name: 'Habits' })).toBeOnTheScreen()
+    expect(screen.getByText(/done this week\.$/)).toBeOnTheScreen()
+    expect(screen.getByLabelText(/^Read a chapter: /)).toBeOnTheScreen()
+    expect(screen.getByText('Demo')).toBeOnTheScreen()
+    expect(screen.queryByText('Not here yet')).toBeNull()
+  })
+
   it('shows the app version on Me', async () => {
     await openApp()
 
@@ -136,5 +169,83 @@ describe('the app', () => {
 
     expect(screen.getByRole('button', { name: spoken('Today') })).toBeOnTheScreen()
     expect(SplashScreen.hideAsync).toHaveBeenCalled()
+  })
+  it('keeps the splash screen up until it knows whether anyone is signed in', async () => {
+    let answer!: (kept: string | null) => void
+    const kept = new Promise<string | null>((resolve) => (answer = resolve))
+    jest.mocked(AsyncStorage.getItem).mockReturnValueOnce(kept)
+
+    await openApp()
+
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(SplashScreen.hideAsync).not.toHaveBeenCalled()
+
+    answer(null)
+    await settle()
+    expect(screen.getByRole('button', { name: 'Try the demo' })).toBeOnTheScreen()
+    expect(SplashScreen.hideAsync).toHaveBeenCalled()
+  })
+})
+
+describe('signing in', () => {
+  it('comes first on a new phone, and the demo opens the tabs', async () => {
+    await AsyncStorage.clear()
+    await openApp()
+    expect(screen.queryByRole('button', { name: spoken('Today') })).toBeNull()
+    expect(SplashScreen.hideAsync).toHaveBeenCalled()
+
+    await userEvent.press(screen.getByRole('button', { name: 'Try the demo' }))
+    await settle()
+
+    expect(screen.getByRole('button', { name: spoken('Today') })).toBeSelected()
+    expect(screen.queryByRole('button', { name: 'Try the demo' })).toBeNull()
+  })
+
+  it('comes back after the demo is left, which can then be started again', async () => {
+    await openApp()
+    await userEvent.press(screen.getByRole('button', { name: spoken('Me') }))
+    await userEvent.press(screen.getByRole('button', { name: 'Leave demo' }))
+    await settle()
+
+    expect(screen.queryByRole('button', { name: spoken('Today') })).toBeNull()
+    expect(await AsyncStorage.getAllKeys()).toEqual([])
+
+    await userEvent.press(screen.getByRole('button', { name: 'Try the demo' }))
+    await settle()
+    expect(screen.getByRole('button', { name: spoken('Today') })).toBeSelected()
+    expect(screen.getByText('Morning stretch')).toBeOnTheScreen()
+  })
+
+  it('cannot be walked around with a link into the app', async () => {
+    await AsyncStorage.clear()
+    await openApp('/session/e1')
+    expect(screen.getByRole('button', { name: 'Try the demo' })).toBeOnTheScreen()
+  })
+})
+
+describe('a session', () => {
+  it('goes back to the screen it was opened from', async () => {
+    await openApp()
+    await userEvent.press(screen.getByRole('button', { name: spoken('Calendar') }))
+    await testRouter.push('/session/e1')
+    await settle()
+    expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
+
+    await userEvent.press(screen.getByRole('button', { name: 'Go back' }))
+    await settle()
+
+    expect(screen.queryByRole('header', { name: 'Session' })).toBeNull()
+    expect(screen.getByRole('radio', { name: 'Day' })).toBeOnTheScreen()
+  })
+
+  it('goes back to Today when a link opened it', async () => {
+    await openApp('/session/e1')
+    expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
+
+    await userEvent.press(screen.getByRole('button', { name: 'Go back' }))
+    await settle()
+
+    expect(screen.queryByRole('header', { name: 'Session' })).toBeNull()
+    expect(screen.getByRole('button', { name: spoken('Today') })).toBeSelected()
   })
 })
