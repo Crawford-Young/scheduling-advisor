@@ -16,13 +16,19 @@ import { setUsername, saveProfile } from '@/server/actions/profile'
 import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
 import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
-import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import {
+  minutesToTimeString,
+  timeStringToMinutes,
+  windDownMinutes,
+  windDownTime,
+} from '@/lib/time-of-day'
 import {
   isUsernameFieldError,
   mapUsernameError,
   USERNAME_ERROR_FALLBACK,
 } from '@/lib/username-errors'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
+import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -32,8 +38,9 @@ import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notic
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'
+const NAME_TOO_LONG = `Use ${PROFILE_NAME_MAX} characters at most.`
 const NAME_ERROR = 'Could not save your name. Try again.'
-const HOURS_ORDER_ERROR = 'Pick a wind-down time after your wake-up time.'
+const HOURS_ORDER_ERROR = 'Pick a time after you wake up, midnight at the latest.'
 const HOURS_ERROR = 'Could not save your hours. Try again.'
 const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
@@ -84,7 +91,7 @@ function fieldErrorAria(
 
 /**
  * The first run (cybond-specs#16): three skippable steps in place of a new
- * user's empty calendar. Next saves the step through the existing actions;
+ * user's empty calendar. Next saves what changed through the existing actions;
  * Back keeps its unsaved edits here as a draft, and Skip discards them.
  * Finishing or skipping stamps `users.first_run_done_at` and refreshes into
  * the calendar (Connect alone leaves the page to the Google redirect). Moving
@@ -105,15 +112,22 @@ export function FirstRun({
   // The start step's event editor mounts only as it opens.
   useBackGuardSweep()
   const [step, setStep] = useState(0)
-  const [savedUsername, setSavedUsername] = useState(profile.username ?? '')
+  // What is stored, as last read or saved here; null after a save with no answer, which
+  // may be stored, so the next Next sends whatever stands in the field.
+  const [savedUsername, setSavedUsername] = useState<string | null>(profile.username ?? '')
   // A rename here opens the rename window, which `profile` (read once) cannot know.
   const [renamed, setRenamed] = useState(false)
   const canRename = profile.canRename && !renamed
   const [username, setUsernameDraft] = useState(profile.username ?? '')
-  const [savedName, setSavedName] = useState(profile.name ?? '')
+  const [savedName, setSavedName] = useState<string | null>((profile.name ?? '').trim())
   const [name, setName] = useState(profile.name ?? '')
   const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
-  const [sleep, setSleep] = useState(minutesToTimeString(sleepMinutes))
+  const [sleep, setSleep] = useState(windDownTime(sleepMinutes))
+  // Next sends the hours only when changed, since another tab may have saved others since.
+  const [savedHours, setSavedHours] = useState<{ wake: string; sleep: string } | null>({
+    wake,
+    sleep,
+  })
   const [error, setError] = useState<StepError | null>(null)
   const [isPending, startTransition] = useTransition()
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -153,11 +167,19 @@ export function FirstRun({
       fail(NAME_REQUIRED, 'name')
       return
     }
+    // The field's cap stops typing only; a longer prefilled name can still be edited.
+    if (trimmedName !== savedName && trimmedName.length > PROFILE_NAME_MAX) {
+      fail(NAME_TOO_LONG, 'name')
+      return
+    }
     startTransition(async () => {
       if (username !== savedUsername) {
         const result = await setUsername(username).catch(noticeElse(null))
         if (result === NOTICED) return
-        if (result === null) return fail(USERNAME_ERROR_FALLBACK)
+        if (result === null) {
+          setSavedUsername(null)
+          return fail(USERNAME_ERROR_FALLBACK)
+        }
         if ('error' in result) {
           const field = isUsernameFieldError(result.error) ? 'username' : null
           return fail(mapUsernameError(result.error), field)
@@ -169,8 +191,9 @@ export function FirstRun({
         try {
           await saveProfile({ name: trimmedName })
         } catch (error) {
-          if (!noticeActionError(error)) fail(NAME_ERROR)
-          return
+          if (noticeActionError(error)) return
+          setSavedName(null)
+          return fail(NAME_ERROR)
         }
         setSavedName(trimmedName)
       }
@@ -180,9 +203,13 @@ export function FirstRun({
 
   function saveHours(): void {
     const workingHoursStart = timeStringToMinutes(wake)
-    const workingHoursEnd = timeStringToMinutes(sleep)
+    const workingHoursEnd = windDownMinutes(sleep)
     if (!isAwakeWindowValid(workingHoursStart, workingHoursEnd)) {
       fail(HOURS_ORDER_ERROR, 'hours')
+      return
+    }
+    if (wake === savedHours?.wake && sleep === savedHours.sleep) {
+      goTo(2)
       return
     }
     startTransition(async () => {
@@ -190,7 +217,9 @@ export function FirstRun({
         noticeElse(null),
       )
       if (result === NOTICED) return
+      if (result === null) setSavedHours(null)
       if (result === null || 'error' in result) return fail(HOURS_ERROR)
+      setSavedHours({ wake, sleep })
       goTo(2)
     })
   }
@@ -232,7 +261,9 @@ export function FirstRun({
                   {(name || username || 'U')[0]!.toUpperCase()}
                 </AvatarFallback>
               </Avatar>
-              <p className="text-muted-foreground text-sm">Photo from your Google account</p>
+              {profile.image !== null && (
+                <p className="text-muted-foreground text-sm">Photo from your Google account</p>
+              )}
             </div>
             <div className="flex flex-col gap-2">
               <Label htmlFor="first-run-username">Username</Label>
@@ -259,6 +290,7 @@ export function FirstRun({
                 {...fieldErrorAria(error, 'name')}
                 value={name}
                 autoComplete="name"
+                maxLength={PROFILE_NAME_MAX}
                 className="min-h-11"
                 onChange={(e) => setName(e.target.value)}
               />
@@ -293,7 +325,7 @@ export function FirstRun({
               />
             </div>
             <p className="text-muted-foreground text-sm">
-              Used to plan; change anytime in Settings.
+              Sets the hours your calendar shows; change anytime in Settings.
             </p>
           </>
         )}

@@ -1,9 +1,5 @@
 import type { calendarPrefs } from '@/db/schema'
-import {
-  DEFAULT_SLEEP_MINUTES,
-  DEFAULT_WAKE_MINUTES,
-  MAX_DISPLAY_MINUTES,
-} from '@/lib/calendar-windows'
+import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-windows'
 import type { CalendarInitial } from './calendar-section'
 
 type StoredCalendarPrefs = Pick<
@@ -24,11 +20,7 @@ type StoredCalendarPrefs = Pick<
 export function calendarInitial(prefs: StoredCalendarPrefs | null): CalendarInitial {
   return {
     initialWakeMinutes: prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES,
-    // TimeInput has no 24:00 representation; migrated hour-24 (1440) rows clamp to 23:59.
-    initialSleepMinutes: Math.min(
-      prefs?.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES,
-      MAX_DISPLAY_MINUTES,
-    ),
+    initialSleepMinutes: prefs?.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES,
     initialUse24h: prefs?.use24h ?? false,
     initialDayOverrides: prefs?.dayOverrides ?? {},
     initialTtlDays: prefs?.ttlDays ?? null,

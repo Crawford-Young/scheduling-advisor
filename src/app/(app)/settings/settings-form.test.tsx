@@ -508,7 +508,7 @@ describe('a setting changed on another page since this one loaded', () => {
     await user.click(screen.getByLabelText('24-hour time'))
     await save(user)
     expect(screen.getByLabelText('24-hour time')).toBeChecked()
-    expect(screen.getByRole('button', { name: 'Default hours, 08:00 – 23:59' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Default hours, 08:00 – 00:00' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Monday, 06:00 – 20:00' })).toBeVisible()
     expect(screen.getByLabelText('Auto-delete events')).not.toBeChecked()
     expect(screen.getByRole('combobox', { name: 'Default visibility' })).toHaveTextContent(
@@ -786,6 +786,36 @@ describe('Calendar fields', () => {
     expect(screen.getByRole('button', { name: 'Default hours, 09:00 – 23:59' })).toBeInTheDocument()
   })
 
+  it('keeps a midnight end when only the wake time changes', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true, initialSleepMinutes: 1440 })
+    await openRange(user, /^Default hours, 09:00 – 00:00$/)
+    const wakeHour = screen.getByLabelText('Wake hour')
+    await user.clear(wakeHour)
+    await user.type(wakeHour, '6{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 360,
+      workingHoursEnd: 1440,
+    })
+  })
+
+  it('saves a sleep time of 00:00 as the end of the day', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await openRange(user, /^Default hours,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '0{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
+      workingHoursEnd: 1440,
+    })
+  })
+
   it('edits wake in the range popover and saves workingHoursStart 390', async () => {
     const user = userEvent.setup()
     renderForm()
@@ -1021,12 +1051,24 @@ describe('Day overrides section', () => {
     })
   })
 
-  it('clamps a migrated 1440-minute override sleep to 23:59', () => {
+  it('shows a day that ends at midnight as 00:00, and keeps it as another day is added', async () => {
+    const user = userEvent.setup()
     renderForm({
       initialUse24h: true,
+      initialSleepMinutes: 1380,
       initialDayOverrides: { '1': { wake: 360, sleep: 1440 } },
     })
-    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 23:59' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 00:00' })).toBeVisible()
+    await addDay(user, 'Tuesday')
+    await openRange(user, /^Tuesday,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '0{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      dayOverrides: { '1': { wake: 360, sleep: 1440 }, '2': { wake: 540, sleep: 1440 } },
+    })
   })
 
   it('Clear on a row removes just that day from the list and the save', async () => {
