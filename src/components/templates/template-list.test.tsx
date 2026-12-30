@@ -19,7 +19,7 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 const renameMock = vi.fn()
 const deleteMock = vi.fn()
 const createMock = vi.fn()
-const updateMock = vi.fn()
+const editMock = vi.fn()
 
 const LEG_ID = '0b000000-0000-4000-8000-00000000000b'
 const READ_ID = '0c000000-0000-4000-8000-00000000000c'
@@ -61,7 +61,7 @@ function listPage(
           templates={templates}
           ownedGear={ownedGear}
           createTemplate={createMock}
-          updateTemplate={updateMock}
+          editTemplate={editMock}
           renameTemplate={renameMock}
           deleteTemplate={deleteMock}
         />
@@ -89,7 +89,7 @@ beforeEach(() => {
   renameMock.mockReset()
   deleteMock.mockReset()
   createMock.mockReset()
-  updateMock.mockReset()
+  editMock.mockReset()
   outerSubmit.mockClear()
   toastError.mockReset()
 })
@@ -153,13 +153,16 @@ describe('TemplateList', () => {
 
     it('follows a save at once, from the gear offered in the dialog', async () => {
       const user = userEvent.setup()
-      updateMock.mockResolvedValue({ data: { ...TEMPLATES[1]!, needs: ['Lamp'] } })
+      editMock.mockResolvedValue({ data: { ...TEMPLATES[1]!, needs: ['Lamp'] } })
       renderList(TEMPLATES, ['Desk'])
       await user.click(screen.getByRole('button', { name: 'Edit Reading' }))
       expect(within(formDialog()).getByRole('button', { name: 'Desk' })).toBeInTheDocument()
       await user.type(within(formDialog()).getByRole('textbox', { name: 'Gear needed' }), 'Lamp')
       await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
-      expect(updateMock).toHaveBeenCalledWith(expect.objectContaining({ needs: ['Lamp'] }))
+      expect(editMock).toHaveBeenCalledWith({
+        id: READ_ID,
+        needs: { added: ['Lamp'], removed: [] },
+      })
       expect(await screen.findByText('Needs: Lamp')).toBeInTheDocument()
     })
   })
@@ -471,7 +474,7 @@ describe('TemplateList', () => {
       details: [],
       needs: [],
     })
-    expect(updateMock).not.toHaveBeenCalled()
+    expect(editMock).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const items = within(list()).getAllByRole('listitem')
     expect(items).toHaveLength(3)
@@ -494,7 +497,7 @@ describe('TemplateList', () => {
   })
 
   it('Edit opens the dialog filled in, updates that template on save and shows it', async () => {
-    updateMock.mockResolvedValue({ data: { ...TEMPLATES[1]!, title: 'Read a chapter' } })
+    editMock.mockResolvedValue({ data: { ...TEMPLATES[1]!, title: 'Read a chapter' } })
     const user = userEvent.setup()
     renderList()
 
@@ -505,22 +508,45 @@ describe('TemplateList', () => {
     await user.type(title, ' a chapter')
     await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
 
-    expect(updateMock).toHaveBeenCalledWith({
-      id: READ_ID,
-      name: 'Reading',
-      title: 'Read a chapter',
-      durationMinutes: 30,
-      allDay: false,
-      color: null,
-      details: [],
-      needs: [],
-    })
+    expect(editMock).toHaveBeenCalledWith({ id: READ_ID, title: 'Read a chapter' })
     expect(createMock).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const items = within(list()).getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[1]).toHaveTextContent('Read a chapter · 30 min')
     expect(screen.getByRole('status')).toHaveTextContent('Saved Reading')
+  })
+
+  it('an edit sends only what was changed and then shows the stored template', async () => {
+    const stored = { ...TEMPLATES[0]!, name: 'Squats', title: 'Heavy legs', durationMinutes: 45 }
+    editMock.mockResolvedValue({ data: stored })
+    const user = userEvent.setup()
+    renderList()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await user.clear(within(formDialog()).getByRole('textbox', { name: 'Name' }))
+    await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), 'Squats')
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+
+    expect(editMock).toHaveBeenCalledWith({ id: LEG_ID, name: 'Squats' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(within(list()).getAllByRole('listitem')[0]).toHaveTextContent('Heavy legs · 45 min')
+  })
+
+  it('leaves a stored colour the rules no longer know alone until another is picked', async () => {
+    const unknown = { ...TEMPLATES[0]!, color: 'mauve' }
+    editMock.mockResolvedValue({ data: unknown })
+    const user = userEvent.setup()
+    renderList([unknown])
+
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
+    await user.click(within(formDialog()).getByRole('button', { name: 'Color: green' }))
+    await user.click(within(formDialog()).getByRole('button', { name: 'Save template' }))
+
+    expect(editMock.mock.calls).toEqual([[{ id: LEG_ID }], [{ id: LEG_ID, color: 'green' }]])
   })
 
   it('a save that lands after its dialog closed lists the template and leaves the next dialog open', async () => {
@@ -600,7 +626,7 @@ describe('TemplateList', () => {
     await user.type(within(formDialog()).getByRole('textbox', { name: 'Name' }), ' extra')
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(updateMock).not.toHaveBeenCalled()
+    expect(editMock).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Edit Leg day' }))
     expect(within(formDialog()).getByRole('textbox', { name: 'Name' })).toHaveValue('Leg day')

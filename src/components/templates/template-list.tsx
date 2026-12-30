@@ -23,15 +23,17 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
+  changedTemplate,
   missingGear,
   needsMarker,
   templateNameSchema,
   type EventTemplate,
   type SaveTemplateResult,
+  type TemplateEditInput,
   type TemplateFailure,
 } from '@/lib/event-templates'
 import { TemplateFormDialog, type TemplateFields } from './template-form-dialog'
-import { colorName, knownColor } from './template-color'
+import { colorName, knownColor, storedColor } from './template-color'
 
 // The Templates page's list (#828, moved from Settings → My templates): the
 // person's own event templates, with New template, and per row Edit (the form
@@ -60,9 +62,7 @@ interface TemplateListProps {
   /** Names of the gear the person lists; empty when they list none or it could not be read. */
   readonly ownedGear: readonly string[]
   readonly createTemplate: (input: TemplateFields) => Promise<SaveTemplateResult>
-  readonly updateTemplate: (
-    input: TemplateFields & { readonly id: string },
-  ) => Promise<SaveTemplateResult>
+  readonly editTemplate: (input: TemplateEditInput) => Promise<SaveTemplateResult>
   readonly renameTemplate: (input: {
     readonly id: string
     readonly name: string
@@ -86,7 +86,7 @@ export function TemplateList({
   templates,
   ownedGear,
   createTemplate,
-  updateTemplate,
+  editTemplate,
   renameTemplate,
   deleteTemplate,
 }: TemplateListProps): React.JSX.Element {
@@ -151,7 +151,10 @@ export function TemplateList({
 
   function saveFields(fields: TemplateFields): Promise<SaveTemplateResult> {
     const editing = dialog.template
-    return editing === null ? createTemplate(fields) : updateTemplate({ id: editing.id, ...fields })
+    if (editing === null) return createTemplate(fields)
+    // The colour as the form opened on it, so an unknown one is left as stored.
+    const opened = { ...editing, color: storedColor(knownColor(editing.color)) }
+    return editTemplate({ id: editing.id, ...changedTemplate(fields, opened) })
   }
 
   /**

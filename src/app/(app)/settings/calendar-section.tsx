@@ -22,7 +22,7 @@ import {
   windDownTime,
 } from '@/lib/time-of-day'
 import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
-import { changedValues, settleFields } from './field-changes'
+import { changedValues, settleFields } from '@/lib/field-changes'
 import { SettingsSection } from './settings-section'
 
 export const WEEKDAYS = [

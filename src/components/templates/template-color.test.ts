@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EVENT_COLORS } from '@/lib/ui'
-import { DEFAULT_COLOR, colorName, knownColor } from './template-color'
+import { DEFAULT_COLOR, colorName, knownColor, storedColor } from './template-color'
 
 describe('template colour (#828)', () => {
   it('the default colour is the no-colour choice', () => {
@@ -19,5 +19,12 @@ describe('template colour (#828)', () => {
 
   it('names a colour in words', () => {
     expect(colorName('blue')).toBe('Blue')
+  })
+})
+
+describe('storedColor', () => {
+  it('stores the default as no colour and any other by its name', () => {
+    expect(storedColor(DEFAULT_COLOR)).toBeNull()
+    expect(storedColor('blue')).toBe('blue')
   })
 })
