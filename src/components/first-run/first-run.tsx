@@ -91,7 +91,7 @@ function fieldErrorAria(
 
 /**
  * The first run (cybond-specs#16): three skippable steps in place of a new
- * user's empty calendar. Next saves the step through the existing actions;
+ * user's empty calendar. Next saves what changed through the existing actions;
  * Back keeps its unsaved edits here as a draft, and Skip discards them.
  * Finishing or skipping stamps `users.first_run_done_at` and refreshes into
  * the calendar (Connect alone leaves the page to the Google redirect). Moving
@@ -121,6 +121,9 @@ export function FirstRun({
   const [name, setName] = useState(profile.name ?? '')
   const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
   const [sleep, setSleep] = useState(windDownTime(sleepMinutes))
+  // The hours as last read or saved here: Next sends them only when changed, since
+  // another tab may have saved others since.
+  const [savedHours, setSavedHours] = useState({ wake, sleep })
   const [error, setError] = useState<StepError | null>(null)
   const [isPending, startTransition] = useTransition()
   const headingRef = useRef<HTMLHeadingElement>(null)
@@ -197,12 +200,17 @@ export function FirstRun({
       fail(HOURS_ORDER_ERROR, 'hours')
       return
     }
+    if (wake === savedHours.wake && sleep === savedHours.sleep) {
+      goTo(2)
+      return
+    }
     startTransition(async () => {
       const result = await saveCalendarPrefs({ workingHoursStart, workingHoursEnd }).catch(
         noticeElse(null),
       )
       if (result === NOTICED) return
       if (result === null || 'error' in result) return fail(HOURS_ERROR)
+      setSavedHours({ wake, sleep })
       goTo(2)
     })
   }

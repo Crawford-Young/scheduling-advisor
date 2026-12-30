@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -84,6 +84,11 @@ function renderFirstRun(props: Partial<FirstRunProps> = {}) {
 }
 
 /** From step 1 to step 3, changing nothing. Step 1's Next is disabled while it saves, so wait it out. */
+async function changeWake(user: UserEvent): Promise<void> {
+  await user.clear(await screen.findByLabelText("I'm usually up"))
+  await user.type(screen.getByLabelText("I'm usually up"), '06:30')
+}
+
 async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Next' }))
   await screen.findByRole('heading', { level: 2, name: 'Your day' })
@@ -263,6 +268,23 @@ describe('FirstRun step 2: awake hours', () => {
     expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
   })
 
+  it('sends no hours when none were changed here, and a second Next sends them only once', async () => {
+    // Another tab may have saved other hours since this page loaded.
+    const { user } = await toStep2()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await changeWake(user)
+    for (const again of [false, true]) {
+      if (again) await user.click(screen.getByRole('button', { name: 'Back' }))
+      await user.click(await screen.findByRole('button', { name: 'Next' }))
+      await screen.findByRole('heading', { level: 2, name: 'Start' })
+    }
+    expect(saveCalendarPrefsMock).toHaveBeenCalledTimes(1)
+  })
+
   it('saves a 12:00 AM wind-down as the end of the day', async () => {
     const { user } = renderFirstRun()
     await user.click(screen.getByRole('button', { name: 'Next' }))
@@ -285,6 +307,7 @@ describe('FirstRun step 2: awake hours', () => {
   it('says so when the hours do not save', async () => {
     saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const { user } = await toStep2()
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
   })
@@ -292,6 +315,7 @@ describe('FirstRun step 2: awake hours', () => {
   it('reads a thrown hours save as the same error', async () => {
     saveCalendarPrefsMock.mockRejectedValueOnce(new Error('network'))
     const { user } = await toStep2()
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
   })
@@ -423,6 +447,7 @@ describe('FirstRun in a tab from an older build', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     saveCalendarPrefsMock.mockRejectedValueOnce(stale())
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await expectOnlyTheNotice('Could not save your hours. Try again.')
     expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
@@ -574,6 +599,7 @@ describe('FirstRun step card and field errors', () => {
     saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'nope' })
     const { user } = renderFirstRun()
     await toStep2(user)
+    await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText('Could not save your hours. Try again.')
     expectUnmarked(screen.getByLabelText("I'm usually up"), screen.getByLabelText('I wind down'))

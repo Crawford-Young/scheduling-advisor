@@ -54,6 +54,9 @@ function opensSheet(day: HeatmapDay, today: string): boolean {
 
 export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): React.JSX.Element {
   const editing = onEditDay !== undefined
+  // On the first day no square opens yet, so the hint must not name one.
+  const canOpenADay =
+    editing && heatmap.rows.flat().some((day) => day !== null && opensSheet(day, heatmap.today))
   return (
     <div className="space-y-3">
       <p id={SUMMARY_ID} className="text-sm">
@@ -62,7 +65,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
       <RatingGrid
         label="Your year of days"
         describedBy={SUMMARY_ID}
-        hint={editing ? EDIT_HINT : undefined}
+        hint={canOpenADay ? EDIT_HINT : undefined}
         onActivate={editing ? (cell) => onEditDay(cell.dataset.date!, cell) : undefined}
         scroll
         className="flex w-max flex-col gap-3"

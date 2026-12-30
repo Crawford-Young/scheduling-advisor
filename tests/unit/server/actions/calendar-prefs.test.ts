@@ -304,6 +304,9 @@ describe('setRemindersEnabled', () => {
       expect(result).toEqual({ data: { remindersEnabled: enabled } })
       expect(mockValuesInsert).toHaveBeenCalledWith({
         userId: 'user-123',
+        // A new row takes the app's awake hours: the column defaults are 9 to 5.
+        workingHoursStart: DEFAULT_WAKE_MINUTES,
+        workingHoursEnd: DEFAULT_SLEEP_MINUTES,
         remindersEnabled: enabled,
       })
       expect(mockOnConflictDoUpdate).toHaveBeenCalledWith({
@@ -339,7 +342,12 @@ describe('setRemindersEnabled', () => {
       data: { remindersEnabled: true },
     })
     expect(reportError).toHaveBeenCalledWith(down)
-    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: true })
+    expect(mockValuesInsert).toHaveBeenCalledWith({
+      userId: 'user-123',
+      workingHoursStart: DEFAULT_WAKE_MINUTES,
+      workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+      remindersEnabled: true,
+    })
   })
 
   it('reports a timed-out limiter and still saves the flag', async () => {
@@ -352,7 +360,12 @@ describe('setRemindersEnabled', () => {
       data: { remindersEnabled: false },
     })
     expect(reportError).toHaveBeenCalledWith(expect.any(Error))
-    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: false })
+    expect(mockValuesInsert).toHaveBeenCalledWith({
+      userId: 'user-123',
+      workingHoursStart: DEFAULT_WAKE_MINUTES,
+      workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+      remindersEnabled: false,
+    })
   })
 
   it.each([
