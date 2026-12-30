@@ -438,6 +438,43 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     expect(levels.get(m.latePush[2]!.startAt!.toISOString())).toBe(SHOWN.visibility)
   })
 
+  it('leaves a day already made its own when a session of the other series is moved onto its start', async () => {
+    const pull = await seed('Pull', TUESDAY, { ...SHOWN, visibility: 'busy' })
+    const [taken] = await rowsOf(pull)
+    const m = await mergePair(await seed('Push', MONDAY), pull)
+    const [moved, stoodOn, ...rest] = m.latePush
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + MS_PER_HOUR })
+    await edit(moved!, shiftedBy(moved!, 2 * MS_PER_DAY))
+    await edit(taken!, shiftedBy(stoodOn!, 0))
+
+    await undone(m)
+
+    expect(await sessionAt(m.push, moved!)).toMatchObject({ ...SHOWN, visibility: 'busy' })
+    expect(rest.length).toBeGreaterThan(0)
+    for (const row of [stoodOn!, ...rest]) {
+      expect(await sessionAt(m.push, row)).toMatchObject(SHOWN)
+    }
+  })
+
+  it('holds no other day to a session made beside a moved one, but to one a person changed', async () => {
+    const push = await seed('Push', MONDAY)
+    const [taken, ...own] = await rowsOf(push)
+    const onto = shiftedBy(own.at(-1)!, DAYS_PER_WEEK * MS_PER_DAY)
+    await edit(taken!, { visibility: 'busy', ...onto })
+    const m = await mergePair(push, await seed('Pull', TUESDAY))
+    const [beside, moved, ...rest] = m.latePush
+    expect(beside).toMatchObject({ startAt: new Date(onto.startAt), visibility: 'busy' })
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + MS_PER_HOUR })
+    await edit(moved!, shiftedBy(moved!, 2 * MS_PER_DAY))
+
+    await undone(m)
+
+    expect(rest.length).toBeGreaterThan(0)
+    for (const row of [moved!, ...rest]) {
+      expect(await sessionAt(m.push, row)).toMatchObject(SHOWN)
+    }
+  })
+
   it('makes the whole of a held series’ late sessions, so its mark moves on, and only its', async () => {
     const push = await seed('Push', MONDAY)
     const pull = await seed('Pull', TUESDAY)
