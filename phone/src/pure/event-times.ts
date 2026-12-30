@@ -6,10 +6,10 @@ import { daysBetween, instantAt } from './zone'
 
 /** How long a new event is until the person says otherwise. */
 export const DEFAULT_LENGTH_MINUTES = 45
-/** An event made in the calendar starts on these. */
+/** An event made in the calendar or dragged there starts on these. */
 export const SNAP_MINUTES = 15
 const MINUTES_PER_HOUR = 60
-const MINUTES_PER_DAY = 1440
+export const MINUTES_PER_DAY = 1440
 const LAST_MINUTE = MINUTES_PER_DAY - 1
 const MINUTE_MS = 60_000
 
@@ -107,6 +107,21 @@ export function allDayFrom({ startAt, endAt }: StoredTime, day: string, zone: st
   const [first, last] = allDayDates(Date.parse(startAt), Date.parse(endAt), zone)
   if (day === first) return { startAt, endAt, allDay: true }
   return allDayOn(day, addDays(day, daysBetween(first, last)), zone)
+}
+
+/**
+ * The event dropped on a slot: a new start on a quarter hour, and the length it had. Dropped where
+ * it is, it stays as it is, also on the second pass of a repeated hour.
+ */
+export function movedBy(time: StoredTime, to: Slot, timeZone: string): EventTime {
+  const { startAt, endAt, allDay } = time
+  if (allDay) return allDayFrom(time, to.day, timeZone)
+  const slot = { day: to.day, minute: snapped(to.minute) }
+  if (startAt === null || endAt === null) return timedAt(slot, timeZone)
+  const own = slotOf(startAt, timeZone)
+  const isOwn = own.day === to.day && (own.minute === to.minute || own.minute === slot.minute)
+  if (isOwn) return { startAt, endAt, allDay }
+  return timedAt(slot, timeZone, lengthOf(startAt, endAt, timeZone))
 }
 
 /** The next quarter of an hour from now, for an event made with a button. */

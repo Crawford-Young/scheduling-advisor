@@ -14,6 +14,7 @@ import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
 import type { SessionMark } from '@/auth/tokens'
 import { allDone } from '@/storage/all-done'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
+import { createKeptMove } from '@/storage/kept-move'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -34,8 +35,8 @@ export interface SignedIn {
   /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
   /**
-   * Removes the kept week and the running sessions, after any save that had begun. Rejects when one
-   * stays behind, once both were tried: nothing is still being removed then.
+   * Removes the kept week, a kept move and the running sessions, after any save that had begun.
+   * Rejects when one stays behind, once all were tried: nothing is still being removed then.
    */
   readonly clearData: () => Promise<void>
 }
@@ -119,6 +120,7 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
       await allDone([
         clearRuns(store, 'live'),
         inTurn(() => createWeekCache(store, 'live').clear()),
+        inTurn(() => createKeptMove(store, 'live').clear()),
       ])
     },
   }

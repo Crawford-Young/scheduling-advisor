@@ -21,7 +21,7 @@ export const MAX_TITLE = 200
 export const MAX_LOCATION = 200
 export const MAX_DESCRIPTION = 2000
 
-/** The time is what it is stored as: `timedAt`, `allDayOn` and `allDayFrom` give another one. */
+/** The time is what it is stored as: `movedBy`, `timedAt`, `allDayOn` and `allDayFrom` give another one. */
 export interface EventDraft extends StoredTime {
   readonly title: string
   readonly location: string
@@ -81,7 +81,7 @@ function kept(text: string | null | undefined): string | null {
   return trimmed === '' ? null : trimmed
 }
 
-const sameInstant = (one: string | null, other: string | null): boolean =>
+export const sameInstant = (one: string | null, other: string | null): boolean =>
   one === other || (one !== null && other !== null && Date.parse(one) === Date.parse(other))
 
 /** Only the fields the draft changes, or null when it changes none. */

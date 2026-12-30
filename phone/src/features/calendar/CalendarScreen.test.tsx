@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import { createRef, useState, type ReactElement } from 'react'
 import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'

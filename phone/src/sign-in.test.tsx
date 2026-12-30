@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import { act, screen, userEvent } from '@testing-library/react-native'
 import { useFonts } from 'expo-font'
 import { router } from 'expo-router'
@@ -10,6 +11,9 @@ import { reply } from '@/auth/testing'
 import { createSessionStore, type Session } from '@/data/session-store'
 import type { SignedIn } from '@/data/signed-in'
 import { createFakePhone, PROFILE, type FakePhone } from '@/data/testing'
+
+// The router's stand-in leaves out what the gestures of the calendar ask for.
+Object.assign(jest.requireMock<object>('react-native-reanimated'), { isSharedValue: () => false })
 
 let mockApp: SignedIn
 let mockSession: ReturnType<typeof createSessionStore>
