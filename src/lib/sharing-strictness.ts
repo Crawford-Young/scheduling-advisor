@@ -83,6 +83,38 @@ export function keepHandCuts<T extends Sharing>(row: SharedParts, before: Sharin
   }
 }
 
+/** `planned`, sharing no part that `standing` does not. Blocks are matched by id. */
+function noLooserThan<T extends Sharing>(planned: T, standing: SharedParts): T {
+  const unshared = new Set(standing.details.filter((block) => !block.shared).map(({ id }) => id))
+  return {
+    ...planned,
+    visibility: stricterOf(planned.visibility, standing.visibility),
+    locationVisible: planned.locationVisible && standing.locationVisible,
+    descriptionVisible: planned.descriptionVisible && standing.descriptionVisible,
+    details: planned.details.map((block) =>
+      unshared.has(block.id) ? { ...block, shared: false } : block,
+    ),
+  }
+}
+
+/** What the sessions standing at one start share, by the start in epoch milliseconds. */
+export type SharedByStart = ReadonlyMap<number, readonly SharedParts[]>
+
+/** `rows`, each sharing no more than the sessions of `beside` that stand at its very start. */
+export function heldBeside<Row extends { readonly startAt?: Date | null }>(
+  rows: readonly Row[],
+  beside: SharedByStart = new Map(),
+): Row[] {
+  if (beside.size === 0) return [...rows]
+  return rows.map((row) =>
+    // Non-null and complete: a planned row always has its start and its sharing.
+    (beside.get(row.startAt!.getTime()) ?? []).reduce(
+      (held, standing) => noLooserThan(held as Row & Sharing, standing),
+      row,
+    ),
+  )
+}
+
 /**
  * Whether `change` shares any part more than `before` did. A block only one of
  * the two has is neither: there is nothing to compare it with. A change that

@@ -214,8 +214,16 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ${ON_CLOCK}) = ? and "events"."series_slot" in (?)))`,
-        params: [...UPCOMING_PENDING_PARAMS, false, ...clockParams('Europe/Berlin'), 1, 0],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ${ON_CLOCK}) = ? and ("events"."moved_from_at" is null or extract(dow from ${ON_CLOCK.replaceAll('"start_at"', '"moved_from_at"')}) = ?) and "events"."series_slot" in (?)))`,
+        params: [
+          ...UPCOMING_PENDING_PARAMS,
+          false,
+          ...clockParams('Europe/Berlin'),
+          1,
+          ...clockParams('Europe/Berlin'),
+          1,
+          0,
+        ],
       },
     ])
   })

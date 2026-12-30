@@ -136,6 +136,7 @@ vi.mock('@/db/schema', () => ({
     seriesSlot: 'events.seriesSlot',
     status: 'events.status',
     startAt: 'events.startAt',
+    movedFromAt: 'events.movedFromAt',
     endAt: 'events.endAt',
     allDay: 'events.allDay',
     fixed: 'events.fixed',
@@ -1380,13 +1381,21 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       values: [zoneClock(zone)('events.startAt' as never), weekday],
     }
   }
+  /** Not moved there from another weekday. */
+  function ofWeekday(zone: string, weekday: number): unknown {
+    return {
+      op: 'sql',
+      text: '(? is null or extract(dow from ?) = ?)',
+      values: ['events.movedFromAt', zoneClock(zone)('events.movedFromAt' as never), weekday],
+    }
+  }
   /** A stored mark: a weekday-scoped rebuild stops there. */
   const STORED = new Date('2026-02-01T00:00:00.000Z')
   /** The edited time's rows (cybond-specs#58): slot 0 on a series with one a day. */
   const OF_BASE_SLOT = { op: 'inArray', col: 'events.seriesSlot', val: [0] }
   /** What a weekday-scoped rebuild adds to its DELETE: the edited times of that weekday. */
   function scopedTo(zone: string, weekday: number): unknown {
-    return { op: 'and', args: [onWeekday(zone, weekday), OF_BASE_SLOT] }
+    return { op: 'and', args: [onWeekday(zone, weekday), ofWeekday(zone, weekday), OF_BASE_SLOT] }
   }
   /** What a weekday's fill adds: one time of that weekday. */
   function atBaseSlot(zone: string, weekday: number): unknown {
@@ -1750,7 +1759,11 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     )
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NO_CHECK_IN, atBaseSlot('America/Chicago', 1)],
+      args: [
+        { op: 'and', args: [FUTURE_PENDING_OF_B, ofWeekday('America/Chicago', 1)] },
+        NO_CHECK_IN,
+        atBaseSlot('America/Chicago', 1),
+      ],
     })
   })
 
@@ -1793,7 +1806,7 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
     expect(mockUpdateSet).toHaveBeenLastCalledWith({ title: 'Legs', updatedAt: expect.any(Date) })
     expect(mockUpdateWhere).toHaveBeenLastCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, atBaseSlot('UTC', 1)],
+      args: [{ op: 'and', args: [FUTURE_PENDING_OF_B, ofWeekday('UTC', 1)] }, atBaseSlot('UTC', 1)],
     })
   })
 
@@ -1831,7 +1844,6 @@ describe('series day variants: stored, and rebuilt by weekday (cybond-specs#46)'
       endAt: endAt === null ? null : new Date(endAt),
       allDay,
       seriesSlot: 0,
-      movedFromAt: null,
     })
     /** Rows where the stored rule puts them, read in Berlin (UTC+1, UTC+2 from 29 March). */
     const ON_PATTERN = [

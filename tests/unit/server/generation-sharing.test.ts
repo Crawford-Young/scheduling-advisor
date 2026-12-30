@@ -25,6 +25,7 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn(),
   lt: vi.fn(),
   inArray: vi.fn(),
+  sql: vi.fn(() => ({ mapWith: vi.fn() })),
 }))
 vi.mock('@/server/queries/series-family', () => ({ seriesFamilyOf: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))

@@ -30,6 +30,7 @@ import {
   findExerciseBlock,
   parseStoredDetails,
   type DetailBlock,
+  storedBlockShares,
 } from '@/lib/schemas/detail-blocks'
 import {
   NOT_ON_SERIES_DAY,
@@ -80,6 +81,7 @@ import {
   LIST_MERGE_RETRIES,
   WEEKDAYS,
   atWeekdaySlot,
+  ofWeekday,
   mergedListMoved,
   mergeSentVariants,
   rebuildSeriesWeekday,
@@ -1504,6 +1506,10 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
       movedFromAt: events.movedFromAt,
       status: events.status,
       checkedIn: hasCheckIn(),
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
+      details: events.details,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -1592,6 +1598,12 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         stoodAt: edited.startAt,
         movedFromAt: edited.movedFromAt,
         done: edited.checkedIn === true || edited.status === 'completed',
+        shares: {
+          visibility: edited.visibility,
+          locationVisible: edited.locationVisible,
+          descriptionVisible: edited.descriptionVisible,
+          details: storedBlockShares(edited.details),
+        },
       },
       replaceEditedPlans,
     })
@@ -1611,6 +1623,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
           eq(events.status, 'pending'),
           gt(events.startAt, now),
           atWeekdaySlot(zoneClock(zone), at),
+          ofWeekday(zoneClock(zone), at.weekday),
         ),
       ),
     )

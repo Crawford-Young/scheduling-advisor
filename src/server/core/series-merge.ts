@@ -52,6 +52,7 @@ import {
 } from '@/lib/series-merge'
 import { holdLateSlots, markEdited, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { heldBeside } from '@/lib/sharing-strictness'
 import { nextSlotNumber } from '@/lib/series-slots'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
@@ -369,7 +370,13 @@ async function catchUp(
   const rows: CatchUp['rows'] = []
   const records: MergeEventInsert[] = []
   plans.forEach((plan, index) => {
-    for (const row of plan.rows) {
+    const shared = plan.rows.map((row) => ({
+      ...row,
+      visibility,
+      locationVisible,
+      descriptionVisible,
+    }))
+    for (const row of heldBeside(shared, plan.beside)) {
       const id = randomUUID()
       const source = sources[index]!
       // Non-null: a planned row always has its start and its slot.
@@ -384,9 +391,6 @@ async function catchUp(
         id,
         seriesId: targetId,
         seriesSlot,
-        visibility,
-        locationVisible,
-        descriptionVisible,
       })
       records.push({ mergeId, eventId: id, fromSeriesId: source.id, kind: 'inserted' })
     }
