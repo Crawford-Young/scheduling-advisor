@@ -21,7 +21,7 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
-import { editTimeFields, rebaseTime, type TypedTime } from '@/components/forms/event-form-submit'
+import { editTimeFields, typedTimeOver, type TypedTime } from '@/components/forms/event-form-submit'
 import {
   saveOnCurrentTime,
   timeRefusalOf,
@@ -331,7 +331,7 @@ function timeToShow(
     allDay: opened.allDay,
   })
   if (typed.startAt === undefined) return refusedTime
-  return rebaseTime(typed, timeOf(opened), refusedTime) ?? now
+  return typedTimeOver(typed, timeOf(opened), refusedTime)
 }
 
 /**

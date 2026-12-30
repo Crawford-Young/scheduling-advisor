@@ -241,9 +241,35 @@ export function rebaseTime(
   opening: EventTime,
   current: EventTime,
 ): TypedTime | null {
+  const { time, fits } = rebasedTime(values, opening, current)
+  return fits ? time : null
+}
+
+/**
+ * `rebaseTime` for what a form shows rather than sends, so it always answers.
+ * Where the result would end before it starts, a changed end clock is the next
+ * day's, as the form reads it, and an end left alone keeps the stored length
+ * after the start.
+ */
+export function typedTimeOver(
+  values: TypedTime,
+  opening: EventTime,
+  current: EventTime,
+): TypedTime {
+  return rebasedTime(values, opening, current).time
+}
+
+/** The person's time over the stored one, and whether it ends after it starts. */
+interface RebasedTime {
+  readonly time: TypedTime
+  readonly fits: boolean
+}
+
+function rebasedTime(values: TypedTime, opening: EventTime, current: EventTime): RebasedTime {
+  const asTyped: RebasedTime = { time: values, fits: true }
   const { startAt, endAt, allDay = false, wallClockSlot: slot } = values
-  if (!startAt || !endAt || !opening.startAt || !opening.endAt) return values
-  if (!current.startAt || !current.endAt) return values
+  if (!startAt || !endAt || !opening.startAt || !opening.endAt) return asTyped
+  if (!current.startAt || !current.endAt) return asTyped
   const built = timeParts(startAt, endAt, allDay)
   const typed = slot ? gapParts(built, slot) : built
   const opened = timeParts(opening.startAt, opening.endAt, opening.allDay)
@@ -272,15 +298,23 @@ export function rebaseTime(
   const start = clockOn(day, startFrom.startMinutes, startFrom.start)
   const end = clockOn(localMidnight(day, endDays), endFrom.endMinutes, endFrom.end)
   const length = endDays * MINUTES_PER_DAY + endFrom.endMinutes - startFrom.startMinutes
-  if (slotStands ? length <= 0 : end <= start) return null
-  return {
+  const time: TypedTime = {
     startAt: start.toISOString(),
     endAt: end.toISOString(),
     allDay: own ? typed.allDay : stored.allDay,
-    ...(slotStands
-      ? { wallClockSlot: { startMinutes: startFrom.startMinutes, durationMin: length } }
-      : {}),
   }
+  if (slotStands ? length > 0 : end > start) {
+    const gap = { startMinutes: startFrom.startMinutes, durationMin: length }
+    return { time: slotStands ? { ...time, wallClockSlot: gap } : time, fits: true }
+  }
+  const fitted = endTouched
+    ? clockOn(
+        localMidnight(day, formEndDays(startFrom.startMinutes, endFrom.endMinutes)),
+        endFrom.endMinutes,
+        endFrom.end,
+      )
+    : new Date(start.getTime() + (stored.end.getTime() - stored.start.getTime()))
+  return { time: { ...time, endAt: fitted.toISOString() }, fits: false }
 }
 
 export interface EventCreateInput {

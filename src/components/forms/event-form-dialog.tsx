@@ -23,6 +23,7 @@ import {
   type CalendarEventColor,
 } from '@/lib/ui'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { TimeSegments } from './time-segments'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import { sessionsPerWeek } from '@/lib/weekly-target'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -1039,6 +1040,12 @@ export function EventFormDialog({
       descriptionVisible: baseline?.descriptionVisible ?? shareDetailsByDefault,
       details: baseline?.details ?? [],
     })
+    // What typing set here stays only with the times it was set on.
+    const startKept = time.startTime === startTime
+    const endKept = time.endTime === endTime
+    if (!endKept) endTypedRef.current = false
+    if (!startKept || !endKept) carriedEndRef.current = null
+    if (!startKept || !endKept || next.fixed !== true) setTimeRestored(false)
     setTitle(next.title ?? '')
     setLocation((typed) => sameText(typed, next.location))
     setDescription((typed) => sameText(typed, next.description))
@@ -1060,9 +1067,11 @@ export function EventFormDialog({
     setDescriptionVisible((shownNow) => next.descriptionVisible ?? shownNow)
     setFixed(next.fixed ?? false)
     setTracked((shownNow) => next.tracked ?? shownNow)
+    if (next.tracked !== undefined) setTrackedTouched(true)
     // No target of the row's own: the field goes back to following the rule.
+    // One of its own stays whatever the rule it lands beside counts.
     if (next.weeklyTarget != null) {
-      if (next.weeklyTarget !== weeklyTarget) handleTargetChange(next.weeklyTarget)
+      handleTargetChange(next.weeklyTarget)
     } else if (typedTarget !== undefined) {
       setTargetTyped(false)
     }
@@ -1704,19 +1713,21 @@ export function EventFormDialog({
         ) : (
           // The error hugs the times it explains (6px, the label-to-control step).
           <div className="flex flex-col gap-1.5">
-            <TaskTimeFields
-              date={taskDate}
-              onDateChange={setTaskDate}
-              startTime={startTime}
-              onStartTimeChange={handleStartTimeChange}
-              endTime={endTime}
-              onEndTimeChange={handleEndTimeChange}
-              showDate
-              use24h={use24h}
-              aria-invalid={timeError !== null || undefined}
-              aria-describedby={timeDescribedBy}
-              invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
-            />
+            <TimeSegments>
+              <TaskTimeFields
+                date={taskDate}
+                onDateChange={setTaskDate}
+                startTime={startTime}
+                onStartTimeChange={handleStartTimeChange}
+                endTime={endTime}
+                onEndTimeChange={handleEndTimeChange}
+                showDate
+                use24h={use24h}
+                aria-invalid={timeError !== null || undefined}
+                aria-describedby={timeDescribedBy}
+                invalidField={timeError === null || timeOrderInvalid ? 'end' : undefined}
+              />
+            </TimeSegments>
             {nextDayHint}
             {timeError !== null && (
               <p id={timeErrorId} className="text-destructive-text text-sm">

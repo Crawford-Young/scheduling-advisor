@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog, type EventFormValues } from './event-form-dialog'
 
 // `rebaseKey`: the row changed under the open form, which takes it in place.
@@ -100,5 +101,76 @@ describe('EventFormDialog rebaseKey', () => {
     rerender(form({ ...FIRST, title: 'Run', location: 'Park' }, 'later'))
 
     expect(textBox('Location').value).toBe('Park ')
+  })
+
+  const fixedSwitch = (): HTMLElement => screen.getByRole('switch', { name: FIXED_SWITCH_LABEL })
+  const startHour = async (hour: string): Promise<void> => {
+    await userEvent.clear(spin('Start time hour'))
+    await userEvent.type(spin('Start time hour'), `${hour}{Enter}`)
+    await userEvent.tab()
+  }
+
+  it('measures the next start move from the row once it replaced a carried end', async () => {
+    const one: Partial<EventFormValues> = { title: 'Call', startAt: at(9), endAt: at(10) }
+    const { rerender } = render(form(one))
+    await startHour('11')
+    expect(spin('End time hour').value).toBe('12')
+    rerender(form({ ...one, startAt: at(6), endAt: at(12) }, 'later'))
+    await startHour('13')
+
+    expect(spin('End time hour').value).toBe('19')
+  })
+
+  it('carries the end again once the row replaced a typed one', async () => {
+    const one: Partial<EventFormValues> = { title: 'Call', startAt: at(9), endAt: at(10) }
+    const { rerender } = render(form(one))
+    await userEvent.clear(spin('End time hour'))
+    await userEvent.type(spin('End time hour'), '11{Enter}')
+    await userEvent.tab()
+    rerender(form({ ...one, endAt: at(12) }, 'later'))
+    await startHour('13')
+
+    expect(spin('End time hour').value).toBe('16')
+  })
+
+  it('keeps a typed end as the person’s while the row keeps it', async () => {
+    const one: Partial<EventFormValues> = { title: 'Call', startAt: at(9), endAt: at(10) }
+    const { rerender } = render(form(one))
+    await userEvent.clear(spin('End time hour'))
+    await userEvent.type(spin('End time hour'), '18{Enter}')
+    await userEvent.tab()
+    rerender(form({ ...one, startAt: at(8), endAt: at(18) }, 'later'))
+    await startHour('13')
+
+    expect(spin('End time hour').value).toBe('18')
+  })
+
+  it('stops following Repeat once the row says whether it is tracked', async () => {
+    const one: Partial<EventFormValues> = { title: 'Call', startAt: at(9), endAt: at(10) }
+    const { rerender } = render(form(one))
+    rerender(form({ ...one, tracked: false }, 'later'))
+    await userEvent.click(screen.getByRole('switch', { name: 'All day' }))
+
+    await userEvent.click(screen.getByRole('combobox', { name: /repeat/i }))
+    await userEvent.click(screen.getByRole('option', { name: /daily/i }))
+
+    expect(screen.getByRole('switch', { name: /track/i })).not.toBeChecked()
+  })
+
+  it('drops the restored-time hint once the row replaces that time', async () => {
+    const fixed: Partial<EventFormValues> = {
+      title: 'Call',
+      startAt: at(9),
+      endAt: at(10),
+      fixed: true,
+    }
+    const { rerender } = render(form(fixed))
+    await userEvent.click(fixedSwitch())
+    await startHour('11')
+    await userEvent.click(fixedSwitch())
+    const hint = screen.getByText(/restored/i).textContent
+    rerender(form({ ...fixed, startAt: at(14), endAt: at(15) }, 'later'))
+
+    expect(screen.queryByText(hint!)).not.toBeInTheDocument()
   })
 })
