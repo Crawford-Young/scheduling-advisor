@@ -79,6 +79,7 @@ import {
   LIST_MERGE_RETRIES,
   WEEKDAYS,
   atWeekdaySlot,
+  ofWeekdaySlot,
   mergedListMoved,
   mergeSentVariants,
   rebuildSeriesWeekday,
@@ -1629,7 +1630,8 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         and(
           eq(events.status, 'pending'),
           gt(events.startAt, now),
-          atWeekdaySlot(zoneClock(zone), at),
+          // A session moved there from another weekday is not one of its own.
+          ofWeekdaySlot(zoneClock(zone), at),
         ),
       ),
     )

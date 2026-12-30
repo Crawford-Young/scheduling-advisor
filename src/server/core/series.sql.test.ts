@@ -82,6 +82,7 @@ const NOW = new Date('2026-01-05T09:30:00.000Z')
 /** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
 const ON_CLOCK =
   '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const MOVED_FROM_ON_CLOCK = ON_CLOCK.replaceAll('"start_at"', '"moved_from_at"')
 const clockParams = (zone: string): unknown[] =>
   new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
@@ -214,8 +215,16 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ${ON_CLOCK}) = ? and "events"."series_slot" in (?)))`,
-        params: [...UPCOMING_PENDING_PARAMS, false, ...clockParams('Europe/Berlin'), 1, 0],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and ((extract(dow from ${ON_CLOCK}) = ? and ("events"."moved_from_at" is null or coalesce(extract(dow from ${MOVED_FROM_ON_CLOCK}) = ?, false))) and "events"."series_slot" in (?)))`,
+        params: [
+          ...UPCOMING_PENDING_PARAMS,
+          false,
+          ...clockParams('Europe/Berlin'),
+          1,
+          ...clockParams('Europe/Berlin'),
+          1,
+          0,
+        ],
       },
     ])
   })
@@ -739,9 +748,17 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
   const ADDED_PARAMS = [...[USER, USER, USER, SERIES, USER], ...[SERIES, USER, USER]]
   const HAS_SHARED = '"events"."details" @> ?::jsonb'
   const UNSHARED_BLOCKS =
-    '(select jsonb_agg(case when ?::jsonb @> jsonb_build_array(block -> \'id\') then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
+    '(select jsonb_agg(case when ("events"."details" @> ?::jsonb and ?::jsonb @> jsonb_build_array(block -> \'id\')) then block || \'{"shared": false}\'::jsonb else block end order by place) from jsonb_array_elements("events"."details") with ordinality as listed(block, place))'
   const SHARED_N1 = JSON.stringify([{ id: 'n1', shared: true }])
   const N1 = JSON.stringify(['n1'])
+  /** The rows standing on a weekday, and those moved from it by hand; and what they bind. */
+  const ON_OR_FROM = `(extract(dow from ${ON_CLOCK}) = ? or coalesce(extract(dow from ${MOVED_FROM_ON_CLOCK}) = ?, false))`
+  const onOrFrom = (zone: string, weekday: number): unknown[] => [
+    ...clockParams(zone),
+    weekday,
+    ...clockParams(zone),
+    weekday,
+  ]
 
   function occurrenceUpdates(): Call[] {
     return proxy.calls
@@ -800,11 +817,14 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 
     expect(occurrenceUpdates()[0]).toEqual({
       sql: `update "events" set "location_visible" = ?, "description_visible" = ?, "details" = case when ${HAS_SHARED} then ${UNSHARED_BLOCKS} else "events"."details" end, "updated_at" = ? where (${SERIES_ROWS} and ("events"."location_visible" = ? or "events"."description_visible" = ? or ${HAS_SHARED}))`,
-      params: [false, false, SHARED_N1, N1, NOW.toISOString(), SERIES, USER, true, true, SHARED_N1],
+      params: [
+        ...[false, false, SHARED_N1, SHARED_N1, N1, NOW.toISOString()],
+        ...[SERIES, USER, true, true, SHARED_N1],
+      ],
     })
   })
 
-  it('a block switched off on one weekday: that weekday’s rows, in the series’ zone', async () => {
+  it('a block switched off on one weekday: the rows on it or moved from it, in the series’ zone', async () => {
     proxy.respond = ruleChangeOf({ ...SHARED, timeZone: 'Europe/Berlin' })
 
     await updateSeriesFor(USER, {
@@ -813,21 +833,19 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     })
 
     const [update, onMerged] = occurrenceUpdates()
-    const onMonday = `extract(dow from ${ON_CLOCK}) = ?`
-    const mondays = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${onMonday})`
+    const mondays = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${ON_OR_FROM})`
     expect(update!.sql).toContain(`where (${SERIES_ROWS} and ${mondays})`)
-    expect(update!.params.slice(-7)).toEqual([
+    expect(update!.params.slice(-10)).toEqual([
       SERIES,
       USER,
       SHARED_N1,
       0,
-      ...clockParams('Europe/Berlin'),
-      1,
+      ...onOrFrom('Europe/Berlin', 1),
     ])
     // The other weekdays still share it, so it goes off on that one there too,
     // at every time: a merged series' rows have its own numbers.
-    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onMonday}))`)
-    expect(onMerged!.params.slice(-4)).toEqual([SHARED_N1, ...clockParams('Europe/Berlin'), 1])
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${ON_OR_FROM}))`)
+    expect(onMerged!.params.slice(-7)).toEqual([SHARED_N1, ...onOrFrom('Europe/Berlin', 1)])
   })
 
   describe('a series several times a day', () => {
@@ -841,14 +859,13 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(false)] })
 
       const [own] = occurrenceUpdates()
-      expect(own!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
-      expect(own!.params.slice(-7)).toEqual([
+      expect(own!.sql).toContain(`"events"."series_slot" in (?) and ${ON_OR_FROM}`)
+      expect(own!.params.slice(-10)).toEqual([
         SERIES,
         USER,
         SHARED_N1,
         1,
-        ...clockParams('Europe/Berlin'),
-        1,
+        ...onOrFrom('Europe/Berlin', 1),
       ])
     })
 
@@ -859,7 +876,9 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 
       const opened = occurrenceUpdates()
       expect(opened).toHaveLength(1)
-      expect(opened[0]!.sql).toContain('"events"."series_slot" in (?) and extract(dow')
+      expect(opened[0]!.sql).toContain(
+        `"events"."series_slot" in (?) and extract(dow from ${ON_CLOCK}) = ?)`,
+      )
       expect(opened[0]!.params.join()).toContain([',1', ...clockParams('Europe/Berlin'), 1].join())
     })
 
@@ -899,9 +918,69 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 
     // Tuesday alone: Monday's own time shared nothing before, its evening still does.
     const [, onMerged] = occurrenceUpdates()
-    const onTuesday = `extract(dow from ${ON_CLOCK}) = ?`
-    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${onTuesday}))`)
-    expect(onMerged!.params.slice(-4)).toEqual([SHARED_N1, ...clockParams('Europe/Berlin'), 2])
+    expect(onMerged!.sql).toContain(`where (${MERGED_ROWS} and (${HAS_SHARED} and ${ON_OR_FROM}))`)
+    expect(onMerged!.params.slice(-7)).toEqual([SHARED_N1, ...onOrFrom('Europe/Berlin', 2)])
+  })
+
+  it('blocks switched off on two weekdays: each is asked of a row by itself', async () => {
+    const extra = (shared: boolean) => ({ ...note(shared), id: 'n2' })
+    proxy.respond = ruleChangeOf({ ...SHARED, details: [note(true), extra(true)] })
+
+    await updateSeriesFor(USER, {
+      id: SERIES,
+      dayVariants: [
+        { weekday: 1, details: [note(false), extra(true)] },
+        { weekday: 2, details: [note(true), extra(false)] },
+      ],
+    })
+
+    const [own] = occurrenceUpdates()
+    const rows = `(${HAS_SHARED} and "events"."series_slot" in (?) and ${ON_OR_FROM})`
+    const asked = `(${rows} and ?::jsonb @> jsonb_build_array(block -> 'id'))`
+    expect(own!.sql).toContain(
+      `"details" = case when (${rows} or ${rows}) then (select jsonb_agg(case when (${asked} or ${asked}) then block`,
+    )
+  })
+
+  describe('a block switched on for one weekday and off for another, with a new time', () => {
+    const off = { weekday: 1, details: [note(false)] }
+    const on = { weekday: 1, details: [note(true)] }
+
+    it('goes off again after the opening, on the series’ own rows', async () => {
+      proxy.respond = ruleChangeOf({ ...SHARED, timeZone: 'Europe/Berlin', dayVariants: [off] })
+
+      await updateSeriesFor(USER, {
+        id: SERIES,
+        startMinutes: 600,
+        dayVariants: [on, { weekday: 2, details: [note(false)] }],
+      })
+
+      const updates = occurrenceUpdates()
+      const opening = updates.findIndex(({ sql }) => sql.includes('and not "events"."details"'))
+      expect(opening).toBeGreaterThan(0)
+      const [again, ...later] = updates
+        .slice(opening + 1)
+        .filter(({ sql }) => sql.includes('"details" ='))
+      expect(later).toEqual([])
+      expect(again!.sql).toBe(updates[0]!.sql)
+      expect(again!.params).toEqual(updates[0]!.params)
+    })
+
+    it('is sent once when the save opens no block', async () => {
+      proxy.respond = ruleChangeOf({ ...SHARED, locationVisible: false })
+
+      await updateSeriesFor(USER, {
+        id: SERIES,
+        startMinutes: 600,
+        locationVisible: true,
+        details: [note(false)],
+      })
+
+      const ofOwn = occurrenceUpdates().filter(
+        ({ sql }) => sql.includes('"details" =') && sql.includes(`where (${SERIES_ROWS} and`),
+      )
+      expect(ofOwn).toHaveLength(1)
+    })
   })
 
   it('on a rule change it goes after the DELETE and before the detach and the rebuilt rows', async () => {

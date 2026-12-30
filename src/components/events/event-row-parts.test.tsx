@@ -60,7 +60,13 @@ const ENTRY_BASE = {
   tracked: true,
   toggleTracked: vi.fn(),
 }
-const SERIES_ENTRY: SeriesEntry = { ...ENTRY_BASE, pattern: 'Every weekday', timing: '9:00 AM' }
+const SERIES_ENTRY: SeriesEntry = {
+  ...ENTRY_BASE,
+  isCheckingDelete: false,
+  pattern: 'Every weekday',
+  timing: '9:00 AM',
+  pieces: [],
+}
 const ONE_OFF_ENTRY: OneOffEntry = {
   ...ENTRY_BASE,
   when: 'No time set',
@@ -82,6 +88,13 @@ describe('row action tooltips', () => {
     render(<SeriesActions title="Run" entry={SERIES_ENTRY} />)
     expectTooltip('Edit series: Run', 'Edit')
     expectTooltip('Delete series: Run', 'Delete')
+  })
+
+  it('marks Delete busy, not disabled, while it checks the series', () => {
+    render(<SeriesActions title="Run" entry={{ ...SERIES_ENTRY, isCheckingDelete: true }} />)
+    const button = screen.getByRole('button', { name: 'Delete series: Run' })
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(button).toBeEnabled()
   })
 
   it('shortens the one-off actions to their verbs', () => {

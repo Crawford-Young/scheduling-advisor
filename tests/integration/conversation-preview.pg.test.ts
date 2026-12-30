@@ -88,6 +88,18 @@ describe('listConversations preview on Postgres', () => {
     ).toBe('')
   })
 
+  it('reads a saved card as done, and an unsaved one as proposed', async () => {
+    const line = 'Proposed: Gym — 2026-12-02 07:00–08:00'
+    const rows: Row[] = [
+      ['user', 'Add a gym block'],
+      ['assistant', line],
+    ]
+    expect(await previewOf(rows)).toBe(line)
+    expect(await previewOf([...rows, ['user', '[CONFIRMED] Gym — 2026-12-02 07:00–08:00']])).toBe(
+      'Confirmed: Gym — 2026-12-02 07:00–08:00',
+    )
+  })
+
   // cybond-specs#5: the row that ties a walk-through to its session.
   it('lists a walk-through only once it is used, and never shows its session id', async () => {
     const unused = await stored([[SESSION_LINK_ROLE, 'an-event-id']])

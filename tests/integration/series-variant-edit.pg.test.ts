@@ -465,15 +465,12 @@ async function rowsOnDayOf(seriesId: string, instant: Date): Promise<Row[]> {
   })
 }
 
-describe('updateSeriesDayFor: a row moved on its own rebuilds the whole rule (cybond-specs#46)', () => {
-  it('a Monday moved to Tuesday, then a Monday time edit: that week has one row, on Monday', async () => {
+describe('updateSeriesDayFor: a row moved on its own is the session of the day it came from (cybond-specs#46)', () => {
+  it('a Monday moved to Tuesday, then a Monday time edit: that week has one row, on Tuesday', async () => {
     const seriesId = await seedSeries()
     const [edited, second] = await upcomingOn(seriesId, MONDAY)
-    const tuesday = new Date(second!.startAt.getTime() + MS_PER_DAY)
-    await db
-      .update(events)
-      .set({ startAt: tuesday, endAt: new Date(tuesday.getTime() + DURATION_MIN * MS_PER_MINUTE) })
-      .where(eq(events.id, second!.id))
+    const tuesday = await handMove(second!, START_HOUR, 1)
+    const moved = await rowById(second!.id)
 
     const result = await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
 
@@ -482,44 +479,40 @@ describe('updateSeriesDayFor: a row moved on its own rebuilds the whole rule (cy
       ...(await rowsOnDayOf(seriesId, second!.startAt)),
       ...(await rowsOnDayOf(seriesId, tuesday)),
     ]
-    expect(mondayAndTuesday).toHaveLength(1)
-    expect(weekdayOf(mondayAndTuesday[0]!.startAt)).toBe(MONDAY)
-    expect(hourOf(mondayAndTuesday[0]!.startAt)).toBe(MOVED_HOUR)
+    expect(mondayAndTuesday).toEqual([moved])
   })
 
-  it('a Wednesday moved onto a Monday, then a Monday edit: that Wednesday is generated again', async () => {
+  it('a Wednesday moved onto a Monday, then a Monday edit: it stays beside that Monday’s own', async () => {
     const seriesId = await seedSeries()
     const [edited, second] = await upcomingOn(seriesId, MONDAY)
     const wednesdayStart = second!.startAt.getTime() + 2 * MS_PER_DAY
     const wednesday = (await upcomingOn(seriesId, WEDNESDAY)).find(
       (row) => row.startAt.getTime() === wednesdayStart,
-    )
-    const onMonday = new Date(second!.startAt.getTime() + 3 * MINUTES_PER_HOUR * MS_PER_MINUTE)
-    await db
-      .update(events)
-      .set({
-        startAt: onMonday,
-        endAt: new Date(onMonday.getTime() + DURATION_MIN * MS_PER_MINUTE),
-      })
-      .where(eq(events.id, wednesday!.id))
+    )!
+    await handMove(wednesday, OFF_SLOT_HOUR, -2)
+    const moved = await rowById(wednesday.id)
 
     await updateSeriesDayFor(OWNER, { eventId: edited!.id, ...movedTimes(edited!) })
 
-    const wednesdays = await rowsOnDayOf(seriesId, new Date(wednesdayStart))
-    expect(wednesdays.map((row) => row.startAt.getTime())).toEqual([wednesdayStart])
+    expect(await rowsOnDayOf(seriesId, new Date(wednesdayStart))).toEqual([])
     const mondays = await rowsOnDayOf(seriesId, second!.startAt)
-    expect(mondays.map((row) => hourOf(row.startAt))).toEqual([MOVED_HOUR])
+    expect(mondays.map((row) => hourOf(row.startAt))).toEqual([MOVED_HOUR, OFF_SLOT_HOUR])
+    expect(mondays[1]).toEqual(moved)
   })
 })
 
-/** Moves `row` by hand to `hour` on the local day `days` after its own, keeping its length. */
+/** Moves `row` by hand to `hour` on the local day `days` after its own, as a move is stored. */
 async function handMove(row: Row, hour: number, days = 0): Promise<Date> {
   const start = new Date(
     row.startAt.getTime() + days * MS_PER_DAY + (hour - START_HOUR) * MS_PER_HOUR,
   )
   await db
     .update(events)
-    .set({ startAt: start, endAt: new Date(start.getTime() + DURATION_MIN * MS_PER_MINUTE) })
+    .set({
+      startAt: start,
+      endAt: new Date(start.getTime() + DURATION_MIN * MS_PER_MINUTE),
+      movedFromAt: row.startAt,
+    })
     .where(eq(events.id, row.id))
   return start
 }
@@ -530,7 +523,7 @@ async function checkIn(seriesId: string, row: Row): Promise<void> {
     .values({ userId: OWNER, eventId: row.id, seriesId, occurredAt: row.startAt, results: [] })
 }
 
-describe('updateSeriesDayFor: kept rows never force the whole rebuild (cybond-specs#46)', () => {
+describe('updateSeriesDayFor: kept rows stay as they are (cybond-specs#46)', () => {
   it('a checked-in Tuesday moved by hand to 11:00, then a Monday time edit: Tuesday gets no extra row', async () => {
     const seriesId = await seedSeries([MONDAY, TUESDAY])
     const [edited] = await upcomingOn(seriesId, MONDAY)
@@ -558,13 +551,12 @@ describe('updateSeriesDayFor: kept rows never force the whole rebuild (cybond-sp
     const result = await updateSeriesDayFor(OWNER, { eventId: again.id, ...movedTimes(again) })
 
     expect(result).toEqual({ data: { weekday: MONDAY } })
-    // A whole rebuild would have deleted and planned the Wednesdays again, under new ids.
     expect(await upcomingOn(seriesId, WEDNESDAY)).toEqual(wednesdaysBefore)
     expect((await rowById(checked!.id))?.startAt).toEqual(checked!.startAt)
   })
 })
 
-describe('updateSeriesDayFor: the edited row off its slot rebuilds the whole rule (cybond-specs#46)', () => {
+describe('updateSeriesDayFor: the edited row came from another weekday (cybond-specs#46)', () => {
   it('a Wednesday moved onto Monday 14:00, edited as every Monday at 10:00: its Wednesday comes back', async () => {
     const seriesId = await seedSeries()
     const [, second] = await upcomingOn(seriesId, MONDAY)
@@ -674,27 +666,26 @@ describe('updateSeriesDayFor: the edited row always moves (cybond-specs#46)', ()
 })
 
 // #888: an end in the middle of a day can leave a row past it on a weekday the
-// scoped DELETE does not name; the rebuild takes it, as a whole one would.
+// save does not name; a save that sets that end takes it.
 describe('updateSeriesDayFor: a scoped rebuild leaves no row past the series’ end (#888)', () => {
-  it('a Monday time edit deletes the Wednesday past the end and keeps the ones before it', async () => {
+  it('a Monday time edit that sets an end deletes the Wednesday past it, and the ones before stay', async () => {
     const seriesId = await seedSeries()
-    const [edited] = await upcomingOn(seriesId, MONDAY)
     const wednesdays = await upcomingOn(seriesId, WEDNESDAY)
     const past = wednesdays[2]!
     const until = new Date(past.startAt.getTime() - MS_PER_HOUR)
     await db
       .delete(events)
       .where(and(eq(events.seriesId, seriesId), gt(events.startAt, past.startAt)))
-    await db.update(eventSeries).set({ until }).where(eq(eventSeries.id, seriesId))
 
-    const result = await updateSeriesDayFor(OWNER, {
-      eventId: edited!.id,
-      ...movedTimes(edited!),
+    const result = await updateSeriesFor(OWNER, {
+      id: seriesId,
+      until: until.toISOString(),
+      dayVariants: [{ weekday: MONDAY, startMinutes: MOVED_HOUR * MINUTES_PER_HOUR }],
     })
 
     expect(result).toHaveProperty('data')
-    expect((await upcomingOn(seriesId, WEDNESDAY)).map((row) => row.id)).toEqual(
-      wednesdays.slice(0, 2).map((row) => row.id),
+    expect((await upcomingOn(seriesId, WEDNESDAY)).map((row) => row.startAt)).toEqual(
+      wednesdays.slice(0, 2).map((row) => row.startAt),
     )
     const mondays = await upcomingOn(seriesId, MONDAY)
     expect(mondays.length).toBeGreaterThan(1)

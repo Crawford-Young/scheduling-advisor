@@ -5,6 +5,7 @@ import {
   localDayKeys,
   localDayStart,
   nextGeneratedThrough,
+  onStoredSlot,
   plansDayOf,
   resolveGenerationWindow,
   ruleEditWindow,
@@ -1904,5 +1905,25 @@ describe('plansDayOf', () => {
     ['a series without a zone', { freq: 'weekly', weekdays: [2], timeZone: null }, true],
   ] as const)('answers for %s', (_name, { weekdays, ...rule }, expected) => {
     expect(plansDayOf({ ...rule, weekdays: weekdays && [...weekdays] }, instant)).toBe(expected)
+  })
+})
+
+describe('onStoredSlot', () => {
+  const TUESDAY = 2
+  const WEDNESDAY = 3
+  // A Tuesday, at the time and length of `makeSeries`.
+  const row = {
+    startAt: new Date('2026-01-06T10:00:00.000Z'),
+    endAt: new Date('2026-01-06T11:00:00.000Z'),
+    allDay: false,
+    seriesSlot: 0,
+  }
+
+  it.each([
+    ['is on its slot on a day of the rule', [TUESDAY, WEDNESDAY], true],
+    ['is not on its slot on a day the rule leaves out', [WEDNESDAY], false],
+    ['is not on its slot when a weekly rule names no day', null, false],
+  ])('a timed row %s', (_name, weekdays, expected) => {
+    expect(onStoredSlot(makeSeries({ freq: 'weekly', weekdays }), row)).toBe(expected)
   })
 })

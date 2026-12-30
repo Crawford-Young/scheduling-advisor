@@ -308,8 +308,8 @@ describe('an earlier end detaches a checked-in upcoming occurrence past it (#873
     expect(result).toHaveProperty('data')
     expect(await ownRowsAt(second!.startAt!)).toEqual([])
     expect(await ownRowsAt(moved)).toEqual([])
-    // The checked-in row past the end left the series on the same save.
-    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: null }])
+    // The checked-in row stands on another weekday, which this save leaves as it is.
+    expect(await ownRowsAt(seeded.slot)).toEqual([{ id: seeded.checkedIn, seriesId: seeded.id }])
     expect(await checkInEventIds()).toEqual([seeded.checkedIn])
   })
 })
