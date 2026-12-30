@@ -12,8 +12,8 @@ import { FirstRun, type FirstRunProps } from './first-run'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const setUsernameMock = vi.hoisted(() => vi.fn())
-const updateProfileMock = vi.hoisted(() => vi.fn())
-const setCalendarWindowMock = vi.hoisted(() => vi.fn())
+const saveProfileMock = vi.hoisted(() => vi.fn())
+const saveCalendarPrefsMock = vi.hoisted(() => vi.fn())
 const completeFirstRunMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
@@ -24,9 +24,9 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/profile', () => ({
   setUsername: setUsernameMock,
-  updateProfile: updateProfileMock,
+  saveProfile: saveProfileMock,
 }))
-vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: setCalendarWindowMock }))
+vi.mock('@/server/actions/calendar-prefs', () => ({ saveCalendarPrefs: saveCalendarPrefsMock }))
 vi.mock('@/server/actions/first-run', () => ({ completeFirstRun: completeFirstRunMock }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
@@ -64,7 +64,6 @@ const PROPS: FirstRunProps = {
     name: 'Maya Rivera',
     username: 'maya_4821',
     image: 'https://example.test/maya.png',
-    bio: 'Runner',
     canRename: true,
   },
   wakeMinutes: 420,
@@ -93,8 +92,8 @@ async function toStep3(user: ReturnType<typeof userEvent.setup>): Promise<void> 
 beforeEach(() => {
   vi.clearAllMocks()
   setUsernameMock.mockResolvedValue({ data: { username: 'maya' } })
-  updateProfileMock.mockResolvedValue(undefined)
-  setCalendarWindowMock.mockResolvedValue({ data: {} })
+  saveProfileMock.mockResolvedValue(undefined)
+  saveCalendarPrefsMock.mockResolvedValue({ data: {} })
   completeFirstRunMock.mockResolvedValue({ data: { firstRunDoneAt: new Date() } })
 })
 
@@ -116,10 +115,10 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
     expect(heading).toHaveFocus()
     expect(setUsernameMock).not.toHaveBeenCalled()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
-  it('saves a changed username and name, passing the bio back unchanged', async () => {
+  it('saves a changed username and name, sending the name alone', async () => {
     const { user } = renderFirstRun()
     await user.clear(screen.getByLabelText('Username'))
     await user.type(screen.getByLabelText('Username'), 'maya')
@@ -128,15 +127,7 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(setUsernameMock).toHaveBeenCalledWith('maya')
-    expect(updateProfileMock).toHaveBeenCalledWith({ name: 'Maya R.', bio: 'Runner' })
-  })
-
-  it('passes an empty bio when the user has none', async () => {
-    const { user } = renderFirstRun({ profile: { ...PROPS.profile, bio: null } })
-    await user.type(screen.getByLabelText('Name'), 'x')
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    await screen.findByRole('heading', { level: 2, name: 'Your day' })
-    expect(updateProfileMock).toHaveBeenCalledWith({ name: 'Maya Riverax', bio: '' })
+    expect(saveProfileMock).toHaveBeenCalledWith({ name: 'Maya R.' })
   })
 
   it('stays on step 1 and says why when the username is taken', async () => {
@@ -146,7 +137,7 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText("That username isn't available. Try another.")).toBeVisible()
     expect(screen.getByText('Step 1 of 3')).toBeInTheDocument()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
   it('reads a thrown username save as the generic error', async () => {
@@ -162,11 +153,11 @@ describe('FirstRun step 1: name, username, photo', () => {
     await user.clear(screen.getByLabelText('Name'))
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Enter your name.')).toBeVisible()
-    expect(updateProfileMock).not.toHaveBeenCalled()
+    expect(saveProfileMock).not.toHaveBeenCalled()
   })
 
   it('says so when the name save fails', async () => {
-    updateProfileMock.mockRejectedValueOnce(new Error('db'))
+    saveProfileMock.mockRejectedValueOnce(new Error('db'))
     const { user } = renderFirstRun()
     await user.type(screen.getByLabelText('Name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Next' }))
@@ -229,7 +220,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Start' })
-    expect(setCalendarWindowMock).toHaveBeenCalledWith({
+    expect(saveCalendarPrefsMock).toHaveBeenCalledWith({
       workingHoursStart: 390,
       workingHoursEnd: 1380,
     })
@@ -242,18 +233,18 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText('I wind down'), '05:00')
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Pick a wind-down time after your wake-up time.')).toBeVisible()
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
   })
 
   it('says so when the hours do not save', async () => {
-    setCalendarWindowMock.mockResolvedValueOnce({ error: 'Unauthorized' })
+    saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const { user } = await toStep2()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
   })
 
   it('reads a thrown hours save as the same error', async () => {
-    setCalendarWindowMock.mockRejectedValueOnce(new Error('network'))
+    saveCalendarPrefsMock.mockRejectedValueOnce(new Error('network'))
     const { user } = await toStep2()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Could not save your hours. Try again.')).toBeVisible()
@@ -271,7 +262,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await screen.findByRole('heading', { level: 2, name: 'Your name' })
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
     expect(screen.getByLabelText("I'm usually up")).toHaveValue('06:30')
@@ -283,7 +274,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.type(screen.getByLabelText("I'm usually up"), '06:30')
     await user.click(screen.getByRole('button', { name: 'Skip setup' }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
-    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    expect(saveCalendarPrefsMock).not.toHaveBeenCalled()
   })
 })
 
@@ -373,7 +364,7 @@ describe('FirstRun in a tab from an older build', () => {
   })
 
   it('says only the notice when the name save fails', async () => {
-    updateProfileMock.mockRejectedValueOnce(stale())
+    saveProfileMock.mockRejectedValueOnce(stale())
     const { user } = renderFirstRun()
     await user.type(screen.getByLabelText('Name'), 'x')
     await user.click(screen.getByRole('button', { name: 'Next' }))
@@ -385,7 +376,7 @@ describe('FirstRun in a tab from an older build', () => {
     const { user } = renderFirstRun()
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByRole('heading', { level: 2, name: 'Your day' })
-    setCalendarWindowMock.mockRejectedValueOnce(stale())
+    saveCalendarPrefsMock.mockRejectedValueOnce(stale())
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await expectOnlyTheNotice('Could not save your hours. Try again.')
     expect(screen.getByText('Step 2 of 3')).toBeInTheDocument()
@@ -534,7 +525,7 @@ describe('FirstRun step card and field errors', () => {
   })
 
   it('marks no field when saving the hours fails', async () => {
-    setCalendarWindowMock.mockResolvedValueOnce({ error: 'nope' })
+    saveCalendarPrefsMock.mockResolvedValueOnce({ error: 'nope' })
     const { user } = renderFirstRun()
     await toStep2(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))

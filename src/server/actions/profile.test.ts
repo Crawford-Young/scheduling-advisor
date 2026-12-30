@@ -5,6 +5,7 @@ const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSe
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
+const mockUpdateReturning = vi.hoisted(() => vi.fn())
 const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
@@ -28,7 +29,7 @@ import { logger } from '@/lib/logger'
 import { ratelimit } from '@/lib/redis'
 import { USERNAME_RENAME_WINDOW_MS } from '@/lib/schemas/username'
 import { revalidatePath } from 'next/cache'
-import { setUsername, updateProfile } from './profile'
+import { setUsername, saveProfile } from './profile'
 
 const OUTSIDE_WINDOW = new Date(Date.now() - USERNAME_RENAME_WINDOW_MS - 1)
 const INSIDE_WINDOW = new Date(Date.now() - 1000)
@@ -208,31 +209,35 @@ describe('setUsername', () => {
   })
 })
 
-describe('updateProfile', () => {
+describe('saveProfile', () => {
+  const STORED = { name: 'Crawford', bio: null, massUnit: 'kg', distanceUnit: 'km' } as const
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockUpdateWhere.mockReset()
-    mockUpdateWhere.mockResolvedValue(undefined)
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    mockUpdateReturning.mockReset()
+    mockUpdateReturning.mockResolvedValue([STORED])
   })
 
   it('rejects when unauthenticated', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    await expect(updateProfile({ name: 'Crawford', bio: 'hi' })).rejects.toThrow('Unauthorized')
+    await expect(saveProfile({ name: 'Crawford', bio: 'hi' })).rejects.toThrow('Unauthorized')
   })
 
   it('rejects invalid input without touching db', async () => {
-    await expect(updateProfile({ name: '', bio: '' })).rejects.toThrow()
+    await expect(saveProfile({ name: '', bio: '' })).rejects.toThrow()
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('updates name and bio for the session user', async () => {
-    await updateProfile({ name: 'Crawford', bio: 'hello there' })
+    await saveProfile({ name: 'Crawford', bio: 'hello there' })
     expect(mockUpdateSet).toHaveBeenCalledWith({ name: 'Crawford', bio: 'hello there' })
   })
 
   // cybond-specs#39: display units for goal measures ride the profile save.
   it('saves the weight and distance units when given', async () => {
-    await updateProfile({ name: 'Crawford', bio: '', massUnit: 'lb', distanceUnit: 'mi' })
+    await saveProfile({ name: 'Crawford', bio: '', massUnit: 'lb', distanceUnit: 'mi' })
     expect(mockUpdateSet).toHaveBeenCalledWith({
       name: 'Crawford',
       bio: null,
@@ -243,11 +248,49 @@ describe('updateProfile', () => {
 
   it('refuses a unit outside kg/lb or km/mi without touching db', async () => {
     await expect(
-      updateProfile({ name: 'Crawford', bio: '', massUnit: 'st' as never }),
+      saveProfile({ name: 'Crawford', bio: '', massUnit: 'st' as never }),
     ).rejects.toThrow()
     await expect(
-      updateProfile({ name: 'Crawford', bio: '', distanceUnit: 'yd' as never }),
+      saveProfile({ name: 'Crawford', bio: '', distanceUnit: 'yd' as never }),
     ).rejects.toThrow()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+  it.each([
+    [{ name: 'Crawford' }],
+    [{ bio: 'hello there' }],
+    [{ massUnit: 'lb' as const }],
+    [{ distanceUnit: 'mi' as const }],
+  ])('writes only %j', async (fields) => {
+    await saveProfile(fields)
+    expect(mockUpdateSet.mock.calls[0]![0]).toStrictEqual(fields)
+  })
+
+  it('clears the bio with an empty one', async () => {
+    await saveProfile({ bio: ' ' })
+    expect(mockUpdateSet.mock.calls[0]![0]).toStrictEqual({ bio: null })
+  })
+
+  it('answers with the stored fields', async () => {
+    expect(await saveProfile({ name: 'Crawford' })).toEqual(STORED)
+  })
+
+  it('throws when the account is gone', async () => {
+    mockUpdateReturning.mockResolvedValueOnce([])
+    await expect(saveProfile({ name: 'Crawford' })).rejects.toThrow('Unauthorized')
+  })
+
+  it.each([
+    ['nothing', {}],
+    ['an unknown key', { name: 'Crawford', plan: 'pro' }],
+  ])('refuses %s without touching db', async (_, input) => {
+    await expect(saveProfile(input as never)).rejects.toThrow()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('re-reads the goal pages only for a unit', async () => {
+    await saveProfile({ name: 'Crawford' })
+    expect(revalidatePath).not.toHaveBeenCalledWith('/goals', 'layout')
+    await saveProfile({ massUnit: 'lb' })
+    expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
   })
 })

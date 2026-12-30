@@ -134,6 +134,23 @@ describe('updateWakeSleepSchema (minutes-since-midnight)', () => {
   })
 })
 
+describe('updateWakeSleepSchema with some of the fields', () => {
+  it('accepts one field without the hours', () => {
+    expect(updateWakeSleepSchema.parse({ use24h: true })).toEqual({ use24h: true })
+    expect(updateWakeSleepSchema.parse({ ttlDays: null })).toEqual({ ttlDays: null })
+  })
+
+  it.each([
+    ['nothing', {}],
+    ['only undefined fields', { use24h: undefined }],
+    ['a start without an end', { workingHoursStart: 540, use24h: true }],
+    ['an end without a start', { workingHoursEnd: 1020, use24h: true }],
+    ['an unknown key', { use24h: true, remindersEnabled: true }],
+  ])('refuses %s', (_, input) => {
+    expect(updateWakeSleepSchema.safeParse(input).success).toBe(false)
+  })
+})
+
 describe('updateCalendarPrefsSchema (minutes-since-midnight)', () => {
   it('accepts a minutes-based payload', () => {
     const result = updateCalendarPrefsSchema.safeParse({

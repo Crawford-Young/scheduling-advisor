@@ -16,7 +16,6 @@ vi.mock('@/db/schema', () => ({
     name: 'users.name',
     username: 'users.username',
     image: 'users.image',
-    bio: 'users.bio',
     lastUsernameChangeAt: 'users.lastUsernameChangeAt',
     firstRunDoneAt: 'users.firstRunDoneAt',
   },
@@ -44,7 +43,6 @@ function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     name: 'Maya Rivera',
     username: 'maya_4821',
     image: 'https://example.test/maya.png',
-    bio: 'Runner',
     lastUsernameChangeAt: null,
     firstRunDoneAt: null,
     hasEvents: false,
@@ -102,7 +100,6 @@ describe('getPendingFirstRun', () => {
       name: 'Maya Rivera',
       username: 'maya_4821',
       image: 'https://example.test/maya.png',
-      bio: 'Runner',
       canRename: true,
     })
   })

@@ -12,8 +12,8 @@ import {
   Label,
   TimeInput,
 } from '@/lib/ui'
-import { setUsername, updateProfile } from '@/server/actions/profile'
-import { setCalendarWindow } from '@/server/actions/calendar-prefs'
+import { setUsername, saveProfile } from '@/server/actions/profile'
+import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { completeFirstRun } from '@/server/actions/first-run'
 import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
@@ -167,7 +167,7 @@ export function FirstRun({
       }
       if (trimmedName !== savedName) {
         try {
-          await updateProfile({ name: trimmedName, bio: profile.bio ?? '' })
+          await saveProfile({ name: trimmedName })
         } catch (error) {
           if (!noticeActionError(error)) fail(NAME_ERROR)
           return
@@ -186,7 +186,7 @@ export function FirstRun({
       return
     }
     startTransition(async () => {
-      const result = await setCalendarWindow({ workingHoursStart, workingHoursEnd }).catch(
+      const result = await saveCalendarPrefs({ workingHoursStart, workingHoursEnd }).catch(
         noticeElse(null),
       )
       if (result === NOTICED) return
