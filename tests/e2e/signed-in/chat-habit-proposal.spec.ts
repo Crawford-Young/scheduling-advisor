@@ -9,7 +9,7 @@ import { COMPOSER_DRAFT_KEY_PREFIX } from '@/lib/chat/composer-draft'
 import { findExerciseBlock } from '@/lib/schemas/detail-blocks'
 import { SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { axeViolations } from '../support/axe'
-import { fakeToolReply } from '../support/cy-stream'
+import { fakeToolReply, nextTurnId } from '../support/cy-stream'
 import {
   SHORT_CONVERSATION_TITLE,
   createSession,
@@ -19,6 +19,7 @@ import {
   eventsWithDetailsOf,
   grantCredits,
   habitsOfUser,
+  recordChatExchange,
   seedGoalsUser,
   seedShortConversation,
   seedTimedEvent,
@@ -80,6 +81,7 @@ const OPEN_ATTEMPT_MS = 1_000
 const DAY_MS = 24 * 60 * 60 * 1000
 const MONDAY = 1
 const TITLE = 'Steady strength'
+const QUESTION = 'Help me get a little stronger'
 const FIXED_TITLE = 'Warehouse shift'
 const MEDICAL_LINE = 'This plan is not medical advice.'
 
@@ -162,7 +164,7 @@ async function fakeHabit(page: Page, input: HabitProposalInput): Promise<string[
 }
 
 async function ask(composer: Locator): Promise<void> {
-  await composer.fill('Help me get a little stronger')
+  await composer.fill(QUESTION)
   await composer.press('Enter')
 }
 
@@ -355,9 +357,11 @@ test.describe('Cy proposes a habit', () => {
     page,
     owner,
   }) => {
+    const turnId = nextTurnId(page)
     const panel = await proposeInPopup(page)
     await expand(page, panel, owner)
     await expect(confirmButton(page)).toHaveCount(1)
+    await recordChatExchange(owner.conversationId, QUESTION, `Proposed: ${TITLE}`, await turnId)
 
     // Away and back inside the app: the open cards are this page's memory.
     await page.goBack()
