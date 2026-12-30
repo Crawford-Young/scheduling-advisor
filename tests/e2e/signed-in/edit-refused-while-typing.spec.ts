@@ -1,0 +1,155 @@
+import type { Locator, Page } from '@playwright/test'
+import { test, expect } from '../support/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import {
+  createSession,
+  deleteSession,
+  deleteUser,
+  eventsTableOneOffTitle,
+  executeRaw,
+  seedEventsTableUser,
+  setUse24h,
+  type EventsTableUser,
+} from '../support/database'
+import { SESSION_COOKIE, SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from '../support/e2e-config'
+
+// A save is refused because the row changed elsewhere while the form was open.
+// The person goes on typing while the save is pending: what they typed stays,
+// in the field they are in, and the other fields show the row stored now.
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+const WIDTHS = [
+  { width: 1280, height: 800 },
+  { width: 390, height: 844 },
+] as const
+const TYPED_LATER = 'Typed while saving'
+const CARET = 5
+
+test.use({ timezoneId: 'UTC' })
+
+let user: EventsTableUser
+let sessionToken: string | null = null
+
+test.beforeEach(async ({ context, baseURL }) => {
+  test.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+  user = await seedEventsTableUser()
+  await setUse24h(user.id, true)
+  sessionToken = await createSession(user.id)
+  await context.addCookies([
+    { name: SESSION_COOKIE, value: sessionToken, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+  ])
+  await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+    INTRO_STORAGE_KEY,
+  ] as const)
+})
+
+test.afterEach(async () => {
+  if (sessionToken === null) return
+  await deleteSession(sessionToken)
+  await deleteUser(user.id)
+  sessionToken = null
+})
+
+/** Holds the next server action until the answer is called. */
+async function holdSave(page: Page): Promise<() => Promise<void>> {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  let held: () => void = () => undefined
+  const arrived = new Promise<void>((resolve) => (held = resolve))
+  await page.route('**/events**', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    held()
+    await gate
+    await page.unroute('**/events**')
+    await route.fallback()
+  })
+  return async () => {
+    await arrived
+    release()
+  }
+}
+
+const hour = (dialog: Locator, name: 'Start' | 'End'): Locator =>
+  dialog.getByRole('spinbutton', { name: `${name} time hour` })
+
+const caretOf = (field: Locator): Promise<unknown> =>
+  field.evaluate((input: HTMLInputElement) => [
+    input === document.activeElement,
+    input.selectionStart,
+  ])
+
+/** Types in title and location, leaving the caret inside the location. */
+async function typeOn(page: Page, dialog: Locator): Promise<Locator> {
+  await dialog.getByRole('textbox', { name: 'Title' }).fill(TYPED_LATER)
+  const location = dialog.getByRole('textbox', { name: 'Location' })
+  await location.fill('Room 12 upstairs')
+  await location.evaluate((input: HTMLInputElement, at) => input.setSelectionRange(at, at), CARET)
+  await expect(location).toBeFocused()
+  await page.waitForLoadState('domcontentloaded')
+  return location
+}
+
+async function expectTypedKept(dialog: Locator, location: Locator): Promise<void> {
+  await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(TYPED_LATER)
+  await expect(location).toHaveValue('Room 12 upstairs')
+  expect(await caretOf(location)).toEqual([true, CARET])
+}
+
+for (const viewport of WIDTHS) {
+  test.describe(`at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('keeps what is typed while a one-off save is refused', async ({ page }, testInfo) => {
+      const title = eventsTableOneOffTitle(1)
+      await page.goto('/events')
+      const edit = page.getByRole('button', { name: `Edit event: ${title}` })
+      await page.waitForLoadState('networkidle')
+      await edit.click()
+      const dialog = page.getByRole('dialog', { name: 'Edit event' })
+      const opened = Number(await hour(dialog, 'Start').inputValue())
+      await executeRaw(
+        `update events set start_at = start_at + interval '4 hours', end_at = end_at + interval '4 hours' where user_id = '${user.id}' and title = '${title}'`,
+      )
+      const answer = await holdSave(page)
+      await hour(dialog, 'End').fill(String((opened + 2) % 24))
+      await hour(dialog, 'End').press('Tab')
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      const location = await typeOn(page, dialog)
+      await answer()
+
+      await expect(page.getByText(/The time is now/)).toBeVisible()
+      await expect(hour(dialog, 'Start')).toHaveValue(String((opened + 4) % 24).padStart(2, '0'))
+      await expectTypedKept(dialog, location)
+      await page.screenshot({ path: testInfo.outputPath('one-off.png') })
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(page.getByText(TYPED_LATER).first()).toBeVisible()
+    })
+
+    test('keeps what is typed while a series save is refused', async ({ page }, testInfo) => {
+      await page.goto(`/events?edit=${user.seriesIds.standup}`)
+      const dialog = page.getByRole('dialog', { name: 'Edit series' })
+      await expect(dialog).toBeVisible()
+      await page.waitForLoadState('networkidle')
+      const opened = Number(await hour(dialog, 'Start').inputValue())
+      await executeRaw(
+        `update event_series set start_minutes = start_minutes + 60, description = 'Changed elsewhere', updated_at = now() where id = '${user.seriesIds.standup}'`,
+      )
+      const answer = await holdSave(page)
+      await hour(dialog, 'Start').fill(String((opened + 3) % 24))
+      await hour(dialog, 'Start').press('Tab')
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      const location = await typeOn(page, dialog)
+      await answer()
+
+      await expect(dialog.getByRole('textbox', { name: 'Description' })).toHaveValue(
+        'Changed elsewhere',
+      )
+      await expectTypedKept(dialog, location)
+      await page.screenshot({ path: testInfo.outputPath('series.png') })
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(page.getByText(TYPED_LATER).first()).toBeVisible()
+    })
+  })
+}
