@@ -1030,12 +1030,20 @@ export function EventFormDialog({
     onClose: () => onOpenChange(false),
   })
 
+  // A time field keeps its own text, so each row taken gets new ones.
+  const [timeFieldsKey, setTimeFieldsKey] = React.useState(0)
+
   function rebase(next: Partial<EventFormValues>): void {
-    // A focused time segment keeps its own text and reports it on blur, so it is
-    // left first: what that report sets is then replaced below.
+    // A focused time segment reports its text on blur, so it is left first. The
+    // times that report sets are replaced below, and it is no typed end.
     if (document.activeElement?.matches('input[role="spinbutton"]')) {
+      const endTyped = endTypedRef.current
+      const carried = carriedEndRef.current
       document.getElementById(titleId)!.focus()
+      endTypedRef.current = endTyped
+      carriedEndRef.current = carried
     }
+    setTimeFieldsKey((key) => key + 1)
     const time = seedTime(next)
     setSeeded(seedTime(baseline))
     setStoredDetails(baseline?.details ?? [])
@@ -1719,6 +1727,7 @@ export function EventFormDialog({
           // The error hugs the times it explains (6px, the label-to-control step).
           <div className="flex flex-col gap-1.5">
             <TaskTimeFields
+              key={timeFieldsKey}
               date={taskDate}
               onDateChange={setTaskDate}
               startTime={startTime}
@@ -1877,6 +1886,7 @@ export function EventFormDialog({
 
         {perDayShown && (
           <PerDayFields
+            timeFieldsKey={timeFieldsKey}
             variants={ruleVariants}
             ruleDays={ruleDays}
             onChange={handleDayVariantsChange}
@@ -1893,6 +1903,7 @@ export function EventFormDialog({
 
         {timesShown && (
           <SeriesTimesFields
+            timeFieldsKey={timeFieldsKey}
             slots={slots}
             onChange={handleSlotsChange}
             takenNumbers={seededSlots.map(({ slot }) => slot)}

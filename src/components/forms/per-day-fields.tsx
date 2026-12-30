@@ -47,6 +47,8 @@ export interface PerDayFieldsProps {
   readonly timeDisabled: boolean
   readonly timeDescribedBy?: string
   readonly use24h: boolean
+  /** A new one replaces the time inputs, which keep their own text. */
+  readonly timeFieldsKey?: number
 }
 
 /** The slot a variant stands for: the series' own when it names none. */
@@ -114,6 +116,7 @@ interface TimeRowProps<T extends TimeFields> extends Pick<
   | 'timeDisabled'
   | 'timeDescribedBy'
   | 'use24h'
+  | 'timeFieldsKey'
 > {
   /** What the row is for: "Monday", "Time 2". Names each of its fields. */
   readonly name: string
@@ -145,6 +148,7 @@ export function TimeRow<T extends TimeFields>({
   timeDisabled,
   timeDescribedBy,
   use24h,
+  timeFieldsKey,
 }: TimeRowProps<T>): React.JSX.Element {
   const id = useId()
   const ownTime = onRemove !== undefined
@@ -203,6 +207,7 @@ export function TimeRow<T extends TimeFields>({
                 <Label>Start</Label>
                 <div className="flex items-center gap-1">
                   <TimeInput
+                    key={timeFieldsKey}
                     label={`${name} start`}
                     value={minutesToTimeString(row.startMinutes ?? baseStartMinutes)}
                     onChange={(time) =>

@@ -48,6 +48,12 @@ describe('typedTimeOver', () => {
       span(at(7, 22), at(7, 23, 59)),
     ],
     [
+      'midnight for a start typed in the last minute of the day',
+      span(at(7, 23, 59), at(7, 10)),
+      span(at(7, 12), at(7, 15)),
+      span(at(7, 23, 59), at(8, 0)),
+    ],
+    [
       'the stored length after a start typed past the end stored now',
       span(at(7, 15), at(7, 10)),
       span(at(7, 12), at(7, 14)),

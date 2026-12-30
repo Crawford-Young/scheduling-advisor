@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
@@ -355,6 +355,12 @@ export function useEventActions({
   const [draft, setDraft] = useState<EventFormValues | null>(null)
   // What the form holds now, as Save would send it.
   const formRef = useRef<EventFormValues | null>(null)
+  // The row as the form shows it when a save is answered, which can be a later
+  // dialog's than the one that sent it.
+  const openedRef = useRef(opened)
+  useLayoutEffect(() => {
+    openedRef.current = opened
+  })
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
@@ -407,10 +413,11 @@ export function useEventActions({
         // Nothing was written: the dialog shows the time stored now, and the
         // next try is measured from it.
         toast.error(timeRefusalText(refused.refusedTime, refused.reason, use24h ?? false))
-        setOpened({ ...opened, ...refused.refusedTime })
+        const shownOver = openedRef.current
+        setOpened({ ...shownOver, ...refused.refusedTime })
         // What was typed while the save was pending is kept too.
         const now = formRef.current ?? values
-        const shownTime = timeToShow(now, opened, refused.refusedTime)
+        const shownTime = timeToShow(now, shownOver, refused.refusedTime)
         setDraft({ ...now, wallClockSlot: undefined, ...shownTime })
         router.refresh()
         return
@@ -1066,18 +1073,6 @@ export function useSeriesActions({
     saveSeries(seriesSaveOf(values, recurrence).input, values)
   }
 
-  /** The changes in `values`, to put over a later row. */
-  function refusalOf(values: EventFormValues): RefusedSeriesSave {
-    return seriesSaveOf(values, values.recurrence ?? seed.recurrence).refusal
-  }
-
-  // While a refused save waits for the latest row, what is typed meanwhile is
-  // put over that row too.
-  function handleFieldsChange(values: EventFormValues): void {
-    formRef.current = values
-    if (refused !== null) setRefused(refusalOf(values))
-  }
-
   /** What saving `values` sends, and the same changes to put over a later row. */
   function seriesSaveOf(
     values: EventFormValues,
@@ -1194,6 +1189,25 @@ export function useSeriesActions({
     }
   }
 
+  /** The changes in `values`, to put over a later row. */
+  function refusalOf(values: EventFormValues): RefusedSeriesSave {
+    return seriesSaveOf(values, values.recurrence ?? seed.recurrence).refusal
+  }
+
+  // The form may have taken a later row by the time a save is answered, so what
+  // was typed is read against the row it shows then.
+  const refusalRef = useRef(refusalOf)
+  useLayoutEffect(() => {
+    refusalRef.current = refusalOf
+  })
+
+  // While a refused save waits for the latest row, what is typed meanwhile is
+  // put over that row too.
+  function handleFieldsChange(values: EventFormValues): void {
+    formRef.current = values
+    if (refused !== null) setRefused(refusalOf(values))
+  }
+
   // A save that would remove sessions with an edited plan writes nothing and
   // names them (#1152): the dialog stays open behind the question, and a yes
   // sends the same save with their ids.
@@ -1224,7 +1238,7 @@ export function useSeriesActions({
         // was typed, and starts again on the latest row once the page has it.
         if (refusedAsChanged(result.error)) {
           // What was typed while the save was pending is kept too.
-          setRefused(refusalOf(formRef.current ?? values))
+          setRefused(refusalRef.current(formRef.current ?? values))
           router.refresh()
         }
         return

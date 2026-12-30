@@ -311,9 +311,15 @@ function rebasedTime(values: TypedTime, opening: EventTime, current: EventTime):
   return { time: { ...time, endAt: endWithin(start, typed, stored).toISOString() }, fits: false }
 }
 
-/** An end after `start` on its own day, so that an update alone never gives the next one. */
+/**
+ * An end after `start` on its own day, so that an update alone never gives the
+ * next one, except midnight after a start in the day's last minute.
+ */
 function endWithin(start: Date, typed: TimeParts, stored: TimeParts): Date {
-  const lastMinute = localMidnight(start, 1).getTime() - MS_PER_MINUTE
+  const lastMinute = Math.max(
+    localMidnight(start, 1).getTime() - MS_PER_MINUTE,
+    start.getTime() + MS_PER_MINUTE,
+  )
   const typedLength = typed.end.getTime() - typed.start.getTime()
   const fits = typedLength > 0 && start.getTime() + typedLength <= lastMinute
   const length = fits ? typedLength : stored.end.getTime() - stored.start.getTime()

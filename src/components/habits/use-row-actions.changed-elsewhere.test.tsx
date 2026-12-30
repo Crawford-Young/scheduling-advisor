@@ -401,6 +401,24 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     expect(clock('Start time hour').value).toBe('15')
   })
 
+  it('reads a dialog opened during a pending save against the row it opened over', async () => {
+    let answer: (result: object) => void = () => undefined
+    updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const { user, rerender } = await open()
+    await typeHour(user, 'End', 12)
+    await pressSave(user)
+    await user.keyboard('{Escape}')
+    rerender(harness({ title: 'Renamed elsewhere' }))
+    await user.click(screen.getByRole('button', { name: 'edit', hidden: true }))
+    await act(async () => answer(elsewhere(time(13, 14))))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    await typeText(user, 'Location', 'Home')
+    await pressSave(user)
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(sent(1)).toEqual({ id: 'evt-1', location: 'Home' })
+  })
+
   it('returns focus from the next dialog after one closed before its save was refused', async () => {
     let answer: (result: object) => void = () => undefined
     updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -678,11 +696,12 @@ describe('useSeriesActions: a save refused as changed', () => {
     const field = screen
       .getAllByRole('spinbutton', { name: /start hour$/ })
       .find((input) => (input as HTMLInputElement).value === '18') as HTMLInputElement
+    const name = field.getAttribute('aria-label')!
     await user.click(field)
     rerender(latest({ slots: [{ ...slot, startMinutes: 1140 }] }))
 
     expect(textBox('Title')).toHaveFocus()
-    expect(field.value).toBe('19')
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name }).value).toBe('19')
     await pressSave(user)
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
     expect(sentSeries(1)).toEqual({ id: 'ser-1', title: 'Mine' })
@@ -741,6 +760,24 @@ describe('useSeriesActions: a save refused as changed', () => {
     expect(textBox('Title').value).toBe('Mine')
     expect(textBox('Location').value).toBe('Pool ')
     expect(clock('Start time hour').value).toBe('10')
+  })
+
+  it('keeps only what was typed when the row lands during a second refused save', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, () => typeText(user, 'Title', 'Mine'))
+    let answer: (result: object) => void = () => undefined
+    updateSeriesMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await pressSave(user)
+    rerender(latest({ startMinutes: 600 }))
+    await act(async () => answer({ error: SERIES_CHANGED }))
+    const newest = new Date(Date.UTC(2027, 0, 3)).toISOString()
+    rerender(<SeriesHarness series={seriesActionsRow({ startMinutes: 660, updatedAt: newest })} />)
+
+    expect(clock('Start time hour').value).toBe('11')
+    await pressSave(user)
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(3))
+    expect(sentSeries(2)).toEqual({ id: 'ser-1', title: 'Mine' })
   })
 
   it('returns focus from the next dialog after one closed before the latest row', async () => {

@@ -256,6 +256,36 @@ for (const viewport of WIDTHS) {
       await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(TYPED_LATER)
     })
 
+    test('shows the time the form holds in a field half typed as the row lands', async ({
+      page,
+    }) => {
+      await page.goto(`/events?edit=${user.seriesIds.standup}`)
+      const dialog = page.getByRole('dialog', { name: 'Edit series' })
+      await expect(dialog).toBeVisible()
+      await page.waitForLoadState('networkidle')
+      const opened = Number(await hour(dialog, 'Start').inputValue())
+      await executeRaw(
+        `update event_series set start_minutes = start_minutes + 60, updated_at = now() where id = '${user.seriesIds.standup}'`,
+      )
+      const answer = await holdSave(page)
+      await hour(dialog, 'End').fill(twoDigits(opened + 3))
+      await hour(dialog, 'End').press('Tab')
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await hour(dialog, 'End').fill('1')
+      await expect(hour(dialog, 'End')).toHaveValue('1')
+      const reload = await answer()
+      await reload()
+
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 1))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 3))
+      await expect(dialog.getByRole('textbox', { name: 'Title' })).toBeFocused()
+      await saveAndReload(page, dialog)
+      await expect(dialog).toBeHidden()
+      await page.goto(`/events?edit=${user.seriesIds.standup}`)
+      await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 1))
+      await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 3))
+    })
+
     test('keeps the typed length after the start stored now, over an end typed before it', async ({
       page,
     }) => {

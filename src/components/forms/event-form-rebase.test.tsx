@@ -174,3 +174,116 @@ describe('EventFormDialog rebaseKey', () => {
     expect(screen.queryByText(hint!)).not.toBeInTheDocument()
   })
 })
+
+// A time field holding digits not yet committed, when a new row lands with the
+// same value for it.
+describe('EventFormDialog rebaseKey, half-typed time over an unchanged value', () => {
+  beforeEach(() => submit.mockReset())
+
+  const row: Partial<EventFormValues> = {
+    ...FIRST,
+    startAt: '2026-12-09T13:00:00.000Z',
+    endAt: '2026-12-09T14:00:00.000Z',
+    dayVariants: [{ weekday: 3, startMinutes: 600 }],
+    slots: [{ slot: 1, startMinutes: 900, durationMin: 60 }],
+  }
+  const forms = [
+    { kind: 'series', editsSeries: true, use24h: true },
+    { kind: 'series', editsSeries: true, use24h: false },
+    { kind: 'one-off', editsSeries: false, use24h: true },
+    { kind: 'one-off', editsSeries: false, use24h: false },
+  ] as const
+  const ruleFields = ['Start time hour', 'Start time minute', 'End time hour', 'End time minute']
+
+  const view = (
+    shape: (typeof forms)[number],
+    values: Partial<EventFormValues>,
+    rebaseKey?: string,
+  ): React.JSX.Element => (
+    <EventFormDialog
+      open
+      mode="edit"
+      editsSeries={shape.editsSeries}
+      use24h={shape.use24h}
+      onOpenChange={vi.fn()}
+      onSubmit={submit}
+      initialValues={shape.editsSeries ? values : { ...values, recurrence: undefined }}
+      rebaseKey={rebaseKey}
+    />
+  )
+
+  /** One digit in `field`, which keeps the focus. */
+  async function typeDigit(field: string, digit: string): Promise<void> {
+    await userEvent.clear(spin(field))
+    await userEvent.keyboard(digit)
+    expect(spin(field).value).toBe(digit)
+  }
+
+  async function halfType(shape: (typeof forms)[number], field: string): Promise<void> {
+    const { rerender } = render(view(shape, row))
+    const shown = spin(field).value
+    await typeDigit(field, '5')
+    rerender(view(shape, { ...row, title: 'Walk' }, 'later'))
+
+    expect(spin(field).value).toBe(shown)
+    expect(textBox('Title')).toHaveFocus()
+  }
+
+  it.each(forms.flatMap((shape) => ruleFields.map((field) => ({ ...shape, field }))))(
+    'shows and saves the row’s $field ($kind, 24h: $use24h)',
+    async ({ field, ...shape }) => {
+      await halfType(shape, field)
+
+      expect(await save()).toMatchObject({ startAt: row.startAt, endAt: row.endAt })
+    },
+  )
+
+  it.each(
+    forms
+      .filter((shape) => shape.editsSeries)
+      .flatMap((shape) =>
+        ['Wednesday start', 'Time 2 start'].flatMap((name) =>
+          ['hour', 'minute'].map((part) => ({ ...shape, field: `${name} ${part}` })),
+        ),
+      ),
+  )('shows and saves the row’s $field (24h: $use24h)', async ({ field, ...shape }) => {
+    await halfType(shape, field)
+
+    // Neither list is sent: nothing of it was edited.
+    const saved = await save()
+    expect(saved).not.toHaveProperty('dayVariants')
+    expect(saved).not.toHaveProperty('slots')
+  })
+
+  it('does not count dropped digits as a typed end', async () => {
+    const { rerender } = render(view(forms[2], row))
+    await typeDigit('End time hour', '2')
+    rerender(view(forms[2], { ...row, title: 'Walk' }, 'later'))
+    await userEvent.clear(spin('Start time hour'))
+    await userEvent.type(spin('Start time hour'), '16{Enter}')
+    await userEvent.tab()
+
+    expect(spin('End time hour').value).toBe('17')
+    expect(await save()).toMatchObject({
+      startAt: '2026-12-09T16:00:00.000Z',
+      endAt: '2026-12-09T17:00:00.000Z',
+    })
+  })
+
+  it.each(['Start time hour', 'End time hour'])(
+    'still counts a committed typed end with %s focused at the update',
+    async (field) => {
+      const { rerender } = render(view(forms[2], row))
+      await userEvent.clear(spin('End time hour'))
+      await userEvent.type(spin('End time hour'), '18{Enter}')
+      await userEvent.tab()
+      await typeDigit(field, '1')
+      rerender(view(forms[2], { ...row, endAt: '2026-12-09T18:00:00.000Z' }, 'later'))
+      await userEvent.clear(spin('Start time hour'))
+      await userEvent.type(spin('Start time hour'), '15{Enter}')
+      await userEvent.tab()
+
+      expect(spin('End time hour').value).toBe('18')
+    },
+  )
+})
