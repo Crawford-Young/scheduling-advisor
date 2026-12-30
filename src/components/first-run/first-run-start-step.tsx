@@ -36,7 +36,7 @@ export interface FirstRunStartStepProps {
   readonly shareDetailsByDefault: boolean
   /** Cy needs tokens: without any, adding a first event takes Ask Cy's place. */
   readonly hasTokens: boolean
-  /** The active signup deal (cybond-specs#21), named above the options; null when none. */
+  /** The signup deal this account was given (cybond-specs#21), named above the options; null when none. */
   readonly signupDeal: SignupDeal | null
 }
 

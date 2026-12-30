@@ -204,7 +204,7 @@ describe('an import write and the deletion of the account', () => {
   ])('%s: both finish', async (_case, held, write) => {
     await seedImport()
     const { one, other, refused } = await sideBySide(held, write as () => Promise<unknown>, () =>
-      deleteAccountRows(OWNER),
+      deleteAccountRows(OWNER, null),
     )
     expect(refused).toEqual([])
     expect(one.status).toBe('fulfilled')
@@ -341,7 +341,7 @@ describe('a calendar list refresh and the deletion of the account', () => {
     const refused = recordRefused()
     const refresh = Promise.allSettled([refreshImportCalendars(OWNER, NOW)])
     await untilWaiting()
-    const [deletion] = await Promise.allSettled([deleteAccountRows(OWNER)])
+    const [deletion] = await Promise.allSettled([deleteAccountRows(OWNER, null)])
     const [refreshed] = await refresh
     expect(refused).toEqual([])
     expect(refreshed.status).toBe('fulfilled')
@@ -402,7 +402,7 @@ describe('every write at once', () => {
         selects,
         deselects,
         syncs,
-        ...(deletes ? [() => deleteAccountRows(OWNER)] : []),
+        ...(deletes ? [() => deleteAccountRows(OWNER, null)] : []),
       ]
       const inOrder = writes
         .map((write) => ({ write, at: random() }))

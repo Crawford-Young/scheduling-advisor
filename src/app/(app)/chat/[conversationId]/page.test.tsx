@@ -51,7 +51,6 @@ const walkMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/session-walk', () => ({
   readWalkOfChat: (userId: string, conversationId: string) => walkMock(userId, conversationId),
 }))
-vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
 // Counts the layout's mounts: a server re-render must reach a mounted chat as new props.
 const layoutMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('@/components/chat/full-page-chat-layout', async () => {
@@ -70,6 +69,7 @@ vi.mock('@/components/chat/full-page-chat-layout', async () => {
       replyPending,
       conversations,
       walk,
+      ...rest
     }: {
       readonly conversation: { readonly id: string; readonly type: string }
       readonly tokenBalance: number
@@ -81,6 +81,7 @@ vi.mock('@/components/chat/full-page-chat-layout', async () => {
       <div
         data-testid="layout"
         data-id={conversation.id}
+        data-other-props={Object.keys(rest).join()}
         data-type={conversation.type}
         data-balance={tokenBalance}
         data-prefill={prefill ?? 'none'}
@@ -195,6 +196,11 @@ describe('ChatPage', () => {
     expect(balanceMock).toHaveBeenCalledWith('user-1')
     expect(prefill()).toBe('none')
     expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  it('hands the layout no deal to name (cybond-specs#21)', async () => {
+    await renderPage()
+    expect(screen.getByTestId('layout').getAttribute('data-other-props')).not.toMatch(/deal/i)
   })
 
   // cybond-specs#5: a walk-through says after a reload whether its session is checked in.

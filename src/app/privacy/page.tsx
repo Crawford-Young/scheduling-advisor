@@ -151,12 +151,16 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
               and profile image identify your account and are shown to you in the app; your name and
               profile image also appear on your Cybond profile, in user search, and to your friends.
-              Cybond uses calendar access only to provide features you can see in the app: adding an
-              event to your primary Google Calendar when you accept a suggested time, and, if you
-              turn on the import, copying events from the calendars you picked into your Cybond
-              calendar. The import checks Google for changes when you pick a calendar, when you
-              first load the calendar list and it picks your primary calendar, when you press Sync
-              now, and when you open your calendar, or Cy or an app you connected reads your
+              Cybond makes a code from your email address when your account is created during a
+              sign-up deal, when you enter a deal code, and when you delete your account. The first
+              two are only compared with the codes kept of deleted accounts, and are not stored. The
+              last is kept only if your account got free tokens from a deal, as described under Data
+              deletion. Cybond uses calendar access only to provide features you can see in the app:
+              adding an event to your primary Google Calendar when you accept a suggested time, and,
+              if you turn on the import, copying events from the calendars you picked into your
+              Cybond calendar. The import checks Google for changes when you pick a calendar, when
+              you first load the calendar list and it picks your primary calendar, when you press
+              Sync now, and when you open your calendar, or Cy or an app you connected reads your
               schedule, and the last sync is more than an hour old. There is no background schedule:
               while you are not using Cybond, nothing is synced. Google user data is not used for
               advertising, and it is not used to develop or train AI models.
@@ -244,8 +248,8 @@ export default function PrivacyPage(): React.JSX.Element {
               generally deleted with them, so those events can be imported again if you pick their
               calendar again. Restore in Settings clears these identifiers, so events you deleted,
               and first-sync matches, are imported again at the next sync of a calendar you still
-              pick. All of it is deleted with your account. You can delete your account and
-              everything stored against it in Settings, under Delete account, or email{' '}
+              pick. All of it is deleted with your account. You can delete your account in Settings,
+              under Delete account; what is kept after that is listed under Data deletion. Or email{' '}
               <ContactLink />.
             </li>
             <li>
@@ -383,9 +387,10 @@ export default function PrivacyPage(): React.JSX.Element {
             processing, and to data portability.
           </p>
           <p className="mt-3">
-            You can delete your account and its data yourself in Settings, under Delete account. To
-            exercise any of these rights, email <ContactLink />. You also have the right to complain
-            to your local data protection authority.
+            You can delete your account and its data yourself in Settings, under Delete account. The
+            records we may keep are described under Data deletion. To exercise any of these rights,
+            email <ContactLink />. You also have the right to complain to your local data protection
+            authority.
           </p>
         </section>
 
@@ -399,8 +404,9 @@ export default function PrivacyPage(): React.JSX.Element {
             <strong className="text-foreground">
               Personal information is not sold, and never has been.
             </strong>{' '}
-            You can delete your account and its data yourself in Settings, under Delete account. To
-            make a request, email <ContactLink />.
+            You can delete your account and its data yourself in Settings, under Delete account. The
+            records we may keep are described under Data deletion. To make a request, email{' '}
+            <ContactLink />.
           </p>
         </section>
 
@@ -414,7 +420,14 @@ export default function PrivacyPage(): React.JSX.Element {
           <p className="mt-3">
             You can delete your account yourself in Settings, under Delete account. It is deleted
             right away, and it cannot be undone. Or email <ContactLink /> from the address you
-            signed in with. Our payment provider keeps its own records of payments you made.
+            signed in with. Our payment provider keeps its own records of payments you made. Our
+            database provider keeps recovery copies for a limited time, and server logs are kept as
+            described above; both then expire. If your account received free tokens from a deal, we
+            also keep one small record for each deal: a code made from your sign-in email with a
+            secret key, which deal it was, and the day you deleted your account. It does not contain
+            your email or your name. We use it only to avoid giving the same deal, or a second
+            sign-up deal, to the same email and to count how often a deal was given. We delete it
+            after 12 months, or when the deal ends if that is later.
           </p>
           <p className="mt-3">
             You can also disconnect Google Calendar at any time from the app&apos;s settings without

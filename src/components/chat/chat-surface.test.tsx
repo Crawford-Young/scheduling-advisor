@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { APICallError, type UIMessage } from 'ai'
 import { ChatSurface, type ChatSurfaceProps } from './chat-surface'
@@ -694,14 +694,14 @@ describe('ChatSurface', () => {
       expect(screen.getByRole('textbox')).toBeInTheDocument()
     })
 
-    it('names an active signup deal in the CTA (cybond-specs#21)', () => {
-      renderSurface({ initialTokenBalance: 0, signupDeal: { label: 'Launch week', tokens: 50 } })
-      expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
-    })
-
-    it('shows no deal note when no signup deal is active', () => {
-      renderSurface({ initialTokenBalance: 0, signupDeal: null })
-      expect(screen.queryByText(/free tokens/i)).not.toBeInTheDocument()
+    it('offers the top-up and names no deal (cybond-specs#21)', () => {
+      renderSurface({ initialTokenBalance: 0 })
+      const cta = screen.getByText(/out of tokens/i).parentElement!
+      expect(within(cta).getByRole('link', { name: 'Get tokens' })).toHaveAttribute(
+        'href',
+        '/tokens',
+      )
+      expect(cta).not.toHaveTextContent(/free tokens/i)
     })
   })
 

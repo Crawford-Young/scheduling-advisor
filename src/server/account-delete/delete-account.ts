@@ -8,10 +8,12 @@ import { oauthTokens, users } from '@/db/schema'
 import { isDeletionConfirmed } from '@/lib/account-delete-confirmation'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
+import { reportError } from '@/lib/report-error'
 import { endBilling, type EndedBeforeFailure } from '@/server/account-delete/billing'
 import { prepareGoogleRevoke } from '@/server/account-delete/google'
 import { clearAccountRedis } from '@/server/account-delete/redis'
 import { deleteAccountRows } from '@/server/account-delete/rows'
+import { dealEmailHash } from '@/server/deal-email-hash'
 
 export type DeleteAccountResult =
   /** `notice`: something the person should still know, shown once the account is gone. */
@@ -34,11 +36,22 @@ function notDeleted(
   return { status: 'not_deleted', subscriptionEnded }
 }
 
+/** The hash their deals are kept under, or null: the deletion goes on without it. */
+function hashOrNull(email: string): string | null {
+  try {
+    return dealEmailHash(email)
+  } catch (error) {
+    reportError(error)
+    return null
+  }
+}
+
 /**
- * Ends the person's billing, then deletes their account and everything in it,
- * then their Google access. The order is the contract: nothing is deleted while
- * something could still charge them, and Google and Redis go last because
- * neither can fail the deletion.
+ * Ends the person's billing, then deletes their account and what is in it (a
+ * deal they had stays as a hash: `deleteAccountRows`), then their Google
+ * access. The order is the contract: nothing is deleted while something could
+ * still charge them, and Google and Redis go last because neither can fail the
+ * deletion.
  * Never throws.
  */
 export async function deleteAccount(userId: string, typed: string): Promise<DeleteAccountResult> {
@@ -66,7 +79,7 @@ export async function deleteAccount(userId: string, typed: string): Promise<Dele
     const revokeAtGoogle = await prepareGoogleRevoke(userId)
 
     // False means the account went in the meantime, which is what was asked.
-    await deleteAccountRows(userId)
+    await deleteAccountRows(userId, hashOrNull(email))
 
     // Nothing below can throw: the account is gone, and the answer must say so.
     // Each has its own limit, and they run together: the page's own is not far off.

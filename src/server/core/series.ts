@@ -41,6 +41,7 @@ import {
   type UpdateSeries,
 } from '@/lib/schemas/series'
 import { SERIES_FIXED } from '@/lib/fixed-refusals'
+import { mergeDetails } from '@/lib/details-merge'
 import {
   NOT_FOUND,
   SERIES_CHANGED,
@@ -48,6 +49,7 @@ import {
   SERIES_SLOTS_IMPORTED,
   SERIES_TIMES_CHANGED,
   fixedSessionInTheWay,
+  DETAILS_FULL,
 } from '@/lib/refusals'
 import {
   findExerciseBlock,
@@ -110,6 +112,7 @@ import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import type { WriteOptions } from '@/server/core/events'
 import {
   blocksSql,
+  detailsStill,
   isOneOf,
   keptBlockIds,
   withBlocksShared,
@@ -258,8 +261,8 @@ interface OccurrenceChange extends CarriedChange {
   readonly dayVariants?: readonly DayVariant[]
   readonly fills: SaveFills
   readonly zone: string
-  /** What must still hold of the series row for the sharing sent, opened or closed. */
-  readonly sharingHeld: readonly SQL[]
+  /** What must still hold of the series row: for the sharing sent, and for a merged list. */
+  readonly held: readonly SQL[]
 }
 
 /**
@@ -963,15 +966,23 @@ function variantsKeepingShared(
   sent: readonly DayVariant[],
   stored: { readonly dayVariants: readonly DayVariant[]; readonly details: DetailBlock[] },
   changed: NonNullable<UpdateSeries['dayVariantsSharedChanged']>,
-): DayVariant[] {
-  return sent.map((variant) => {
-    if (variant.details === undefined) return variant
+): DayVariant[] | null {
+  const kept: DayVariant[] = []
+  for (const variant of sent) {
+    if (variant.details === undefined) {
+      kept.push(variant)
+      continue
+    }
     const at = [variant.weekday, slotOf(variant)] as const
     const own = variantAt(stored.dayVariants, ...at)?.details
     const before = own === undefined ? stored.details : parseStoredDetails(own, 'series')
-    const ids = variantAt(changed, ...at)?.ids ?? []
-    return { ...variant, details: keepStoredShared(variant.details, before, ids) }
-  })
+    const { ids = [], base } = variantAt(changed, ...at) ?? {}
+    const details =
+      base === undefined ? variant.details : mergeDetails(variant.details, before, base, ids)
+    if (details === null) return null
+    kept.push({ ...variant, details: keepStoredShared(details, before, ids) })
+  }
+  return kept
 }
 
 /**
@@ -1586,18 +1597,19 @@ async function mergedSources(series: SeriesRow): Promise<readonly SeriesRow[]> {
  * (`keepHandCuts`) on any of these rows of the series on its day, whatever
  * their status: one the rebuild removes, or one it keeps, which the new row then
  * stands beside (a check-in, a Google link or being completed holds a row's own
- * instant alone): the one the planned row is paired with (`pairSessions`), any at
- * its start or of its slot, so no start ends up looser when times swap, and any
- * left without a time (the rebuild removes it, or its time was the series' until
- * now). Rows standing at one start count alike, whichever of them the plan
- * paired. Any other session paired with another time gives it none here; what its
- * title hands on is `titleSharing`'s (cybond-specs#58). A row a merged series
- * left with a source (`mergedSources`) counts for its whole day: the plan pairs
- * none of them. "By hand" is measured against the row's own series, for
- * `current` as it was before the save, at the row's time of its weekday.
- * A private row a Google link names hands its level on also where the series was
- * private, for the reason `openingCarry` leaves it. A save changes no zone, so
- * days are read in the series' own on both sides.
+ * instant alone): the one the planned row is paired with (`pairSessions`, a
+ * moved session on the day it stands), any at its start or of its slot, so no
+ * start ends up looser when times swap, and any left without a time (the rebuild
+ * removes it, or its time was the series' until now). Rows standing at one start
+ * count alike, whichever of them the plan paired. Any other session paired with
+ * another time gives it none here; what its title hands on is `titleSharing`'s
+ * (cybond-specs#58). A row a merged series left with a source (`mergedSources`)
+ * counts for its whole day, whatever the plan paired it with: its number is the
+ * source's own, so it names no time of this series. "By hand" is measured
+ * against the row's own series, for `current` as it was before the save, at the
+ * row's time of its weekday. A private row a Google link names hands its level
+ * on also where the series was private, for the reason `openingCarry` leaves it.
+ * A save changes no zone, so days are read in the series' own on both sides.
  *
  * `counted` is what a stored row counts as without a sharing choice
  * (`countedSessions`), by id: `bases` is worked out from it, beside the rows.
@@ -1930,6 +1942,7 @@ async function newSeriesRow(
     startsAt: anchor,
     generatedThrough,
     importOffsetMin: 0,
+    wasImported: false,
     // Generation reads each weekday's overrides (cybond-specs#46).
     dayVariants: (data.dayVariants ?? []).map((variant) => withVariantDetails(variant, dropMarks)),
     slots: data.slots ?? [],
@@ -2644,9 +2657,10 @@ async function editRule(
  * the fills are worked out from the series' own title and description too, so
  * those are held as well (`textAsRead`, #898). A fixed, reminder or tracked
  * carry, or a changed level or location or description share, reads neither and
- * lands beside such an edit. Sharing sent is written only while `sharingHeld`
- * holds, so a series made stricter since the read stays so, and one opened since
- * is not left open by a save that sends it closed. A new title brings the
+ * lands beside such an edit. Sharing sent is written only while `held` holds, so a series
+ * made stricter since the read stays so, one opened since is not left open by a
+ * save that sends it closed, and a merged list goes only over the one it was
+ * merged with. A new title brings the
  * sharing it had that day (`titleSharing`).
  */
 async function carryToOccurrences(
@@ -2682,7 +2696,7 @@ async function carryToOccurrences(
                 ...(variantsWritten ? [seriesSharingAsRead(read)] : []),
               )
             : standingSeriesRow(seriesId, userId),
-          change.sharingHeld,
+          change.held,
         ),
       )
       .returning()
@@ -2732,8 +2746,38 @@ async function carryToOccurrences(
   }
 }
 
-/** Validates `input` and edits one whole series, only when `userId` owns it. */
-export async function updateSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
+/** How often a save is worked out again over a list that moved under it, before it is refused. */
+export const LIST_MERGE_RETRIES = 2
+
+/**
+ * Whether a save that wrote nothing is worth working out again: the series
+ * stands, holds everything in `held`, and `moved` says a list the save merged
+ * over is another one now.
+ */
+export async function mergedListMoved(
+  userId: string,
+  seriesId: string,
+  held: readonly SQL[],
+  moved: SQL,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(allOf(ownSeriesRow(seriesId, userId), ...held, moved))
+    .limit(1)
+  return row !== undefined
+}
+
+/**
+ * Validates `input` and edits one whole series, only when `userId` owns it. A
+ * list merged over one that moved before the write is merged again, `retries`
+ * times at most.
+ */
+export async function updateSeriesFor(
+  userId: string,
+  input: unknown,
+  retries = LIST_MERGE_RETRIES,
+): Promise<SeriesResult> {
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
@@ -2743,6 +2787,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     expectedSlots,
     expectedTime,
     detailsSharedChanged,
+    detailsBase,
     dayVariantsSharedChanged,
     replaceEditedPlans,
     ...sent
@@ -2780,22 +2825,28 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   }
   const onRuleChanged = timesSent ? SERIES_TIMES_CHANGED : SERIES_CHANGED
 
-  // A form's blocks keep the stored Shared where the person did not change it.
+  // A form's lists go over the ones stored now (`mergeDetails`), and their
+  // blocks keep the stored Shared where the person did not change it.
   const storedDetails = parseStoredDetails(current.details, 'series')
+  const details =
+    sent.details === undefined || detailsBase === undefined
+      ? sent.details
+      : mergeDetails(sent.details, storedDetails, detailsBase, detailsSharedChanged)
+  const dayVariants =
+    sent.dayVariants === undefined || dayVariantsSharedChanged === undefined
+      ? sent.dayVariants
+      : variantsKeepingShared(
+          sent.dayVariants,
+          { ...current, details: storedDetails },
+          dayVariantsSharedChanged,
+        )
+  if (details === null || dayVariants === null) return { error: DETAILS_FULL }
   const fields = {
     ...sent,
-    ...(sent.details === undefined
+    ...(details === undefined
       ? {}
-      : { details: keepStoredShared(sent.details, storedDetails, detailsSharedChanged) }),
-    ...(sent.dayVariants === undefined || dayVariantsSharedChanged === undefined
-      ? {}
-      : {
-          dayVariants: variantsKeepingShared(
-            sent.dayVariants,
-            { ...current, details: storedDetails },
-            dayVariantsSharedChanged,
-          ),
-        }),
+      : { details: keepStoredShared(details, storedDetails, detailsSharedChanged) }),
+    ...(dayVariants === undefined ? {} : { dayVariants }),
   }
   // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
   // partial payload can enforce
@@ -3055,7 +3106,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         ? []
         : variantsStayClosed(current, fields.dayVariants, dayVariantsSharedChanged)),
     ]
+    // A list merged over the one read is written only while that one stands. One
+    // written with variants is held to it already (`seriesSharingAsRead`).
+    const listHeld =
+      detailsBase !== undefined && values.details !== undefined && !variantsChanged
+        ? detailsStill(eventSeries.details, current.details)
+        : null
     if (
+      listHeld !== null ||
       fixedChanged ||
       reminderChanged ||
       trackedChanged ||
@@ -3072,11 +3130,26 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         lead: reminderChanged ? { value: merged.remindMinutesBefore ?? null } : undefined,
         tracked: trackedChanged ? merged.tracked : undefined,
         fills,
-        sharingHeld,
+        held: listHeld === null ? sharingHeld : [...sharingHeld, listHeld],
         zone: current.timeZone ?? DEFAULT_TIME_ZONE,
         onRuleChanged,
       })
-      if ('error' in carriedSave) return carriedSave
+      if ('error' in carriedSave) {
+        const again =
+          listHeld !== null &&
+          retries > 0 &&
+          carriedSave.error === onRuleChanged &&
+          (await mergedListMoved(
+            userId,
+            id,
+            [
+              ruleAsRead(current, variantsWrite(current.dayVariants, undefined).planDays),
+              ...sharingHeld,
+            ],
+            not(listHeld),
+          ))
+        return again ? updateSeriesFor(userId, input, retries - 1) : carriedSave
+      }
       updated = carriedSave.data
     } else {
       const write = db

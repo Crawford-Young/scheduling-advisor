@@ -117,6 +117,27 @@ describe('moveEventRows', () => {
     expect(text).not.toContain(NOT_FIXED)
   })
 
+  // The time a drag was made against is held by the same count, so it is checked
+  // on the row as locked, not only by the read in front of the write.
+  it('counts a move that names the time it saw only while its row still reads so', async () => {
+    const { db, client } = recordingDb()
+    const timeSeen = { startAt: MOVE_A.startAt, endAt: null, allDay: false }
+    await moveEventRows(db, {
+      userId: 'user-123',
+      moves: [{ ...MOVE_A, timeSeen }, MOVE_B],
+      now: NOW,
+    })
+    const [text, params] = client.mock.calls[0] as [string, unknown[]]
+    const instant = (column: string): string =>
+      String.raw`date_trunc\('milliseconds', "guard"\."${column}"\) is not distinct from \$\d+::timestamptz`
+    expect(text).toMatch(
+      new RegExp(
+        String.raw`${NOT_FIXED} and \("guard"\."id" <> \$\d+::uuid or \(${instant('start_at')} and ${instant('end_at')} and "guard"\."all_day" = \$\d+\)\) order by `,
+      ),
+    )
+    expect(params.slice(-8)).toEqual(['user-123', A, B, A, MOVE_A.startAt, null, false, 2])
+  })
+
   it('returns the updated rows', async () => {
     const { db } = recordingDb()
     expect(await moveEventRows(db, { userId: 'user-123', moves: [MOVE_A], now: NOW })).toEqual([])

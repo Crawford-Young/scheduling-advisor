@@ -224,9 +224,61 @@ describe('moveEvents', () => {
           { ...MOVE_A, id: B, timeSeen: SEEN },
         ],
       })
-      expect(result).toEqual({ error: TIME_CHANGED_ELSEWHERE, current: { ...SEEN, endAt } })
+      const current = { ...SEEN, endAt }
+      expect(result).toEqual({
+        error: TIME_CHANGED_ELSEWHERE,
+        current,
+        retimed: [{ id: A, current }],
+      })
       expect(mockMoveEventRows).not.toHaveBeenCalled()
       expect(revalidatePath).not.toHaveBeenCalled()
+    })
+
+    it('names every event of a group whose time changed since', async () => {
+      const endAt = '2026-01-05T17:00:00.000Z'
+      mockSelectWhere.mockResolvedValueOnce([
+        { ...stored(A), ...HELD, endAt: new Date(endAt) },
+        { ...stored(B), ...HELD, allDay: true },
+      ])
+      const result = await moveEvents({
+        moves: [
+          { ...MOVE_A, timeSeen: SEEN },
+          { ...MOVE_A, id: B, timeSeen: SEEN },
+        ],
+      })
+      expect(result).toMatchObject({
+        retimed: [
+          { id: A, current: { ...SEEN, endAt } },
+          { id: B, current: { ...SEEN, allDay: true } },
+        ],
+      })
+    })
+
+    it('names the time stored now when it changed between the read and the write', async () => {
+      const endAt = '2026-01-05T17:00:00.000Z'
+      mockSelectWhere
+        .mockResolvedValueOnce([{ ...stored(A), ...HELD }])
+        .mockResolvedValueOnce([{ ...stored(A), ...HELD, endAt: new Date(endAt) }])
+      mockMoveEventRows.mockResolvedValueOnce([])
+
+      const result = await moveEvents({ moves: [{ ...MOVE_A, timeSeen: SEEN }] })
+
+      expect(result).toMatchObject({
+        error: TIME_CHANGED_ELSEWHERE,
+        current: { ...SEEN, endAt },
+      })
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+
+    it('says fixed when the event was fixed between the read and the write', async () => {
+      mockSelectWhere
+        .mockResolvedValueOnce([{ ...stored(A), ...HELD }])
+        .mockResolvedValueOnce([{ ...stored(A, true), ...HELD }])
+      mockMoveEventRows.mockResolvedValueOnce([])
+
+      expect(await moveEvents({ moves: [{ ...MOVE_A, timeSeen: SEEN }] })).toEqual({
+        error: 'This event is fixed',
+      })
     })
   })
 
@@ -253,6 +305,13 @@ describe('moveEvents', () => {
     mockMoveEventRows.mockResolvedValueOnce([])
     expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: 'Not found' })
     expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a write that moved none as Not found when the re-read finds nothing wrong', async () => {
+    mockSelectWhere.mockResolvedValueOnce([stored(A)]).mockResolvedValueOnce([stored(A)])
+    mockMoveEventRows.mockResolvedValueOnce([])
+    expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('lets a failed write throw without revalidating', async () => {

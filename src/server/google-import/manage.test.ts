@@ -15,6 +15,12 @@ interface Call {
 const BATCH = vi.hoisted(() => '-- batch')
 /** What every batch begins with. */
 const PERSON_LOCK = 'select "id" from "users" where "users"."id" = $1 for no key update'
+/** The series its links name, marked as imported while the links still name them. */
+const markOf = (scope: string): string =>
+  'update "event_series" set "was_imported" = $1 where ("event_series"."user_id" = $2' +
+  ' and "event_series"."id" in (select "id" from "event_series" where ("event_series"."user_id" = $3' +
+  ' and "event_series"."was_imported" = $4 and "event_series"."id" in (select "series_id"' +
+  ` from "google_event_links" where (${scope}))) order by "event_series"."id" for no key update))`
 /** Each statement's rows, as pg-proxy's arrays, in the order the statements are sent. */
 const proxy = vi.hoisted(() => ({ calls: [] as Call[], rows: [] as unknown[][][] }))
 
@@ -68,7 +74,12 @@ beforeEach(() => {
 describe('disconnectImport', () => {
   it('keep: deselects every calendar, clears its token and lease, detaches, resets fallback expansion', async () => {
     await disconnectImport(USER, 'keep', NOW)
-    const [deselect, detach, reset, ...rest] = batchStatements()
+    const [mark, deselect, detach, reset, ...rest] = batchStatements()
+    // Any state, and not `updated_at`: the series itself is as it was.
+    expect(mark!.sql).toBe(
+      markOf('"google_event_links"."user_id" = $5 and "google_event_links"."kind" = $6'),
+    )
+    expect(mark!.params).toEqual([true, USER, USER, false, USER, 'series'])
     expect(rest).toEqual([])
     // Freeing the lease makes an in-flight run end as lost-lease (review m1).
     expect(deselect!.sql).toMatch(
@@ -93,8 +104,9 @@ describe('disconnectImport', () => {
   it('remove: suppresses target-less links, deletes what the sync could, detaches checked-in occurrences, ends series, frees masters, detaches', async () => {
     await disconnectImport(USER, 'remove', NOW)
     const statements = batchStatements()
-    expect(statements).toHaveLength(9)
+    expect(statements).toHaveLength(10)
     const [
+      mark,
       deselect,
       suppress,
       deleteRows,
@@ -105,6 +117,8 @@ describe('disconnectImport', () => {
       detach,
       reset,
     ] = statements
+    // Before `freeMasters` deletes the links that name them.
+    expect(mark!.sql).toContain('update "event_series" set "was_imported" = $1')
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
@@ -404,7 +418,14 @@ describe('setImportCalendarSelected', () => {
 
   it("deselect: one batch that stops this calendar's sync, frees its lease, releases its live uid links and detaches only its links", async () => {
     await setImportCalendarSelected(USER, CAL, false, NOW)
-    const [deselect, release, detach, reset, ...rest] = batchStatements()
+    const [mark, deselect, release, detach, reset, ...rest] = batchStatements()
+    expect(mark!.sql).toBe(
+      markOf(
+        '"google_event_links"."user_id" = $5 and "google_event_links"."kind" = $6' +
+          ' and "google_event_links"."calendar_id" = $7',
+      ),
+    )
+    expect(mark!.params).toEqual([true, USER, USER, false, USER, 'series', CAL])
     expect(rest).toEqual([])
     expect(deselect!.sql).toMatch(
       /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where \("google_import_calendars"\."user_id" = \$5 and "google_import_calendars"\."calendar_id" = \$6\)$/,

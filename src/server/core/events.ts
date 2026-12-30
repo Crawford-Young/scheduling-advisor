@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq, sql, type SQL } from 'drizzle-orm'
@@ -8,7 +9,8 @@ import { dropMarks, markEdited, samePlan, withOwnPlanFlag } from '@/lib/edited-m
 import { changesTime, instantMs } from '@/lib/event-time-change'
 import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { logger } from '@/lib/logger'
-import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
+import { mergeDetails } from '@/lib/details-merge'
+import { DETAILS_FULL, NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import {
   parseStoredDetails,
   type DetailBlock,
@@ -22,7 +24,12 @@ import {
   deleteEventSchema,
 } from '@/lib/schemas/event'
 import { timeChangedSince, type TimeChangedElsewhere } from '@/lib/time-changed'
-import { blocksSql, keptBlockIds, withStoredShared } from '@/server/core/shared-blocks'
+import {
+  blocksSql,
+  detailsStill,
+  keptBlockIds,
+  withStoredShared,
+} from '@/server/core/shared-blocks'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 
@@ -117,6 +124,16 @@ function updatableEvent(userId: string, id: string, options: UpdateEventOptions)
   const writable = writableEvent(userId, id, options)
   if (options.ifDetails === undefined) return writable
   return and(writable, sql`${events.details} = ${JSON.stringify(options.ifDetails)}::jsonb`)
+}
+
+/** Whether the caller's row is still there with other details than `read`. */
+async function detailsMoved(userId: string, id: string, read: unknown): Promise<boolean> {
+  const [row] = await db
+    .select({ details: events.details })
+    .from(events)
+    .where(ownedEvent(userId, id))
+    .limit(1)
+  return row !== undefined && !isDeepStrictEqual(row.details, read)
 }
 
 /**
@@ -282,6 +299,19 @@ export async function updateEventFor(
     return { error: FIXED_EVENT_ERROR }
   }
 
+  // A form's list goes over the one stored now: what the person left alone stays
+  // as stored, and the write below holds the list this was worked out over.
+  const typedOver = fields.details !== undefined && fields.detailsBase !== undefined
+  const details = typedOver
+    ? mergeDetails(
+        fields.details!,
+        parseStoredDetails(current.details, 'event'),
+        fields.detailsBase!,
+        fields.detailsSharedChanged,
+      )
+    : fields.details
+  if (details === null) return { error: DETAILS_FULL }
+
   // Merge-then-validate (A9 hardening): a partial payload can enforce field-level rules but not the
   // endAt>startAt cross-field invariant it can't see — e.g. an endAt-only
   // edit could otherwise invert a previously-valid row. Merge the input over
@@ -338,15 +368,11 @@ export async function updateEventFor(
   // record as its own when this write changes it. A form's list
   // keeps the Shared of the blocks it did not change, read from the row as it is
   // written, so one unshared since `current` was read stays so.
-  if (fields.details !== undefined) {
+  if (details !== undefined) {
     const marked =
       current.seriesId === null
-        ? dropMarks(fields.details)
-        : markedSession(
-            fields.details,
-            parseStoredDetails(current.details, 'event'),
-            options.editedFrom,
-          )
+        ? dropMarks(details)
+        : markedSession(details, parseStoredDetails(current.details, 'event'), options.editedFrom)
     const kept = keptBlockIds(marked, fields.detailsSharedChanged)
     updateValues.details =
       kept.length === 0 ? marked : withStoredShared(blocksSql(marked), events.details, kept)
@@ -372,13 +398,21 @@ export async function updateEventFor(
     {
       ids: [id],
       set: updateValues,
-      where: updatableEvent(userId, id, options),
+      where: typedOver
+        ? and(updatableEvent(userId, id, options), detailsStill(events.details, current.details))
+        : updatableEvent(userId, id, options),
       sent: current.seriesId === null ? null : fields,
     },
     now,
   )
 
-  if (!updated) return { error: await untouchedReason(userId, id, options) }
+  if (!updated) {
+    // The list moved between the read and the write: work it out over the new one.
+    if (typedOver && (await detailsMoved(userId, id, current.details))) {
+      return updateEventFor(userId, input, options)
+    }
+    return { error: await untouchedReason(userId, id, options) }
+  }
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event updated')

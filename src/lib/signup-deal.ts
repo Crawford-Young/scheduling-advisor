@@ -1,7 +1,8 @@
-// A plain, client-safe module (cybond-specs#21): the active signup deal as
-// pages pass it to client components, and its one line of copy.
+// A plain, client-safe module (cybond-specs#21): the signup deal an account
+// was given, as the calendar page passes it to the first run, and its one line
+// of copy.
 
-/** The signup deal on offer now: its name and the tokens a new account gets. */
+/** A signup deal: its name and the tokens it gave the account. */
 export interface SignupDeal {
   readonly label: string
   readonly tokens: number

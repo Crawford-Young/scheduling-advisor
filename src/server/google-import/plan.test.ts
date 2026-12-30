@@ -139,6 +139,7 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     startsAt: new Date('2026-11-02T12:00:00Z'),
     generatedThrough: null,
     importOffsetMin: 0,
+    wasImported: false,
     dayVariants: [],
     mergedIntoId: null,
     slots: [],
@@ -272,7 +273,7 @@ describe('planSync: first sync', () => {
     const [series] = plan.seriesInserts
     expect(series).toMatchObject({ title: 'Gym', freq: 'weekly', weekdays: [1, 3, 5] })
     expect(series).toMatchObject({ visibility: 'private', fixed: false, tracked: false })
-    expect(series).toMatchObject({ importOffsetMin: 0, slots: [] })
+    expect(series).toMatchObject({ importOffsetMin: 0, slots: [], wasImported: true })
     // The columns' UTC default stamps the insert, never the run's clock (#545).
     expect(series).not.toHaveProperty('createdAt')
     expect(series).not.toHaveProperty('updatedAt')
