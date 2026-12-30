@@ -1,3 +1,4 @@
+import { FIXED_EVENT_ERROR } from '@/lib/fixed-refusals'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The ownership/fixed read: select({ id, fixed }).from(events).where(...)
@@ -348,6 +349,18 @@ describe('deleteEvents', () => {
   it('reports a guarded delete that removed nothing as Not found, unrevalidated (#247)', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
     expect(await deleteEvents({ ids: [A, B] })).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('a delete or edit whose guard held', () => {
+  it.each([
+    ['deleteEvents', () => deleteEvents({ ids: [A] }), mockDeleteReturning],
+    ['editEvents', () => editEvents({ ids: [A], patch: { color: 'blue' } }), mockUpdateReturning],
+  ])('%s says a row fixed since the read is Fixed, not gone', async (_, call, returning) => {
+    mockSelectWhere.mockResolvedValueOnce([stored(A)]).mockResolvedValueOnce([stored(A, true)])
+    returning.mockResolvedValueOnce([])
+    expect(await call()).toEqual({ error: FIXED_EVENT_ERROR })
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

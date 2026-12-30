@@ -78,6 +78,17 @@ async function ownedRows(
   return rows
 }
 
+// Why a guarded delete or edit wrote nothing, from the rows as they read now:
+// a row that is gone, or one fixed since the first read.
+async function writeRefusal(
+  userId: string,
+  ids: readonly string[],
+  allowFixed: boolean | undefined,
+): Promise<Refused> {
+  const rows = await ownedRows(userId, ids, allowFixed)
+  return 'error' in rows ? rows : { error: NOT_FOUND }
+}
+
 function revalidateCalendar(): void {
   revalidatePath('/calendar')
   revalidatePath('/events')
@@ -169,7 +180,7 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
     .delete(events)
     .where(writableRows(userId, ids, allowFixed))
     .returning({ id: events.id })
-  if (deleted.length !== ids.length) return { error: NOT_FOUND }
+  if (deleted.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()
   logger.info({ userId, count: deleted.length }, 'Events deleted')
@@ -222,7 +233,7 @@ export async function editEvents(input: unknown): Promise<Result<EventRow[]>> {
     },
     now,
   )
-  if (updated.length !== ids.length) return { error: NOT_FOUND }
+  if (updated.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events edited')

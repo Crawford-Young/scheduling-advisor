@@ -371,8 +371,24 @@ describe('SelectionToolbar', () => {
       expect(onChanged).not.toHaveBeenCalled()
     })
 
-    it('toasts a failed delete', async () => {
+    it.each([
+      ['Nothing was deleted: an event has been deleted.', [WORK, RUN]],
+      ['This event has been deleted.', [RUN]],
+    ])('says "%s" for a delete of what is gone, and resyncs', async (text, events) => {
       deleteEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ events })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await user.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+      )
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(text))
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it('toasts a failed delete', async () => {
+      deleteEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
       const user = userEvent.setup()
       const { ctx, onChanged } = setup({ lockedIds: ['b'] })
       await user.click(screen.getByRole('button', { name: 'Delete' }))
@@ -486,6 +502,23 @@ describe('SelectionToolbar', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
       expect(editEventsMock).not.toHaveBeenCalled()
       expect(onChanged).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['Nothing was changed: an event has been deleted.', [WORK, RUN]],
+      ['This event has been deleted.', [RUN]],
+    ])('says "%s" for an edit of what is gone, and resyncs', async (text, events) => {
+      editEventsMock.mockResolvedValueOnce({ error: 'Not found' })
+      const user = userEvent.setup()
+      const { onChanged } = setup({ events })
+      const dialog = await openEdit(user)
+      await user.selectOptions(
+        within(dialog).getByRole('combobox', { name: 'Visibility' }),
+        'private',
+      )
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(text))
+      expect(onChanged).toHaveBeenCalledTimes(1)
     })
 
     it('toasts a failed edit', async () => {
