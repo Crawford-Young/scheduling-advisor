@@ -1,0 +1,151 @@
+import { useEffect, useEffectEvent, useRef, type ReactElement, type RefObject } from 'react'
+import {
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+  type RefreshControlProps,
+  type ScrollViewInstance,
+} from 'react-native'
+import { hourLabel } from '@/pure/calendar'
+import { MINUTES_PER_HOUR, openingMinute, type DayParts } from '@/pure/calendar-parts'
+import { zonedTime } from '@/pure/days'
+import type { ScheduleEvent } from '@/pure/types'
+import { DayColumn } from './DayColumn'
+import { MAX_STRIP_SCALE, type GridSizes } from './sizes'
+
+const HOURS = Array.from({ length: 25 }, (_, hour) => hour)
+const LAST_HOUR = 24
+/** Above midnight and below the next one, so that the first hour is not cut off. */
+const EDGE_ROOM = 14
+const HOUR_LINE = 16
+const SCROLL_EVENT_MS = 16
+
+export interface TimeGridProps {
+  readonly days: readonly DayParts[]
+  /** Whether the events are there yet. */
+  readonly ready: boolean
+  readonly sizes: GridSizes
+  readonly gutter: number
+  readonly today: string
+  readonly nowMs: number
+  readonly timeZone: string
+  readonly use24h: boolean
+  /** The minute at the top of the grid. It outlives the grid; null asks for a fresh opening. */
+  readonly placeRef: RefObject<number | null>
+  /** Goes up when the grid has to open afresh. */
+  readonly openings: number
+  readonly refreshControl: ReactElement<RefreshControlProps>
+  readonly onOpenEvent: (event: ScheduleEvent) => void
+}
+
+interface HoursProps {
+  readonly sizes: GridSizes
+  readonly gutter: number
+  readonly use24h: boolean
+}
+
+function Hours({ sizes, gutter, use24h }: HoursProps): ReactElement {
+  const { fontScale } = useWindowDimensions()
+  const maxScale = Math.min(sizes.maxTextScale, MAX_STRIP_SCALE)
+  const lineHeight = HOUR_LINE * Math.min(fontScale, maxScale)
+
+  return (
+    <View aria-hidden className="absolute inset-0" style={{ pointerEvents: 'none' }}>
+      {HOURS.map((hour) => {
+        const top = EDGE_ROOM + hour * sizes.hour
+        return (
+          <View key={hour}>
+            <View
+              className="absolute right-0 border-t border-border"
+              style={{ top, left: gutter }}
+            />
+            {hour === LAST_HOUR ? null : (
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={maxScale}
+                className="absolute left-0 pr-1.5 text-right font-sans text-muted-foreground"
+                style={{
+                  top: top - lineHeight / 2,
+                  width: gutter,
+                  fontSize: sizes.hourText,
+                  lineHeight: HOUR_LINE,
+                }}
+              >
+                {hourLabel(hour, use24h)}
+              </Text>
+            )}
+          </View>
+        )
+      })}
+    </View>
+  )
+}
+
+/** The hours of one or more days. A new view mounts a new one, at the same place. */
+export function TimeGrid(props: TimeGridProps): ReactElement {
+  const { days, ready, sizes, gutter, today, nowMs, timeZone, use24h, openings } = props
+  const { placeRef, refreshControl, onOpenEvent } = props
+  const scrollRef = useRef<ScrollViewInstance>(null)
+  const now = zonedTime(nowMs, timeZone)
+  const hasToday = days.some((day) => day.date === today)
+
+  function takePlace(): void {
+    if (placeRef.current === null) return
+    const y = (placeRef.current / MINUTES_PER_HOUR) * sizes.hour
+    scrollRef.current?.scrollTo({ y, animated: false })
+  }
+
+  const open = useEffectEvent(() => {
+    if (placeRef.current !== null) return
+    placeRef.current = openingMinute(days, nowMs, timeZone)
+    takePlace()
+  })
+
+  // Now is known at once; where another day opens depends on its events.
+  const canOpen = ready || hasToday
+  useEffect(() => {
+    if (canOpen) open()
+  }, [canOpen, openings])
+
+  return (
+    <ScrollView
+      ref={scrollRef}
+      testID="calendar-grid"
+      className="flex-1"
+      refreshControl={refreshControl}
+      // The first one comes when the phone has laid the grid out, and only then can it scroll.
+      onContentSizeChange={takePlace}
+      scrollEventThrottle={SCROLL_EVENT_MS}
+      onScroll={({ nativeEvent }) => {
+        if (placeRef.current === null) return
+        placeRef.current = (nativeEvent.contentOffset.y / sizes.hour) * MINUTES_PER_HOUR
+      }}
+    >
+      <View style={{ height: LAST_HOUR * sizes.hour + 2 * EDGE_ROOM }}>
+        <Hours sizes={sizes} gutter={gutter} use24h={use24h} />
+        <View
+          className="absolute right-0 flex-row"
+          style={{ top: EDGE_ROOM, left: gutter, height: LAST_HOUR * sizes.hour }}
+        >
+          {days.map((day, index) => (
+            <View
+              key={day.date}
+              className={`flex-1 ${days.length > 1 && index > 0 ? 'border-l border-border' : ''}`}
+              style={{ paddingRight: index === days.length - 1 ? sizes.endGap : 0 }}
+            >
+              <DayColumn
+                parts={day.timed}
+                sizes={sizes}
+                nowMinute={day.date === today ? now.hour * MINUTES_PER_HOUR + now.minute : null}
+                timeZone={timeZone}
+                use24h={use24h}
+                onOpenEvent={onOpenEvent}
+              />
+            </View>
+          ))}
+        </View>
+      </View>
+    </ScrollView>
+  )
+}
