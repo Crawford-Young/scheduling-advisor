@@ -50,8 +50,44 @@ test.afterEach(async () => {
   sessionToken = null
 })
 
+/** What a refused save's answer carries, and a saved one's: the form's reads carry neither. */
+const REFUSED = '"error":'
+const SAVED = '"data":{"id":'
+
+/** Waits for the page to be loaded again after a save's answer. */
+type Reloaded = () => Promise<unknown>
+
+/**
+ * Does `act` and resolves on the server action answer that `carries`. A save's
+ * result reaches the screen with the page loaded again, which the development
+ * server can take longer over than an assertion waits.
+ */
+async function answered(page: Page, carries: string, act: () => Promise<void>): Promise<Reloaded> {
+  const answer = page.waitForResponse(
+    async (response) =>
+      response.request().method() === 'POST' && (await response.text()).includes(carries),
+  )
+  const reload = page.waitForResponse(async (response) => {
+    const request = response.request()
+    if (request.method() !== 'GET' || request.headers().rsc === undefined) return false
+    // Asked for once the answer had begun to arrive.
+    const save = (await answer).request().timing()
+    return request.timing().startTime >= save.startTime + save.responseStart
+  })
+  await act()
+  await answer
+  return async () => (await reload).finished()
+}
+
+async function saveAndReload(page: Page, dialog: Locator): Promise<void> {
+  const reloaded = await answered(page, SAVED, () =>
+    dialog.getByRole('button', { name: 'Save', exact: true }).click(),
+  )
+  await reloaded()
+}
+
 /** Holds the next server action until the answer is called. */
-async function holdSave(page: Page): Promise<() => Promise<void>> {
+async function holdSave(page: Page): Promise<() => Promise<Reloaded>> {
   let release: () => void = () => undefined
   const gate = new Promise<void>((resolve) => (release = resolve))
   let held: () => void = () => undefined
@@ -63,10 +99,11 @@ async function holdSave(page: Page): Promise<() => Promise<void>> {
     await page.unroute('**/events**')
     await route.fallback()
   })
-  return async () => {
-    await arrived
-    release()
-  }
+  return () =>
+    answered(page, REFUSED, async () => {
+      await arrived
+      release()
+    })
 }
 
 const hour = (dialog: Locator, name: 'Start' | 'End'): Locator =>
@@ -86,7 +123,7 @@ const caretOf = (field: Locator): Promise<unknown> =>
  */
 async function saveOverMovedRow(
   page: Page,
-): Promise<{ dialog: Locator; edit: Locator; answer: () => Promise<void> }> {
+): Promise<{ dialog: Locator; edit: Locator; answer: () => Promise<Reloaded> }> {
   const title = eventsTableOneOffTitle(1)
   await page.goto('/events')
   const edit = page.getByRole('button', { name: `Edit event: ${title}` })
@@ -141,13 +178,14 @@ for (const viewport of WIDTHS) {
       await hour(dialog, 'End').press('Tab')
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       const location = await typeOn(page, dialog)
-      await answer()
+      const reload = await answer()
 
       await expect(page.getByText(/The time is now/)).toBeVisible()
+      await reload()
       await expect(hour(dialog, 'Start')).toHaveValue(String((opened + 4) % 24).padStart(2, '0'))
       await expectTypedKept(dialog, location)
       await page.screenshot({ path: testInfo.outputPath('one-off.png') })
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
       await expect(page.getByText(TYPED_LATER).first()).toBeVisible()
     })
@@ -166,14 +204,15 @@ for (const viewport of WIDTHS) {
       await hour(dialog, 'Start').press('Tab')
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       const location = await typeOn(page, dialog)
-      await answer()
+      const reload = await answer()
+      await reload()
 
       await expect(dialog.getByRole('textbox', { name: 'Description' })).toHaveValue(
         'Changed elsewhere',
       )
       await expectTypedKept(dialog, location)
       await page.screenshot({ path: testInfo.outputPath('series.png') })
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
       await expect(page.getByText(TYPED_LATER).first()).toBeVisible()
     })
@@ -194,20 +233,18 @@ for (const viewport of WIDTHS) {
       await hour(dialog, 'End').press('Tab')
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await hour(dialog, 'Start').click()
-      await answer()
+      const reload = await answer()
 
       await expect(page.getByText(/The time is now/)).toBeVisible()
+      await reload()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
       await expect(hour(dialog, 'Start')).toBeFocused()
       await hour(dialog, 'Start').press('Tab')
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
-      // Saving may still be navigating, which aborts a load started now.
-      await expect(async () => {
-        await page.goto('/events')
-      }).toPass()
+      await page.goto('/events')
       await page.waitForLoadState('networkidle')
       await edit.click()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
@@ -231,13 +268,14 @@ for (const viewport of WIDTHS) {
       await hour(dialog, 'End').press('Tab')
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await hour(dialog, 'Start').click()
-      await answer()
+      const reload = await answer()
+      await reload()
 
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
       await expect(hour(dialog, 'Start')).toBeFocused()
       await hour(dialog, 'Start').press('Tab')
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
       await page.goto(url)
@@ -252,14 +290,15 @@ for (const viewport of WIDTHS) {
       const opened = Number(await start.inputValue())
       await start.focus()
       await start.selectText()
-      await answer()
+      const reload = await answer()
+      await reload()
       await expect(start).toHaveValue(twoDigits(opened + 4))
 
       await page.keyboard.type(twoDigits(opened + 6))
       await expect(start).toHaveValue(twoDigits(opened + 6))
       await start.press('Tab')
       await expect(start).toHaveValue(twoDigits(opened + 6))
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
       await page.goto('/events')
@@ -275,7 +314,8 @@ for (const viewport of WIDTHS) {
       const opened = await start.inputValue()
       await start.focus()
       await start.selectText()
-      await answer()
+      const reload = await answer()
+      await reload()
       await expect(start).not.toHaveValue(opened)
 
       const typed = (await start.inputValue()) === '3' ? '2' : '3'
@@ -283,7 +323,7 @@ for (const viewport of WIDTHS) {
       await expect(start).toHaveValue(typed)
       await start.press('Tab')
       await expect(start).toHaveValue(typed)
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+      await saveAndReload(page, dialog)
       await expect(dialog).toBeHidden()
 
       await page.goto('/events')
@@ -310,9 +350,10 @@ for (const viewport of WIDTHS) {
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
       await hour(dialog, 'End').fill(twoDigits(opened + 2))
       await hour(dialog, 'End').press('Tab')
-      await answer()
+      const reload = await answer()
 
       await expect(page.getByText(/The time is now/)).toBeVisible()
+      await reload()
       await expect(hour(dialog, 'Start')).toHaveValue(twoDigits(opened + 4))
       await expect(hour(dialog, 'End')).toHaveValue(twoDigits(opened + 5))
       await expect(dialog.getByText('Ends the next day')).toHaveCount(0)
