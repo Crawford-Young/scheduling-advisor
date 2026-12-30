@@ -201,7 +201,7 @@ export default async function CalendarPage({
   const [dbEvents, promptDay, myTemplates, imported, colors, series, connection, keepOffers] =
     await Promise.all([
       getUserEvents(),
-      readPromptDay({ userId, timeZone }),
+      readPromptDay({ userId, timeZone, use24h: prefs?.use24h ?? false }),
       getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
       importedTargets(userId, now),
       importedColors(userId),

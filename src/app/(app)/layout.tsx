@@ -30,6 +30,7 @@ import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import React from 'react'
 import { navItemsFor, sidebarNavFor } from '@/lib/app-nav'
+import { firstGrapheme } from '@/lib/first-grapheme'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
 import { SHELL_BOTTOM_PADDING_CLASS } from '@/lib/shell-padding'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
@@ -59,7 +60,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       reportError(error)
       return null
     }),
-    // Fails soft too: the chat cards then write their times with AM and PM.
+    // Fails soft too: the chat and reminder cards then write their times with AM and PM.
     getCalendarPrefsForUser(session.user.id).catch((error: unknown) => {
       reportError(error)
       return null
@@ -95,7 +96,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         alt={session.user.name ?? 'User'}
         data-feedback-widget=""
       />
-      <AvatarFallback>{(session.user.name ?? 'U')[0]}</AvatarFallback>
+      <AvatarFallback>{firstGrapheme(session.user.name ?? 'U')}</AvatarFallback>
     </Avatar>
   )
 

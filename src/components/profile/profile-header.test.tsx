@@ -176,3 +176,10 @@ describe('ProfileHeader: one long unbroken word', () => {
     expect(screen.getByTestId('profile-bio').parentElement).toHaveClass('min-w-0')
   })
 })
+
+describe('ProfileHeader initials', () => {
+  it('keeps the first grapheme of each word whole', () => {
+    render(<ProfileHeader identity={makeIdentity({ name: '🇳🇿 e\u0301mile' })} />)
+    expect(screen.getByTestId('avatar-fallback').textContent).toBe('🇳🇿E\u0301')
+  })
+})

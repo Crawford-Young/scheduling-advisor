@@ -15,6 +15,7 @@ import {
 import { isDayRating, type DayRating } from '@/lib/day-rating'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { readsOn24hClock } from '@/server/core/read-rows'
 
 // Plain module, not `'use server'`: called from server components only, never
 // client-reachable. Owner-only: identity comes from `auth()`, and both reads
@@ -32,30 +33,33 @@ async function readDayRating(userId: string, date: string): Promise<DayRating | 
   return null
 }
 
-/** The session user and zone a caller already resolved from `auth()` and the `tz` cookie. */
+/** What a caller already resolved: the `auth()` user, the `tz` cookie's zone and the clock. */
 export interface DayViewer {
   readonly userId: string
   readonly timeZone: string
+  readonly use24h: boolean
 }
 
 async function resolveViewer(): Promise<DayViewer | null> {
   const session = await auth()
   if (!session?.user?.id) return null
-  return { userId: session.user.id, timeZone: await getViewerTimeZone() }
+  const userId = session.user.id
+  const [timeZone, use24h] = await Promise.all([getViewerTimeZone(), readsOn24hClock(userId)])
+  return { userId, timeZone, use24h }
 }
 
 /**
  * The session user's day in their own zone (the `tz` cookie): their tracked
  * events starting in it (#798), oldest first, capped at `MAX_DAY_EVENTS`, each with what its
  * check-in says, plus the local date (`YYYY-MM-DD`) and its private rating.
- * Null when signed out. A caller that has already resolved the session user
- * and the zone (the calendar page) passes them as `viewer`, so neither lookup
- * runs twice; without it both resolve here.
+ * Null when signed out. A caller that has already resolved the session user,
+ * the zone and the clock (the calendar page) passes them as `viewer`, so no
+ * lookup runs twice; without it they resolve here.
  */
 export async function getDayReflection(viewer?: DayViewer): Promise<DayReflection | null> {
   const resolved = viewer ?? (await resolveViewer())
   if (resolved === null) return null
-  const { userId, timeZone } = resolved
+  const { userId, timeZone, use24h } = resolved
   const now = new Date()
   const { start, end } = zonedDayBounds(now, timeZone)
 
@@ -114,6 +118,7 @@ export async function getDayReflection(viewer?: DayViewer): Promise<DayReflectio
         { id: row.id, title: row.title, startAt: row.startAt!, allDay: row.allDay },
         stored.get(row.id) ?? null,
         timeZone,
+        use24h,
       ),
     ),
   }
