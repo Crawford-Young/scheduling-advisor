@@ -6,7 +6,7 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, ListPlus, Pencil, Trash2 } from 'lucide-react'
-import { Badge, Button, Progress, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { Badge, Button, Progress, Spinner, Switch, eventColorVariants, toast } from '@/lib/ui'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   useEventActions,
@@ -16,7 +16,7 @@ import {
 import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
 import { formatSeriesTiming } from '@/lib/pattern-label'
-import { describeSeriesPattern } from '@/lib/series-pattern-words'
+import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
 import { cn } from '@/lib/utils'
 import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
@@ -124,6 +124,10 @@ export interface SeriesEntry extends EntryActions {
   readonly pattern: string
   /** Time, length and end after the words (`formatSeriesTiming`). */
   readonly timing: string
+  /** Listed under the words in place of `timing` (`seriesRowWords`); empty for a one-line row. */
+  readonly pieces: readonly string[]
+  /** The delete question is waiting for what it says of the series. */
+  readonly isCheckingDelete: boolean
 }
 
 /** A series entry's tracking, pattern and edit/delete wiring. */
@@ -137,20 +141,21 @@ export function useSeriesEntry(
   )
   // The dialogs edit what the entry shows, so a save mid-toggle keeps the new tracking.
   const shown: SeriesActionsRow = { ...series, tracked }
-  const { isPending, openEdit, openDelete, dialogs } = useSeriesActions({
+  const { isPending, isCheckingDelete, openEdit, openDelete, dialogs } = useSeriesActions({
     series: shown,
     use24h,
     shareDetailsByDefault,
   })
+  const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
+  const words = seriesRowWords(dated, use24h)
   return {
     tracked,
     toggleTracked,
     isPending,
-    pattern: describeSeriesPattern(series),
-    timing: formatSeriesTiming(
-      { ...series, until: series.until === null ? null : new Date(series.until) },
-      use24h,
-    ),
+    isCheckingDelete,
+    pattern: words?.days ?? describeSeriesPattern(series),
+    timing: formatSeriesTiming(dated, use24h),
+    pieces: words?.pieces ?? [],
     openEdit,
     openDelete,
     dialogs,
@@ -218,17 +223,20 @@ interface SeriesPatternLineProps {
 }
 
 /**
- * "Habit · Every weekday · 9:00 AM · 30m" ("Repeating" while not tracked). The words open the series in place, as the
- * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and
- * scroll). The name adds the title, so two rows that repeat alike name different buttons.
+ * "Habit · Every weekday · 9:00 AM · 30m" ("Repeating" while not tracked). A series with
+ * `pieces` ends its line at the days and lists them under it. The words open the series in
+ * place, as the row's Edit does (a link to `/events?edit=` would drop the list's search,
+ * filters and scroll). The name adds the title, so two rows that repeat alike name
+ * different buttons.
  */
 export function SeriesPatternLine({
   title,
   entry,
   className,
 }: SeriesPatternLineProps): React.JSX.Element {
-  return (
-    <p className={className}>
+  const listed = entry.pieces.length > 0
+  const line = (
+    <p className={listed ? undefined : className}>
       {`${entry.tracked ? HABIT_TYPE_LABEL : SERIES_TYPE_LABEL} · `}
       {/* The name starts with the visible words (label in name). */}
       <button
@@ -239,8 +247,19 @@ export function SeriesPatternLine({
       >
         {entry.pattern}
       </button>
-      {` · ${entry.timing}`}
+      {!listed && ` · ${entry.timing}`}
     </p>
+  )
+  if (!listed) return line
+  return (
+    <div className={cn('wrap-anywhere', className)}>
+      {line}
+      <ul>
+        {entry.pieces.map((piece) => (
+          <li key={piece}>{piece}</li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -398,6 +417,8 @@ interface IconActionProps {
   readonly label: string
   readonly onClick: () => void
   readonly disabled?: boolean
+  /** Still working on the press: it stays enabled, so focus stays on it. */
+  readonly busy?: boolean
   readonly children: React.ReactNode
 }
 
@@ -406,6 +427,7 @@ function IconAction({
   label,
   onClick,
   disabled,
+  busy,
   children,
 }: IconActionProps): React.JSX.Element {
   return (
@@ -417,6 +439,7 @@ function IconAction({
         aria-label={label}
         onClick={onClick}
         disabled={disabled}
+        aria-busy={busy}
       >
         {children}
       </Button>
@@ -445,8 +468,13 @@ export function SeriesActions({
         label={`Delete series: ${title}`}
         onClick={entry.openDelete}
         disabled={entry.isPending}
+        busy={entry.isCheckingDelete}
       >
-        <Trash2 className="h-4 w-4" aria-hidden />
+        {entry.isCheckingDelete ? (
+          <Spinner size="sm" aria-hidden="true" />
+        ) : (
+          <Trash2 className="h-4 w-4" aria-hidden />
+        )}
       </IconAction>
       {entry.dialogs}
     </div>

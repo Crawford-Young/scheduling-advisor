@@ -7,7 +7,13 @@
 // them itself. Titles are typed text and never go in the words. `formatSeriesLabel` (`pattern-label.ts`) is the compact label
 // with the time, which Cy's context still reads.
 import type { SeriesFreq } from '@/lib/schemas/series'
-import { formatSeriesTiming, formatTimeOfDay, slotDaysSuffix } from '@/lib/pattern-label'
+import {
+  formatSeriesTiming,
+  formatTimeOfDay,
+  seriesEndsPiece,
+  seriesTimePieces,
+  slotDaysSuffix,
+} from '@/lib/pattern-label'
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import { ruleWeekdays, slotRunsOn, variantAt } from '@/lib/series-slots'
@@ -231,6 +237,37 @@ function sharedTimeCount(
   return counts.size === 1 && count > 1 ? count : undefined
 }
 
+function variantsNote(count: number): string {
+  return `${count} ${count === 1 ? 'variant' : 'variants'}`
+}
+
+/** A series' days, then what else its row says, each as a short piece of its own. */
+export interface SeriesRowWords {
+  readonly days: string
+  readonly pieces: readonly string[]
+}
+
+export interface SeriesRowInput extends SeriesPatternInput {
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly until: Date | null
+  readonly slots?: readonly SeriesSlot[]
+}
+
+/**
+ * A row of a series with several times a day or per-day variants, as separate
+ * pieces: each time, the variant count, the end date. Null for any other
+ * series, whose row is one line. The times are listed, so they are not counted.
+ */
+export function seriesRowWords(series: SeriesRowInput, use24h: boolean): SeriesRowWords | null {
+  const variants = series.dayVariants?.length ?? 0
+  if (variants === 0 && (series.slots ?? []).length === 0) return null
+  const pieces = seriesTimePieces(series, use24h)
+  if (variants > 0) pieces.push(variantsNote(variants))
+  if (series.until !== null) pieces.push(seriesEndsPiece(series.until))
+  return { days: ruleWords(series), pieces }
+}
+
 /**
  * The series' pattern in words: "Every day", "Every weekday", "Weekends",
  * "Every Tuesday", "Mon, Wed, Fri", "Monthly on the 3rd", "Monthly on the last
@@ -246,7 +283,7 @@ export function describeSeriesPattern(series: SeriesPatternInput, clock?: Patter
   const count = named ? undefined : sharedTimeCount(series, slots)
   const notes = count === undefined ? [] : [`${count} times`]
   const variants = series.dayVariants?.length ?? 0
-  if (variants > 0) notes.push(`${variants} ${variants === 1 ? 'variant' : 'variants'}`)
+  if (variants > 0) notes.push(variantsNote(variants))
   return notes.length === 0 ? words : `${words}: ${notes.join(DAY_LIST_SEPARATOR)}`
 }
 

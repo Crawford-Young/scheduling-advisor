@@ -142,12 +142,12 @@ export function slotDaysSuffix(weekdays: readonly number[] | undefined): string 
   return weekdays === undefined ? '' : ` (${collapseWeekdays(weekdays)})`
 }
 
-/** Every time of the day with its length, in time order: "9:00 · 30m + 18:00 · 45m (Mon)". */
-function formatTimes(
+/** Each time of the day with its length, in time order: "9:00 · 30m", "18:00 · 45m (Mon)". */
+export function seriesTimePieces(
   series: Pick<SeriesLabelInput, 'startMinutes' | 'durationMin' | 'slots'>,
   use24h: boolean,
   { slotTitles = false }: SeriesLabelOptions = {},
-): string {
+): string[] {
   const own: LabelSlot = { startMinutes: series.startMinutes, durationMin: series.durationMin }
   return [own, ...(series.slots ?? [])]
     .sort((a, b) => a.startMinutes - b.startMinutes)
@@ -156,7 +156,16 @@ function formatTimes(
       const title = slotTitles && slot.title !== undefined ? ` ${slot.title}` : ''
       return `${time}${SEPARATOR}${slot.durationMin}m${slotDaysSuffix(slot.weekdays)}${title}`
     })
-    .join(SLOT_SEPARATOR)
+}
+
+/** The times on one line: "9:00 · 30m + 18:00 · 45m (Mon)". */
+function formatTimes(...args: Parameters<typeof seriesTimePieces>): string {
+  return seriesTimePieces(...args).join(SLOT_SEPARATOR)
+}
+
+/** "ends 8/1/2026", the end of a series that has one. */
+export function seriesEndsPiece(until: Date): string {
+  return `ends ${formatLocalDate(until)}`
 }
 
 /**
@@ -199,7 +208,7 @@ export function formatSeriesLabel(
     }
   }
 
-  return series.until ? `${base}${SEPARATOR}ends ${formatLocalDate(series.until)}` : base
+  return series.until ? `${base}${SEPARATOR}${seriesEndsPiece(series.until)}` : base
 }
 
 /**
@@ -211,5 +220,5 @@ export function formatSeriesTiming(
   use24h: boolean,
 ): string {
   const base = formatTimes(series, use24h)
-  return series.until ? `${base}${SEPARATOR}ends ${formatLocalDate(series.until)}` : base
+  return series.until ? `${base}${SEPARATOR}${seriesEndsPiece(series.until)}` : base
 }

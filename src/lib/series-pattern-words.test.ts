@@ -8,6 +8,7 @@ import {
   variantsOnRuleDays,
   weekdayName,
   type SeriesPatternInput,
+  seriesRowWords,
 } from './series-pattern-words'
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
 import type { Sharing } from '@/lib/sharing-strictness'
@@ -431,5 +432,39 @@ describe('formatSeriesDayLine', () => {
   it('names the day, its title, its time and its length, on either clock', () => {
     expect(formatSeriesDayLine(day, false)).toBe('Tuesday: Drills, 7:30 AM · 45m')
     expect(formatSeriesDayLine(day, true)).toBe('Tuesday: Drills, 7:30 · 45m')
+  })
+})
+
+describe('seriesRowWords', () => {
+  const base = {
+    freq: 'weekly',
+    weekdays: [2, 4],
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
+    startMinutes: 420,
+    durationMin: 30,
+    until: null,
+  } as const
+
+  it('is null for one time a day with no variants', () => {
+    expect(seriesRowWords({ ...base, slots: [], dayVariants: [] }, false)).toBeNull()
+  })
+
+  it('splits variants from the days and the time', () => {
+    const dayVariants = [{ weekday: 2 }, { weekday: 4 }]
+    expect(seriesRowWords({ ...base, slots: [], dayVariants }, false)).toEqual({
+      days: 'Tue, Thu',
+      pieces: ['7:00 AM · 30m', '2 variants'],
+    })
+  })
+
+  it('lists each time in time order, with no count of them', () => {
+    const slots = [{ slot: 1, startMinutes: 360, durationMin: 15 }]
+    expect(seriesRowWords({ ...base, slots, dayVariants: [] }, false)).toEqual({
+      days: 'Tue, Thu',
+      pieces: ['6:00 AM · 15m', '7:00 AM · 30m'],
+    })
   })
 })
