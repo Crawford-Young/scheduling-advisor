@@ -740,3 +740,15 @@ describe('an event that is loaded again', () => {
     expect(week.mock.calls.map(([{ from }]) => from)).toContain('2027-01-10')
   })
 })
+
+it('takes a move that landed late and is sent again as saved, and moves nothing twice', async () => {
+  const run = await stored('Grocery run')
+  const seen = await open()
+  const later = (time: string): string => new Date(Date.parse(time) + 3_600_000).toISOString()
+  const time = { startAt: later(run.startAt!), endAt: later(run.endAt!) }
+  const sent = change(run, time)
+  await source.editEvent(run.id, sent)
+  const answer = await write(() => seen.current.writes.edit(run.id, sent))
+  expect(answer).toMatchObject({ outcome: 'saved', event: time })
+  expect(await stored('Grocery run')).toMatchObject(time)
+})

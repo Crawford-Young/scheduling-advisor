@@ -9,7 +9,7 @@ import { localDateOf } from '@/pure/days'
 import type { EventTime } from '@/pure/event-times'
 import { judgeMove, type Move } from '@/pure/move'
 import { refusalText } from '@/pure/refusal-text'
-import type { ScheduleEvent } from '@/pure/types'
+import type { EventDetail, ScheduleEvent } from '@/pure/types'
 import { createKeptMove } from '@/storage/kept-move'
 import { useChangeQuestions, type ChangeQuestions, type Stage } from './ChangeFlow'
 import type { DropEvent } from './useEventDrag'
@@ -18,17 +18,56 @@ const BUSY =
   'The move of an event is still being saved or checked, so no event can be edited or deleted now.'
 const NEWS = 'There is something to read about the move of an event. Close this to see it.'
 
-/** The answers that say it was not saved: the event is back where it was, or gone. */
-const ANSWERS: readonly Stage['name'][] = ['changed_elsewhere', 'refused', 'not_saved']
+/**
+ * A request can still land after its answer was given up, so one look at the old time is not enough.
+ * The phone gives up after 15 s and the server after 30, so by the second look it is over.
+ */
+const SECOND_LOOK_MS = 16_000
+
+type Told = Extract<Stage, { readonly name: 'told' }>
+
+const tell = (title: string, more: Partial<Told> = {}): Told => ({
+  name: 'told',
+  event: null,
+  line: null,
+  canRetry: false,
+  ...more,
+  title,
+})
+
+/** What a look at the event says. After `elsewhere` nobody knows whether it was saved before. */
+function toldOf({ event: { title } }: Move, now: EventDetail | 'gone', isAsBefore: boolean): Told {
+  if (now === 'gone') return tell(`“${title}” is not there any more`)
+  return isAsBefore
+    ? tell(notSaved(title), { event: now, canRetry: true })
+    : tell(changedElsewhere(title), { event: now })
+}
+
+/** The server's own answers name the event too. */
+function named(stage: Stage | null, title: string): Stage | null {
+  if (stage?.name === 'changed_elsewhere') {
+    return tell(changedElsewhere(title), { event: stage.event, line: 'The move was not saved.' })
+  }
+  if (stage?.name !== 'refused') return stage
+  // A refusal without a reason would only say the title again.
+  return tell(notSaved(title), { line: stage.text === NO_REASON ? null : stage.text })
+}
+
+const NO_REASON = refusalText(undefined, 'edit')
+const notSaved = (title: string): string => `The move of “${title}” was not saved`
+const changedElsewhere = (title: string): string => `“${title}” was changed somewhere else`
 
 type Step =
   /** With `questions`: asked, sent, or answered. */
   | { readonly name: 'asked' }
-  /** No answer came, so the event is loaded again. `again`: not for the first time. */
-  | { readonly name: 'checking'; readonly again: boolean }
+  /**
+   * No answer came, so the event is loaded again. `again`: after it was unsure. `waits`: it was
+   * found at its old time, and the second look comes soon.
+   */
+  | { readonly name: 'checking'; readonly again: boolean; readonly waits: boolean }
   /** That brought no answer either. */
   | { readonly name: 'unsure' }
-  | { readonly name: 'told'; readonly stage: Stage }
+  | { readonly name: 'told'; readonly stage: Told }
 
 interface Current {
   readonly move: Move
@@ -40,6 +79,11 @@ export interface UnsureMove {
   readonly title: string
   readonly isChecking: boolean
   readonly onCheck: () => void
+}
+
+interface LoadedEvents {
+  readonly events: readonly ScheduleEvent[]
+  readonly loadedAtMs: number | null
 }
 
 export interface Moving {
@@ -58,8 +102,8 @@ export interface Moving {
   readonly unsure: UnsureMove | null
 }
 
-/** `loadedAtMs`: when the events on show were loaded. */
-export function useMove(loadedAtMs: number | null): Moving {
+/** `events`: those that are loaded for what is on show. */
+export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
   const { mode, store, timeZone } = useData()
   const writes = useEventWrites()
   // The demo starts afresh, and with it the event: there would be nothing true to say.
@@ -71,6 +115,8 @@ export function useMove(loadedAtMs: number | null): Moving {
   )
   const currentRef = useRef(current)
   const isShown = useRef(false)
+  /** A look that is under way may fail, though the server can be reached again by now. */
+  const isWorthAnother = useRef(false)
 
   const questions = useChangeQuestions({
     beforeSend: async () => kept?.save(currentRef.current!.move),
@@ -94,30 +140,35 @@ export function useMove(loadedAtMs: number | null): Moving {
     questions.ask(event, { startAt: time.startAt, endAt: time.endAt })
   }
 
-  async function check(move: Move, again: boolean): Promise<void> {
-    go({ move, step: { name: 'checking', again } })
+  async function check(move: Move, again: boolean, isSecond = false): Promise<void> {
+    go({ move, step: { name: 'checking', again, waits: false } })
+    isWorthAnother.current = false
     const now = await writes.loadAgain(move.event)
     // What is kept has it looked up when the calendar is back.
     if (!isShown.current) return
-    if (now === null) return go({ move, step: { name: 'unsure' } })
-    if (now === 'gone') {
-      const stage = { name: 'refused', text: refusalText('not_found', 'edit') } as const
-      return go({ move, step: { name: 'told', stage } })
+    if (now === null) {
+      if (isWorthAnother.current) return check(move, true)
+      return go({ move, step: { name: 'unsure' } })
     }
-    const verdict = judgeMove(move, now)
+    const verdict = now === 'gone' ? now : judgeMove(move, now)
     if (verdict === 'saved') return over()
-    const name = verdict === 'elsewhere' ? 'changed_elsewhere' : 'not_saved'
-    go({ move, step: { name: 'told', stage: { name, event: now } } })
+    const isAsBefore = verdict === 'not_saved'
+    if (isAsBefore && !isSecond) {
+      return go({ move, step: { name: 'checking', again, waits: true } })
+    }
+    go({ move, step: { name: 'told', stage: toldOf(move, now, isAsBefore) } })
   }
 
   function checkAgain(): void {
-    if (currentRef.current?.step.name === 'unsure') void check(currentRef.current.move, true)
+    const step = currentRef.current?.step
+    if (step?.name === 'checking') isWorthAnother.current = true
+    if (step?.name === 'unsure') void check(currentRef.current!.move, true)
   }
 
   /** Asks all of it anew, of the event as it was just loaded. */
   function tryAgain(): void {
     const told = currentRef.current
-    if (told?.step.name !== 'told' || told.step.stage.name !== 'not_saved') return
+    if (told?.step.name !== 'told' || !told.step.stage.canRetry) return
     const { event, time } = told.move
     over()
     begin({ ...event, ...told.step.stage.event, startAt: event.startAt }, time)
@@ -127,48 +178,75 @@ export function useMove(loadedAtMs: number | null): Moving {
     if (move === null) over()
     else void check(move, false)
   })
+  const unlock = useEffectEvent(() => go(null))
   useEffect(() => {
     isShown.current = true
-    void kept?.read().then((move) => {
-      if (isShown.current) start(move)
-    })
+    kept?.read().then(
+      (move) => {
+        if (isShown.current) start(move)
+      },
+      // It may be there, so it stays for the next start.
+      () => {
+        if (isShown.current) unlock()
+      },
+    )
     return () => {
       isShown.current = false
     }
   }, [kept])
 
-  const isUnsure = current?.step.name === 'unsure'
-  const checkByItself = useEffectEvent(checkAgain)
+  const step = current?.step
+  const isUnsure = step?.name === 'unsure'
+  const isChecking = step?.name === 'checking'
+  const isCheckedAgain = isChecking && step.again
+  const isWaiting = isChecking && step.waits
+
+  const lookTwice = useEffectEvent(() => void check(current!.move, isCheckedAgain, true))
   useEffect(() => {
-    if (!isUnsure) return
+    if (!isWaiting) return
+    const timer = setTimeout(() => lookTwice(), SECOND_LOOK_MS)
+    return () => clearTimeout(timer)
+  }, [isWaiting])
+
+  const checkByItself = useEffectEvent(checkAgain)
+  const isNotKnown = isUnsure || isChecking
+  useEffect(() => {
+    if (!isNotKnown) return
     const checkWhen = (isBack: boolean): void => {
       if (isBack) checkByItself()
     }
     const stops = [onlineManager.subscribe(checkWhen), focusManager.subscribe(checkWhen)]
     return () => stops.forEach((stop) => stop())
-  }, [isUnsure])
+  }, [isNotKnown])
   // Newer events mean that the server answers. They may be without this one, if it was deleted.
   useEffect(() => checkByItself(), [loadedAtMs])
 
-  const step = current?.step
-  const stage = step?.name === 'told' ? step.stage : questions.stage
-  const move = stage !== null && ANSWERS.includes(stage.name) ? undefined : current?.move
+  /** It landed after all, later than the second look: what was told is not true any more. */
+  const takeBack = useEffectEvent((): void => {
+    if (step?.name !== 'told' || !step.stage.canRetry) return
+    const listed = events.find(({ id }) => id === current!.move.event.id)
+    if (listed !== undefined && judgeMove(current!.move, listed) === 'saved') over()
+  })
+  useEffect(() => takeBack(), [events, step])
+
+  const stage =
+    step?.name === 'told' ? step.stage : named(questions.stage, current?.move.event.title ?? '')
+  // Told: it was not saved, so the event is back where it was, or gone.
+  const move = stage?.name === 'told' ? undefined : current?.move
 
   const placed = useCallback(
-    (events: readonly ScheduleEvent[]): readonly ScheduleEvent[] => {
-      if (move === undefined) return events
+    (all: readonly ScheduleEvent[]): readonly ScheduleEvent[] => {
+      if (move === undefined) return all
       const { event, time } = move
-      const loaded = events.find(({ id }) => id === event.id) ?? event
+      const loaded = all.find(({ id }) => id === event.id) ?? event
       const localDate = localDateOf(time.startAt, timeZone)
-      return [...events.filter(({ id }) => id !== event.id), { ...loaded, ...time, localDate }]
+      return [...all.filter(({ id }) => id !== event.id), { ...loaded, ...time, localDate }]
     },
     [move, timeZone],
   )
 
   const isSending = stage?.name === 'sending'
   const hasSheet = stage !== null && !isSending
-  const isChecking = step?.name === 'checking'
-  const isCheckedAgain = isChecking && step.again
   const isLocked = current !== null
 
   return {

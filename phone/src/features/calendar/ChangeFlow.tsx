@@ -48,8 +48,15 @@ export type Stage =
   | { readonly name: 'sending'; readonly asked: boolean }
   | { readonly name: 'changed_elsewhere'; readonly event: EventDetail }
   | { readonly name: 'refused'; readonly text: string }
-  /** Only for a move (`useMove`), which asks it all anew when it is tried again. */
-  | { readonly name: 'not_saved'; readonly event: EventDetail }
+  /** Only for a move: `useMove` words its answers, and asks it all anew when it is tried again. */
+  | {
+      readonly name: 'told'
+      readonly title: string
+      /** Its present time is told too. */
+      readonly event: EventDetail | null
+      readonly line: string | null
+      readonly canRetry: boolean
+    }
   /** Nobody knows whether it was written: `retry` sends the very same request. */
   | { readonly name: 'unknown'; readonly text: string }
 
@@ -369,11 +376,16 @@ export function ChangeQuestion(props: ChangeQuestionProps): ReactElement | null 
         }
       case 'refused':
         return { title: stage.text, choices: [close] }
-      case 'not_saved':
+      case 'told':
         return {
-          title: `The move of “${stage.event.title}” was not saved`,
-          lines: [presentTimeText(stage.event, clock)],
-          choices: [{ label: 'Try again', look: 'solid', onPress: retry }, close],
+          title: stage.title,
+          lines: [
+            ...(stage.event === null ? [] : [presentTimeText(stage.event, clock)]),
+            ...(stage.line === null ? [] : [stage.line]),
+          ],
+          choices: stage.canRetry
+            ? [{ label: 'Try again', look: 'solid', onPress: retry }, close]
+            : [close],
         }
       case 'unknown':
         return {

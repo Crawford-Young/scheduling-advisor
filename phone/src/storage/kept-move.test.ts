@@ -35,10 +35,10 @@ it.each([
   expect(await createKeptMove(store, 'live').read()).toBeNull()
 })
 
-it('rejects only when it cannot be cleared', async () => {
+it('rejects when it cannot be read or cleared, but not when it cannot be saved', async () => {
   const no = (): Promise<never> => Promise.reject(new Error('disk'))
   const kept = createKeptMove({ getItem: no, setItem: no, removeItem: no }, 'live')
   await expect(kept.save(MOVE)).resolves.toBeUndefined()
-  await expect(kept.read()).resolves.toBeNull()
+  await expect(kept.read()).rejects.toThrow('disk')
   await expect(kept.clear()).rejects.toThrow('disk')
 })

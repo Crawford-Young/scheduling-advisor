@@ -43,6 +43,10 @@ const READ = makeEvent('Read', at('15:00'), at('16:00'))
 const OFFLINE: ApiResult<never> = { ok: false, error: { kind: 'offline' } }
 
 const NOT_SAVED = 'The move of “Swim” was not saved'
+const CHANGED = '“Swim” was changed somewhere else'
+const GONE = '“Swim” is not there any more'
+/** Past the second look at an event that was found at its old time. */
+const SECOND_LOOK = 16_500
 
 const detailOf = (event: ScheduleEvent): EventDetail => ({
   ...event,
@@ -474,16 +478,26 @@ describe('an event that was dropped', () => {
   })
 
   it.each([
-    ['refused', () => refused('series_has_fixed')],
-    ['changed elsewhere', () => refused('event_changed', detailOf({ ...SWIM, title: 'Laps' }))],
-  ])('goes back at once when it is %s, before the answer is closed', async (_name, answer) => {
+    [
+      'refused',
+      () => refused('series_has_fixed'),
+      [NOT_SAVED, 'Some events of this series are fixed, so nothing was moved.'],
+    ],
+    ['refused without a reason', () => refused(undefined), [NOT_SAVED]],
+    [
+      'changed elsewhere',
+      () => refused('event_changed', detailOf({ ...SWIM, title: 'Laps' })),
+      [CHANGED, 'It is on Tuesday, January 5, 1:00 to 2:00 PM now.', 'The move was not saved.'],
+    ],
+  ])('goes back at once when it is %s, before the answer is closed', async (_, answer, texts) => {
     source.editEvent.mockResolvedValue(answer())
     await open()
     await drag('Swim', 4)
     await pass()
 
     expect(standsAt('Swim', '1:00 to 2:00 PM')).toBe(true)
-    expect(button('Close')).toBeOnTheScreen()
+    texts.forEach((text) => expect(screen.getByText(text)).toBeOnTheScreen())
+    expect(screen.queryByText('The change was not saved.')).toBeNull()
     await press('Close')
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
   })
@@ -523,6 +537,7 @@ describe('an event that was dropped', () => {
     await drag('Swim', 4)
     await press(/choose a date$/)
     await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
 
     expect(screen.queryByText(NOT_SAVED)).toBeNull()
     expect(screen.getByTestId('month-picker')).toBeOnTheScreen()
@@ -542,6 +557,7 @@ describe('an event that was dropped', () => {
     await press('Add event')
     await type('Novel')
     await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
 
     expect(screen.getByDisplayValue('Novel')).toBeOnTheScreen()
     expect(screen.queryByText(NOT_SAVED)).toBeNull()
@@ -680,6 +696,7 @@ describe('a move', () => {
     await drag('Swim', 4)
     await press(/^Read/)
     await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
     expect(screen.getByText(/^There is something to read about the move/)).toBeOnTheScreen()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
     await press('Close')
@@ -703,7 +720,7 @@ describe('a move', () => {
     source.editEvent.mockResolvedValueOnce(OFFLINE)
     await open()
     await drag('Swim', 4)
-    await pass()
+    await pass(SECOND_LOOK)
     await tapAtOnce('Try again', 'Try again')
     await pass()
     expect(source.editEvent).toHaveBeenCalledTimes(2)
@@ -722,7 +739,20 @@ describe('a move', () => {
   })
 })
 
+/** Pulls the calendar down. */
+async function refresh(): Promise<void> {
+  const { onRefresh } = (
+    screen.getByTestId('calendar-grid').props.refreshControl as ReactElement<{
+      onRefresh: () => void
+    }>
+  ).props
+  await act(async () => onRefresh())
+  await pass()
+}
+
 describe('a move that nobody answered', () => {
+  const MOVED = detailOf({ ...SWIM, startAt: at('17:00'), endAt: at('18:00') })
+
   it('that was written stays where it was dropped, and nothing is said', async () => {
     const answers = holdEdits()
     await open()
@@ -746,6 +776,15 @@ describe('a move that nobody answered', () => {
     await open()
     await drag('Swim', 4)
     await pass()
+    expect(source.getEvent).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Checking')).toBeOnTheScreen()
+    expect(modals()).toHaveLength(0)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+    await drag('Read', 1)
+    expect(source.editEvent).toHaveBeenCalledTimes(1)
+
+    await pass(SECOND_LOOK)
+    expect(source.getEvent).toHaveBeenCalledTimes(2)
     expect(standsAt('Swim', '1:00 to 2:00 PM')).toBe(true)
     expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
     expect(screen.getByText('It is on Tuesday, January 5, 1:00 to 2:00 PM now.')).toBeOnTheScreen()
@@ -756,15 +795,84 @@ describe('a move that nobody answered', () => {
     expect(modals()).toHaveLength(0)
   })
 
-  it('and was changed somewhere else says so, with its time', async () => {
+  it('is asked anew by Try again of the event as it is by then', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    put(detailOf({ ...SWIM, seriesId: 'S', fixed: true }))
+    await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
+    await press('Try again')
+    await press('This event')
+    await press('Change it')
+    expect(source.editEvent.mock.calls[1]?.[1]).toMatchObject({ scope: 'event', allowFixed: true })
+  })
+
+  it('and landed between the two looks is saved, and nothing is said', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+    put(MOVED)
+    await pass(SECOND_LOOK)
+    expect(modals()).toHaveLength(0)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+    await drag('Read', 1)
+    expect(source.editEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('is not known when the second look fails', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+    source.getEvent.mockResolvedValue(OFFLINE)
+    await pass(SECOND_LOOK)
+    expect(unsure()).toBeOnTheScreen()
+    expect(modals()).toHaveLength(0)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+  })
+
+  it.each([
+    ['on show', () => pass(0), () => pass(0)],
+    ['waiting behind the details of an event', () => press(/^Read/), () => press('Close')],
+  ])('and landed while "was not saved" is %s takes that back', async (_, cover, uncover) => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await cover()
+    await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
+    put(MOVED)
+    await refresh()
+    await uncover()
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+    expect(modals()).toHaveLength(0)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+    await drag('Read', 1)
+    expect(source.editEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('stays told while newer events show it at its old time', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
+    await refresh()
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+  })
+
+  it('and was changed somewhere else says so, but not whether it was saved before', async () => {
     const answers = holdEdits()
     await open()
     await drag('Swim', 4)
     put(detailOf({ ...SWIM, startAt: at('20:00'), endAt: at('21:00') }))
     await answers[0]!(OFFLINE)
 
-    expect(screen.getByText('This event was changed somewhere else')).toBeOnTheScreen()
-    expect(screen.getByText('Your change was not saved.')).toBeOnTheScreen()
+    expect(screen.getByText(CHANGED)).toBeOnTheScreen()
+    expect(screen.getByText('It is on Tuesday, January 5, 8:00 to 9:00 PM now.')).toBeOnTheScreen()
+    expect(screen.queryByText(/not saved|not deleted/)).toBeNull()
     expect(standsAt('Swim', '8:00 to 9:00 PM')).toBe(true)
   })
 
@@ -775,7 +883,7 @@ describe('a move that nobody answered', () => {
     events = [READ]
     await answers[0]!(OFFLINE)
 
-    expect(screen.getByText('This event is not there any more.')).toBeOnTheScreen()
+    expect(screen.getByText(GONE)).toBeOnTheScreen()
     expect(block('Swim')).toBeNull()
     await press('Close')
     expect(block('Swim')).toBeNull()
@@ -831,15 +939,37 @@ describe('a move that nobody answered', () => {
     const real = makeSource()
     source.getSchedule.mockImplementation(real.getSchedule)
     source.getEvent.mockImplementation(real.getEvent)
-    const { onRefresh } = (
-      screen.getByTestId('calendar-grid').props.refreshControl as ReactElement<{
-        onRefresh: () => void
-      }>
-    ).props
-    await act(async () => onRefresh())
-    await pass()
+    await refresh()
     expect(block('Swim')).toBeNull()
-    expect(screen.getByText('This event is not there any more.')).toBeOnTheScreen()
+    expect(screen.getByText(GONE)).toBeOnTheScreen()
+  })
+
+  it.each([
+    ['connection', () => onlineManager.setOnline(true)],
+    ['app in front', () => focusManager.setFocused(true)],
+  ])('is looked up once more when the %s came back during a check that failed', async (_, back) => {
+    source.editEvent.mockResolvedValue(OFFLINE)
+    const lookUps: ((answer: ApiResult<EventDetail>) => void)[] = []
+    await open()
+    source.getSchedule.mockResolvedValue(OFFLINE)
+    source.getEvent.mockImplementation(() => new Promise((resolve) => lookUps.push(resolve)))
+    await act(async () => {
+      onlineManager.setOnline(false)
+      focusManager.setFocused(false)
+    })
+    await drag('Swim', 4)
+    await act(async () => back())
+    expect(lookUps).toHaveLength(1)
+    await act(async () => lookUps[0]!(OFFLINE))
+    const asked = lookUps.length
+    await act(async () => lookUps.at(-1)!(OFFLINE))
+    await pass()
+    await act(async () => {
+      onlineManager.setOnline(true)
+      focusManager.setFocused(undefined)
+    })
+    expect(asked).toBe(2)
+    expect(unsure()).toBeOnTheScreen()
   })
 
   it('says that it checks, and keeps its line while it checks again', async () => {
@@ -866,6 +996,7 @@ describe('a move that nobody answered', () => {
     mockFocused = false
     await screen.rerender(app(store, 'live'))
     await answers[0]!(OFFLINE)
+    await pass(SECOND_LOOK)
     expect(modals()).toHaveLength(0)
 
     mockFocused = true
@@ -900,10 +1031,72 @@ describe('a move the app was closed on', () => {
     await screen.unmount()
 
     await openLive(store)
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+    await pass(SECOND_LOOK)
     expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
     expect(await store.getItem(KEY)).not.toBeNull()
     await press('Close')
     expect(await store.getItem(KEY)).toBeNull()
+  })
+
+  it.each([
+    [
+      'was changed somewhere else',
+      [{ ...SWIM, startAt: at('20:00'), endAt: at('21:00') }],
+      CHANGED,
+    ],
+    ['is gone', [READ], GONE],
+  ])('says so when the event %s, by its name', async (_, eventsThen, text) => {
+    holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    await drag('Swim', 4)
+    await screen.unmount()
+
+    events = eventsThen
+    await openLive(store)
+    expect(screen.getByText(text)).toBeOnTheScreen()
+    expect(screen.queryByText(/not saved|not deleted/)).toBeNull()
+    await press('Close')
+    expect(await store.getItem(KEY)).toBeNull()
+  })
+
+  it('stays kept when the calendar is gone between the two looks, and nothing looks then', async () => {
+    const answers = holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+    await screen.unmount()
+    const asked = source.getEvent.mock.calls.length
+    await pass(SECOND_LOOK)
+    expect(source.getEvent).toHaveBeenCalledTimes(asked)
+
+    await openLive(store)
+    await pass(SECOND_LOOK)
+    expect(source.getEvent).toHaveBeenCalledTimes(asked + 2)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+  })
+
+  it('stays kept for the next start when the phone could not read it, and locks nothing', async () => {
+    holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    await drag('Swim', 4)
+    await screen.unmount()
+    const entry = await store.getItem(KEY)
+
+    const failsNow = (key: string): Promise<string | null> =>
+      key === KEY ? Promise.reject(new Error('disk')) : store.getItem(key)
+    await openLive({ ...store, getItem: failsNow })
+    expect(await store.getItem(KEY)).toBe(entry)
+    await press(/^Read/)
+    expect(button('Edit')).toBeOnTheScreen()
+    await screen.unmount()
+
+    await openLive(store)
+    await pass(SECOND_LOOK)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
   })
 
   it.each(['{', '{"event":{},"time":{}}'])('is dropped when it can’t be read: %s', async (text) => {

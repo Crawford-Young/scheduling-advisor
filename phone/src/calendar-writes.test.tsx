@@ -144,7 +144,7 @@ it.each(['a new event', 'an event'])('signs out with the form of %s open', async
 })
 
 describe('an event that is dragged', () => {
-  const NOT_SAVED = 'The change was not saved.'
+  const NOT_SAVED = 'The move of “Swim” was not saved'
 
   /** Two hours down, from the middle of a tap that is held. */
   async function drag(): Promise<void> {

@@ -149,7 +149,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   )
 
   const isFocused = useIsFocused()
-  const move = useMove(loaded.loadedAtMs)
+  const move = useMove(loaded)
   const { placed, isLocked, sign, unsure } = move
   const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
   const deleting = useChangeQuestions({ onDeleted: close })

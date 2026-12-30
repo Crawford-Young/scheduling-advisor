@@ -11,7 +11,7 @@ import type { CacheMode } from './week-cache'
 const VERSION = 1
 
 export interface KeptMove {
-  /** Never rejects. Null when there is none, or it can't be read. */
+  /** Null when there is none, or it makes no sense. Rejects when the phone could not read it. */
   read(): Promise<Move | null>
   /** Never rejects: a move that can't be kept is still made. */
   save(move: Move): Promise<void>
@@ -31,9 +31,9 @@ export function createKeptMove(store: KeyValueStore, mode: CacheMode): KeptMove 
 
   return {
     async read() {
+      const text = await store.getItem(key)
+      if (text === null) return null
       try {
-        const text = await store.getItem(key)
-        if (text === null) return null
         const { event, time } = stored.parse(JSON.parse(text))
         return { event, time }
       } catch {
