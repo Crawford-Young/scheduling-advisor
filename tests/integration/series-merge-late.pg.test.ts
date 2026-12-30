@@ -413,6 +413,31 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     expect(await rowsOf(m.push)).toEqual(before)
   })
 
+  it('matches every edited one where a session of the other series was moved onto a later start', async () => {
+    const [push, pull] = [await seed('Push', MONDAY), await seed('Pull', TUESDAY)]
+    const [taken] = await rowsOf(pull)
+    const m = await mergePair(push, pull)
+    const onto = shiftedBy(m.latePush.at(-1)!, DAYS_PER_WEEK * MS_PER_DAY)
+    await edit(taken!, onto)
+    await edit(m.latePush[0]!, { visibility: 'private' })
+    await edit(m.latePush[1]!, { visibility: 'friends' })
+    weeksOn()
+    await generateEvents(OWNER)
+
+    await undone(m)
+
+    const levels = new Map(
+      (await rowsOf(m.push)).map((row) => [row.startAt!.toISOString(), row.visibility]),
+    )
+    const held = [m.latePush[0]!, m.latePush[1]!].map((row) => row.startAt!.toISOString())
+    expect([...held, onto.startAt].map((start) => levels.get(start))).toEqual([
+      'private',
+      'private',
+      'private',
+    ])
+    expect(levels.get(m.latePush[2]!.startAt!.toISOString())).toBe(SHOWN.visibility)
+  })
+
   it('makes the whole of a held series’ late sessions, so its mark moves on, and only its', async () => {
     const push = await seed('Push', MONDAY)
     const pull = await seed('Pull', TUESDAY)

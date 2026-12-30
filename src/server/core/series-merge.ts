@@ -50,7 +50,13 @@ import {
   type MergedSharing,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
-import { holdLateSlots, markEdited, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
+import {
+  holdLateSlots,
+  markEdited,
+  startsBesideMoved,
+  type LateSlot,
+  type MadeSession,
+} from '@/lib/series-merge-late'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { nextSlotNumber } from '@/lib/series-slots'
 import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
@@ -615,6 +621,15 @@ interface LateSessions {
   readonly sourceIds: ReadonlySet<string>
 }
 
+/** What Undo knows of the merged series' sessions beside those it made. */
+interface UndoneSessions {
+  readonly now: Date
+  /** What goes back to each source. */
+  readonly back: ReadonlyMap<string, HandedBack>
+  /** `startsBesideMoved` for all of them, whichever series they came from. */
+  readonly besideMoved: ReadonlySet<number>
+}
+
 /**
  * The late sessions Undo makes itself. The merged series' own upcoming rows
  * are deleted and their source generates those days again; a source with one
@@ -632,7 +647,7 @@ async function lateSessionsOf(
   target: SeriesRow,
   { restored, plan: merged }: UndoPlan,
   sessions: readonly MadeSession[],
-  { now, back }: { readonly now: Date; readonly back: ReadonlyMap<string, HandedBack> },
+  { now, back, besideMoved }: UndoneSessions,
 ): Promise<LateSessions> {
   const none: LateSessions = { rows: [], sourceIds: new Set() }
   const through = target.generatedThrough
@@ -664,7 +679,7 @@ async function lateSessionsOf(
     const weekday = localWeekday(year, month, day)
     return mergedSlotFor(merged.slots, { sourceId: seriesId, slot: seriesSlot, weekday })
   }
-  const upcoming = holdLateSlots(slots, made, target.timeZone, mergedNumber).filter(
+  const upcoming = holdLateSlots(slots, made, target.timeZone, mergedNumber, besideMoved).filter(
     ({ slot }) => slot.startAt > now && !back.get(slot.seriesId)?.taken.has(slot.startAt.getTime()),
   )
   const sourceIds = new Set(upcoming.filter(({ held }) => held).map(({ slot }) => slot.seriesId))
@@ -1073,6 +1088,7 @@ export async function undoSeriesMergeFor(
     {
       now,
       back: new Map([...moves].map(([id, ids]) => [id, handedBack(states, ids, merge.sources)])),
+      besideMoved: startsBesideMoved(states),
     },
   )
   const held = [...kept, ...late.rows.map((row) => row.id)]

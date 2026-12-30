@@ -49,6 +49,24 @@ export interface MergedSharing extends SharedParts {
   }[]
 }
 
+/** Where a session stands, and where it began before a person first moved it. */
+export interface MovableSession {
+  readonly startAt: Date | null
+  readonly movedFromAt: Date | null
+}
+
+/** The starts (epoch ms) where a moved one of `sessions` stands beside another of them. */
+export function startsBesideMoved(sessions: readonly MovableSession[]): ReadonlySet<number> {
+  const standing = Map.groupBy(sessions, ({ startAt }) => startAt?.getTime())
+  return new Set(
+    [...standing].flatMap(([start, rows]) =>
+      start !== undefined && rows.length > 1 && rows.some((row) => row.movedFromAt !== null)
+        ? [start]
+        : [],
+    ),
+  )
+}
+
 interface LocalDate {
   readonly key: string
   readonly weekday: number
@@ -108,7 +126,10 @@ function heldToRows<T extends LateSlot>(slot: T, rows: readonly MadeSession[]): 
  *   - a slot no unedited session stands on is open: any edited one may have
  *     come from it, whatever slot it stands on now, so all of them hold it.
  *     Only when the edited sessions fill the open slots one to one, each as
- *     its slot would have it, has none of them moved.
+ *     its slot would have it, has none of them moved;
+ *   - a slot at whose start a moved session stands beside another one
+ *     (`besideMoved`, `startsBesideMoved`) is open too, whoever edited either,
+ *     and none then counts as unmoved.
  * A slot says it is held even where that changes nothing it shares: its series
  * may be a merged one no looser than the edit, and the sources of that one,
  * when it is undone in turn, may be looser. The slots come back time by time.
@@ -118,11 +139,13 @@ export function holdLateSlots<T extends LateSlot>(
   made: readonly MadeSession[],
   timeZone: string | null,
   numberOf: (slot: T) => number,
+  besideMoved: ReadonlySet<number>,
 ): readonly HeldSlot<T>[] {
   return [...new Set(slots.map(numberOf))].flatMap((number) =>
     holdOneTime(
       slots.filter((slot) => numberOf(slot) === number),
       made.filter((row) => row.seriesSlot === number),
+      besideMoved,
       timeZone,
     ),
   )
@@ -132,13 +155,19 @@ export function holdLateSlots<T extends LateSlot>(
 function holdOneTime<T extends LateSlot>(
   slots: readonly T[],
   made: readonly MadeSession[],
+  besideMoved: ReadonlySet<number>,
   timeZone: string | null,
 ): readonly HeldSlot<T>[] {
   const edited = made.filter((row) => row.edited)
   const untouched = new Set(made.flatMap((row) => (row.edited ? [] : row.startAt?.getTime())))
-  const open = slots.filter((slot) => !untouched.has(slot.startAt.getTime()))
+  const open = slots.filter(({ startAt }) => {
+    const at = startAt.getTime()
+    return !untouched.has(at) || besideMoved.has(at)
+  })
   const unmoved =
-    open.length === edited.length && open.every((slot) => edited.some((row) => standsAs(row, slot)))
+    !open.some((slot) => besideMoved.has(slot.startAt.getTime())) &&
+    open.length === edited.length &&
+    open.every((slot) => edited.some((row) => standsAs(row, slot)))
   return slots.map((slot) => {
     if (!unmoved && open.includes(slot)) return heldToRows(slot, edited)
     const day = localDate(timeZone, slot.startAt).key
