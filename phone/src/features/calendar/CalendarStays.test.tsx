@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import { describeStays, PROFILE } from '@/data/testing-stays'
 
 import { CalendarTab } from './CalendarTab'

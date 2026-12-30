@@ -71,6 +71,8 @@ async function show(change: GridChange = {}): Promise<Grid> {
         openings={0}
         refreshControl={<RefreshControl refreshing={false} />}
         onOpenEvent={onOpenEvent}
+        onAddAt={jest.fn()}
+        proposed={null}
         onDrop={onDrop}
         {...over}
       />

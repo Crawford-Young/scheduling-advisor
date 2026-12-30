@@ -5,6 +5,7 @@ import type { EventDetail } from '@/pure/types'
 
 import { withCheckIn } from './check-in-changes'
 import { useData } from './DataProvider'
+import { isDeleted } from './event-changes'
 import { eventQuery, LoadError } from './queries'
 import { useLaidCheckIns } from './useWaitingCheckIns'
 
@@ -23,7 +24,8 @@ export function useEvent(eventId: string): EventState {
   const { mode, source, ready } = useData()
   const { data, error, refetch } = useQuery({
     ...eventQuery({ mode, source }, eventId),
-    enabled: ready,
+    // What was deleted is not asked for again: that would show a loading shape, or "offline".
+    enabled: ({ state }) => ready && !isDeleted(state.error),
   })
   const waiting = useLaidCheckIns().find((one) => one.eventId === eventId)?.checkIn
   // The same object while nothing changes: a screen may keep it.

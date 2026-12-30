@@ -1,7 +1,18 @@
 import type { ReactElement, ReactNode } from 'react'
 import { ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { AlignLeft, Clock, MapPin, Move, Pin, X, type LucideIcon } from 'lucide-react-native'
+import {
+  AlignLeft,
+  Clock,
+  MapPin,
+  Move,
+  Pencil,
+  Pin,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react-native'
+import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
 import { hasSession, sessionLabel } from '@/features/session/way-in'
 import { whenLines } from '@/pure/calendar-parts'
@@ -40,10 +51,10 @@ function Line({ text }: { readonly text: string }): ReactElement {
   )
 }
 
-/** An event, read only, with the way to its session or its check-in. */
+/** An event, with the ways to its session or its check-in, to its form and to delete it. */
 export function EventDetails(props: EventDetailsProps): ReactElement {
   const { event, description, today, timeZone, use24h } = props
-  const { onOpenSession, onClose } = props
+  const { onOpenSession, onEdit, onDelete, trouble, onClose } = props
   const insets = useSafeAreaInsets()
   const { scheme } = useTheme()
 
@@ -81,14 +92,31 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
           </Fact>
         ) : null}
       </ScrollView>
-      {hasSession(event) ? (
-        <View
-          className="border-t border-border px-4 pt-3"
-          style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
-        >
+      <View
+        className="gap-3 border-t border-border px-4 pt-3"
+        style={{ paddingBottom: Math.max(insets.bottom, BOTTOM_ROOM) }}
+      >
+        {trouble ? (
+          <Announced text={trouble} className="font-sans text-base text-foreground" />
+        ) : null}
+        {hasSession(event) ? (
           <Button label={sessionLabel(event)} onPress={() => onOpenSession(event)} />
+        ) : null}
+        <View className="flex-row flex-wrap gap-3">
+          {onEdit ? (
+            <Button label="Edit" look="outline" icon={Pencil} className="grow" onPress={onEdit} />
+          ) : null}
+          {onDelete ? (
+            <Button
+              label="Delete"
+              look="outline"
+              icon={Trash2}
+              className="grow"
+              onPress={onDelete}
+            />
+          ) : null}
         </View>
-      ) : null}
+      </View>
     </View>
   )
 }

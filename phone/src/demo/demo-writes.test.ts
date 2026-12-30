@@ -250,7 +250,12 @@ describe('changing all in a series', () => {
     const moved = { startAt: '2027-01-06T14:00:00.000Z', endAt: '2027-01-06T14:20:00.000Z' }
     expect(await failure(edit(first, moved, 'series'))).toEqual(refusal('series_has_fixed'))
     expect(data(await edit(first, { title: 'Stretch' }, 'series')).outcome).toBe('saved')
-    data(await edit(first, moved, 'series', true))
+    // A yes about an event that is not fixed says nothing about the others.
+    expect(await failure(edit(await full(first.id), moved, 'series', true))).toEqual(
+      refusal('series_has_fixed'),
+    )
+    data(await edit(await full(first.id), { fixed: true }))
+    data(await edit(await full(first.id), moved, 'series', true))
     expect(await full(second.id)).toEqual({ ...second, fixed: true, title: 'Stretch' })
     expect((await find('Stretch', '2027-01-08')).startAt).toBe('2027-01-08T14:00:00.000Z')
   })

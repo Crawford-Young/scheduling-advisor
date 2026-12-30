@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import { createRef, useState, type ReactElement } from 'react'
 import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
@@ -100,11 +101,11 @@ async function scrollGrid(y: number): Promise<void> {
 }
 
 describe('the header', () => {
-  it('names the month and offers no search and no plus', async () => {
+  it('names the month and offers no search', async () => {
     await show()
 
     expect(button('January 2027, choose a date')).toHaveTextContent('January')
-    expect(screen.queryByRole('button', { name: /search|add|new/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /search/i })).toBeNull()
   })
 
   it('switches between the four views', async () => {
@@ -189,6 +190,22 @@ describe('a swipe', () => {
     }
     return takes
   }
+
+  it('that starts on an event does not open it with the click that ends it', async () => {
+    jest.useFakeTimers()
+    try {
+      const { onAddAt } = await show()
+      const empty = screen.getByTestId('empty 2027-01-05', { includeHiddenElements: true })
+      await swipe(-120, 0)
+      await fireEvent.press(empty)
+      expect(onAddAt).not.toHaveBeenCalled()
+      await act(() => jest.advanceTimersByTimeAsync(1))
+      await fireEvent.press(empty)
+      expect(onAddAt).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
   it('to the left shows what comes next, to the right what was before', async () => {
     const { onDateChange } = await show({ view: 'week' })
