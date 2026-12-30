@@ -50,7 +50,6 @@ describe('SharingSetupGate', () => {
       name: 'Maya',
       username: 'maya_4821',
       image: null,
-      bio: null,
       canRename: true,
     })
     await renderGate(null)

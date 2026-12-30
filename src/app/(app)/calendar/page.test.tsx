@@ -1267,7 +1267,6 @@ describe('CalendarPage', () => {
         name: 'Maya',
         username: 'maya_4821',
         image: null,
-        bio: null,
         canRename: true,
       })
       await CalendarPage({ searchParams: Promise.resolve({}) })
@@ -1282,7 +1281,6 @@ describe('CalendarPage', () => {
       name: 'Maya',
       username: 'maya_4821',
       image: null,
-      bio: null,
       canRename: true,
     }
 

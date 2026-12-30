@@ -116,6 +116,17 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   and Android bundles into `phone/dist`).
 - In `phone/`: `pnpm start`, `pnpm test`, `pnpm typecheck`, `pnpm lint`.
 
+## The Android test build
+
+The `Phone APK` workflow builds `cybond.apk` and keeps it on the run's page for 30 days, after each
+change to `phone/` on main or by hand. On a pull request or another branch it only builds, so that no
+file to install comes from unmerged code. `android/` is generated for the build and never committed.
+
+It is signed with the debug key from Expo's Android template, the same public key in every React
+Native project (SHA-256 starts `FA:C6:17:45`). So each build updates the one before it, but the
+signature does not prove who built a file: install only what came from this repo's own runs. An app
+signed with another key cannot update it; the old one has to be removed first, with its data.
+
 ## Versions
 
 Expo pins the native packages of an SDK together. Take the versions the SDK lists

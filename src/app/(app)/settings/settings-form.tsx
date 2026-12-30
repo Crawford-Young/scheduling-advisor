@@ -5,8 +5,8 @@ import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button, StaggerReveal, toast } from '@/lib/ui'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
-import { setCalendarWindow } from '@/server/actions/calendar-prefs'
-import { setUsername, updateProfile } from '@/server/actions/profile'
+import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
+import { setUsername, saveProfile } from '@/server/actions/profile'
 import { setBirthYear } from '@/server/actions/day-ratings'
 import { setTimeZone } from '@/server/actions/time-zone'
 import { STICKY_BAR_FAB_CLEARANCE_CLASS } from '@/lib/shell-padding'
@@ -16,11 +16,14 @@ import type { DistanceUnit, MassUnit } from '@/lib/units'
 import {
   buildCalendarDraft,
   CalendarSection,
-  toCalendarPayload,
+  changedCalendarPrefs,
+  settleCalendarDraft,
   type CalendarDraft,
   type CalendarInitial,
 } from './calendar-section'
+import { calendarInitial } from './calendar-initial'
 import { DayOverridesSection } from './day-overrides-section'
+import { changedValues, settleFields } from './field-changes'
 import { ProfileSection, type ProfileDraft } from './profile-section'
 import { noticeActionError } from '@/lib/action-error-notice'
 
@@ -65,15 +68,20 @@ interface SettingsFormProps extends CalendarInitial {
   readonly children?: React.ReactNode
 }
 
-function calendarKey(draft: CalendarDraft): string {
-  return JSON.stringify(toCalendarPayload(draft))
+type ProfileFields = Pick<ProfileDraft, 'name' | 'bio' | 'massUnit' | 'distanceUnit'>
+
+/** The profile fields `saveProfile` takes; username and birth year save on their own. */
+function profileFields({ name, bio, massUnit, distanceUnit }: ProfileDraft): ProfileFields {
+  return { name, bio, massUnit, distanceUnit }
 }
 
 /**
  * Owns every saved setting as a draft against a baseline: one Save in a
- * sticky bar (shown only while something differs) sends just the parts that
- * changed. The bar is a sibling of the reveal, never inside it: the reveal's
- * transformed wrappers would stop `position: sticky` from sticking.
+ * sticky bar (shown only while something differs) sends just the fields that
+ * changed, and the answer brings in what is stored for the rest, which may have
+ * changed on another page. The bar is a sibling of the reveal, never inside it:
+ * the reveal's transformed wrappers would stop `position: sticky` from
+ * sticking.
  */
 export function SettingsForm({
   initialName,
@@ -85,7 +93,7 @@ export function SettingsForm({
   initialTimeZone,
   timeZoneOptions,
   children,
-  ...calendarInitial
+  ...initialCalendar
 }: SettingsFormProps): React.JSX.Element {
   const router = useRouter()
   const [baseline, setBaseline] = useState<SettingsDraft>(() => ({
@@ -97,7 +105,7 @@ export function SettingsForm({
       massUnit: initialMassUnit,
       distanceUnit: initialDistanceUnit,
     },
-    calendar: buildCalendarDraft(calendarInitial),
+    calendar: buildCalendarDraft(initialCalendar),
     timeZone: initialTimeZone,
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
@@ -117,14 +125,15 @@ export function SettingsForm({
   const wasDirty = useRef(false)
   const [isSaving, startSaving] = useTransition()
 
-  const profileDirty =
-    draft.profile.name !== baseline.profile.name ||
-    draft.profile.bio !== baseline.profile.bio ||
-    draft.profile.massUnit !== baseline.profile.massUnit ||
-    draft.profile.distanceUnit !== baseline.profile.distanceUnit
+  const profileChanges = changedValues(
+    profileFields(baseline.profile),
+    profileFields(draft.profile),
+  )
+  const profileDirty = Object.keys(profileChanges).length > 0
   const usernameDirty = draft.profile.username !== baseline.profile.username
   const birthYearDirty = draft.profile.birthYear !== baseline.profile.birthYear
-  const calendarDirty = calendarKey(draft.calendar) !== calendarKey(baseline.calendar)
+  const calendarChanges = changedCalendarPrefs(baseline.calendar, draft.calendar)
+  const calendarDirty = Object.keys(calendarChanges).length > 0
   const timeZoneDirty = draft.timeZone !== baseline.timeZone
   const dirty = profileDirty || usernameDirty || birthYearDirty || calendarDirty || timeZoneDirty
 
@@ -154,6 +163,8 @@ export function SettingsForm({
     startSaving(async () => {
       const failed: { -readonly [K in keyof SaveErrors]: SaveErrors[K] } = {}
       let saved = baseline
+      let storedProfile: Partial<ProfileFields> = {}
+      let storedCalendar: CalendarDraft | null = null
       let noticed = false
       // A failure the notice already explains (signed out, an older build) gets
       // no line of its own: "try again" could not work.
@@ -163,12 +174,9 @@ export function SettingsForm({
       }
       if (profileDirty) {
         try {
-          const { name, bio, massUnit, distanceUnit } = sent.profile
-          await updateProfile({ name, bio, massUnit, distanceUnit })
-          saved = {
-            ...saved,
-            profile: { ...saved.profile, name, bio, massUnit, distanceUnit },
-          }
+          const { name, bio, massUnit, distanceUnit } = await saveProfile(profileChanges)
+          storedProfile = { name: name ?? '', bio: bio ?? '', massUnit, distanceUnit }
+          saved = { ...saved, profile: { ...saved.profile, ...storedProfile } }
         } catch (error) {
           fail('profile', PROFILE_ERROR, noticeActionError(error))
         }
@@ -207,9 +215,14 @@ export function SettingsForm({
       }
       if (calendarDirty) {
         try {
-          const result = await setCalendarWindow(toCalendarPayload(sent.calendar))
+          const result = await saveCalendarPrefs(calendarChanges)
           if ('data' in result) {
-            saved = { ...saved, calendar: sent.calendar }
+            storedCalendar = buildCalendarDraft(calendarInitial(result.data))
+            // Off stores no number of days, so the one on screen stays.
+            if (!storedCalendar.ttlEnabled) {
+              storedCalendar = { ...storedCalendar, ttlDays: sent.calendar.ttlDays }
+            }
+            saved = { ...saved, calendar: storedCalendar }
           } else {
             failed.calendar = CALENDAR_ERROR
           }
@@ -232,6 +245,13 @@ export function SettingsForm({
       // A zone the page re-rendered with mid-save stays the baseline's unless
       // this save wrote one.
       setBaseline((prev) => (timeZoneDirty ? saved : { ...saved, timeZone: prev.timeZone }))
+      setDraft((prev) => ({
+        ...prev,
+        profile: settleFields<ProfileDraft>(prev.profile, sent.profile, storedProfile),
+        calendar: storedCalendar
+          ? settleCalendarDraft(prev.calendar, sent.calendar, storedCalendar)
+          : prev.calendar,
+      }))
       setErrors(failed)
       if (!noticed && Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the

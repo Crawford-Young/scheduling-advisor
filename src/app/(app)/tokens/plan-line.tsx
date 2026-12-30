@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { Suspense } from 'react'
-import { planSchedule } from '@/server/plan-schedule'
+import { Alert, AlertDescription } from '@/lib/ui'
+import { latePayment, planSchedule } from '@/server/plan-schedule'
+import { BillingButton } from './purchase-buttons'
 
 interface PlanLineProps {
   readonly planName: string
@@ -79,6 +81,48 @@ export function SwitchNote({ customerId }: SwitchNoteProps): React.JSX.Element {
       }
     >
       <RenewingSwitchNote customerId={customerId} />
+    </Suspense>
+  )
+}
+
+interface LatePaymentProps {
+  /** From the signed-in person's own row. */
+  readonly customerId: string
+  /** Whether the row holds a plan now, a comp included. */
+  readonly hasPlan: boolean
+  /** The plans on sale, to name the one the payment is for. */
+  readonly plans: readonly { readonly name: string; readonly priceId: string }[]
+}
+
+export async function LatePaymentNote({
+  customerId,
+  hasPlan,
+  plans,
+}: LatePaymentProps): Promise<React.JSX.Element | null> {
+  const late = await latePayment(customerId)
+  if (!late) return null
+  const plan = plans.find(({ priceId }) => priceId === late.priceId)?.name
+  // Paying gives a plan back only for a price on sale and a person without one.
+  const action =
+    plan && !hasPlan ? `Pay it in billing to get ${plan} back.` : 'You can see it in billing.'
+  return (
+    <Alert
+      variant="warning"
+      className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <AlertDescription>
+        {`The last payment for ${plan ?? 'your plan'} didn't go through. ${action}`}
+      </AlertDescription>
+      <BillingButton label="Open billing" className="shrink-0" />
+    </Alert>
+  )
+}
+
+/** Shown while Stripe says a payment is late. Until it answers the page is as without one. */
+export function LatePaymentLine(props: LatePaymentProps): React.JSX.Element {
+  return (
+    <Suspense fallback={null}>
+      <LatePaymentNote {...props} />
     </Suspense>
   )
 }
