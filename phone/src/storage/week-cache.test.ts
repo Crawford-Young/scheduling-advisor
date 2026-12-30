@@ -34,12 +34,6 @@ function openStore(): { readonly store: KeyValueStore; readonly entries: Map<str
   return { store, entries }
 }
 
-/** What the version before wrote: everything in the week's entry. */
-function writtenBefore(answers: Answers, over: Record<string, unknown> = {}): string {
-  const savedAt = new Date(NOW_MS).toISOString()
-  return JSON.stringify({ version: 1, mode: 'live', savedAt, ...answers, ...over })
-}
-
 it('reads back each answer with its own time', async () => {
   const cache = createWeekCache(createMemoryStore(), 'live')
   expect(await cache.read()).toEqual(NOTHING)
@@ -90,41 +84,15 @@ it('clears everything of its own mode, and nothing of the other', async () => {
   expect((await createWeekCache(store, 'live').read()).habits?.data).toEqual(answers.habits)
 })
 
-describe('a copy written by the version before', () => {
-  const KEY = 'cybond.week.live'
-
-  it.each([
-    ['with the week', undefined, NOW_MS],
-    ['under a time of their own', new Date(EARLIER_MS).toISOString(), EARLIER_MS],
-  ])('still reads, with habits loaded %s', async (_, habitsSavedAt, habitsLoadedAtMs) => {
-    const { store } = openStore()
-    const answers = await loaded()
-    await store.setItem(KEY, writtenBefore(answers, { habitsSavedAt }))
-    expect(await createWeekCache(store, 'live').read()).toEqual({
-      week: { data: answers.week, loadedAtMs: NOW_MS },
-      profile: { data: answers.profile, loadedAtMs: NOW_MS },
-      habits: { data: answers.habits, loadedAtMs: habitsLoadedAtMs },
-    })
-  })
-
-  it('reads without the profile and the habits it did not have', async () => {
-    const { store } = openStore()
-    const answers = await loaded()
-    await store.setItem(KEY, writtenBefore(answers, { profile: null, habits: null }))
-    expect(await createWeekCache(store, 'live').read()).toEqual({
-      ...NOTHING,
-      week: { data: answers.week, loadedAtMs: NOW_MS },
-    })
-  })
-
-  it('never stands in front of habits kept since', async () => {
-    const { store } = openStore()
-    const answers = await loaded()
-    await store.setItem(KEY, writtenBefore(answers))
-    const cache = createWeekCache(store, 'live')
-    const newer = { ...answers.habits, habits: [] }
-    await cache.save('habits', newer, NOW_MS + 1)
-    expect((await cache.read()).habits).toEqual({ data: newer, loadedAtMs: NOW_MS + 1 })
+it('reads nothing but the week out of an entry that also holds the other answers', async () => {
+  const { store } = openStore()
+  const answers = await loaded()
+  const savedAt = new Date(NOW_MS).toISOString()
+  const combined = { version: 1, mode: 'live', savedAt, ...answers }
+  await store.setItem('cybond.week.live', JSON.stringify(combined))
+  expect(await createWeekCache(store, 'live').read()).toEqual({
+    ...NOTHING,
+    week: { data: answers.week, loadedAtMs: NOW_MS },
   })
 })
 

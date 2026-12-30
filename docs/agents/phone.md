@@ -27,7 +27,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
   another screen's state never hides it; a small line says it is old or that the refresh failed.
   Only the first load, with nothing saved on the phone, shows the loading shape. Every screen that
-  loads holds this with `describeStays` from `src/data/testing-stays.tsx`.
+  loads holds this with `describeStays` from `src/data/testing-stays.tsx`. A day that was never
+  loaded (Saturday to Sunday at midnight, or a restart in a new week) shows the loading shape or the
+  error, since last week's day isn't today.
 - `src/config.ts`: the API's address.
 
 ## Commands

@@ -43,8 +43,8 @@ export interface WeekCache {
   clear(): Promise<void>
 }
 
-function keptFrom<T>(data: T | null | undefined, savedAt: string | undefined): Kept<T> | null {
-  if (data === null || data === undefined || savedAt === undefined) return null
+function keptFrom<T>(data: T | undefined, savedAt: string | undefined): Kept<T> | null {
+  if (data === undefined || savedAt === undefined) return null
   return { data, loadedAtMs: Date.parse(savedAt) }
 }
 
@@ -56,14 +56,7 @@ export function createWeekCache(store: KeyValueStore, mode: CacheMode): WeekCach
     savedAt: z.iso.datetime(),
   }
   const stored = {
-    week: z.object({
-      ...head,
-      week: scheduleSchema.extend({ askedAtMs: z.number().optional() }),
-      // Only the version before kept these here. Without a time, the habits came with the week.
-      profile: profileSchema.nullish(),
-      habits: habitsSchema.nullish(),
-      habitsSavedAt: z.iso.datetime().optional(),
-    }),
+    week: z.object({ ...head, week: scheduleSchema.extend({ askedAtMs: z.number().optional() }) }),
     profile: z.object({ ...head, profile: profileSchema }),
     habits: z.object({ ...head, habits: habitsSchema }),
   }
@@ -86,11 +79,8 @@ export function createWeekCache(store: KeyValueStore, mode: CacheMode): WeekCach
       ])
       return {
         week: keptFrom(week?.week, week?.savedAt),
-        profile:
-          keptFrom(profile?.profile, profile?.savedAt) ?? keptFrom(week?.profile, week?.savedAt),
-        habits:
-          keptFrom(habits?.habits, habits?.savedAt) ??
-          keptFrom(week?.habits, week?.habitsSavedAt ?? week?.savedAt),
+        profile: keptFrom(profile?.profile, profile?.savedAt),
+        habits: keptFrom(habits?.habits, habits?.savedAt),
       }
     },
     async save(part, data, loadedAtMs) {

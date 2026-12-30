@@ -178,8 +178,25 @@ describe('the path', () => {
       expect(refresh).toHaveBeenCalledTimes(1)
     })
 
-    it('leaves it at the one line when the whole screen is old', async () => {
+    it('gives older counts their own line under an old week, with one way to try again', async () => {
       await show({ ...older, olderHabits: { ...older.olderHabits, failed: true }, stale: 'failed' })
+      expect(screen.getByText('Could not refresh. Loaded at 4:50 PM.')).toBeOnTheScreen()
+      expect(screen.getByText('Habit counts loaded at 11:50 AM.')).toBeOnTheScreen()
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('offers to try again for the counts when the week is only offline', async () => {
+      await show({
+        ...older,
+        olderHabits: { ...older.olderHabits, failed: true },
+        stale: 'offline',
+      })
+      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
+    })
+
+    it('leaves it at the one line when the counts are as new as the week', async () => {
+      const loadedAtMs = Date.parse(at('16:50'))
+      await show({ ...older, olderHabits: { loadedAtMs, failed: true }, stale: 'failed' })
       expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
       expect(screen.getAllByText(/loaded (at|on) /i)).toHaveLength(1)
       expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)

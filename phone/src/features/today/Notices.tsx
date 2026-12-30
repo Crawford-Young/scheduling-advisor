@@ -14,7 +14,7 @@ export interface NoticesProps {
 
 type OlderCountsProps = Pick<ReadyWeek, 'today' | 'timeZone' | 'use24h' | 'refresh'> & OlderHabits
 
-/** The week is fresh, and its habit counts are not. */
+/** The habit counts are older than the week they are shown with. */
 function OlderCounts(props: OlderCountsProps): ReactElement {
   const { failed, refresh } = props
 
@@ -29,14 +29,22 @@ function OlderCounts(props: OlderCountsProps): ReactElement {
 /** Why what is shown may be old or not all of it. Nothing for a fresh, whole week. */
 export function Notices({ week, showsCounts }: NoticesProps): ReactElement | null {
   const { stale, truncated } = week
-  // A stale week's own line already speaks for all of the screen.
-  const olderCounts = stale === null && showsCounts ? week.olderHabits : null
+  const older = showsCounts ? week.olderHabits : null
+  // Counts as new as the week need no line of their own: the week's line speaks for them.
+  const olderCounts = older !== null && older.loadedAtMs < week.loadedAtMs ? older : null
   if (stale === null && olderCounts === null && !truncated) return null
 
   return (
     <View className="items-start gap-2 px-4 pb-3">
       {stale === null ? null : <StaleNotice {...week} stale={stale} />}
-      {olderCounts === null ? null : <OlderCounts {...week} {...olderCounts} />}
+      {olderCounts === null ? null : (
+        <OlderCounts
+          {...week}
+          {...olderCounts}
+          // A failed week has its own "Try again", which loads the counts too.
+          failed={olderCounts.failed && stale !== 'failed'}
+        />
+      )}
       {truncated ? <Notice text="Some events are left out." /> : null}
     </View>
   )

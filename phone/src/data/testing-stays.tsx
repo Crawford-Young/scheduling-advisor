@@ -42,12 +42,18 @@ export async function networkGoes(isConnected: boolean | null): Promise<void> {
   })
 }
 
+type Part = 'week' | 'profile' | 'habits'
+
+const CALL_OF = { week: 'getSchedule', profile: 'getProfile', habits: 'getHabits' } as const
+
 /** What the calls to the source come to. */
 interface Trouble {
   readonly name: string
   readonly answer: () => Promise<ApiResult<never>>
-  /** The week and the profile load, and only the habits come to this. */
-  readonly onlyHabits?: boolean
+  /** The other parts load, and only this one comes to `answer`. */
+  readonly only?: Part
+  /** Everything loads once, and the app is closed and opened again before this begins. */
+  readonly restarts?: boolean
   readonly offersToTryAgain: boolean
   /** A call that never ends is waited for, not made twice, unless a person asks. */
   readonly endsItsCalls: boolean
@@ -73,19 +79,53 @@ const TROUBLES: readonly Trouble[] = [
     endsItsCalls: true,
   },
   {
+    name: 'only the week fails',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'week',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+  {
+    name: 'only the profile fails',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'profile',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+  {
     name: 'only the habits fail',
     answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
-    onlyHabits: true,
+    only: 'habits',
     offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+  {
+    name: 'only the habits hang',
+    answer: () => new Promise(() => undefined),
+    only: 'habits',
+    offersToTryAgain: false,
+    // The others are loaded again all the same.
+    endsItsCalls: true,
+  },
+  {
+    name: 'the app restarts with no network',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'offline' } }),
+    restarts: true,
+    offersToTryAgain: false,
     endsItsCalls: true,
   },
 ]
 
-/** A source that answers with the saved data again, without the habits. */
+/** A source that answers with the saved data again, and refuses what there is none of. */
 function answersWith({
   week,
   profile,
-}: StaysOptions['saved']): Pick<CybondSource, 'getSchedule' | 'getProfile'> {
+  habits,
+}: StaysOptions['saved']): Pick<CybondSource, 'getSchedule' | 'getProfile' | 'getHabits'> {
+  const give = <T,>(data: T | undefined): Promise<ApiResult<T>> =>
+    Promise.resolve(
+      data === undefined ? { ok: false, error: { kind: 'server' } } : { ok: true, data },
+    )
   return {
     getSchedule: ({ from, to, timeZone = 'UTC' }) => {
       const events = (week?.events ?? []).filter(
@@ -93,12 +133,8 @@ function answersWith({
       )
       return Promise.resolve({ ok: true, data: { timeZone, from, to, events, truncated: false } })
     },
-    getProfile: () =>
-      Promise.resolve(
-        profile === undefined
-          ? { ok: false, error: { kind: 'server' } }
-          : { ok: true, data: profile },
-      ),
+    getProfile: () => give(profile),
+    getHabits: () => give(habits),
   }
 }
 
@@ -117,6 +153,11 @@ export interface StaysOptions {
   readonly nowMs: number
   /** What must be there at every step, each as text or as a label. */
   readonly stays: readonly (string | RegExp)[]
+  /**
+   * The troubles under which all this screen shows still loads: it then owes no line about its age
+   * and offers nothing to try again.
+   */
+  readonly freshWhen?: readonly string[]
 }
 
 interface PullControl {
@@ -131,7 +172,7 @@ function pull(): void {
 }
 
 /** The words a screen says are missing, or a loading shape in their place. */
-function wrongNow(stays: StaysOptions['stays']): readonly string[] {
+function wrongNow(stays: StaysOptions['stays'], isFresh: boolean): readonly string[] {
   const wrong = stays
     .filter((it) => screen.queryAllByText(it).length + screen.queryAllByLabelText(it).length === 0)
     .map((it) => `gone: ${String(it)}`)
@@ -140,13 +181,15 @@ function wrongNow(stays: StaysOptions['stays']): readonly string[] {
     ...screen.queryAllByRole('progressbar'),
   ]
   if (shapes.length > 0) wrong.push('a loading shape')
-  if (screen.queryAllByText(/loaded (at|on) /i).length === 0) wrong.push('no line with its age')
+  if (!isFresh && screen.queryAllByText(/loaded (at|on) /i).length === 0) {
+    wrong.push('no line with its age')
+  }
   return wrong
 }
 
 /** Registers one test for each way loading can go wrong. */
 export function describeStays(options: StaysOptions): void {
-  const { name, screen: element, saved, savedAtMs, nowMs, stays } = options
+  const { name, screen: element, saved, savedAtMs, nowMs, stays, freshWhen = [] } = options
 
   describe(`${name} keeps what is loaded`, () => {
     beforeEach(() => {
@@ -161,16 +204,27 @@ export function describeStays(options: StaysOptions): void {
     })
 
     it.each(TROUBLES)('when $name', async (trouble) => {
-      const { answer, onlyHabits = false, offersToTryAgain, endsItsCalls } = trouble
+      const { answer, only, restarts = false, offersToTryAgain, endsItsCalls } = trouble
+      const isFresh = freshWhen.includes(trouble.name)
       const ask = jest.fn(answer)
-      const source: CybondSource = {
+      const good = answersWith(saved)
+      // Every call is counted, those that load as well.
+      const loading: CybondSource = {
+        getSchedule: jest.fn((query) => (void ask.mock.calls.push([]), good.getSchedule(query))),
+        getProfile: jest.fn(() => (void ask.mock.calls.push([]), good.getProfile())),
+        getHabits: jest.fn(() => (void ask.mock.calls.push([]), good.getHabits())),
+        getEvent: ask,
+        saveCheckIn: ask,
+      }
+      const failing: CybondSource = {
         getSchedule: ask,
         getProfile: ask,
         getHabits: ask,
         getEvent: ask,
         saveCheckIn: ask,
-        ...(onlyHabits ? answersWith(saved) : {}),
       }
+      const source: CybondSource =
+        only === undefined ? failing : { ...loading, [CALL_OF[only]]: ask }
       const store = createMemoryStore()
       const cache = createWeekCache(store, 'live')
       for (const part of ['week', 'profile', 'habits'] as const) {
@@ -181,26 +235,38 @@ export function describeStays(options: StaysOptions): void {
         for (const ms of LOOKS_MS) {
           await act(() => jest.advanceTimersByTimeAsync(ms))
           // The step is part of what is compared, so that a failure names it.
-          expect({ step, ms, wrong: wrongNow(stays) }).toEqual({ step, ms, wrong: [] })
+          expect({ step, ms, wrong: wrongNow(stays, isFresh) }).toEqual({ step, ms, wrong: [] })
         }
         expect({ step, asked: ask.mock.calls.length > 0 }).toEqual({ step, asked: loads })
         ask.mockClear()
       }
 
-      await render(
-        <SafeAreaProvider initialMetrics={PHONE}>
-          <DataProvider mode="live" makeSource={() => source} store={store}>
-            {element}
-          </DataProvider>
-        </SafeAreaProvider>,
-      )
+      const open = (from: CybondSource): ReturnType<typeof render> =>
+        render(
+          <SafeAreaProvider initialMetrics={PHONE}>
+            <DataProvider mode="live" makeSource={() => from} store={store}>
+              {element}
+            </DataProvider>
+          </SafeAreaProvider>,
+        )
+
+      if (restarts) {
+        await open(loading)
+        await act(() => jest.advanceTimersByTimeAsync(AWAY_MS))
+        await cleanup()
+        await act(() => jest.advanceTimersByTimeAsync(AWAY_MS))
+        ask.mockClear()
+      }
+      await open(source)
       await look('at rest', true)
 
       await act(pull)
       await look('a pull to refresh', true)
 
       const again = screen.queryByRole('button', { name: 'Try again' })
-      expect({ 'Try again': again !== null }).toEqual({ 'Try again': offersToTryAgain })
+      expect({ 'Try again': again !== null }).toEqual({
+        'Try again': offersToTryAgain && !isFresh,
+      })
       if (again !== null) {
         await fireEvent.press(again)
         await look('"Try again"', true)

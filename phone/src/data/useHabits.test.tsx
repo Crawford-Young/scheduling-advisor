@@ -268,20 +268,6 @@ describe('after an offline restart', () => {
     expect(shown.habits).toMatchObject({ status: 'ready', habits: HABITS, loadedAtMs: NOW })
   })
 
-  it('still has what only a copy of the version before held', async () => {
-    const savedAt = new Date(OLD_MS).toISOString()
-    const before = { version: 1, mode: 'live', savedAt, week: WEEK, profile: PROFILE }
-    await store.setItem('cybond.week.live', JSON.stringify({ ...before, habits: OLD_HABITS }))
-    // The new week takes the place of that copy, and nothing else loads.
-    says = { ...says, habits: 'refused', profile: 'refused' }
-    const { unmount } = await open()
-    await pass(SETTLED)
-    await unmount()
-    const shown = await restartOffline()
-    expect(shown.week).toMatchObject({ loadedAtMs: NOW, use24h: true })
-    expect(shown.habits).toMatchObject({ habits: OLD_HABITS, loadedAtMs: OLD_MS, use24h: true })
-  })
-
   it('has this week, whichever other weeks were looked at', async () => {
     const { result, unmount } = await open()
     await pass(0)

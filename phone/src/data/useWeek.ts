@@ -66,7 +66,7 @@ export function useWeek(): WeekState {
     habits: habits.data ?? null,
     // Loaded ones with newer on their way get no line: it would be gone again at once.
     olderHabits:
-      isOlder && (habits.isError || habits.data?.kept === true)
+      habits.data !== undefined && isOlder && (habits.isError || habits.data.kept === true)
         ? {
             loadedAtMs: habits.dataUpdatedAt,
             failed: habits.isError && reasonOf(habits.error) === 'failed',
