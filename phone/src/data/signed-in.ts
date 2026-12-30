@@ -32,7 +32,7 @@ export interface SignedIn {
   readonly auth: PhoneAuth
   /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
-  /** Removes the kept week and the sessions begun, after any save that had begun. Rejects when it stays behind. */
+  /** Removes the kept week and the running sessions, after any save that had begun. Rejects when one stays behind. */
   readonly clearData: () => Promise<void>
 }
 
@@ -43,6 +43,10 @@ export interface SignedInOptions {
 }
 
 export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedIn {
+  /**
+   * One write at a time. A run that is saved or removed (kept-runs.ts) has its own turn there and
+   * waits for one here at each write, so no job here may ever wait for the runs.
+   */
   const inTurn = createQueue()
   const checkIns = createCheckInsOnPhone(store)
   let open: { readonly mark: SessionMark; readonly data: SignedInData } | undefined
@@ -54,6 +58,11 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
   auth.tokens.onExpired(() => checkIns.stop())
 
   function openFor(isOpen: () => boolean): SignedInData {
+    /** Nothing changes once the sign-in is over: what is there then is cleared, or the next one's. */
+    const write = (change: () => Promise<void>): Promise<void> =>
+      inTurn(async () => {
+        if (isOpen()) await change()
+      })
     /** Who asked belongs to this sign-in: a token of the next one is not for them. */
     async function ownToken(token: () => Promise<string | null>): Promise<string | null> {
       const answer = isOpen() ? await token() : null
@@ -87,11 +96,8 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
           const text = await store.getItem(key)
           return isOpen() ? text : null
         },
-        setItem: (key, value) =>
-          inTurn(async () => {
-            if (isOpen()) await store.setItem(key, value)
-          }),
-        removeItem: (key) => inTurn(() => store.removeItem(key)),
+        setItem: (key, value) => write(() => store.setItem(key, value)),
+        removeItem: (key) => write(() => store.removeItem(key)),
       },
     }
   }
@@ -105,11 +111,12 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
       }
       return open.data
     },
-    clearData: () =>
-      inTurn(async () => {
-        await clearRuns(store, 'live')
-        await createWeekCache(store, 'live').clear()
-      }),
+    async clearData() {
+      await Promise.all([
+        clearRuns(store, 'live'),
+        inTurn(() => createWeekCache(store, 'live').clear()),
+      ])
+    },
   }
 }
 

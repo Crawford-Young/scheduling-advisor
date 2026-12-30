@@ -373,10 +373,34 @@ describe('a sign-in that is over before its code is exchanged', () => {
       throw new Error('full')
     }
     const signIn = session.signIn({ clearCaches })
-    await session.signOut({ confirm: [], clearCaches })
-    await session.signIn({ clearCaches })
+    const signOut = session.signOut({ confirm: [], clearCaches })
+    // Until the sign-out dropped the first one, but not until that one failed.
+    await Promise.resolve()
+    await Promise.resolve()
+    const next = session.signIn({ clearCaches })
     expect(await signIn).toEqual({ kind: 'storage' })
+    await Promise.all([signOut, next])
+    expect(await session.completeFromLink(link, { clearCaches })).toEqual({ kind: 'signed_in' })
+  })
+
+  it('leaves the attempt of the next one when its browser fails only then', async () => {
+    const { session, browser, allow, clearCaches } = setup()
+    let fail!: () => void
+    browser.open = () =>
+      new Promise((_, reject) => {
+        fail = () => reject(new Error('No matching browser activity found'))
+      })
+    const signIn = session.signIn({ clearCaches })
     await nextTick()
+    await session.signOut({ confirm: [], clearCaches })
+    let link = ''
+    browser.open = async (page) => {
+      link = allow(new URL(page))
+      return { type: 'dismiss' }
+    }
+    await session.signIn({ clearCaches })
+    fail()
+    expect(await signIn).toEqual({ kind: 'no_browser' })
     expect(await session.completeFromLink(link, { clearCaches })).toEqual({ kind: 'signed_in' })
   })
 
@@ -947,6 +971,21 @@ describe('what has to stop before the tokens change', () => {
     expect(await tokens.getAccessToken()).toBe('access-3')
     await nextTick()
     expect(server.liveSignIns()).toBe(1)
+  })
+
+  it('is not asked of a newer sign-in that landed while a hook still asked', async () => {
+    const { session, job, stops, clearCaches } = await leaving()
+    let agree!: () => void
+    const agreed = new Promise<boolean>((resolve) => (agree = () => resolve(true)))
+    const signOut = session.signOut({ confirm: [() => agreed], clearCaches })
+    const newer = session.signIn({ clearCaches })
+    await nextTick()
+    stops[0]!()
+    expect(await newer).toEqual({ kind: 'signed_in' })
+    agree()
+    await nextTick()
+    expect(job).toHaveBeenCalledTimes(1)
+    expect(await signOut).toEqual({ kind: 'kept' })
   })
 
   it('lets a newer sign-in live that lands while a sign-out waits for it', async () => {

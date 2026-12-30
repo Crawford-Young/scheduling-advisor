@@ -91,7 +91,7 @@ export function createSessionStore(
     async function forgetDemo(): Promise<void> {
       await quietly(store.removeItem(KEY))
       await quietly(createWeekCache(store, 'demo').clear())
-      await clearRuns(store, 'demo')
+      await quietly(clearRuns(store, 'demo'))
     }
 
     async function follow(result: SignInResult, { auth }: SignedIn): Promise<void> {

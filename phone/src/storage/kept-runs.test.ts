@@ -56,6 +56,14 @@ describe('clearRuns', () => {
     await clearRuns(store, 'demo')
     expect([...keys]).toEqual([])
   })
+
+  it('fails when one stays behind, which the next call then removes', async () => {
+    const { store, keys } = watched()
+    await keepRun(store, runKeyOf('live', 'event-1', null), 'a run')
+    await expect(clearRuns({ ...store, removeItem: broken }, 'live')).rejects.toThrow('locked')
+    await clearRuns(store, 'live')
+    expect([...keys]).toEqual([])
+  })
 })
 
 describe('clearRun', () => {
@@ -67,11 +75,10 @@ describe('clearRun', () => {
   })
 })
 
-it('never fails, and goes on after a failure', async () => {
+it('a session never fails for its run, and the next one is kept after a failure', async () => {
   const locked: KeyValueStore = { getItem: broken, setItem: broken, removeItem: broken }
   await expect(keepRun(locked, 'a', 'a run')).resolves.toBeUndefined()
   await expect(clearRun(locked, 'a')).resolves.toBeUndefined()
-  await expect(clearRuns(locked, 'demo')).resolves.toBeUndefined()
 
   const { store } = watched()
   await keepRun(store, 'a', 'a run')

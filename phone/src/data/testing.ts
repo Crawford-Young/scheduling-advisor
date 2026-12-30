@@ -15,6 +15,7 @@ import { createTokenStore } from '@/auth/token-store'
 import { createTokens } from '@/auth/tokens'
 import { API_BASE_URL } from '@/config'
 import type { Profile } from '@/pure/types'
+import type { KeyValueStore } from '@/storage/key-value'
 
 import { createSignedIn, type SignedIn } from './signed-in'
 
@@ -24,6 +25,15 @@ export const PROFILE: Profile = {
   massUnit: 'kg',
   distanceUnit: 'km',
   use24h: true,
+}
+
+/** From now on each call of the store takes that long before it does anything. */
+export function slowDown(store: KeyValueStore, ms: number): void {
+  const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+  const real = { ...store }
+  store.getItem = (key) => wait().then(() => real.getItem(key))
+  store.setItem = (key, value) => wait().then(() => real.setItem(key, value))
+  store.removeItem = (key) => wait().then(() => real.removeItem(key))
 }
 
 export interface FakePhone {

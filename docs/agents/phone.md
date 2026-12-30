@@ -94,8 +94,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   drops it. Today and the event say "Waiting to be sent". Today also says when one is stuck, and that
   some can't be read. Only a sign-out offers to delete those: a later version may read them.
 - A sign-out (`src/data/sign-out.ts`) sends what waits first, for 10 s at most. If something waits, a
-  session check-in was refused, or something can't be read, it asks: try again, sign out and delete
-  them, or stay signed in. A refused yes or no is dropped without a question. The question is
+  session check-in was refused, or something can't be read, it asks: try again (only when
+  something can still be sent), sign out and delete them, or stay signed in. A refused yes or no is dropped without a question. The question is
   `signOutQuestion` in `useSession`, and `SignOutDialog` draws it over every screen. It closes by
   itself when everything got sent (the sign-out goes on) or when that sign-in is over (no sign-out).
 - An iPhone shows one `Modal` at a time, so `RefusedCheckIns` stays away while a sign-out runs and

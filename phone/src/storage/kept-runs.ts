@@ -1,6 +1,8 @@
 /** Running sessions kept on the phone, with a list of their keys, so all of a mode can go at once. */
 import { z } from 'zod'
 
+import { createQueue } from '@/auth/queue'
+
 import type { KeyValueStore } from './key-value'
 import type { CacheMode } from './week-cache'
 
@@ -17,13 +19,8 @@ export function runKeyOf(mode: CacheMode, eventId: string, date: string | null):
   return `${prefixOf(mode)}${mode === 'demo' && date !== null ? `${date}.` : ''}${eventId}`
 }
 
-let last: Promise<void> = Promise.resolve()
-
-/** One change after the other, so that none is lost from the list. Never rejects. */
-function inTurn(change: () => Promise<void>): Promise<void> {
-  last = last.then(change).catch(() => undefined)
-  return last
-}
+/** One change after the other, so that none is lost from the list. */
+const inTurn = createQueue()
 
 async function readList(store: KeyValueStore): Promise<readonly string[]> {
   const text = await store.getItem(LIST_KEY)
@@ -46,7 +43,7 @@ export function keepRun(store: KeyValueStore, key: string, text: string): Promis
     // The list first: a run that is not on it would stay behind.
     if (!keys.includes(key)) await writeList(store, [...keys, key])
     await store.setItem(key, text)
-  })
+  }).catch(() => undefined)
 }
 
 /** For when the check-in is safely saved. Never rejects: an old run is not read after a day. */
@@ -58,10 +55,10 @@ export function clearRun(store: KeyValueStore, key: string): Promise<void> {
       store,
       keys.filter((other) => other !== key),
     )
-  })
+  }).catch(() => undefined)
 }
 
-/** For leaving the demo or an account. Never rejects. */
+/** For leaving the demo or an account. Rejects when one stays: it is still listed for the next call. */
 export function clearRuns(store: KeyValueStore, mode: CacheMode): Promise<void> {
   return inTurn(async () => {
     const keys = await readList(store)
