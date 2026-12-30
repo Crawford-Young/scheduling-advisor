@@ -21,8 +21,9 @@ import { test as base, expect } from '../support/test'
 
 // Sharing changes reach a series' sessions: a series saved on /events with a
 // stricter level, or a share switched off, passes that on to every session it
-// has. A session made more private by hand stays that way through a new time
-// and through "All in series" from the calendar. The unit suites mock the
+// has. A looser one leaves the upcoming sessions as they are unless the person
+// says to share them too. A session made more private by hand stays that way
+// through a new time and through "All in series" from the calendar. The unit suites mock the
 // database, so the stored rows are proven here. Each test signs in as its own
 // fresh user, whose sessions stand whole days from the seeding day (none within
 // a day of now), so no test depends on the hour or the weekday it runs at.
@@ -428,39 +429,6 @@ test('a stricter level and a share off reach the sessions a new start time keeps
   )
 })
 
-test('a looser level at /events moves the upcoming sessions at the old level alone', async ({
-  page,
-  owner,
-}) => {
-  const before = await rowsOf(owner)
-
-  await editSeries(page, owner, async (dialog) => {
-    const line = dialog.getByText('Sessions you made more private stay that way.')
-    await expect(line).toBeHidden()
-    await pickLevel(page, dialog, 'Public')
-    await expect(line).toBeVisible()
-  })
-  await expectSeries(owner, { visibility: 'public' })
-
-  const after = await rowsOf(owner)
-  expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
-    pastPending: 'friends',
-    pastCompleted: 'friends',
-    plain: 'public',
-    fixed: 'friends',
-    checkedIn: 'public',
-    completedAhead: 'friends',
-    openedByHand: 'public',
-    hiddenByHand: 'private',
-  })
-  expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
-  // Every session but the two it opens, and an event in no series, are not written at all.
-  const opened = [owner.sessions.plain, owner.sessions.checkedIn]
-  for (const [id, row] of before) {
-    if (!opened.includes(id)) expect(rowOf(after, id)).toEqual(row)
-  }
-})
-
 test('a new start time keeps the session made more private by hand that way', async ({
   page,
   owner,
@@ -504,13 +472,33 @@ test('a new start time keeps the session made more private by hand that way', as
   expect(new Set(others.map((row) => row.visibility))).toEqual(new Set(['friends']))
 })
 
-test('"All in series" sharing more says so, and leaves the session made more private', async ({
-  page,
-  owner,
-}) => {
-  const before = await rowsOf(owner)
+/** The levels before: what every session keeps when the upcoming ones stay as they are. */
+const AS_SEEDED: Readonly<Record<SessionName, Visibility>> = {
+  pastPending: 'friends',
+  pastCompleted: 'friends',
+  plain: 'friends',
+  fixed: 'friends',
+  checkedIn: 'friends',
+  completedAhead: 'friends',
+  openedByHand: 'public',
+  hiddenByHand: 'private',
+}
+
+/** The two answers inside `dialog`, "keep" picked, under a question that ends in `asks`. */
+async function expectChoice(dialog: Locator, asks: string): Promise<Locator> {
+  const choice = dialog.getByRole('radiogroup', { name: asks })
+  await expect(choice).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
+  await expect(choice.getByRole('radio', { name: /^Keep them as they are/ })).toBeChecked()
+  await expect(choice.getByRole('radio', { name: 'Share them too' })).not.toBeChecked()
+  return choice
+}
+
+/** Opens the checked-in session from the calendar's day view and saves it as public. */
+async function shareSessionWider(page: Page, owner: SharingUser): Promise<Locator> {
   // A day with no other event, so its one chip is the session to edit.
-  const day = rowOf(before, owner.sessions.checkedIn).startAt!.toISOString().slice(0, 10)
+  const day = rowOf(await rowsOf(owner), owner.sessions.checkedIn)
+    .startAt!.toISOString()
+    .slice(0, 10)
   await openAfterFirstLoad(page, `/calendar?view=day&date=${day}`)
   const region = page.getByRole('region', { name: 'Day calendar' })
 
@@ -527,25 +515,101 @@ test('"All in series" sharing more says so, and leaves the session made more pri
   await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
   await pickLevel(page, dialog, 'Public')
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  return page.getByRole('alertdialog', { name: 'This event repeats' })
+}
 
-  const question = page.getByRole('alertdialog', { name: 'This event repeats' })
-  await expect(question).toHaveAccessibleDescription(
-    /Sessions you made more private stay that way\.$/,
-  )
-  await question.getByRole('button', { name: 'All in series' }).click()
-  await expectSeries(owner, { visibility: 'public' })
+const AT_EVENTS = 'Also show 2 upcoming sessions to anyone who can open your profile?'
+const ALL_IN_SERIES =
+  'With All in series, also show 3 upcoming sessions to anyone who can open your profile?'
 
-  const after = await rowsOf(owner)
-  expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
-    pastPending: 'friends',
-    pastCompleted: 'friends',
-    plain: 'public',
-    fixed: 'public',
-    checkedIn: 'public',
-    completedAhead: 'friends',
-    openedByHand: 'public',
-    hiddenByHand: 'private',
+for (const width of [390, 1280]) {
+  test.describe(`a series shared more widely, ${width} wide`, () => {
+    test.use({ viewport: { width, height: 800 } })
+
+    test('/events keeps the upcoming sessions as they are unless told otherwise', async ({
+      page,
+      owner,
+    }) => {
+      const before = await rowsOf(owner)
+
+      await editSeries(page, owner, async (dialog) => {
+        await expect(dialog.getByRole('radiogroup', { name: /^Also show/ })).toBeHidden()
+        await pickLevel(page, dialog, 'Public')
+        await expectChoice(dialog, AT_EVENTS)
+      })
+      await expectSeries(owner, { visibility: 'public' })
+
+      expect(await rowsOf(owner)).toEqual(before)
+    })
+
+    test('/events shares the upcoming sessions at the old level too when asked to', async ({
+      page,
+      owner,
+    }) => {
+      const before = await rowsOf(owner)
+
+      await editSeries(page, owner, async (dialog) => {
+        await pickLevel(page, dialog, 'Public')
+        const choice = await expectChoice(dialog, AT_EVENTS)
+        await choice.getByText('Share them too', { exact: true }).click()
+        await expect(choice.getByRole('radio', { name: 'Share them too' })).toBeChecked()
+      })
+      await expectSeries(owner, { visibility: 'public' })
+
+      const after = await rowsOf(owner)
+      expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
+        ...AS_SEEDED,
+        plain: 'public',
+        checkedIn: 'public',
+      })
+      expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
+      // Every session but the two it opens, and an event in no series, are not written at all.
+      const opened = [owner.sessions.plain, owner.sessions.checkedIn]
+      for (const [id, row] of before) {
+        if (!opened.includes(id)) expect(rowOf(after, id)).toEqual(row)
+      }
+    })
+
+    test('"All in series" keeps the upcoming sessions as they are unless told otherwise', async ({
+      page,
+      owner,
+    }) => {
+      const before = await rowsOf(owner)
+
+      const question = await shareSessionWider(page, owner)
+      await expectChoice(question, ALL_IN_SERIES)
+      await question.getByRole('button', { name: 'All in series' }).click()
+      await expectSeries(owner, { visibility: 'public' })
+
+      const after = await rowsOf(owner)
+      expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual(AS_SEEDED)
+      expect(bySession(owner, after, SESSION_NAMES, sharedFlags)).toEqual(
+        bySession(owner, before, SESSION_NAMES, sharedFlags),
+      )
+      expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
+    })
+
+    test('"All in series" shares the upcoming sessions at the old level too when asked to', async ({
+      page,
+      owner,
+    }) => {
+      const before = await rowsOf(owner)
+
+      const question = await shareSessionWider(page, owner)
+      const choice = await expectChoice(question, ALL_IN_SERIES)
+      await choice.getByText('Share them too', { exact: true }).click()
+      await question.getByRole('button', { name: 'All in series' }).click()
+      await expectSeries(owner, { visibility: 'public' })
+
+      const after = await rowsOf(owner)
+      expect(bySession(owner, after, SESSION_NAMES, (row) => row.visibility)).toEqual({
+        ...AS_SEEDED,
+        plain: 'public',
+        fixed: 'public',
+        checkedIn: 'public',
+      })
+      expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
+      expect(rowOf(after, owner.oneOffId)).toEqual(rowOf(before, owner.oneOffId))
+    })
   })
-  expect([...after.values()].map(unshared)).toEqual([...before.values()].map(unshared))
-  expect(rowOf(after, owner.oneOffId)).toEqual(rowOf(before, owner.oneOffId))
-})
+}

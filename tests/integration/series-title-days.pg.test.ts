@@ -300,7 +300,13 @@ describe('a series with one session a day', () => {
         .where(eq(events.id, eventId))
 
       expect(
-        await updateSeriesFor(OWNER, { id, title: 'Walk', visibility: 'friends', ...change }),
+        await updateSeriesFor(OWNER, {
+          id,
+          title: 'Walk',
+          visibility: 'friends',
+          upcomingSharing: 'share',
+          ...change,
+        }),
       ).toHaveProperty('data')
 
       expect(await around(id, zone, day)).toEqual([
