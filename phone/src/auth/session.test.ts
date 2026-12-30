@@ -6,6 +6,7 @@ import { createTokenStore, TOKENS_KEY } from './token-store'
 import { createTokens } from './tokens'
 
 const LIFETIME = 1_800_000
+const THIRTY_DAYS = 30 * 86_400_000
 const SPIED = ['log', 'info', 'warn', 'error', 'debug'] as const
 
 function setup() {
@@ -41,6 +42,8 @@ function setup() {
   return { server, items, pages, allow, browser, start, clearCaches, ...start() }
 }
 
+const nextTick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 const url = (parameters: Record<string, string>): string =>
   `${REDIRECT_URI}?${new URLSearchParams(parameters).toString()}`
 
@@ -50,19 +53,81 @@ describe('signing in', () => {
     expect(await session.restore()).toBe('signed_out')
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
     expect(server.accepts((await tokens.getAccessToken())!)).toBe(true)
-    expect(clearCaches).toHaveBeenCalledTimes(1)
     expect(pages[0]!.searchParams.get('redirect_uri')).toBe(REDIRECT_URI)
     expect([...items.entries.keys()]).toEqual([TOKENS_KEY])
     expect(await start().session.restore()).toBe('signed_in')
   })
 
-  it('clears the caches before the new person is signed in', async () => {
-    const { session, items } = setup()
-    const clearCaches = jest.fn(async () => {
-      expect(items.entries.has(TOKENS_KEY)).toBe(false)
-    })
+  it('clears the caches before the exchange, and again once the new person is in', async () => {
+    const { session, server, tokens } = setup()
+    const seen: unknown[] = []
+    const clearCaches = async () => {
+      seen.push([server.received.length, await tokens.getAccessToken()])
+    }
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
-    expect(clearCaches).toHaveBeenCalledTimes(1)
+    expect(seen).toEqual([
+      [0, null],
+      [1, 'access-1'],
+    ])
+  })
+
+  it('leaves nothing that the person before put in the cache during the exchange', async () => {
+    const { session, server } = setup()
+    const cache = new Set<string>()
+    const clearCaches = async () => cache.clear()
+    await session.signIn({ clearCaches })
+    const release = server.holdAnswers()
+    const signIn = session.signIn({ clearCaches })
+    await nextTick()
+    cache.add('the week of the person before')
+    release()
+    expect(await signIn).toEqual({ kind: 'signed_in' })
+    expect(cache.size).toBe(0)
+  })
+
+  it('undoes the sign-in when the caches cannot be cleared the second time', async () => {
+    const { session, server, items } = setup()
+    const clearCaches = jest
+      .fn<Promise<void>, []>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('disk'))
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'storage' })
+    await nextTick()
+    expect(server.liveSignIns()).toBe(0)
+    expect(items.entries.size).toBe(0)
+    expect(await session.restore()).toBe('signed_out')
+  })
+
+  it('does not bring back the sign-in it replaced when the new one cannot be stored', async () => {
+    const { session, server, items, start, clearCaches } = setup()
+    await session.signIn({ clearCaches })
+    const setItem = items.setItem
+    items.setItem = (key, value) =>
+      key === TOKENS_KEY ? Promise.reject(new Error('full')) : setItem(key, value)
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'storage' })
+    expect(await start().session.restore()).toBe('signed_out')
+    expect(await session.restore()).toBe('signed_out')
+    await nextTick()
+    expect(server.liveSignIns()).toBe(0)
+  })
+
+  it('says so only once the new sign-in is stored', async () => {
+    const { session, items, clearCaches } = setup()
+    const setItem = items.setItem
+    let store!: () => void
+    const stored = new Promise<void>((resolve) => (store = resolve))
+    items.setItem = async (key, value) => {
+      if (key === TOKENS_KEY) await stored
+      await setItem(key, value)
+    }
+    const settled = jest.fn()
+    const signIn = session.signIn({ clearCaches }).then(settled)
+    await nextTick()
+    await nextTick()
+    expect(settled).not.toHaveBeenCalled()
+    store()
+    await signIn
+    expect(settled).toHaveBeenCalledWith({ kind: 'signed_in' })
   })
 
   it('does not sign in when the caches cannot be cleared', async () => {
@@ -159,6 +224,148 @@ describe('the link that Android also hands to the app', () => {
   })
 })
 
+describe('a sign-in that is over before its code is exchanged', () => {
+  /** A sign-in that waits for the answer to its code. */
+  async function exchanging(before: 'nobody' | 'somebody' = 'nobody') {
+    const parts = setup()
+    const { session, server, clearCaches } = parts
+    if (before === 'somebody') await session.signIn({ clearCaches })
+    const release = server.holdAnswers()
+    const signIn = session.signIn({ clearCaches })
+    await nextTick()
+    expect(server.received).toHaveLength(before === 'somebody' ? 2 : 1)
+    return { ...parts, release, signIn }
+  }
+
+  it.each(['nobody', 'somebody'] as const)(
+    'by signing out, with %s signed in before',
+    async (before) => {
+      const { session, server, items, release, signIn, clearCaches } = await exchanging(before)
+      const signOut = session.signOut({ confirm: [], clearCaches })
+      await nextTick()
+      release()
+      expect(await signOut).toMatchObject({ kind: 'signed_out', wiped: true })
+      expect(await signIn).toEqual({ kind: 'cancelled' })
+      await nextTick()
+      expect(server.liveSignIns()).toBe(0)
+      expect(items.entries.size).toBe(0)
+      expect(await session.restore()).toBe('signed_out')
+    },
+  )
+
+  it('says cancelled even when the exchange failed', async () => {
+    const { session, server, clearCaches } = setup()
+    let clears = 0
+    const signIn = session.signIn({
+      clearCaches: async () => {
+        clears += 1
+        server.next('silent')
+      },
+    })
+    jest.useFakeTimers()
+    await jest.advanceTimersByTimeAsync(0)
+    expect(clears).toBe(1)
+    void session.signOut({ confirm: [], clearCaches })
+    await jest.advanceTimersByTimeAsync(15_000)
+    jest.useRealTimers()
+    expect(await signIn).toEqual({ kind: 'cancelled' })
+  })
+
+  it('goes on when a hook kept the person from signing out', async () => {
+    const { session, release, signIn, clearCaches } = await exchanging()
+    expect(await session.signOut({ confirm: [async () => false], clearCaches })).toEqual({
+      kind: 'kept',
+    })
+    release()
+    expect(await signIn).toEqual({ kind: 'signed_in' })
+  })
+
+  it('asks for no tokens when the sign-out came while the caches were cleared', async () => {
+    const { session, server, clearCaches } = setup()
+    const signIn = session.signIn({
+      clearCaches: async () => {
+        await session.signOut({ confirm: [], clearCaches })
+      },
+    })
+    expect(await signIn).toEqual({ kind: 'cancelled' })
+    expect(server.received).toEqual([])
+  })
+
+  it('by signing out while the new tokens are being stored', async () => {
+    const { session, server, items, clearCaches } = setup()
+    let signOut: Promise<unknown> = Promise.resolve()
+    const setItem = items.setItem
+    items.setItem = async (key, value) => {
+      if (key === TOKENS_KEY) signOut = session.signOut({ confirm: [], clearCaches })
+      await nextTick()
+      await setItem(key, value)
+    }
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'cancelled' })
+    expect(await signOut).toEqual({ kind: 'signed_out', revoked: true, wiped: true })
+    expect(server.liveSignIns()).toBe(0)
+    expect(items.entries.size).toBe(0)
+  })
+
+  it('does not hold up the next one', async () => {
+    const { session, server, tokens, release, signIn, clearCaches } = await exchanging()
+    await session.signOut({ confirm: [], clearCaches })
+    server.holdAnswers()()
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
+    release()
+    expect(await signIn).toEqual({ kind: 'cancelled' })
+    await nextTick()
+    expect(server.liveSignIns()).toBe(1)
+    expect(server.accepts((await tokens.getAccessToken())!)).toBe(true)
+  })
+
+  /** Two at once: the browser said "closed", its link came late, and a second one was started. */
+  async function two() {
+    const parts = setup()
+    const { session, server, browser, allow, clearCaches } = parts
+    const allowed = browser.open
+    let link = ''
+    browser.open = async (page) => {
+      link = allow(new URL(page))
+      return { type: 'dismiss' }
+    }
+    await session.signIn({ clearCaches })
+    const releaseOlder = server.holdAnswers()
+    const older = session.completeFromLink(link, { clearCaches })
+    await nextTick()
+    browser.open = allowed
+    const releaseNewer = server.holdAnswers()
+    const newer = session.signIn({ clearCaches })
+    await nextTick()
+    expect(server.received).toHaveLength(2)
+    return { ...parts, older, newer, releaseOlder, releaseNewer }
+  }
+
+  it('by a newer one that finished', async () => {
+    const { server, tokens, older, newer, releaseOlder, releaseNewer } = await two()
+    releaseNewer()
+    expect(await newer).toEqual({ kind: 'signed_in' })
+    const token = await tokens.getAccessToken()
+    releaseOlder()
+    expect(await older).toEqual({ kind: 'cancelled' })
+    await nextTick()
+    expect(await tokens.getAccessToken()).toBe(token)
+    expect(server.accepts(token!)).toBe(true)
+    expect(server.liveSignIns()).toBe(1)
+  })
+
+  it('but not by an older one that finished', async () => {
+    const { server, tokens, older, newer, releaseOlder, releaseNewer } = await two()
+    releaseOlder()
+    expect(await older).toEqual({ kind: 'signed_in' })
+    const token = await tokens.getAccessToken()
+    releaseNewer()
+    expect(await newer).toEqual({ kind: 'signed_in' })
+    await nextTick()
+    expect(await tokens.getAccessToken()).not.toBe(token)
+    expect(server.liveSignIns()).toBe(1)
+  })
+})
+
 describe('what can go wrong', () => {
   it.each<[string, (state: string, code: string) => Record<string, string>, string]>([
     ['another state', (_, code) => ({ code, state: 'x', iss: ISSUER }), 'try_again'],
@@ -167,6 +374,16 @@ describe('what can go wrong', () => {
     ['no issuer', (state, code) => ({ code, state }), 'try_again'],
     ['no code', (state) => ({ state, iss: ISSUER }), 'try_again'],
     ['a refusal', (state) => ({ error: 'access_denied', state, iss: ISSUER }), 'refused'],
+    [
+      'a code and a fault',
+      (state, code) => ({ code, error: 'server_error', state, iss: ISSUER }),
+      'try_again',
+    ],
+    [
+      'a code and a refusal',
+      (state, code) => ({ code, error: 'access_denied', state, iss: ISSUER }),
+      'try_again',
+    ],
     ['a server fault', (state) => ({ error: 'invalid_scope', state, iss: ISSUER }), 'try_again'],
   ])('the browser comes back with %s', async (_, answer, kind) => {
     const { session, server, browser, clearCaches } = setup()
@@ -247,6 +464,18 @@ describe('what can go wrong', () => {
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'try_again' })
     clock.mockRestore()
   })
+})
+
+it('ignores a foreign link that comes weeks after a sign-in that was given up', async () => {
+  const clock = jest.spyOn(Date, 'now')
+  const { session, browser, items, clearCaches } = setup()
+  browser.open = async () => ({ type: 'cancel' })
+  await session.signIn({ clearCaches })
+  clock.mockReturnValue(Date.now() + THIRTY_DAYS)
+  const link = url({ code: 'x', state: 'x', iss: ISSUER })
+  expect(await session.completeFromLink(link, { clearCaches })).toEqual({ kind: 'ignored' })
+  expect(items.entries.size).toBe(0)
+  clock.mockRestore()
 })
 
 describe('signing out', () => {
@@ -401,6 +630,17 @@ describe('signing out', () => {
       expect(server.liveSignIns()).toBe(0)
     })
   })
+})
+
+it('tells an answer to the person before from one to the person now', async () => {
+  const { session, clearCaches } = setup()
+  await session.signIn({ clearCaches })
+  const mark = session.mark()
+  expect(session.isCurrent(mark)).toBe(true)
+  await session.signOut({ confirm: [], clearCaches })
+  expect(session.isCurrent(mark)).toBe(false)
+  await session.signIn({ clearCaches })
+  expect(session.isCurrent(mark)).toBe(false)
 })
 
 it('keeps codes, verifiers and tokens out of results, errors and logs', async () => {

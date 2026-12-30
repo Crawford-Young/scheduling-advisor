@@ -12,18 +12,31 @@ export interface ButtonProps {
   /** What the button is about, read after its label where several share one. */
   readonly about?: string
   readonly look?: keyof typeof LOOKS
+  readonly disabled?: boolean
+  /** What it started is still running: it takes no press until that is done. */
+  readonly busy?: boolean
   readonly onPress: () => void
 }
 
-export function Button({ label, about, look = 'solid', onPress }: ButtonProps): ReactElement {
+export function Button({
+  label,
+  about,
+  look = 'solid',
+  disabled = false,
+  busy = false,
+  onPress,
+}: ButtonProps): ReactElement {
   const { box, text } = LOOKS[look]
+  const blocked = disabled || busy
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={about === undefined ? label : `${label}, ${about}`}
+      accessibilityState={{ disabled: blocked, busy }}
+      disabled={blocked}
       onPress={onPress}
-      className={`items-center justify-center rounded-lg px-[18px] py-2 active:opacity-80 ${box}`}
+      className={`items-center justify-center rounded-lg px-[18px] py-2 active:opacity-80 ${box} ${blocked ? 'opacity-60' : ''}`}
       style={{ minHeight: MIN_TOUCH_TARGET }}
     >
       <Text className={`text-center text-[15px] leading-5 ${text}`}>{label}</Text>

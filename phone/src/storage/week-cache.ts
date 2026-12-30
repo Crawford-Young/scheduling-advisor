@@ -29,7 +29,7 @@ export interface WeekCache {
   read(): Promise<CachedWeek | null>
   /** Never rejects: a week that can't be kept is loaded again. */
   save(loaded: LoadedWeek): Promise<void>
-  /** Never rejects. */
+  /** Rejects when the week stays behind: the next person must not see it. */
   clear(): Promise<void>
 }
 
@@ -69,12 +69,6 @@ export function createWeekCache(
         // Nothing to do: the screen already shows what was loaded.
       }
     },
-    async clear() {
-      try {
-        await store.removeItem(key)
-      } catch {
-        // A cache left behind is replaced at the next save.
-      }
-    },
+    clear: () => store.removeItem(key),
   }
 }

@@ -97,7 +97,8 @@ export function authorizeUrl(input: {
 const decode = (text: string): string => decodeURIComponent(text.replaceAll('+', ' '))
 
 /**
- * Reads the redirect. Null when it isn't our address, can't be read, or names a parameter twice.
+ * Reads the redirect. Null when it isn't our address, can't be read, names a parameter twice, or
+ * brings a code and an error at once.
  * The caller checks `state` and `iss` before it uses the rest.
  */
 export function parseCallback(url: string): Callback | null {
@@ -115,12 +116,10 @@ export function parseCallback(url: string): Callback | null {
     return null
   }
   const valueOf = (name: string): string | null => values.get(name) || null
-  return {
-    state: valueOf('state'),
-    iss: valueOf('iss'),
-    code: valueOf('code'),
-    error: valueOf('error'),
-  }
+  const code = valueOf('code')
+  const error = valueOf('error')
+  if (code !== null && error !== null) return null
+  return { state: valueOf('state'), iss: valueOf('iss'), code, error }
 }
 
 function failureOf({ status, retryAfterSec, body }: Answer): OAuthFailure {

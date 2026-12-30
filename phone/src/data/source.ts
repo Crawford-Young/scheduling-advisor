@@ -32,7 +32,18 @@ export interface CybondSource {
   saveCheckIn(eventId: string, checkIn: SaveCheckInRequest): Promise<ApiResult<SaveCheckInResponse>>
 }
 
-/** The API client already answers the five calls. */
-export function createLiveSource(client: CybondSource): CybondSource {
-  return client
+/** The API client, for as long as `isOpen`: an answer for someone who has left reaches nobody. */
+export function createLiveSource(client: CybondSource, isOpen: () => boolean): CybondSource {
+  async function whileOpen<T>(call: Promise<ApiResult<T>>): Promise<ApiResult<T>> {
+    const answer = await call
+    return isOpen() ? answer : { ok: false, error: { kind: 'unauthorized' } }
+  }
+
+  return {
+    getProfile: () => whileOpen(client.getProfile()),
+    getSchedule: (query) => whileOpen(client.getSchedule(query)),
+    getEvent: (eventId) => whileOpen(client.getEvent(eventId)),
+    getHabits: (query) => whileOpen(client.getHabits(query)),
+    saveCheckIn: (eventId, checkIn) => whileOpen(client.saveCheckIn(eventId, checkIn)),
+  }
 }

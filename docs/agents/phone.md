@@ -16,9 +16,31 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
 - `src/app/(app)/`: everything behind the sign-in screen; its layout sends a signed-out phone back.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
-  and the zone), `useWeek` and `session-store.ts` (signed out or demo). `src/demo/`: made-up data that answers as
-  the API would. `src/storage/`: the key-value store and the week cache.
+  and the zone), `useWeek`, `useProfile`, `session-store.ts` (who uses the app: nobody, the demo or
+  a signed-in person) and `signed-in.ts` (that person's API and storage). `src/demo/`: made-up data
+  that answers as the API would. `src/storage/`: the key-value store and the week cache.
+- `src/auth/`: signing in and out, without React. See "Signing in".
 - `src/config.ts`: the API's address.
+
+## Signing in
+
+- Only `src/auth/tokens.ts` refreshes the tokens: one refresh at a time, the new tokens stored
+  before anyone uses them. The server has no grace window, so a refresh token used twice ends the
+  sign-in. Use `getPhoneAuth()`, and never make a second instance.
+- Tokens and the sign-in under way live only in the phone's secure storage. No result, error, log
+  line or test name carries a token, a code or a verifier.
+- Screens use `useSession` (`src/data/session-store.ts`): its calls never reject, and `mode` and
+  `notice` say how it went. `src/features/sign-in/notice-text.ts` has the sentence for each notice.
+- Each sign-in opens its own data (`openData()`) under its own `DataProvider`, keyed by `signIns`
+  in `src/app/(app)/_layout.tsx`. An answer that was asked for by one person never reaches the next.
+- `src/app/oauth/callback.tsx` is where Android hands over the browser's answer. It is outside both
+  guards and last in the root layout. `src/app/+native-intent.ts` gives the router that route
+  without the query, so the code never gets into the router's state; the screen reads the raw link.
+- A keychain that does not open leaves the splash screen up; after three tries `UnreadableScreen`
+  offers to try again or to sign in again (`src/data/useRestore.ts`).
+- The browser version has no safe place for tokens, so it has only the demo. Expo Go on Android
+  has only the demo, too: the browser probably cannot come back to it. On an iPhone, signing in
+  inside Expo Go probably works. Neither was tried on a real phone.
 
 ## Commands
 

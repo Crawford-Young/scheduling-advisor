@@ -13,13 +13,18 @@ import {
   type OAuthClient,
   type OAuthFailure,
 } from './oauth'
-import type { Ended, Tokens } from './tokens'
+import type { Ended, SessionMark, Tokens } from './tokens'
+
+export type { SessionMark }
 
 export type SignInResult =
   | { readonly kind: 'signed_in' }
   /** Nothing to do or say: no sign-in is pending, or the other path took this one. */
   | { readonly kind: 'ignored' }
-  /** The browser was closed. On Android the link may still arrive and finish the sign-in. */
+  /**
+   * The browser was closed (on Android the link may still arrive and finish the sign-in), or the
+   * person signed out, or a newer sign-in finished, before this one did.
+   */
   | { readonly kind: 'cancelled' }
   /** The person refused on the consent page. */
   | { readonly kind: 'refused' }
@@ -44,7 +49,10 @@ export type SignOutResult =
     }
 
 export interface SignInNeeds {
-  /** Empties the live week cache and the query cache: another person may be signing in. */
+  /**
+   * Empties the live week cache and the query cache: another person may be signing in. Runs
+   * before the new tokens are asked for and again once they are in place.
+   */
   readonly clearCaches: () => Promise<void>
 }
 
@@ -66,6 +74,12 @@ export interface AuthSession {
   /** The redirect as Android hands it to the app: the whole address, unchanged. */
   completeFromLink(url: string, needs: SignInNeeds): Promise<SignInResult>
   signOut(needs: SignOutNeeds): Promise<SignOutResult>
+  /**
+   * For whoever keeps an answer: take a mark before the request, and right before each write ask
+   * `isCurrent`. False means that the answer belongs to a session that is over.
+   */
+  mark: Tokens['mark']
+  isCurrent: Tokens['isCurrent']
 }
 
 export interface AuthSessionOptions {
@@ -103,6 +117,9 @@ function exchangeFailure({ kind, retryAfterSec }: OAuthFailure): SignInResult {
 export function createSession(options: AuthSessionOptions): AuthSession {
   const { tokens, attempts, oauth, openBrowser } = options
   let signingIn: Promise<SignInResult> | null = null
+  /** Sign-ins are numbered in the order their answers arrive. Those up to `overUpTo` are over. */
+  let arrived = 0
+  let overUpTo = 0
 
   /** Ends a session on the server. False when it could not be told. */
   async function revoke({ newest }: Ended): Promise<boolean> {
@@ -110,7 +127,17 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     return last.kind === 'token' ? oauth.revoke(last.refreshToken) : last.kind === 'none'
   }
 
+  /** For a sign-in that can't be kept: nobody is signed in afterwards. */
+  async function undo(): Promise<void> {
+    const ended = await tokens.end()
+    void revoke(ended)
+    await ended.stored
+  }
+
   async function complete(url: string, { clearCaches }: SignInNeeds): Promise<SignInResult> {
+    arrived += 1
+    const number = arrived
+    const isOver = (): boolean => number <= overUpTo
     const callback = parseCallback(url)
     const claim = await attempts.claim(callback?.state ?? null)
     if (claim.kind === 'none') return { kind: 'ignored' }
@@ -120,13 +147,29 @@ export function createSession(options: AuthSessionOptions): AuthSession {
     if (callback.code === null) return { kind: 'try_again' }
 
     // Before the exchange, so that no token is left over when it fails.
-    if (!(await succeeds(clearCaches()))) return { kind: 'storage' }
+    const emptied = await succeeds(clearCaches())
+    if (isOver()) return { kind: 'cancelled' }
+    if (!emptied) return { kind: 'storage' }
     const result = await oauth.exchangeCode({ code: callback.code, verifier: claim.verifier })
+    if (isOver()) {
+      if (result.ok) void oauth.revoke(result.tokens.refreshToken)
+      return { kind: 'cancelled' }
+    }
     if (!result.ok) return exchangeFailure(result.error)
+
+    // Older ones only: a newer one that is still under way replaces this one when it lands.
+    overUpTo = number - 1
     const replaced = await tokens.adopt(result.tokens)
     void revoke(replaced)
-    await replaced.stored
-    return { kind: 'signed_in' }
+    // Again, because the person before could still load something during the exchange.
+    const [stored, emptiedAgain] = await Promise.all([replaced.stored, succeeds(clearCaches())])
+    // Whoever ended this one meanwhile has also revoked its tokens.
+    if (isOver()) return { kind: 'cancelled' }
+    if (stored && emptiedAgain) return { kind: 'signed_in' }
+    // Not stored: the replaced sign-in would be back after a restart. Not emptied: this person
+    // would see what the one before left.
+    await undo()
+    return { kind: 'storage' }
   }
 
   async function signIn(needs: SignInNeeds): Promise<SignInResult> {
@@ -157,14 +200,23 @@ export function createSession(options: AuthSessionOptions): AuthSession {
   return {
     restore: () => tokens.restore(),
     signIn(needs) {
-      signingIn ??= signIn(needs).finally(() => {
-        signingIn = null
+      if (signingIn !== null) return signingIn
+      const call = signIn(needs).finally(() => {
+        if (signingIn === call) signingIn = null
       })
-      return signingIn
+      signingIn = call
+      return call
     },
     completeFromLink: complete,
+    mark: () => tokens.mark(),
+    isCurrent: (mark) => tokens.isCurrent(mark),
     async signOut({ confirm, clearCaches }) {
       if (!(await allAgree(confirm))) return { kind: 'kept' }
+      // At once, and the attempt with it: nothing that began before this may still sign in, and a
+      // sign-in that begins after it is not touched.
+      overUpTo = arrived
+      signingIn = null
+      const dropped = attempts.clear()
       const ended = await tokens.end()
       // The phone is wiped while the server is told, not after: closing the app during those
       // seconds must not leave the tokens behind.
@@ -172,7 +224,7 @@ export function createSession(options: AuthSessionOptions): AuthSession {
         within(revoke(ended), REVOKE_LIMIT_MS),
         ended.stored,
         succeeds(clearCaches()),
-        attempts.clear(),
+        dropped,
       ])
       return { kind: 'signed_out', revoked, wiped: stored && cleared }
     },

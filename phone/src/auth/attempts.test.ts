@@ -63,6 +63,14 @@ it('lasts ten minutes', async () => {
   expect(items.entries.size).toBe(0)
 })
 
+it('removes one that is too old, whoever asks, and does not take a foreign link for it', async () => {
+  const { attempts, clock, items } = setup()
+  await attempts.begin()
+  clock.now += TEN_MINUTES + 1
+  expect(await attempts.claim('foreign')).toEqual({ kind: 'none' })
+  expect(items.entries.size).toBe(0)
+})
+
 it('does not outlive a clock that was set back', async () => {
   const { attempts, clock } = setup()
   const { state } = await attempts.begin()

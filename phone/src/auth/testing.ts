@@ -51,9 +51,12 @@ export function reply(
   return {
     status,
     headers: { get: (name) => headers[name] ?? null },
-    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+    text: () => later(() => (typeof body === 'string' ? body : JSON.stringify(body))),
   }
 }
+
+/** Does it at once and answers later, also when it throws. */
+const later = <T>(job: () => T): Promise<T> => new Promise((resolve) => resolve(job()))
 
 interface NodeHash {
   update(text: string): NodeHash
@@ -185,11 +188,12 @@ export function createFakeTokenServer(): FakeTokenServer {
 export function createTestCrypto(): PkceCrypto {
   let draws = 0
   return {
-    randomBytes: async (count) => {
-      draws += 1
-      return new Uint8Array(count).fill(draws)
-    },
-    sha256Base64: async (text) => sha256(text, 'base64'),
+    randomBytes: (count) =>
+      later(() => {
+        draws += 1
+        return new Uint8Array(count).fill(draws)
+      }),
+    sha256Base64: (text) => later(() => sha256(text, 'base64')),
   }
 }
 
@@ -207,18 +211,21 @@ export function createBreakableStore(): BreakableStore {
   const store: BreakableStore = {
     entries,
     locked: false,
-    getItem: async (key) => {
-      open()
-      return entries.get(key) ?? null
-    },
-    setItem: async (key, value) => {
-      open()
-      entries.set(key, value)
-    },
-    removeItem: async (key) => {
-      open()
-      entries.delete(key)
-    },
+    getItem: (key) =>
+      later(() => {
+        open()
+        return entries.get(key) ?? null
+      }),
+    setItem: (key, value) =>
+      later(() => {
+        open()
+        entries.set(key, value)
+      }),
+    removeItem: (key) =>
+      later(() => {
+        open()
+        entries.delete(key)
+      }),
   }
   return store
 }

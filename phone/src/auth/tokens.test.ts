@@ -117,6 +117,16 @@ describe('refreshing', () => {
     expect(server.refreshes()).toBe(1)
   })
 
+  it('happens again when the server refuses a token that came from a refresh', async () => {
+    const { server, tokens, first } = await setup({ expiresIn: LIFETIME })
+    const second = await tokens.onUnauthorized(first.accessToken)
+    const third = await tokens.onUnauthorized(second!)
+    expect(third).not.toBeNull()
+    expect(third).not.toBe(second)
+    expect(server.accepts(third!)).toBe(true)
+    expect(server.refreshes()).toBe(2)
+  })
+
   it('makes a call that starts meanwhile wait for the new token', async () => {
     const { tokens, first } = await setup({ expiresIn: LIFETIME })
     const refused = tokens.onUnauthorized(first.accessToken)
@@ -177,6 +187,19 @@ describe('when the new tokens cannot be stored', () => {
     expect(server.liveSignIns()).toBe(1)
   })
 
+  it('does not store again what a later save already stored', async () => {
+    const { server, items, tokens } = await setup()
+    await tokens.restore()
+    items.locked = true
+    await tokens.getAccessToken()
+    items.locked = false
+    await tokens.adopt({ ...server.signIn(), expiresAt: Date.now() + LIFETIME })
+    await jest.advanceTimersByTimeAsync(0)
+    const save = jest.spyOn(items, 'setItem')
+    await jest.advanceTimersByTimeAsync(MINUTE)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('stores only the newest when an older save is still waiting for its turn', async () => {
     const { tokens, items, stored } = await setup()
     await tokens.restore()
@@ -225,6 +248,39 @@ describe('when the refresh fails', () => {
     expect(gone).not.toHaveBeenCalled()
     expect(items.entries.size).toBe(0)
     expect(await start().restore()).toBe('signed_out')
+  })
+
+  it('answers only once the ended sign-in is off the phone', async () => {
+    const { server, items, tokens } = await setup()
+    const remove = items.removeItem
+    let wipe!: () => void
+    const wiped = new Promise<void>((resolve) => (wipe = resolve))
+    items.removeItem = async (key) => {
+      await wiped
+      await remove(key)
+    }
+    server.next(reply(400, { error: 'invalid_grant' }))
+    const settled = jest.fn()
+    const call = tokens.getAccessToken().then(settled)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(settled).not.toHaveBeenCalled()
+    wipe()
+    await call
+    expect(settled).toHaveBeenCalledWith(null)
+    expect(items.entries.size).toBe(0)
+  })
+
+  it('tells every listener and still answers when one of them throws', async () => {
+    const { server, items, tokens, first } = await setup({ expiresIn: LIFETIME })
+    tokens.onExpired(() => {
+      throw new Error('screen')
+    })
+    const later = jest.fn()
+    tokens.onExpired(later)
+    server.next(reply(400, { error: 'invalid_grant' }))
+    expect(await tokens.onUnauthorized(first.accessToken)).toBeNull()
+    expect(later).toHaveBeenCalledTimes(1)
+    expect(items.entries.size).toBe(0)
   })
 
   it('signs out after a crash between the rotation and the save, without a loop', async () => {
@@ -340,6 +396,19 @@ describe('ending', () => {
     expect(expired).not.toHaveBeenCalled()
   })
 
+  it('wins over a second read that began while the first one failed', async () => {
+    const { items, tokens } = await setup({ expiresIn: LIFETIME })
+    const read = items.getItem
+    items.getItem = async (key) => {
+      items.getItem = read
+      return Promise.reject(new Error(`locked ${key}`))
+    }
+    const call = tokens.getAccessToken().catch(() => tokens.getAccessToken())
+    await tokens.end()
+    expect(await call).toBeNull()
+    expect(await tokens.getAccessToken()).toBeNull()
+  })
+
   it('wins over a start that is still reading', async () => {
     const { tokens, items } = await setup({ expiresIn: LIFETIME })
     const next = { accessToken: 'n', refreshToken: 'm', expiresAt: Date.now() + LIFETIME }
@@ -407,6 +476,38 @@ describe('signing in', () => {
     await tokens.adopt({ ...server.signIn(), expiresAt: Date.now() + LIFETIME })
     expect(await tokens.onUnauthorized(first.accessToken)).toBeNull()
     expect(server.refreshes()).toBe(0)
+  })
+})
+
+describe('the mark that tells whether an answer is still wanted', () => {
+  it('lasts through the start and a refresh', async () => {
+    const { tokens } = await setup()
+    const mark = tokens.mark()
+    expect(await tokens.restore()).toBe('signed_in')
+    await tokens.getAccessToken()
+    expect(tokens.isCurrent(mark)).toBe(true)
+  })
+
+  it('is over once another person signed in, and once they signed out', async () => {
+    const { tokens, server } = await setup()
+    const first = tokens.mark()
+    await tokens.adopt({ ...server.signIn(), expiresAt: Date.now() + LIFETIME })
+    expect(tokens.isCurrent(first)).toBe(false)
+    const second = tokens.mark()
+    expect(tokens.isCurrent(second)).toBe(true)
+    await tokens.end()
+    expect(tokens.isCurrent(second)).toBe(false)
+    expect(tokens.isCurrent(tokens.mark())).toBe(true)
+  })
+
+  it('is over when the server ended the sign-in, before anyone hears of it', async () => {
+    const { tokens, server } = await setup()
+    const mark = tokens.mark()
+    const heard = jest.fn(() => tokens.isCurrent(mark))
+    tokens.onExpired(heard)
+    server.next(reply(400, { error: 'invalid_grant' }))
+    await tokens.getAccessToken()
+    expect(heard).toHaveReturnedWith(false)
   })
 })
 

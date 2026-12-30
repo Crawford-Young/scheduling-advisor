@@ -41,6 +41,9 @@ export interface Ended {
   readonly stored: Promise<boolean>
 }
 
+/** Names one stretch between two changes of who is signed in. Opaque: only `isCurrent` reads it. */
+export type SessionMark = number
+
 export interface Tokens {
   /** Reads the store, never the network. `unreadable`: ask again later, nobody is signed out. */
   restore(): Promise<'signed_in' | 'signed_out' | 'unreadable'>
@@ -54,6 +57,10 @@ export interface Tokens {
   end(): Promise<Ended>
   /** Called when the server ended the sign-in, not after `end`. Answers how to stop listening. */
   onExpired(listener: () => void): () => void
+  /** Taken before a request starts. A refresh, or reading the store at the start, keeps it. */
+  mark(): SessionMark
+  /** False once that sign-in ended or was replaced: an answer to it belongs to someone else. */
+  isCurrent(mark: SessionMark): boolean
 }
 
 export interface TokensOptions {
@@ -79,12 +86,18 @@ const newSession = (tokens: TokenSet): Session => ({
 export function createTokens({ store, oauth, now = Date.now }: TokensOptions): Tokens {
   /** Undefined until the store was read; from then on this counts and the store follows. */
   let current: Session | null | undefined
+  let changes = 0
   let reading: ReturnType<TokenStore['read']> | null = null
   let saveAgain: ReturnType<typeof setTimeout> | undefined
   const inTurn = createQueue()
   const listeners = new Set<() => void>()
 
   const isCurrent = (session: Session): boolean => current === session
+
+  function change(next: Session | null): void {
+    current = next
+    changes += 1
+  }
 
   /** Makes the store say what `current` says when its turn comes. Never rejects. */
   function persist(): Promise<boolean> {
@@ -105,7 +118,8 @@ export function createTokens({ store, oauth, now = Date.now }: TokensOptions): T
     reading ??= store.read()
     const read = await reading
     reading = null
-    // Someone may have signed in or out while the store was read.
+    // Someone may have signed in or out while the store was read: when a read failed, the one who
+    // asked may start another just before a sign-out that waited for the first goes on.
     if (current === undefined) {
       if (read.kind === 'unreadable') throw new TokensUnavailableError()
       current = read.kind === 'tokens' ? newSession(read.tokens) : null
@@ -122,9 +136,15 @@ export function createTokens({ store, oauth, now = Date.now }: TokensOptions): T
     }
     if (result.error.kind !== 'invalid_grant') throw new TokensUnavailableError()
     if (isCurrent(session)) {
-      current = null
+      change(null)
       const wiped = persist()
-      for (const listener of listeners) listener()
+      for (const listener of listeners) {
+        try {
+          listener()
+        } catch {
+          // The sign-in is over either way: the other listeners and the caller must hear of it.
+        }
+      }
       await wiped
     }
     return null
@@ -148,7 +168,7 @@ export function createTokens({ store, oauth, now = Date.now }: TokensOptions): T
   async function replaceWith(next: Session | null): Promise<Ended> {
     await load().catch(() => undefined)
     const last = current
-    current = next
+    change(next)
     const stored = persist()
     if (!last) {
       return { newest: Promise.resolve({ kind: last === null ? 'none' : 'unreadable' }), stored }
@@ -182,5 +202,7 @@ export function createTokens({ store, oauth, now = Date.now }: TokensOptions): T
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },
+    mark: () => changes,
+    isCurrent: (mark) => mark === changes,
   }
 }

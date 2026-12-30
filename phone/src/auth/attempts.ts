@@ -22,10 +22,11 @@ export interface PkceCrypto {
 
 export type Claim =
   | { readonly kind: 'claimed'; readonly verifier: string }
-  /** Nothing is pending: there never was, or the other path was first. */
+  /** Nothing is pending: there never was, the other path was first, or it ran out long ago. */
   | { readonly kind: 'none' }
   /** One is pending, and this isn't its answer. It stays, so a foreign link can't spoil it. */
   | { readonly kind: 'other_state' }
+  /** Its own answer, too late. */
   | { readonly kind: 'expired' }
   | { readonly kind: 'unreadable' }
 
@@ -72,12 +73,14 @@ export function createAttempts(options: AttemptsOptions): Attempts {
   async function claim(state: string | null): Promise<Claim> {
     const attempt = parse(await items.getItem(ATTEMPT_KEY))
     if (attempt === null) return { kind: 'none' }
-    if (attempt.state !== state) return { kind: 'other_state' }
+    const isOurs = attempt.state === state
+    const age = now() - attempt.startedAt
+    const isOver = age < 0 || age > LASTS_MS
+    if (!isOurs && !isOver) return { kind: 'other_state' }
     // Removed before anyone uses it: if that fails, nobody does.
     await items.removeItem(ATTEMPT_KEY)
-    const age = now() - attempt.startedAt
-    if (age < 0 || age > LASTS_MS) return { kind: 'expired' }
-    return { kind: 'claimed', verifier: attempt.verifier }
+    if (!isOver) return { kind: 'claimed', verifier: attempt.verifier }
+    return { kind: isOurs ? 'expired' : 'none' }
   }
 
   return {

@@ -41,6 +41,7 @@ it('is one for the whole app, wired to the phone', async () => {
     return { type: 'success', url: `${REDIRECT_URI}?${answer.toString()}` }
   })
   mockItems.set('cybond.tokens', 'left by an earlier install')
+  mockItems.set('cybond.sign-in-attempt', 'left by an earlier install')
 
   const auth = getPhoneAuth()
   expect(getPhoneAuth()).toBe(auth)
