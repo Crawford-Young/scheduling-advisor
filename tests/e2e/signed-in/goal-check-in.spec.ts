@@ -167,7 +167,7 @@ test.describe('goal values at check-in, 1280px', () => {
     await expandAnswers(page)
     await expect(page.getByRole('group', { name: `For your goals, ${HABIT}` })).toBeVisible()
     await answerDid(page)
-    await page.getByRole('spinbutton', { name: DISTANCE_FIELD }).fill('8')
+    await page.getByRole('textbox', { name: DISTANCE_FIELD }).fill('8')
     await saveDay(page)
     expect(await checkInEntryValues(owner.id)).toEqual([8])
 
@@ -177,7 +177,7 @@ test.describe('goal values at check-in, 1280px', () => {
     // A reload shows the logged value; changing only it resends only it, in place.
     await open(page, '/check-in', /^Today · /)
     await expandAnswers(page)
-    const distance = page.getByRole('spinbutton', { name: DISTANCE_FIELD })
+    const distance = page.getByRole('textbox', { name: DISTANCE_FIELD })
     await expect(distance).toHaveValue('8')
     await expect(page.getByText('Saved.', { exact: true })).toBeVisible()
     await distance.fill('12')
@@ -196,7 +196,7 @@ test.describe('goal values at check-in, 1280px', () => {
   }) => {
     const { goalId, eventId } = await seedCheckInGoal(owner.id, { session: true, linked: true })
     await open(page, `/sessions/${eventId}`, HABIT)
-    const distance = page.getByRole('spinbutton', { name: `${MEASURE} (km)` })
+    const distance = page.getByRole('textbox', { name: `${MEASURE} (km)` })
     const done = page.getByRole('radio', { name: 'Done', exact: true })
     await expect(async () => {
       await done.click()

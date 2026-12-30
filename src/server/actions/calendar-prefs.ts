@@ -112,7 +112,8 @@ export async function saveCalendarPrefs(
  * The reminders master switch (cybond-specs#5). Only the server flag: the
  * Settings switch subscribes the device to push BEFORE turning it on, and
  * unsubscribes the device itself AFTER turning it off. Upserts, since a user
- * who never saved Settings has no prefs row.
+ * who never saved Settings has no prefs row; the new row takes the app's awake
+ * hours, which are what they were shown.
  */
 export async function setRemindersEnabled(input: unknown): Promise<RemindersEnabledResult> {
   const session = await auth()
@@ -129,7 +130,12 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
   try {
     await db
       .insert(calendarPrefs)
-      .values({ userId, remindersEnabled })
+      .values({
+        userId,
+        workingHoursStart: DEFAULT_WAKE_MINUTES,
+        workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+        remindersEnabled,
+      })
       .onConflictDoUpdate({
         target: calendarPrefs.userId,
         set: { remindersEnabled, updatedAt: new Date() },

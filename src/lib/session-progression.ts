@@ -105,6 +105,7 @@ const BODYWEIGHT = 'bodyweight'
 const WEIGHT_PATTERN =
   /^(\s*(?:\d{1,3}\s*[×x]\s*)?)(\d{1,4}(?:\.\d{1,3})?)(\s*(lb|kg)s?(?:\s*each)?\s*)$/i
 const BARE_NUMBER = /^\s*(\d{1,4}(?:\.\d{1,3})?)\s*$/
+const DECIMAL_COMMA = /(\d),(\d{1,2})(?!\d)/
 /** Decimals a weight keeps, so 0.1 + 0.2 is written 0.3. */
 const WEIGHT_DECIMALS = 3
 
@@ -257,7 +258,8 @@ function nextSets(
   loggedText: string | undefined,
   week: readonly SessionItem[],
 ): SessionItem {
-  const logged = loadOf(loggedText)
+  // Typed by hand, so a comma marks decimals too, but not before three digits ("1,000").
+  const logged = loadOf(loggedText?.replace(DECIMAL_COMMA, '$1.$2'))
   if (loadOf(dose.weight) === undefined && logged !== undefined) {
     // Nobody planned a weight: the one lifted is where the plan starts.
     const start = isMet ? parseWeight(logged) : null

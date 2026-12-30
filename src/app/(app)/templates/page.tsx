@@ -10,8 +10,8 @@ import { getMyGearNames } from '@/server/queries/gear'
 import {
   createTemplate,
   deleteTemplate,
+  editTemplate,
   renameTemplate,
-  updateTemplate,
 } from '@/server/actions/event-templates'
 
 export const metadata: Metadata = { title: 'Templates | Cybond' }
@@ -58,7 +58,7 @@ export default async function TemplatesPage({
           templates={templates}
           ownedGear={ownedGear}
           createTemplate={createTemplate}
-          updateTemplate={updateTemplate}
+          editTemplate={editTemplate}
           renameTemplate={renameTemplate}
           deleteTemplate={deleteTemplate}
         />

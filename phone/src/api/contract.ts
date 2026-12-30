@@ -247,11 +247,6 @@ export const errorSchema = z.object({
       'no_start_time',
       'plan_mismatch',
       'session_check_in_exists',
-      'clock_ahead',
-      'payload_too_large',
-      'unsupported_media_type',
-      'too_many_requests',
-      'server_error',
       'already_exists',
       'not_saved',
       'event_changed',
@@ -262,10 +257,15 @@ export const errorSchema = z.object({
       'series_repeats_by_date',
       'series_days_differ',
       'series_past_midnight',
+      'clock_ahead',
+      'payload_too_large',
+      'unsupported_media_type',
+      'too_many_requests',
+      'server_error',
     ]),
     message: z.string(),
   }),
-  // The event as stored now. The code counts for more: one that can't be read is left out.
+  // An event that can't be read must not cost the code beside it.
   event: eventDetailSchema.optional().catch(undefined),
 })
 

@@ -14,8 +14,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
   never from the week. The Cy tab is still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
-  of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
-  `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
+  of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
+  differ).
 - `src/features/calendar/`: the Calendar tab, where events are made, changed, dragged and deleted. `CalendarTab` holds the view (kept on the
   phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
@@ -79,9 +79,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   make a second queue. Its API client gets only its own sign-in's tokens, null once that is over.
 - `src/data/check-ins-on-phone.ts` knows whose check-ins are whose. Before the tokens change it
   stops the queue (`stop()`) and moves what is left out of the live list
-  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id` (the API
-  sends none yet), else to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the
-  queue; the next sign-in does the move.
+  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id`, else
+  to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the queue; the next
+  sign-in does the move.
 - `openData().earlier` is for the unknown ones, which are never sent before the person says so:
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
   Today asks, in `EarlierCheckIns`.

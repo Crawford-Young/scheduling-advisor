@@ -33,9 +33,10 @@ e2e *args:
 integration:
     pnpm exec vitest run -c vitest.integration.config.ts
 
-# Write docs/api/api-v1.schema.json from the /api/v1 contract (src/lib/api-v1/contract.ts)
+# Write docs/api/api-v1.schema.json, and the phone app's copy, from src/lib/api-v1/contract.ts
 api-schema:
     pnpm exec vitest run tests/unit/lib/api-v1/json-schema.test.ts --update
+    cp docs/api/api-v1.schema.json phone/src/api/schema.json
 
 # Lint
 lint:

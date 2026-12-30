@@ -21,21 +21,25 @@ import {
   TEMPLATE_TITLE_EMPTY_ERROR,
   TEMPLATE_TITLE_TOO_LONG_ERROR,
   addTemplateNeed,
+  changedTemplate,
   createTemplateSchema,
   deleteTemplateSchema,
+  editTemplateSchema,
   freshTemplateBlocks,
   menuTemplate,
+  mergeTemplateDetails,
+  mergeTemplateNeeds,
   missingGear,
   needsMarker,
   offeredGear,
   renameTemplateSchema,
   saveEventAsTemplateSchema,
+  storedTemplate,
   templateDetails,
   templateDurationMinutes,
   templateEndTime,
   templateNeeds,
   templateTime,
-  updateTemplateSchema,
   type EventTemplate,
 } from './event-templates'
 
@@ -254,7 +258,7 @@ describe('templateEndTime', () => {
   })
 })
 
-describe('createTemplateSchema and updateTemplateSchema', () => {
+describe('createTemplateSchema', () => {
   const FIELDS = {
     name: ' Leg day ',
     title: ' Gym ',
@@ -274,7 +278,6 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
 
   it('trims name and title, and keeps details as templateDetails keeps them (no exercise)', () => {
     expect(createTemplateSchema.parse(FIELDS)).toEqual({ ...PARSED, needs: [] })
-    expect(updateTemplateSchema.parse({ ...FIELDS, id: ID })).toEqual({ ...PARSED, id: ID })
   })
 
   it('reads null details as no blocks, and takes a null colour', () => {
@@ -284,25 +287,16 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
     })
   })
 
-  it('refuses a missing details key, so a whole-row update never wipes the blocks', () => {
+  it('refuses a missing details key, so a create never drops the blocks unseen', () => {
     const noDetails = Object.fromEntries(
       Object.entries(FIELDS).filter(([key]) => key !== 'details'),
     )
     expect(createTemplateSchema.safeParse(noDetails).success).toBe(false)
-    expect(updateTemplateSchema.safeParse({ ...noDetails, id: ID }).success).toBe(false)
   })
 
-  it.each([
-    ['createTemplateSchema', createTemplateSchema, FIELDS],
-    ['updateTemplateSchema', updateTemplateSchema, { ...FIELDS, id: ID }],
-  ])('%s is strict: an extra key such as a user id is refused', (_name, schema, input) => {
-    expect(schema.safeParse(input).success).toBe(true)
-    expect(schema.safeParse({ ...input, userId: 'u' }).success).toBe(false)
-  })
-
-  it('needs a uuid id to update', () => {
-    expect(updateTemplateSchema.safeParse(FIELDS).success).toBe(false)
-    expect(updateTemplateSchema.safeParse({ ...FIELDS, id: 'nope' }).success).toBe(false)
+  it('is strict: an extra key such as a user id is refused', () => {
+    expect(createTemplateSchema.safeParse(FIELDS).success).toBe(true)
+    expect(createTemplateSchema.safeParse({ ...FIELDS, userId: 'u' }).success).toBe(false)
   })
 
   it('refuses a bad name with the name rule', () => {
@@ -343,27 +337,20 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
     if (!ok) expect(result.error?.issues[0]?.message).toBe(TEMPLATE_DURATION_ERROR)
   })
 
-  it('keeps the all-day flag on create and update (#368)', () => {
+  it('keeps the all-day flag (#368)', () => {
     const allDay = { ...FIELDS, allDay: true, durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES }
     expect(createTemplateSchema.parse(allDay)).toMatchObject({ allDay: true })
-    expect(updateTemplateSchema.parse({ ...allDay, id: ID })).toMatchObject({ allDay: true })
   })
 
   it('refuses an all-day template with any length but the whole day, at the length (#368)', () => {
     for (const durationMinutes of [90, 1, ALL_DAY_TEMPLATE_DURATION_MINUTES - 1]) {
       const fields = { ...FIELDS, allDay: true, durationMinutes }
-      for (const result of [
-        createTemplateSchema.safeParse(fields),
-        updateTemplateSchema.safeParse({ ...fields, id: ID }),
-      ]) {
-        expect(result.success).toBe(false)
-        expect(result.error?.issues).toEqual([
-          expect.objectContaining({
-            path: ['durationMinutes'],
-            message: TEMPLATE_ALL_DAY_DURATION_ERROR,
-          }),
-        ])
-      }
+      expect(createTemplateSchema.safeParse(fields).error?.issues).toEqual([
+        expect.objectContaining({
+          path: ['durationMinutes'],
+          message: TEMPLATE_ALL_DAY_DURATION_ERROR,
+        }),
+      ])
     }
     expect(TEMPLATE_ALL_DAY_DURATION_ERROR).toBe('An all-day template lasts the whole day')
   })
@@ -371,13 +358,11 @@ describe('createTemplateSchema and updateTemplateSchema', () => {
   it('keeps a timed template a whole day long timed: only the flag makes it all-day', () => {
     const timed = { ...FIELDS, allDay: false, durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES }
     expect(createTemplateSchema.parse(timed)).toMatchObject({ allDay: false })
-    expect(updateTemplateSchema.parse({ ...timed, id: ID })).toMatchObject({ allDay: false })
   })
 
-  it('refuses a missing or non-boolean all-day flag, so an update never drops it', () => {
+  it('refuses a missing or non-boolean all-day flag', () => {
     const noAllDay = Object.fromEntries(Object.entries(FIELDS).filter(([key]) => key !== 'allDay'))
     expect(createTemplateSchema.safeParse(noAllDay).success).toBe(false)
-    expect(updateTemplateSchema.safeParse({ ...noAllDay, id: ID }).success).toBe(false)
     expect(createTemplateSchema.safeParse({ ...FIELDS, allDay: 'true' }).success).toBe(false)
   })
 
@@ -429,18 +414,9 @@ describe('template needs', () => {
     expect(createTemplateSchema.parse(FIELDS).needs).toEqual([])
   })
 
-  it('leaves the key out of an update that left it out, so the stored list is kept', () => {
-    expect(updateTemplateSchema.parse({ ...FIELDS, id: ID })).not.toHaveProperty('needs')
-    expect(updateTemplateSchema.parse({ ...FIELDS, id: ID, needs: [] }).needs).toEqual([])
-  })
-
   it('cleans each name and keeps the first of two that share a key', () => {
     const needs = ['  Yoga   mat ', 'yoga mat', 'Bench']
     expect(createTemplateSchema.parse({ ...FIELDS, needs }).needs).toEqual(['Yoga mat', 'Bench'])
-    expect(updateTemplateSchema.parse({ ...FIELDS, id: ID, needs }).needs).toEqual([
-      'Yoga mat',
-      'Bench',
-    ])
   })
 
   it('takes ten and refuses eleven', () => {
@@ -553,5 +529,210 @@ describe('missingGear', () => {
 
   it('reads no needs as nothing missing', () => {
     expect(missingGear(undefined, ['Desk'])).toEqual([])
+  })
+})
+
+describe('editTemplateSchema', () => {
+  const DETAILS = {
+    details: [NOTE, EXERCISE],
+    detailsSharedChanged: ['n1'],
+    detailsBase: { opened: ['n1'], edited: [] },
+  }
+
+  it('takes any one change alone, cleaned by the rules of a create', () => {
+    expect(editTemplateSchema.parse({ id: ID, name: ' Leg day ' })).toEqual({
+      id: ID,
+      name: 'Leg day',
+    })
+    expect(editTemplateSchema.parse({ id: ID, title: ' Gym ' })).toEqual({ id: ID, title: 'Gym' })
+    expect(editTemplateSchema.parse({ id: ID, color: null })).toEqual({ id: ID, color: null })
+    expect(editTemplateSchema.parse({ id: ID, details: DETAILS })).toEqual({
+      id: ID,
+      details: { ...DETAILS, details: [NOTE] },
+    })
+    expect(
+      editTemplateSchema.parse({
+        id: ID,
+        needs: { added: [' Yoga   mat ', 'yoga mat'], removed: [] },
+      }),
+    ).toEqual({ id: ID, needs: { added: ['Yoga mat'], removed: [] } })
+    expect(editTemplateSchema.parse({ id: ID })).toEqual({ id: ID })
+  })
+
+  it('refuses a list of blocks that does not say what changed in it', () => {
+    expect(editTemplateSchema.safeParse({ id: ID, details: [NOTE] }).success).toBe(false)
+    for (const key of Object.keys(DETAILS)) {
+      const details = Object.fromEntries(Object.entries(DETAILS).filter(([name]) => name !== key))
+      expect(editTemplateSchema.safeParse({ id: ID, details }).success).toBe(false)
+    }
+  })
+
+  it('takes the length and All day only together, and an all-day one a whole day long', () => {
+    const time = { allDay: true, durationMinutes: ALL_DAY_TEMPLATE_DURATION_MINUTES }
+    expect(editTemplateSchema.parse({ id: ID, time })).toEqual({ id: ID, time })
+    expect(editTemplateSchema.safeParse({ id: ID, time: { allDay: true } }).success).toBe(false)
+    expect(editTemplateSchema.safeParse({ id: ID, time: { durationMinutes: 30 } }).success).toBe(
+      false,
+    )
+    const short = editTemplateSchema.safeParse({ id: ID, time: { ...time, durationMinutes: 30 } })
+    expect(short.error?.issues[0]?.message).toBe(TEMPLATE_ALL_DAY_DURATION_ERROR)
+  })
+
+  it('is strict, down to a template sent whole, and needs a uuid id', () => {
+    expect(editTemplateSchema.safeParse({ id: ID, title: 'Gym', userId: 'u' }).success).toBe(false)
+    expect(editTemplateSchema.safeParse({ id: ID, ...TEMPLATE }).success).toBe(false)
+    expect(editTemplateSchema.safeParse({ title: 'Gym' }).success).toBe(false)
+    expect(editTemplateSchema.safeParse({ id: 'nope', title: 'Gym' }).success).toBe(false)
+  })
+})
+
+const TEMPLATE = {
+  name: 'Leg day',
+  title: 'Gym',
+  durationMinutes: 90,
+  allDay: false,
+  color: 'green',
+  details: [NOTE, CHECKLIST],
+  needs: ['Bench'],
+}
+
+describe('changedTemplate', () => {
+  it('is empty when nothing changed, whatever spaces the stored words end in', () => {
+    expect(changedTemplate(TEMPLATE, { ...TEMPLATE, title: 'Gym ' })).toEqual({})
+  })
+
+  it('names each changed field alone', () => {
+    expect(changedTemplate({ ...TEMPLATE, name: 'Legs' }, TEMPLATE)).toEqual({ name: 'Legs' })
+    expect(changedTemplate({ ...TEMPLATE, title: 'Squats' }, TEMPLATE)).toEqual({ title: 'Squats' })
+    expect(changedTemplate({ ...TEMPLATE, color: null }, TEMPLATE)).toEqual({ color: null })
+  })
+
+  it('names the length and All day together', () => {
+    expect(changedTemplate({ ...TEMPLATE, durationMinutes: 30 }, TEMPLATE)).toEqual({
+      time: { allDay: false, durationMinutes: 30 },
+    })
+  })
+
+  it('names the gear added and removed', () => {
+    expect(changedTemplate({ ...TEMPLATE, needs: ['Rope'] }, TEMPLATE)).toEqual({
+      needs: { added: ['Rope'], removed: ['Bench'] },
+    })
+  })
+
+  it('sends the blocks with what was done to them', () => {
+    const details = [{ ...NOTE, text: 'Bring two' }, { ...CHECKLIST, shared: true }, LINK]
+    expect(changedTemplate({ ...TEMPLATE, details }, TEMPLATE)).toEqual({
+      details: {
+        details,
+        detailsSharedChanged: ['c1'],
+        detailsBase: { opened: ['n1', 'c1'], edited: ['n1'] },
+      },
+    })
+  })
+})
+
+describe('mergeTemplateDetails', () => {
+  const note = (id: string, text = id, shared = false): DetailBlock => ({
+    id,
+    kind: 'note',
+    text,
+    shared,
+  })
+  const [A, B, C] = [note('a'), note('b'), note('c')]
+
+  /** What is stored after a form that opened on `opened` saves `typed`. */
+  function merged(
+    typed: readonly DetailBlock[],
+    opened: readonly DetailBlock[],
+    stored: readonly DetailBlock[],
+  ): DetailBlock[] | null {
+    const { details } = changedTemplate(
+      { ...TEMPLATE, details: typed },
+      { ...TEMPLATE, details: opened },
+    )
+    return mergeTemplateDetails(editTemplateSchema.parse({ id: ID, details }).details!, stored)
+  }
+
+  it("keeps an edited block's Shared as stored when it was set on another page", () => {
+    const opened = [note('a', 'a', true), B]
+    expect(merged([note('a', 'typed', true), B], opened, [A, B])).toEqual([note('a', 'typed'), B])
+    expect(merged([note('a', 'typed'), B], [A, B], [note('a', 'a', true), B])).toEqual([
+      note('a', 'typed', true),
+      B,
+    ])
+  })
+
+  it('takes the Shared switched in this form, over an edit and over a change elsewhere', () => {
+    expect(merged([note('a', 'typed', true), B], [A, B], [A, B])).toEqual([
+      note('a', 'typed', true),
+      B,
+    ])
+    expect(merged([note('a', 'a', true), B], [A, B], [note('a', 'elsewhere'), B])).toEqual([
+      note('a', 'elsewhere', true),
+      B,
+    ])
+  })
+
+  it('keeps a block left alone here as stored: changed or gone', () => {
+    expect(merged([A, note('b', 'typed')], [A, B], [note('a', 'elsewhere'), B])).toEqual([
+      note('a', 'elsewhere'),
+      note('b', 'typed'),
+    ])
+    expect(merged([A, note('b', 'typed')], [A, B], [B])).toEqual([note('b', 'typed')])
+  })
+
+  it('keeps a block added elsewhere and leaves out one removed here', () => {
+    expect(merged([B], [A, B], [A, B, C])).toEqual([B, C])
+  })
+
+  it('keeps the stored order when the order was left alone here', () => {
+    expect(merged([A, note('b', 'typed'), C], [A, B, C], [C, B, A])).toEqual([
+      C,
+      note('b', 'typed'),
+      A,
+    ])
+  })
+
+  it('stores the order changed here', () => {
+    expect(merged([C, A, B], [A, B, C], [A, B, C])).toEqual([C, A, B])
+    expect(merged([B, A], [A, B], [note('a', 'elsewhere'), B, C])).toEqual([
+      B,
+      note('a', 'elsewhere'),
+      C,
+    ])
+  })
+
+  it('puts a new block before the one it was put before here, or last', () => {
+    const mine = note('mine')
+    expect(merged([A, mine, B], [A, B], [C, A, B])).toEqual([C, A, mine, B])
+    expect(merged([A, B, mine], [A, B], [B, A, C])).toEqual([B, A, C, mine])
+    expect(merged([A, mine, B, C], [A, B, C], [A, C])).toEqual([A, mine, C])
+  })
+
+  it('is null when both together are over the limit', () => {
+    const typed = [A, ...Array.from({ length: 19 }, (_, index) => note(`mine-${index}`))]
+    expect(merged(typed, [A], [A, B])).toBeNull()
+  })
+})
+
+describe('mergeTemplateNeeds', () => {
+  it('adds and removes by gear key over the names stored now', () => {
+    expect(mergeTemplateNeeds({ added: ['Rope'], removed: ['bench'] }, ['Mat', 'Bench'])).toEqual([
+      'Mat',
+      'Rope',
+    ])
+    expect(mergeTemplateNeeds({ added: ['mat'], removed: [] }, ['Mat'])).toEqual(['Mat'])
+  })
+
+  it('is null when both together are over the limit', () => {
+    const full = gearNames(MAX_TEMPLATE_NEEDS)
+    expect(mergeTemplateNeeds({ added: ['Rope'], removed: [] }, full)).toBeNull()
+  })
+})
+
+describe('storedTemplate', () => {
+  it('reads details and needs again by their rules', () => {
+    const row = { id: ID, ...TEMPLATE, details: 'x' as never, needs: ['Bench', 7] as never }
+    expect(storedTemplate(row)).toEqual({ id: ID, ...TEMPLATE, details: [], needs: ['Bench'] })
   })
 })

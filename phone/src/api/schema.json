@@ -430,7 +430,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "A UTC instant with milliseconds: 2027-01-04T15:30:00.000Z"
+          "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
         },
         "endAt": {
           "type": "string",
@@ -508,7 +508,7 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-                  "description": "A UTC instant with milliseconds: 2027-01-04T15:30:00.000Z"
+                  "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
                 },
                 { "type": "null" }
               ]
@@ -519,7 +519,7 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-                  "description": "A UTC instant with milliseconds: 2027-01-04T15:30:00.000Z"
+                  "description": "A UTC instant with milliseconds, in the year 1900 or later: 2027-01-04T15:30:00.000Z"
                 },
                 { "type": "null" }
               ]
@@ -1121,7 +1121,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+          "description": "The moment the person tapped, a UTC instant with milliseconds, in the year 1900 or later. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "answer", "checkedInAt"],
@@ -1143,7 +1143,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
+          "description": "The moment the person tapped, a UTC instant with milliseconds, in the year 1900 or later. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "routeId", "results", "checkedInAt"],

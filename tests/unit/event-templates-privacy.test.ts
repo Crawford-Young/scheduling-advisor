@@ -480,13 +480,7 @@ describe('event templates privacy: no template server module takes a user id', (
         .map((statement) => statement.name?.text),
     )
     expect(exported).toEqual([
-      [
-        'saveEventAsTemplate',
-        'renameTemplate',
-        'deleteTemplate',
-        'createTemplate',
-        'updateTemplate',
-      ],
+      ['saveEventAsTemplate', 'renameTemplate', 'deleteTemplate', 'createTemplate', 'editTemplate'],
       ['getMyTemplates'],
       ['getCyTemplates', 'applyCyTemplate'],
     ])

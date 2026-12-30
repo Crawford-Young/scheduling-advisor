@@ -11,6 +11,7 @@ import {
   type Dose,
   type SessionItem,
 } from '@/lib/schemas/session-plan'
+import { NOT_A_NUMBER, boxText, parseTypedNumber } from '@/lib/typed-number'
 
 export type CheckInInputMode = 'numeric' | 'decimal'
 
@@ -54,7 +55,8 @@ interface CheckInDraftError {
 export type BuildCheckInResult = CheckInBuilt | CheckInDraftError
 
 const WHOLE_NUMBER = /^\d+$/
-const DECIMAL_NUMBER = /^\d+(\.\d+)?$/
+/** A check-in refuses a decimal left unfinished, "2." or "2,". */
+const TRAILING_MARK = /[.,]$/
 const OUT_OF_RANGE_ERROR = 'Some numbers are too large to save.'
 
 function sideLabels(prefix: string, count: number, perSide: boolean | undefined): CheckInField[] {
@@ -145,7 +147,7 @@ export function initialItemDraft(item: SessionItem, saved: CheckInResult | undef
     actual?.kind === 'sets' || actual?.kind === 'hold' ? (actual.weight ?? '') : undefined
   return {
     status: saved?.status ?? null,
-    values: planned.map((value, i) => String(savedValues[i] ?? value)),
+    values: planned.map((value, i) => boxText(savedValues[i] ?? value)),
     weight: savedWeight ?? plannedWeight,
     note: saved?.note ?? '',
   }
@@ -182,14 +184,35 @@ export function markDoneIfUnset(draft: ItemDraft): ItemDraft {
   return draft.status === null ? { ...draft, status: 'done' } : draft
 }
 
-function parseValues(dose: Dose, values: readonly string[]): number[] | null {
-  const fields = checkInFieldGroup(dose).fields
+/** Digits with a mark or a space around them: "7.5", ",5", "1,000", "30,". */
+const MARKED_NUMBER = /^[.,]?\d[\d\s.,']*$/
+const NOT_WHOLE = 'Enter a whole number in each field'
+
+/** Text that is no number: its own refusal, or none when the form's general one fits. */
+interface UnreadValue {
+  readonly error?: string
+}
+
+/** One typed field: a whole number, or what `parseTypedNumber` reads where decimals fit. */
+function parseValue(field: CheckInField, typed: string): number | UnreadValue {
+  const text = typed.trim()
+  if (field.inputMode === 'numeric') {
+    if (WHOLE_NUMBER.test(text)) return Number(text)
+    return MARKED_NUMBER.test(text) ? { error: NOT_WHOLE } : {}
+  }
+  if (TRAILING_MARK.test(text)) return {}
+  const parsed = parseTypedNumber(text)
+  if ('value' in parsed) return parsed.value < 0 ? {} : parsed.value
+  return parsed.error === NOT_A_NUMBER ? {} : parsed
+}
+
+/** An item's numbers, or its refusal when the typed text has one of its own. */
+function parseValues(dose: Dose, values: readonly string[]): number[] | UnreadValue {
   const numbers: number[] = []
-  for (const [i, field] of fields.entries()) {
-    const text = (values[i] ?? '').trim()
-    const pattern = field.inputMode === 'decimal' ? DECIMAL_NUMBER : WHOLE_NUMBER
-    if (!pattern.test(text)) return null
-    numbers.push(Number(text))
+  for (const [i, field] of checkInFieldGroup(dose).fields.entries()) {
+    const value = parseValue(field, values[i] ?? '')
+    if (typeof value !== 'number') return value
+    numbers.push(value)
   }
   return numbers
 }
@@ -235,9 +258,10 @@ export function buildCheckInResults(
       continue
     }
     const numbers = parseValues(item.dose, draft.values)
-    if (numbers === null) {
+    if (!Array.isArray(numbers)) {
+      const reason = numbers.error ?? 'Enter a number of 0 or more in each field'
       return {
-        error: `Enter a number of 0 or more in each field for ${item.name}.`,
+        error: `${reason} for ${item.name}.`,
         itemId: item.id,
       }
     }

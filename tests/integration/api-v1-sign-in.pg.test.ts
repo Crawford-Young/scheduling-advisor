@@ -42,7 +42,13 @@ vi.mock('@/lib/redis', async (importOriginal) => {
 
 import { eq } from 'drizzle-orm'
 import { PUT as putCheckIn } from '@/app/api/v1/events/[eventId]/check-in/route'
-import { GET as getEvent } from '@/app/api/v1/events/[eventId]/route'
+import {
+  DELETE as deleteEvent,
+  GET as getEvent,
+  PATCH as patchEvent,
+} from '@/app/api/v1/events/[eventId]/route'
+import { GET as getDeletePreview } from '@/app/api/v1/events/[eventId]/series-delete-preview/route'
+import { POST as postEvent } from '@/app/api/v1/events/route'
 import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
 import { GET as getSchedule } from '@/app/api/v1/schedule/route'
@@ -50,7 +56,7 @@ import { GET as getBlockedSites } from '@/app/api/site-blocking/route'
 import { GET as authorize } from '@/app/oauth/authorize/route'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events, oauthGrants, oauthTokens, users } from '@/db/schema'
+import { checkIns, events, eventSeries, oauthGrants, oauthTokens, users } from '@/db/schema'
 import type { API_ROUTES } from '@/lib/api-v1/contract'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import { revokeConnection } from '@/server/actions/oauth-connections'
@@ -190,6 +196,12 @@ const CHECK_IN = {
   checkedInAt: '2026-05-10T10:05:00.000Z',
 } as const
 
+const NEW_EVENT = '6cc00000-0000-4000-8000-0000000006cc'
+const SWIM_TIME = {
+  startAt: '2027-05-10T09:00:00.000Z',
+  endAt: '2027-05-10T10:00:00.000Z',
+} as const
+
 type AskRoute = (token: string, eventId: string) => Promise<Response>
 
 function apiRequest(path: string, token: string, init: RequestInit = {}): Request {
@@ -212,6 +224,33 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
       }),
       { params: Promise.resolve({ eventId }) },
     ),
+  createEvent: (token) =>
+    postEvent(
+      apiRequest('/events', token, {
+        method: 'POST',
+        body: JSON.stringify({ id: NEW_EVENT, title: 'Row', ...SWIM_TIME }),
+      }),
+    ),
+  editEvent: (token, eventId) =>
+    patchEvent(
+      apiRequest(`/events/${eventId}`, token, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          scope: 'event',
+          title: 'Row',
+          timeSeen: { ...SWIM_TIME, allDay: false },
+        }),
+      }),
+      { params: Promise.resolve({ eventId }) },
+    ),
+  deleteEvent: (token, eventId) =>
+    deleteEvent(apiRequest(`/events/${eventId}?scope=event`, token, { method: 'DELETE' }), {
+      params: Promise.resolve({ eventId }),
+    }),
+  getSeriesDeletePreview: (token, eventId) =>
+    getDeletePreview(apiRequest(`/events/${eventId}/series-delete-preview`, token), {
+      params: Promise.resolve({ eventId }),
+    }),
 }
 
 function askMcp(token: string): Promise<Response> {
@@ -345,15 +384,28 @@ describe('one client’s token at another’s endpoint', () => {
   })
 
   it.each(Object.entries(ASK))('the extension’s gets nothing from %s', async (_route, ask) => {
+    const [series] = await db
+      .insert(eventSeries)
+      .values({
+        userId: PAID,
+        title: 'Swim',
+        freq: 'weekly',
+        weekdays: [1],
+        startMinutes: 540,
+        durationMin: 60,
+        timeZone: 'UTC',
+      })
+      .returning({ id: eventSeries.id })
     const [event] = await db
       .insert(events)
       .values({
         userId: PAID,
+        seriesId: series!.id,
         title: 'Swim',
-        startAt: new Date('2027-05-10T09:00:00Z'),
-        endAt: new Date('2027-05-10T10:00:00Z'),
+        startAt: new Date(SWIM_TIME.startAt),
+        endAt: new Date(SWIM_TIME.endAt),
       })
-      .returning({ id: events.id })
+      .returning()
     const { token } = await tokenFor(PAID, BLOCKER)
     expect((await askBlocker(token)).status).toBe(HTTP_OK)
     const refused = await ask(token, event!.id)
@@ -362,10 +414,13 @@ describe('one client’s token at another’s endpoint', () => {
       error: { code: 'unauthorized', message: 'Sign in again' },
     })
     expect(await db.select().from(checkIns)).toEqual([])
+    expect(await db.select().from(events)).toEqual([event])
     // The app's own token gets an answer to the very same request.
     const app = await tokenFor(PAID)
     expect((await ask(app.token, event!.id)).status).toBe(HTTP_OK)
+    await db.delete(checkIns)
     await db.delete(events)
+    await db.delete(eventSeries)
   })
 
   it('its refresh asks for nothing wider, and no other client can use it', async () => {

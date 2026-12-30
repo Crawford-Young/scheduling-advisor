@@ -377,14 +377,13 @@ describe('buildCheckInResults', () => {
     ).toEqual({ error: 'Choose Done, Partly or Skipped for Plank.', itemId: 'plank' })
   })
 
-  it('rejects a blank, negative, fractional-where-whole or non-numeric field', () => {
+  it('rejects a blank, negative, or non-numeric field', () => {
     const error = {
       error: 'Enter a number of 0 or more in each field for Goblet squat.',
       itemId: 'goblet',
     }
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '-1', '8'] })])).toEqual(error)
-    expect(buildCheckInResults([SETS], [draft({ values: ['8', '7.5', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', 'abc', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '8'] })])).toEqual(error)
   })
@@ -403,5 +402,51 @@ describe('buildCheckInResults', () => {
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '8', '9999'] })])).toEqual({
       error: 'Some numbers are too large to save.',
     })
+  })
+})
+
+describe('buildCheckInResults — typed minutes', () => {
+  const typed = (value: string): ReturnType<typeof buildCheckInResults> =>
+    buildCheckInResults([DURATION], [draft({ status: 'done', values: [value], weight: '' })])
+
+  it.each(['22,5', '22.5'])('reads %s as 22.5', (value) => {
+    expect(typed(value)).toMatchObject({ results: [{ actual: { minutes: 22.5 } }] })
+  })
+
+  it('says what to type for a number that reads two ways', () => {
+    expect(typed('1,000')).toEqual({
+      error: 'Write 1000 or 1 instead of 1,000 for Walk.',
+      itemId: 'walk',
+    })
+  })
+
+  it.each([
+    ['30,5', 'Enter a whole number in each field for Plank.'],
+    ['30.5', 'Enter a whole number in each field for Plank.'],
+    ['1,234', 'Enter a whole number in each field for Plank.'],
+    ['30,', 'Enter a whole number in each field for Plank.'],
+    [',5', 'Enter a whole number in each field for Plank.'],
+    ['1 000', 'Enter a whole number in each field for Plank.'],
+    ['-1,000', 'Enter a number of 0 or more in each field for Plank.'],
+  ])('refuses %s in a whole-number field, saying why', (value, error) => {
+    expect(buildCheckInResults([HOLD], [draft({ status: 'done', values: [value, '30'] })])).toEqual(
+      { error, itemId: HOLD.id },
+    )
+  })
+
+  it('pre-fills planned minutes so that they read back as planned', () => {
+    const planned = item({ id: 'walk', name: 'Walk', dose: { kind: 'duration', minutes: 1.125 } })
+    const started = { ...initialItemDraft(planned, undefined), status: 'done' as const }
+    expect(buildCheckInResults([planned], [started])).toMatchObject({
+      results: [{ actual: { minutes: 1.125 } }],
+    })
+  })
+})
+
+describe('buildCheckInResults — minutes that are no number', () => {
+  it.each(['', 'abc', '-5'])('refuses %j in the field’s own words', (value) => {
+    expect(
+      buildCheckInResults([DURATION], [draft({ status: 'done', values: [value], weight: '' })]),
+    ).toEqual({ error: 'Enter a number of 0 or more in each field for Walk.', itemId: 'walk' })
   })
 })

@@ -178,7 +178,7 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
 
   return {
     profile: {
-      id: id(0, 1),
+      id: 'demo',
       name: null,
       timeZone,
       massUnit: 'kg',

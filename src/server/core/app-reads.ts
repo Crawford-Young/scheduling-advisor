@@ -22,6 +22,7 @@ import { NOT_FOUND } from '@/lib/refusals'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekKey } from '@/lib/weekly-fit'
+import { appAccountId } from '@/server/core/app-account-id'
 import { toApiCheckIn } from '@/server/core/app-check-in-shape'
 import {
   READ_FAILED,
@@ -103,6 +104,7 @@ export async function getAppProfileFor(userId: string): Promise<ReadResult<ApiPr
     if (user === undefined) return { error: READ_FAILED }
     return {
       data: {
+        id: appAccountId(userId),
         name: user.name,
         timeZone: resolveViewerTimeZone(user.timezone),
         massUnit: user.massUnit,

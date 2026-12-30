@@ -7,12 +7,6 @@ import { dayOverridesSchema, type CalendarDayOverrides } from '@/lib/schemas/cal
 export const DEFAULT_WAKE_MINUTES = 420
 export const DEFAULT_SLEEP_MINUTES = 1380
 
-// TimeInput has no 24:00 representation — the latest displayable/persistable sleep time is
-// 23:59. Rows migrated from the old hour-24 (1440) sleep value clamp down to this on seed.
-// Lives here (not in the client form module): server components importing consts from a
-// 'use client' module receive client-reference proxies, not values (Math.min(x, proxy) = NaN).
-export const MAX_DISPLAY_MINUTES = 1439
-
 const DAYS_PER_WEEK = 7
 const MINUTES_PER_HOUR = 60
 
