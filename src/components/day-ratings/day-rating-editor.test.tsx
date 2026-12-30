@@ -417,6 +417,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'slept well and walked',
           expectedRating: 3,
+          noteFrom: 'slept well',
         })
       })
 
@@ -430,6 +431,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: '',
           expectedRating: 3,
+          noteFrom: 'slept well',
         })
       })
 
@@ -479,6 +481,8 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk home',
           expectedRating: 3,
+          noteFrom: null,
+          noteSent: 'long walk',
         })
       })
 
@@ -526,6 +530,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk',
           expectedRating: 3,
+          noteFrom: null,
         })
         setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
         const took = renderEditor(3)
@@ -539,6 +544,7 @@ describe('DayRatingEditor', () => {
           rating: 5,
           note: 'home',
           expectedRating: 5,
+          noteFrom: null,
         })
       })
 
@@ -581,6 +587,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk home',
           expectedRating: 3,
+          noteFrom: 'long walk',
         })
       })
     })

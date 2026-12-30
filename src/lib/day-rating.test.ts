@@ -17,6 +17,7 @@ import {
   birthYearSchema,
   clearDayRatingSchema,
   dayNoteSchema,
+  holdsDayNote,
   dayRatingDateError,
   daysBefore,
   isDayRating,
@@ -162,6 +163,41 @@ describe('setDayRatingSchema expectedRating', () => {
 
   it.each([[0], [6], [2.5], ['3'], [null]])('refuses %j', (expectedRating) => {
     expect(setDayRatingSchema.safeParse({ ...base, expectedRating }).success).toBe(false)
+  })
+})
+
+describe('setDayRatingSchema noteFrom and noteSent', () => {
+  const base = { date: '2026-12-07', rating: 3, note: 'new', expectedRating: 3 }
+
+  it('reads both through the note rule', () => {
+    expect(setDayRatingSchema.parse({ ...base, noteFrom: ' old ', noteSent: ' ' })).toEqual({
+      ...base,
+      noteFrom: 'old',
+      noteSent: null,
+    })
+    expect('noteFrom' in setDayRatingSchema.parse(base)).toBe(false)
+  })
+
+  it.each([
+    [{ date: base.date, rating: 3, expectedRating: 3, noteFrom: null }],
+    [{ date: base.date, rating: 3, note: 'new', noteFrom: null }],
+    [{ ...base, noteSent: 'a' }],
+    [{ ...base, noteFrom: 'a'.repeat(MAX_DAY_NOTE_LENGTH + 1) }],
+  ])('refuses a started-from note without its write: %j', (input) => {
+    expect(setDayRatingSchema.safeParse(input).success).toBe(false)
+  })
+})
+
+describe('holdsDayNote', () => {
+  it.each([
+    ['a', 'a', true],
+    ['other\na', 'a', true],
+    ['data', 'a', false],
+    [null, 'a', false],
+    [null, null, true],
+    ['other', null, false],
+  ])('%j holds %j: %s', (stored, typed, held) => {
+    expect(holdsDayNote(stored, typed)).toBe(held)
   })
 })
 

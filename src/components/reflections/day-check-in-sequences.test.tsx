@@ -864,7 +864,10 @@ describe('DayCheckIn: the day’s note against the last read', () => {
     return screen.getByRole('textbox', { name: /note for today/i })
   }
 
-  beforeEach(() => rateMock.mockReset().mockResolvedValue({ data: {} } as never))
+  // Braces: a function returned from here would be called as the test's cleanup.
+  beforeEach(() => {
+    rateMock.mockReset().mockResolvedValue({ data: {} } as never)
+  })
 
   it.each(['Save check-in', 'Save note'])(
     'typed text stays when %s is refused for a changed day, and is stored next',
@@ -896,8 +899,84 @@ describe('DayCheckIn: the day’s note against the last read', () => {
     rerender(React.cloneElement(next, { reflection }))
     expect(dayNote()).toHaveValue('Next day')
     expect(rateMock.mock.calls).toEqual([
-      [{ date: DATE, rating: 3, note: 'Mine', expectedRating: 3 }],
+      [{ date: DATE, rating: 3, note: 'Mine', expectedRating: 3, noteFrom: 'Old' }],
     ])
+  })
+
+  /**
+   * The day as the server holds it. A press replaces the note; a save made on
+   * its own keeps another one (`mergedNote`, src/server/core/day-ratings.ts).
+   */
+  function noteServer(note: string): { note: string } {
+    const row = { note }
+    rateMock.mockImplementation(async (input) => {
+      const sent = input as { note: string; noteFrom?: string; noteSent?: string }
+      const answer = { date: DATE, rating: 3 as const }
+      if (sent.noteFrom === undefined) {
+        row.note = sent.note
+        return { data: answer }
+      }
+      const lines = row.note.split('\n')
+      if (row.note === sent.noteFrom || row.note === sent.noteSent) row.note = sent.note
+      else if (sent.note === '') return { data: { ...answer, note: row.note } }
+      else if (lines.at(-1) === sent.noteSent)
+        row.note = [...lines.slice(0, -1), sent.note].join('\n')
+      else if (lines.at(-1) !== sent.note) row.note += `\n${sent.note}`
+      return { data: { ...answer, note: row.note } }
+    })
+    return row
+  }
+  const hide = (): Promise<void> =>
+    act(async () => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+
+  it('hide, more text, hide, press: another device’s note stays with this one', async () => {
+    const row = noteServer('Theirs')
+    render(rated(3, 'Old'))
+    type(dayNote(), 'Mine')
+    await hide()
+    expect(row.note).toBe('Theirs\nMine')
+    expect(dayNote()).toHaveValue('Theirs\nMine')
+    expect(status()).not.toBe('Not saved yet.')
+    type(dayNote(), 'Theirs\nMine, more')
+    await hide()
+    expect(row.note).toBe('Theirs\nMine, more')
+    type(dayNote(), 'Only this')
+    await press()
+    expect(row.note).toBe('Only this')
+  })
+
+  it('leaving with a stale note keeps both, the text once', async () => {
+    const row = noteServer('Theirs')
+    const { unmount } = render(rated(3, 'Old'))
+    type(dayNote(), 'Mine')
+    await hide()
+    await act(async () => unmount())
+    expect(row.note).toBe('Theirs\nMine')
+    expect(rateMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['clears the text saved just before', null, ''],
+    ['leaves a note written since', 'Theirs', 'Theirs'],
+  ])('a note emptied and left before its save answers %s', async (_name, since, left) => {
+    const row = noteServer('Old')
+    const { unmount } = render(rated(3, 'Old'))
+    type(dayNote(), 'Mine')
+    const server = rateMock.getMockImplementation()!
+    let land: () => void = () => {}
+    rateMock.mockImplementationOnce(async (input) => {
+      const answered = await server(input)
+      if (since !== null) row.note = since
+      await new Promise<void>((resolve) => (land = resolve))
+      return answered
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
+    type(dayNote(), '')
+    await act(async () => unmount())
+    await act(async () => land())
+    expect(row.note).toBe(left)
   })
 
   it('typed text stays, unsaved, when its write is refused and the answers save', async () => {
