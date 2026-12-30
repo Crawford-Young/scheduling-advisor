@@ -421,6 +421,35 @@ describe.each([
     expect(button(/^Deny/)).toHaveFocus()
   })
 
+  it.each([
+    ['Enter in the box', (): HTMLElement => question()],
+    ['Send', (): HTMLElement => button(/^Send$/)],
+  ])('moves focus to "Declined" after %s', async (_, from) => {
+    const user = userEvent.setup()
+    render(card())
+    button(/^Deny/).focus()
+    await user.keyboard('{Enter}')
+    from().focus()
+    await user.keyboard('{Enter}')
+    const target = screen.getByText('Declined').closest('[tabindex="-1"]')
+    expect(target).toHaveFocus()
+    // The wrapper, not the badge: a focused badge draws a ring.
+    expect(target).toHaveClass('outline-none')
+  })
+
+  it('leaves focus alone on a Send pressed with focus outside the card', () => {
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        {card()}
+      </>,
+    )
+    fireEvent.click(button(/^Deny/))
+    button(/^Elsewhere$/).focus()
+    fireEvent.click(button(/^Send$/))
+    expect(button(/^Elsewhere$/)).toHaveFocus()
+  })
+
   it('leaves focus alone on a Cancel pressed with focus outside the card', () => {
     render(
       <>

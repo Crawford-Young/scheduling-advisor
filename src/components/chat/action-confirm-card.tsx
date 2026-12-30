@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent } from '@/lib/ui'
@@ -68,6 +69,7 @@ export function ActionConfirmCard({
   const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
   const cardRef = React.useRef<HTMLDivElement>(null)
   const denyRef = React.useRef<HTMLButtonElement>(null)
+  const declinedRef = React.useRef<HTMLDivElement>(null)
   const [submitting, setSubmitting] = React.useState(false)
   const [refusal, setRefusal] = React.useState<string | null>(null)
 
@@ -108,7 +110,10 @@ export function ActionConfirmCard({
   }
 
   function handleSend(): void {
-    setState('denied')
+    const hadFocus = cardRef.current?.contains(document.activeElement)
+    // Drawn at once: the box and the buttons go, and "Declined" takes their focus.
+    flushSync(() => setState('denied'))
+    if (hadFocus) declinedRef.current?.focus()
     onDeny(reason)
   }
 
@@ -169,9 +174,12 @@ export function ActionConfirmCard({
                 Confirmed
               </Badge>
             ) : (
-              <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-                Declined
-              </Badge>
+              // The wrapper takes the focus: a focused Badge draws a ring.
+              <div ref={declinedRef} tabIndex={-1} className="flex shrink-0 outline-none">
+                <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
+                  Declined
+                </Badge>
+              </div>
             )}
           </div>
 
