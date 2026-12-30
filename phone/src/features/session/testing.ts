@@ -77,6 +77,7 @@ export function eventWith(plan: Plan | null, fields: Partial<EventDetail> = {}):
     hasPlan: plan !== null,
     checkIn: null,
     color: null,
+    colorHex: null,
     description: null,
     plan,
     ...fields,
