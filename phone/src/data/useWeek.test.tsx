@@ -40,6 +40,7 @@ function event(id: string, startAt: string): ScheduleEvent {
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
   }
 }
 
