@@ -21,9 +21,12 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
   SESSION_CHECK_IN_ERROR,
+  WHOLE_EVENT_ITEM_ID,
+  saveDayCheckInChangesSchema,
   saveDayCheckInSchema,
   wholeEventResults,
-  type SaveDayCheckInInput,
+  type DayAnswer,
+  type DayCheckInChange,
 } from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 import { CHECK_IN_GONE_ERROR, CHECK_IN_SAVE_FAILED, NO_TIME } from '@/lib/refusals'
@@ -47,6 +50,9 @@ export type SaveDayCheckInResult = DayCheckInSaved | Failure
 export { CHECK_IN_GONE_ERROR }
 
 export const EVENT_NOT_FOUND = 'Event not found'
+/** A note was sent for an event whose stored answer is gone: the page is out of date. */
+export const DAY_CHECK_IN_GONE_ERROR =
+  'This check-in changed since the page loaded. Check it and save again.'
 /** What a caller held to the check-in window hears for an event outside it. Names no time. */
 export const CHECK_IN_WINDOW_ERROR =
   'This event cannot be checked in from here. Ask the person to check in in the Cybond app.'
@@ -372,6 +378,82 @@ interface CheckedInEvent {
   readonly startAt: Date | null
 }
 
+/** An entry that names its answer; an undefined note is kept as stored. */
+interface AnsweredEntry extends DayCheckInChange {
+  readonly answer: DayAnswer
+}
+
+/** An entry that names its note alone. */
+interface NoteEntry {
+  readonly eventId: string
+  readonly note: string
+}
+
+/** The upsert's results; for the events in `keepNote`, with the note already stored. */
+function resultsToStore(keepNote: readonly string[]): SQL {
+  const sent = sql.raw('excluded.results')
+  if (keepNote.length === 0) return sent
+  const storedNote = sql`${checkIns.results} -> 0 -> 'note'`
+  return sql`case when ${inArray(checkIns.eventId, [...keepNote])} and ${storedNote} is not null
+    then jsonb_set(${sent}, '{0,note}', ${storedNote}) else ${sent} end`
+}
+
+/** The caller's own day answers on `eventIds`: the rows a note alone can go in. */
+function wholeEventAnswers(userId: string, eventIds: readonly string[]): SQL | undefined {
+  return and(
+    eq(checkIns.userId, userId),
+    inArray(checkIns.eventId, [...eventIds]),
+    isNull(checkIns.routeId),
+    sql`${checkIns.results} -> 0 ->> 'itemId' = ${WHOLE_EVENT_ITEM_ID}`,
+  )
+}
+
+/** Whether every note has an answer to go in: asked before any of them is written. */
+async function everyNoteHasAnswer(userId: string, notes: readonly NoteEntry[]): Promise<boolean> {
+  if (notes.length === 0) return true
+  const ids = notes.map((note) => note.eventId)
+  const rows = await db
+    .select({ eventId: checkIns.eventId })
+    .from(checkIns)
+    .where(wholeEventAnswers(userId, ids))
+  return rows.length === notes.length
+}
+
+/**
+ * Writes each note into its stored whole-event answer, which it neither reads
+ * back nor changes, and gives the check-in the event's current start and
+ * series. Answers whether every one had an answer to go in; it stops at the
+ * first that did not, and the notes before it stay written.
+ */
+async function saveNotes(
+  userId: string,
+  notes: readonly NoteEntry[],
+  byId: ReadonlyMap<string, CheckedInEvent>,
+  now: Date,
+): Promise<boolean> {
+  for (const { eventId, note } of notes) {
+    // The series lock first, as in `saveAnswers`: the write may name a new series.
+    const [, written] = await db.batch([
+      lockSeriesOfEvents(userId, [eventId]),
+      db
+        .update(checkIns)
+        .set({
+          results:
+            note === ''
+              ? sql`${checkIns.results} #- '{0,note}'`
+              : sql`jsonb_set(${checkIns.results}, '{0,note}', to_jsonb(${note}::text))`,
+          seriesId: currentSeriesId(userId, eventId),
+          occurredAt: byId.get(eventId)!.startAt!,
+          updatedAt: now,
+        })
+        .where(wholeEventAnswers(userId, [eventId]))
+        .returning({ id: checkIns.id }),
+    ])
+    if (written.length === 0) return false
+  }
+  return true
+}
+
 /**
  * Upserts one route-less `check_ins` row per entry and answers whether every
  * one was written. Each entry's event must be in `byId`, with a start time.
@@ -379,12 +461,14 @@ interface CheckedInEvent {
  */
 async function saveAnswers(
   userId: string,
-  entries: SaveDayCheckInInput['entries'],
+  entries: readonly AnsweredEntry[],
   byId: ReadonlyMap<string, CheckedInEvent>,
   now: Date,
   keepDid: boolean,
 ): Promise<boolean> {
+  if (entries.length === 0) return true
   const eventIds = entries.map((entry) => entry.eventId)
+  const keepNote = entries.filter((e) => e.note === undefined).map((e) => e.eventId)
   // The series, then the events, then the upsert's check-ins: the order Undo
   // locks them in. A bulk delete locks no series: the events, then the check-ins.
   const [, , written] = await db.batch([
@@ -409,7 +493,7 @@ async function saveAnswers(
         set: {
           seriesId: sql.raw('excluded.series_id'),
           occurredAt: sql.raw('excluded.occurred_at'),
-          results: sql.raw('excluded.results'),
+          results: resultsToStore(keepNote),
           updatedAt: now,
         },
         // Only the caller's own day rows: a session check-in (with a route)
@@ -440,21 +524,31 @@ function revalidateCheckIns(): void {
  * check-in window refuses the whole save too, and so does a `didnt` on a
  * fixed event that is not tracked, or on an event that is completed or holds
  * a saved `did` unless `reopenCompleted` allows it, and either answer on a
- * goal's done event unless `goalDoneEvent` allows it.
+ * goal's done event unless `goalDoneEvent` allows it. With `changesOnly` an
+ * entry names only what changed (`saveDayCheckInChangesFor`).
  */
 export async function saveDayCheckInFor(
   userId: string,
   input: unknown,
   rules: CheckInOptions = {},
+  changesOnly = false,
 ): Promise<SaveDayCheckInResult> {
-  const parsed = saveDayCheckInSchema.safeParse(input)
+  const parsed = (changesOnly ? saveDayCheckInChangesSchema : saveDayCheckInSchema).safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  // A whole answer with no note clears the stored one.
+  const sent: readonly DayCheckInChange[] = changesOnly
+    ? parsed.data.entries
+    : parsed.data.entries.map((entry) => ({ ...entry, note: entry.note ?? '' }))
   // In event id order: the upsert locks check-ins in the order of its rows, so
   // two saves of the same events wait for each other in turn. The events are
   // locked in the same order, by statements of their own before the writes
   // (`lockEvents`, src/server/check-in-writes.ts).
-  const entries = [...parsed.data.entries].sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
+  const entries = [...sent].sort((a, b) => (a.eventId < b.eventId ? -1 : 1))
   const ids = entries.map((e) => e.eventId)
+  const answers = entries.filter((e): e is AnsweredEntry => e.answer !== undefined)
+  const notes = entries.flatMap(({ eventId, answer, note }) =>
+    answer === undefined && note !== undefined ? [{ eventId, note }] : [],
+  )
   const now = new Date()
 
   try {
@@ -506,11 +600,20 @@ export async function saveDayCheckInFor(
       )
     if (sessionRows.length > 0) return { error: SESSION_CHECK_IN_ERROR }
 
+    // A note with no answer refuses before anything is written. One that goes
+    // between that read and its write stops the save part way.
+    if (!(await everyNoteHasAnswer(userId, notes))) return { error: DAY_CHECK_IN_GONE_ERROR }
+    if (!(await saveNotes(userId, notes, byId, now))) {
+      revalidateCheckIns()
+      return { error: CHECK_IN_SAVE_FAILED }
+    }
+
     if (held === null) {
       // The app's order: the answer, then the status. Same rule as saveCheckInChanges:
       // did → completed, didn't → pending. neon-http has no transactions; a
-      // re-save repairs a status update that failed here.
-      if (!(await saveAnswers(userId, entries, byId, now, false)))
+      // retry repairs a status update that failed here, while its page still
+      // counts the answer as changed.
+      if (!(await saveAnswers(userId, answers, byId, now, false)))
         return { error: CHECK_IN_SAVE_FAILED }
       await updateStatus(userId, did, COMPLETED, now, null)
       await updateStatus(userId, didnt, 'pending', now, null)
@@ -534,7 +637,7 @@ export async function saveDayCheckInFor(
       // The status is written by now. An answer that is not (a session
       // check-in landed since the read, or a `did` this save may not replace)
       // is a failure.
-      if (!(await saveAnswers(userId, entries, byId, now, held.keepCompleted))) {
+      if (!(await saveAnswers(userId, answers, byId, now, held.keepCompleted))) {
         revalidateCheckIns()
         return { error: CHECK_IN_SAVE_FAILED }
       }
@@ -547,4 +650,32 @@ export async function saveDayCheckInFor(
 
   revalidateCheckIns()
   return { data: { savedAt: now.toISOString() } }
+}
+
+/** Refusals for what changed since the page was read. */
+const CHANGED_SINCE_READ: ReadonlySet<unknown> = new Set([
+  EVENT_NOT_FOUND,
+  NO_TIME,
+  SESSION_CHECK_IN_ERROR,
+  DAY_CHECK_IN_GONE_ERROR,
+])
+
+/**
+ * Saves only what each entry names: a note alone leaves the answer and the
+ * event's status as stored, an answer alone leaves the note. Each part is one
+ * write over the row as it is then, so an answer and a note saved at the same
+ * moment both stay, and of two saves of the same part the later one stays.
+ * Refuses as `saveDayCheckInFor` does, and, with nothing written, a note
+ * whose answer is gone. An answer removed while the save runs can still stop
+ * it after earlier notes are written. A refusal for what changed since the page
+ * was read has the page read again: its row then shows what is stored, and the
+ * rest can be saved.
+ */
+export async function saveDayCheckInChangesFor(
+  userId: string,
+  input: unknown,
+): Promise<SaveDayCheckInResult> {
+  const result = await saveDayCheckInFor(userId, input, {}, true)
+  if ('error' in result && CHANGED_SINCE_READ.has(result.error)) revalidateCheckIns()
+  return result
 }

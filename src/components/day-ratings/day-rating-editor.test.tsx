@@ -585,16 +585,18 @@ describe('DayRatingEditor', () => {
       })
     })
 
-    it('takes the server’s note when it changes, and keeps typing when it does not', async () => {
+    it('takes the server’s note when it changes, and keeps what is typed', async () => {
       const user = userEvent.setup()
       const { rerender } = renderEditor(3, 'slept well')
-      await user.type(noteField(), '!')
-      rerender(again(3, 'slept well')) // a refresh with the same note
-      expect(noteField()).toHaveValue('slept well!')
       rerender(again(3, 'edited elsewhere'))
       expect(noteField()).toHaveValue('edited elsewhere')
       rerender(again(3, null))
       expect(noteField()).toHaveValue('')
+      await user.type(noteField(), 'mine')
+      rerender(again(3, null)) // a refresh with the same note
+      expect(noteField()).toHaveValue('mine')
+      rerender(again(3, 'edited again'))
+      expect(noteField()).toHaveValue('mine')
     })
 
     it('clearing the rating drops the field and its text', async () => {

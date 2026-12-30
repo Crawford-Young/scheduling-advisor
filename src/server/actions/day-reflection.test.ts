@@ -77,7 +77,10 @@ vi.mock('drizzle-orm', () => ({
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
-  sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
+  sql: Object.assign(
+    vi.fn(() => ({ op: 'sql' })),
+    { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
+  ),
 }))
 
 import { auth } from '@/auth'
@@ -91,7 +94,8 @@ import { checkIns, conversations, events } from '@/db/schema'
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm'
 import { UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { NO_TOKENS_ERROR, SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
-import { saveDayCheckIn, startReflectionChat } from './day-reflection'
+import { DAY_CHECK_IN_GONE_ERROR } from '@/server/core/check-ins'
+import { saveDayCheckInChanges, startReflectionChat } from './day-reflection'
 
 const USER_ID = 'user-1'
 const EVENT_A = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
@@ -140,30 +144,30 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('saveDayCheckIn', () => {
+describe('saveDayCheckInChanges', () => {
   it('refuses a signed-out caller before any read', async () => {
     signIn(null)
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Unauthorized' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'Unauthorized' })
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
   it('refuses when rate limited, and fails open when the limiter is down', async () => {
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Too many requests' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'Too many requests' })
     expect(mockSelect).not.toHaveBeenCalled()
 
     vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('down'))
-    expect(await saveDayCheckIn(INPUT)).toHaveProperty('data')
+    expect(await saveDayCheckInChanges(INPUT)).toHaveProperty('data')
   })
 
   it('rejects a smuggled userId before any read', async () => {
-    const result = await saveDayCheckIn({ ...INPUT, userId: 'someone-else' })
+    const result = await saveDayCheckInChanges({ ...INPUT, userId: 'someone-else' })
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
   it('loads the events by id AND the session user', async () => {
-    await saveDayCheckIn(INPUT)
+    await saveDayCheckInChanges(INPUT)
     expect(mockEventWhere).toHaveBeenCalledWith(
       and(eq(events.userId, USER_ID), inArray(events.id, [EVENT_A, EVENT_B])),
     )
@@ -171,7 +175,7 @@ describe('saveDayCheckIn', () => {
 
   it('refuses when any event is not the session user’s', async () => {
     mockEventWhere.mockResolvedValue([{ id: EVENT_A, seriesId: SERIES_ID, startAt: START_A }])
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Event not found' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'Event not found' })
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
@@ -180,13 +184,13 @@ describe('saveDayCheckIn', () => {
       { id: EVENT_A, seriesId: SERIES_ID, startAt: START_A },
       { id: EVENT_B, seriesId: null, startAt: null },
     ])
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'This event has no time' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'This event has no time' })
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('never overwrites a detailed session check-in', async () => {
     mockCheckInWhere.mockResolvedValue([{ eventId: EVENT_B }])
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: SESSION_CHECK_IN_ERROR })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: SESSION_CHECK_IN_ERROR })
     expect(mockCheckInWhere).toHaveBeenCalledWith(
       and(
         eq(checkIns.userId, USER_ID),
@@ -198,7 +202,7 @@ describe('saveDayCheckIn', () => {
   })
 
   it('upserts one route-less whole-event row per entry, guarded to the user’s own day rows', async () => {
-    expect(await saveDayCheckIn(INPUT)).toEqual({ data: { savedAt: NOW.toISOString() } })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ data: { savedAt: NOW.toISOString() } })
     expect(mockInsert).toHaveBeenCalledWith(checkIns)
     expect(mockValues).toHaveBeenCalledWith([
       {
@@ -236,7 +240,7 @@ describe('saveDayCheckIn', () => {
   })
 
   it('marks did events completed and didn’t events pending, scoped to the user', async () => {
-    await saveDayCheckIn(INPUT)
+    await saveDayCheckInChanges(INPUT)
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
     expect(mockUpdateWhere).toHaveBeenCalledWith(
@@ -250,16 +254,40 @@ describe('saveDayCheckIn', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
+  it('writes a note into the stored answer, and nothing on the event', async () => {
+    mockUpdateWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: 'c1' }]) })
+    // No session check-in, then both events hold an answer.
+    mockCheckInWhere
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ eventId: EVENT_A }, { eventId: EVENT_B }])
+    const entries = [
+      { eventId: EVENT_A, note: 'soup' },
+      { eventId: EVENT_B, note: '' },
+    ]
+    expect(await saveDayCheckInChanges({ entries })).toHaveProperty('data')
+    expect(mockUpdate.mock.calls).toEqual([[checkIns], [checkIns]])
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses a note whose answer is gone, and an entry naming nothing', async () => {
+    mockUpdateWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([]) })
+    expect(await saveDayCheckInChanges({ entries: [{ eventId: EVENT_A, note: 'x' }] })).toEqual({
+      error: DAY_CHECK_IN_GONE_ERROR,
+    })
+    expect(await saveDayCheckInChanges({ entries: [{ eventId: EVENT_A }] })).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
   it('skips the status update nobody needs', async () => {
     mockEventWhere.mockResolvedValue([{ id: EVENT_A, seriesId: null, startAt: START_A }])
     mockReturning.mockResolvedValue([{ id: 'c1' }])
-    await saveDayCheckIn({ entries: [{ eventId: EVENT_A, answer: 'did' }] })
+    await saveDayCheckInChanges({ entries: [{ eventId: EVENT_A, answer: 'did' }] })
     expect(mockUpdateSet).toHaveBeenCalledTimes(1)
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
   })
 
   it('reads the check-ins’ old times before the save, then moves the values on them (#249)', async () => {
-    expect(await saveDayCheckIn(INPUT)).toHaveProperty('data')
+    expect(await saveDayCheckInChanges(INPUT)).toHaveProperty('data')
     expect(readCheckInTimes).toHaveBeenCalledWith(USER_ID, [EVENT_A, EVENT_B])
     expect(vi.mocked(readCheckInTimes).mock.invocationCallOrder[0]).toBeLessThan(
       mockInsert.mock.invocationCallOrder[0]!,
@@ -269,14 +297,14 @@ describe('saveDayCheckIn', () => {
 
   it('reads no times for input that does not parse, so nothing can move', async () => {
     vi.mocked(readCheckInTimes).mockResolvedValueOnce([])
-    expect(await saveDayCheckIn({ entries: 'nope' })).toHaveProperty('error')
+    expect(await saveDayCheckInChanges({ entries: 'nope' })).toHaveProperty('error')
     expect(readCheckInTimes).toHaveBeenCalledWith(USER_ID, [])
     expect(restampCheckInEntries).toHaveBeenCalledWith(USER_ID, [])
   })
 
   it('fails when the upsert skipped a row (a session check-in landed meanwhile)', async () => {
     mockReturning.mockResolvedValue([{ id: 'c1' }])
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Failed to save check-in' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'Failed to save check-in' })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
     // The rows it did write took their new starts: their goal values still follow (#249).
@@ -285,7 +313,7 @@ describe('saveDayCheckIn', () => {
 
   it('logs a DB failure and returns an error, never a throw', async () => {
     mockEventWhere.mockRejectedValue(new Error('boom'))
-    expect(await saveDayCheckIn(INPUT)).toEqual({ error: 'Failed to save check-in' })
+    expect(await saveDayCheckInChanges(INPUT)).toEqual({ error: 'Failed to save check-in' })
     expect(logger.error).toHaveBeenCalled()
   })
 })

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-// `replaceGoal`'s in-batch guard against a real Postgres through the Neon shim
+// `writeGoalEdit`'s in-batch guard against a real Postgres through the Neon shim
 // (#279; docs/agents/goals.md, slice 3 server side): the goal UPDATE is a CTE
 // whose SELECT casts a marker to an integer when it matched no row, and only
 // that error (22P02 naming the marker) reads as "not editable". Nothing is
@@ -16,8 +16,13 @@ import { randomUUID } from 'node:crypto'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { goals, goalTargets, users } from '@/db/schema'
-import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
-import { goalRowCounts, goalTargetRows, resetDatabase } from '../e2e/support/database'
+import {
+  writeGoalEdit,
+  writeNewGoal,
+  type GoalEditPlan,
+  type GoalWritePlan,
+} from '@/server/goal-writes'
+import { goalAsRead, goalRowCounts, goalTargetRows, resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7a000000-0000-4000-8000-00000000007a'
 const DAY_MS = 86_400_000
@@ -65,13 +70,22 @@ function target(measureId: string): GoalWritePlan['targets'][number] {
   }
 }
 
-function edit(goalId: string, measureId: string, title: string, label = 'Weekly'): GoalWritePlan {
+type Edit = Omit<GoalEditPlan, 'asRead'>
+
+/** The app's own edit batch, on the goal as it is now. */
+async function write(plan: Edit): Promise<boolean> {
+  return writeGoalEdit(db, { ...plan, asRead: await goalAsRead(plan.goalId) })
+}
+
+function edit(goalId: string, measureId: string, title: string, label = 'Weekly'): Edit {
   return {
     userId: OWNER,
     goalId,
-    title,
+    goal: { title },
     measures: [],
-    targets: [{ ...target(measureId), label }],
+    edited: [],
+    added: [{ ...target(measureId), label, id: randomUUID(), position: 1 }],
+    removed: [],
     now: new Date(),
   }
 }
@@ -81,7 +95,7 @@ async function titleOf(goalId: string): Promise<string | undefined> {
   return row?.title
 }
 
-describe('replaceGoal on Postgres', () => {
+describe('writeGoalEdit on Postgres', () => {
   beforeAll(async () => {
     await resetDatabase()
     await db.insert(users).values({ id: OWNER, email: 'replace-guard-owner@example.com' })
@@ -104,7 +118,7 @@ describe('replaceGoal on Postgres', () => {
 
   it('edits an active goal', async () => {
     const { goalId, measureId } = await seedGoal('Active')
-    expect(await replaceGoal(db, edit(goalId, measureId, 'Active, renamed'))).toBe(true)
+    expect(await write(edit(goalId, measureId, 'Active, renamed'))).toBe(true)
     const [row] = await db.select({ title: goals.title }).from(goals).where(eq(goals.id, goalId))
     expect(row?.title).toBe('Active, renamed')
   })
@@ -112,7 +126,7 @@ describe('replaceGoal on Postgres', () => {
   it('answers false for an archived goal and writes nothing', async () => {
     const { goalId, measureId } = await seedGoal('Archived')
     await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, goalId))
-    expect(await replaceGoal(db, edit(goalId, measureId, 'Archived, renamed'))).toBe(false)
+    expect(await write(edit(goalId, measureId, 'Archived, renamed'))).toBe(false)
     const [row] = await db.select({ title: goals.title }).from(goals).where(eq(goals.id, goalId))
     expect(row?.title).toBe('Archived')
     const targets = await db
@@ -127,20 +141,20 @@ describe('replaceGoal on Postgres', () => {
     // written in the SQL text itself, so a title or label inside it must not garble it.
     const { goalId, measureId } = await seedGoal('Archived marker')
     await db.update(goals).set({ archivedAt: new Date() }).where(eq(goals.id, goalId))
-    expect(await replaceGoal(db, edit(goalId, measureId, 'goal'))).toBe(false)
-    expect(await replaceGoal(db, edit(goalId, measureId, 'Renamed', 'edit'))).toBe(false)
-    expect(await replaceGoal(db, edit(goalId, measureId, 'not_editable', 'goal_not'))).toBe(false)
+    expect(await write(edit(goalId, measureId, 'goal'))).toBe(false)
+    expect(await write(edit(goalId, measureId, 'Renamed', 'edit'))).toBe(false)
+    expect(await write(edit(goalId, measureId, 'not_editable', 'goal_not'))).toBe(false)
     expect(await titleOf(goalId)).toBe('Archived marker')
   })
 
   it('answers false for a goal that is gone', async () => {
-    expect(await replaceGoal(db, edit(randomUUID(), randomUUID(), 'Nobody’s'))).toBe(false)
+    expect(await write(edit(randomUUID(), randomUUID(), 'Nobody’s'))).toBe(false)
   })
 
   it('throws a division by zero that is not the guard, and writes nothing', async () => {
     const { goalId, measureId } = await seedGoal('Divided')
     const failing = edit(goalId, measureId, 'Divided, renamed', FAILING_LABEL)
-    await expect(replaceGoal(db, failing)).rejects.toMatchObject({
+    await expect(write(failing)).rejects.toMatchObject({
       cause: { code: '22012', message: 'not the guard' },
     })
     expect(await titleOf(goalId)).toBe('Divided')
@@ -167,17 +181,25 @@ describe('replaceGoal on Postgres', () => {
     const before = await goalTargetRows(goalId)
     const counts = await goalRowCounts(OWNER)
     const added = randomUUID()
-    const broken: GoalWritePlan = {
+    const broken: Edit = {
       ...edit(goalId, measureId, 'Checked, renamed'),
       measures: [{ id: added, name: 'Checked pages', dimension: 'count', freeUnit: null }],
-      targets: [
-        { ...target(measureId), id: before[0]!.id, label: 'Kept, renamed' },
-        { ...target(added), label: 'New' },
+      edited: [{ id: before[0]!.id, set: { label: 'Kept, renamed' } }],
+      added: [
+        { ...target(added), id: randomUUID(), label: 'New', position: 2 },
         // A range target with no high value breaks `gt_range_shape`.
-        { ...target(measureId), label: 'Broken', kind: 'range', aggregation: 'avg' },
+        {
+          ...target(measureId),
+          id: randomUUID(),
+          label: 'Broken',
+          position: 3,
+          kind: 'range',
+          aggregation: 'avg',
+        },
       ],
+      removed: [before[1]!.id],
     }
-    await expect(replaceGoal(db, broken)).rejects.toMatchObject({
+    await expect(write(broken)).rejects.toMatchObject({
       cause: { constraint: 'gt_range_shape', message: expect.stringMatching(/"gt_range_shape"/) },
     })
     expect(await titleOf(goalId)).toBe('Checked')
@@ -189,9 +211,44 @@ describe('replaceGoal on Postgres', () => {
     const { goalId } = await seedGoal('Malformed')
     const failing = edit(goalId, NOT_A_UUID, 'Malformed, renamed')
     // The bad value Postgres echoes is withheld from the error (src/db/query-errors.ts).
-    await expect(replaceGoal(db, failing)).rejects.toMatchObject({
+    await expect(write(failing)).rejects.toMatchObject({
       cause: { code: '22P02', message: expect.not.stringContaining(NOT_A_UUID) },
     })
     expect(await titleOf(goalId)).toBe('Malformed')
+  })
+})
+
+describe('writeGoalEdit beside another edit', () => {
+  it('writes nothing over a goal written since it was read, by a microsecond too', async () => {
+    const { goalId, measureId } = await seedGoal('Read')
+    await db
+      .update(goals)
+      .set({ updatedAt: sql`'2026-12-01 10:00:00.123456+00'::timestamptz` })
+      .where(eq(goals.id, goalId))
+    const renamed = edit(goalId, measureId, 'Read, renamed')
+    const older = { ...renamed, asRead: '2026-12-01 10:00:00.123455+00' }
+    expect(await writeGoalEdit(db, older)).toBe(false)
+    expect(await titleOf(goalId)).toBe('Read')
+    expect(await write(renamed)).toBe(true)
+  })
+
+  it('leaves rows it does not name, and adds a target once however often it is sent', async () => {
+    const { goalId, measureId } = await seedGoal('Beside')
+    const own = eq(goalTargets.goalId, goalId)
+    const [kept] = await db.select().from(goalTargets).where(own)
+    const add = edit(goalId, measureId, 'Beside', 'Added')
+    expect(await write(add)).toBe(true)
+    expect(await write(add)).toBe(true)
+    const change = { ...add, added: [], goal: {}, edited: [{ id: kept!.id, set: { value: 41 } }] }
+    expect(await write(change)).toBe(true)
+    const rows = await db.select().from(goalTargets).where(own).orderBy(goalTargets.position)
+    expect(rows.map((t) => [t.label, t.value, t.position])).toEqual([
+      [kept!.label, 41, 0],
+      ['Added', kept!.value, 1],
+    ])
+    expect(await write({ ...change, edited: [], removed: [kept!.id] })).toBe(true)
+    expect(await db.select({ label: goalTargets.label }).from(goalTargets).where(own)).toEqual([
+      { label: 'Added' },
+    ])
   })
 })

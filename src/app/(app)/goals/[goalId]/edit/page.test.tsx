@@ -24,7 +24,7 @@ vi.mock('@/server/queries/goals', () => ({
   getGoal: (id: string) => getGoalMock(id),
   getMeasureList: () => getMeasureListMock(),
 }))
-vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn(), updateGoal: vi.fn() }))
+vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn(), saveGoalChanges: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn() }))

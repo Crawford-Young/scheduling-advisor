@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // cybond-specs#8: one-time sharing setup. Accept -> friends + shared details;
-// decline -> details hidden, default visibility untouched; both stamp
-// sharingSetupAt. Identity from auth() only, strict input, rate-limited,
-// {data}|{error}, never throws.
+// decline -> private + details hidden; both stamp sharingSetupAt. Identity from
+// auth() only, strict input, rate-limited, {data}|{error}, never throws.
 
 const mockReturning = vi.hoisted(() => vi.fn())
 const mockOnConflictDoUpdate = vi.hoisted(() => vi.fn())
@@ -97,20 +96,23 @@ describe('answerSharingSetup', () => {
     expect(conflict.set.sharingSetupAt).toBeInstanceOf(Date)
   })
 
-  it('decline: details hidden + stamped, and an existing default visibility is left alone', async () => {
+  it('decline: private + details hidden + stamped, on a new and on an existing prefs row', async () => {
     const result = await answerSharingSetup({ accept: false })
 
     expect(result).toHaveProperty('data')
     const values = mockValues.mock.calls[0]![0] as Record<string, unknown>
-    expect(values).toMatchObject({ userId: 'user-123', shareDetailsByDefault: false })
+    expect(values).toMatchObject({
+      userId: 'user-123',
+      defaultVisibility: 'private',
+      shareDetailsByDefault: false,
+    })
     expect(values.sharingSetupAt).toBeInstanceOf(Date)
-    // A new prefs row takes the column default ('private'); an existing one
-    // keeps whatever the person already chose.
-    expect(values).not.toHaveProperty('defaultVisibility')
     const conflict = mockOnConflictDoUpdate.mock.calls[0]![0] as { set: Record<string, unknown> }
-    expect(conflict.set).toMatchObject({ shareDetailsByDefault: false })
+    expect(conflict.set).toMatchObject({
+      defaultVisibility: 'private',
+      shareDetailsByDefault: false,
+    })
     expect(conflict.set.sharingSetupAt).toBeInstanceOf(Date)
-    expect(conflict.set).not.toHaveProperty('defaultVisibility')
   })
 
   it.each([true, false])(

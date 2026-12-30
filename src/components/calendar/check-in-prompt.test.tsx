@@ -583,6 +583,15 @@ describe('CheckInPrompt', () => {
       })
     })
 
+    it('takes a note stored elsewhere, but never over typed text', () => {
+      const { rerender } = render(prompt(false, 4, NOTE))
+      rerender(prompt(false, 4, 'Theirs'))
+      expect(noteBox()).toHaveValue('Theirs')
+      fireEvent.change(noteBox(), { target: { value: 'Mine' } })
+      rerender(prompt(false, 5, 'Newer'))
+      expect(noteBox()).toHaveValue('Mine')
+    })
+
     it('has no axe violations with a note, in either theme', async () => {
       vi.useRealTimers()
       vi.useFakeTimers({ toFake: ['Date'] })

@@ -1711,7 +1711,7 @@ describe('the check-in rules in src/server/mcp', () => {
       'const UNATTENDED: Readonly<CheckInOptions> = Object.freeze({ unattended: true })\nsaveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
     ],
     ['a core call that takes no check-in options', 'createEventFor(actor.userId, { title })'],
-    ['a local function of another name', 'saveDayCheckIn(actor.userId, { entries })'],
+    ['a local function of another name', 'saveDayCheckInChanges(actor.userId, { entries })'],
   ])('allows a check-in save with %s', (_name, source) => {
     expect(attended(source)).toEqual([])
   })
