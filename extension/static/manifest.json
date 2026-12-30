@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Cybond Site Blocker",
+  "short_name": "Site Blocker",
+  "description": "Blocks the sites you list in Cybond, except during the events you choose.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt9TY8lmETznAHqPSYVBObqI2XT83xoWfmAVSjmcekfu0vFbsGh3O08/boFRDfrFOssH9ksVOVV9zL25/s88Xlwa8yGchayCq0RmL+utTYfuGDwMT0Cn+EuJluBnbwmhuJn8+/8zGYcosB1EjvG6eR2w2FJFMqVA6pz3/y/oH/6PvFtNLh213TZcGFlzzRnu9EnMhXBxxUn4AFugx4i6U2SIGEbhT+6lxReK8B/IU8VRvTnF8KXtAstQnGt0uK97I9xg5924s261getI+mE3EEJrbCSGK8I6UZRAfS01eM6qnkNb5sYr8uuR9KsiWW1L6xMxvZ72AosY4g7ZCeaviTQIDAQAB",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Cybond Site Blocker",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "background": { "service_worker": "background.js" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "permissions": ["alarms", "declarativeNetRequest", "identity", "storage"],
+  "host_permissions": ["https://cybond.crawfordyoung.dev/*"],
+  "optional_host_permissions": ["*://*/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://cybond.crawfordyoung.dev; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  "web_accessible_resources": [
+    { "resources": ["blocked.html"], "matches": ["<all_urls>"], "use_dynamic_url": true }
+  ]
+}

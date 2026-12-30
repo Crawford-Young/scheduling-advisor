@@ -56,7 +56,10 @@ export type RemoveSiteRuleResult = SiteRuleRemoved | SiteRuleFailure
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i
 const WEB_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:'])
 const WWW = 'www.'
-/** Endings shaped like `co.uk`, under which others hold their own domains. No full suffix list here. */
+/**
+ * Endings under which others hold their own domains: these seven plus a two-letter
+ * country, `co.uk` for one. Others (`me.uk`, `or.jp`) are not recognised: no suffix list here.
+ */
 const SHARED_ENDING = /^(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}$/
 /** Two labels or more, each 1 to 63 letters, digits and inner hyphens; the last not all digits. */
 const DOMAIN =
@@ -205,12 +208,20 @@ export interface BlockedSites {
   readonly windows: readonly UnblockWindow[]
 }
 
-/** `BlockedSites`, strict, so no other field can be added to it. */
+const blockedSiteShape = { domain: z.string(), titles: z.array(z.string()).readonly() }
+const windowShape = { start: z.iso.datetime(), end: z.iso.datetime(), title: z.string() }
+
+/** `BlockedSites` as sent: strict, so no other field can be added to it. */
 export const blockedSitesSchema = z.strictObject({
-  rules: z
-    .array(z.strictObject({ domain: z.string(), titles: z.array(z.string()).readonly() }))
-    .readonly(),
-  windows: z
-    .array(z.strictObject({ start: z.iso.datetime(), end: z.iso.datetime(), title: z.string() }))
-    .readonly(),
+  rules: z.array(z.strictObject(blockedSiteShape)).readonly(),
+  windows: z.array(z.strictObject(windowShape)).readonly(),
+})
+
+/**
+ * `BlockedSites` as the extension reads it: a field it does not know is left
+ * out, so an installed copy still reads the answer once a field is added.
+ */
+export const readableBlockedSitesSchema = z.object({
+  rules: z.array(z.object(blockedSiteShape)).readonly(),
+  windows: z.array(z.object(windowShape)).readonly(),
 })

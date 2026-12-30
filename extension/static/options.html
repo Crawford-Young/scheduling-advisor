@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Cybond Site Blocker</title>
+    <link rel="icon" href="icons/32.png" />
+    <link rel="stylesheet" href="page.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icons/48.png" alt="" width="48" height="48" />
+        <h1>Cybond Site Blocker</h1>
+      </header>
+
+      <section class="card" aria-labelledby="account-heading">
+        <h2 id="account-heading" tabindex="-1">Cybond account</h2>
+        <div role="status">
+          <p id="account" class="lead"></p>
+          <p id="problem" class="problem" hidden></p>
+          <p id="checked" class="muted" hidden></p>
+          <p id="paused" class="muted" hidden></p>
+          <p id="note" class="muted" hidden></p>
+        </div>
+        <p id="connections" class="links" hidden>
+          <a id="connections-link" rel="noreferrer">Open Connected apps in Cybond</a>
+        </p>
+        <div class="actions">
+          <button id="sign-in" class="button primary" type="button" hidden>
+            Sign in to Cybond
+          </button>
+          <button id="pause" class="button" type="button" hidden>Pause for 15 minutes</button>
+          <button id="check" class="button" type="button" hidden>Refresh now</button>
+          <button id="sign-out" class="button" type="button" hidden>Sign out</button>
+        </div>
+      </section>
+
+      <section id="sites" class="card" aria-labelledby="sites-heading" hidden>
+        <h2 id="sites-heading" tabindex="-1">Blocked sites</h2>
+        <p id="empty" class="muted">No sites are on your list yet.</p>
+        <div id="access" hidden>
+          <p class="muted">
+            Sites marked “No site access” show the browser’s own error page while they are blocked.
+            Allow access and they show when they open instead. The browser asks about reading and
+            changing data on the site: the extension only moves a blocked page to its own, and reads
+            nothing on it.
+          </p>
+          <button id="allow-all" class="button" type="button">Allow all sites on the list</button>
+        </div>
+        <ul id="list"></ul>
+        <p class="links"><a id="settings" rel="noreferrer">Change the list in Cybond</a></p>
+      </section>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

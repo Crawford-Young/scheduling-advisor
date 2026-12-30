@@ -3,6 +3,7 @@ import { SITE_URL } from '@/lib/site-routes'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   blockedSitesSchema,
+  readableBlockedSitesSchema,
   MAX_RULE_TITLES,
   RULE_TITLES_CAP_ERROR,
   RULE_TITLE_EMPTY_ERROR,
@@ -220,5 +221,16 @@ describe('the response schema', () => {
     ],
   ])('refuses %s', (_name, value) => {
     expect(blockedSitesSchema.safeParse(value).success).toBe(false)
+  })
+
+  it('has a reading side that leaves out fields it does not know, at every level', () => {
+    const more = { later: 1 }
+    const wider = {
+      rules: answer.rules.map((rule) => ({ ...rule, ...more })),
+      windows: answer.windows.map((window) => ({ ...window, ...more })),
+      ...more,
+    }
+    expect(readableBlockedSitesSchema.parse(wider)).toEqual(answer)
+    expect(readableBlockedSitesSchema.safeParse({ rules: answer.rules }).success).toBe(false)
   })
 })
