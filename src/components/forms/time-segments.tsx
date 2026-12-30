@@ -18,7 +18,7 @@ function isSegment(element: unknown): element is HTMLInputElement {
 }
 
 function segmentText(segment: HTMLInputElement): string {
-  const value = segment.getAttribute('aria-valuenow') ?? ''
+  const value = segment.getAttribute('aria-valuenow')!
   return segment.getAttribute('aria-valuemax') === HALF_DAY_MAX
     ? value
     : value.padStart(SEGMENT_DIGITS, '0')
@@ -32,7 +32,7 @@ function enterText(input: HTMLInputElement, text: string): void {
 }
 
 interface TimeSegmentsHandlers {
-  readonly onInput: (event: React.FormEvent) => void
+  readonly onInput: () => void
   readonly onBlur: () => void
   readonly onKeyDown: (event: React.KeyboardEvent) => void
 }
@@ -60,8 +60,9 @@ export function useTimeSegments(): TimeSegmentsState {
 
   // These run after the segment's own handlers, which report its text.
   const handlers: TimeSegmentsHandlers = {
-    onInput: (event) => {
-      if (isSegment(event.target)) typedRef.current = true
+    // The segments are the only inputs inside.
+    onInput: () => {
+      typedRef.current = true
     },
     onBlur: () => {
       typedRef.current = false
