@@ -84,7 +84,7 @@ async function seed(title = 'Swim', weekdays = MON_WED_FRI, startMinutes = 1080)
 }
 
 /** A daily series at 09:00 and, on the same days, at 18:00. */
-async function seedTwice(visibility?: 'public' | 'private'): Promise<string> {
+async function seedTwice(visibility?: 'public'): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Stretch',
     freq: 'daily',
@@ -720,30 +720,6 @@ describe('a new session at the very start a moved one stands on', () => {
       const merged = await mergeSeriesFor(OWNER, { seriesIds: [target, source], title: 'Both' })
       expect(merged).toHaveProperty('data')
       expect(await levelsBeside(monday, start)).toEqual(['private'])
-    },
-    DB_TIMEOUT_MS,
-  )
-
-  it(
-    'matches it still when the series is saved with a new level and length',
-    async () => {
-      await db.delete(events).where(eq(events.userId, OWNER))
-      await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
-      const twice = await seedTwice('private')
-      const evening = (await rows()).find(({ startAt }) => startAt!.getTime() === at(NEXT_FRI, 18))!
-      await moveTo(evening, at(NEW_FRI, 9))
-      await done(evening)
-      clock(LATER)
-      await generateEvents(OWNER)
-      expect(await levelsBeside(evening, at(NEW_FRI, 9))).toEqual(['private'])
-      const saved = await updateSeriesFor(OWNER, {
-        id: twice,
-        visibility: 'public',
-        durationMin: 45,
-      })
-      expect(saved).toHaveProperty('data')
-      expect(await levelsBeside(evening, at(NEW_FRI, 9))).toEqual(['private'])
-      expect(await levelsBeside(evening, at('2027-05-03', 9))).toEqual(['public'])
     },
     DB_TIMEOUT_MS,
   )

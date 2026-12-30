@@ -84,7 +84,7 @@ export function keepHandCuts<T extends Sharing>(row: SharedParts, before: Sharin
 }
 
 /** `planned`, sharing no part that `standing` does not. Blocks are matched by id. */
-export function noLooserThan<T extends SharedParts>(planned: T, standing: SharedParts): T {
+function noLooserThan<T extends Sharing>(planned: T, standing: SharedParts): T {
   const unshared = new Set(standing.details.filter((block) => !block.shared).map(({ id }) => id))
   return {
     ...planned,

@@ -254,8 +254,8 @@ export function titlesDiffer(series: SlotTimes, next: SlotTimes): boolean {
  * whole save left them, so it needs no word of what the save did. It only ever
  * makes one stricter, and writes only one that is looser. A title is new to a
  * session that had another, or had it on another day, and to a new row unless its
- * time had that title and a session of that time stood that day under it, at a
- * start no moved session shared. Days are `localDays`'.
+ * time had that title and a session of that time stood that day under it. Days are
+ * `localDays`'.
  *
  * Sent by every save that changes a title or takes a session onto another day.
  * One that, as read, does neither writes its starts through `startOnItsDay` or
@@ -278,8 +278,6 @@ export function titleSharing(save: TitledSave): TitleSharing {
   const known = unsharedBefore(before)
   const time = sql`(extract(dow from ${dayOf}) || '#' || ${events.seriesSlot})`
   const wasUnshared = sql`coalesce(${known} -> ${time}, ${known} -> 'series')`
-  // By the table's name: alone, the start would be the other session's own.
-  const besideMoved = sql`exists (select 1 from events as moved where moved.series_id = ${seriesId} and moved.user_id = ${userId} and moved.start_at = events.start_at and moved.moved_from_at is not null and moved.id <> events.id)`
   const standing = db
     .select({
       session: sql`jsonb_build_object(
@@ -287,7 +285,7 @@ export function titleSharing(save: TitledSave): TitleSharing {
         'day', ${dayOf},
         'slot', ${events.seriesSlot},
         'title', ${events.title},
-        'own', ${events.title} = ${JSON.stringify(titlesByTime(before))}::jsonb ->> ${time} and not ${besideMoved},
+        'own', ${events.title} = ${JSON.stringify(titlesByTime(before))}::jsonb ->> ${time},
         'level', array_position(${levels}, ${events.visibility}),
         'locationOff', ${before.locationVisible}::boolean and not ${events.locationVisible},
         'descriptionOff', ${before.descriptionVisible}::boolean and not ${events.descriptionVisible},
