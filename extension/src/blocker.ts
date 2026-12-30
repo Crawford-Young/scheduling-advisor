@@ -1,26 +1,43 @@
 import type { BlockedSites } from '@/lib/site-blocking'
 import { siteAccess, staleAccess } from './access'
 import type { ChromeApi } from './chrome-api'
-import { CYBOND_ACCESS, PAUSE_MS, REDIRECT_PATH, TOKEN_MARGIN_MS } from './config'
+import {
+  CHECK_EVERY_MINUTES,
+  CYBOND_ACCESS,
+  MINUTE_MS,
+  PAUSE_MS,
+  REDIRECT_PATH,
+  TOKEN_MARGIN_MS,
+} from './config'
 import type { Problem, SignInResult, SignOutResult, Snapshot } from './messages'
 import { blockedPagePath, PAUSE_RULE, PAUSE_RULE_ID, siteRules } from './rules'
 import { blockingRule, nextEdge, pauseActive, siteStatus } from './schedule'
 import { createServer, signInRequest } from './server'
-import { clearState, loadState, saveState, type Session, type State } from './state'
+import {
+  clearState,
+  loadAsked,
+  loadState,
+  saveAsked,
+  saveState,
+  type Session,
+  type State,
+} from './state'
 
 // What the extension does, over what it has stored. The browser stops the
 // service worker whenever it is idle, so nothing here is remembered between
 // calls: each one reads the state, acts and writes it back.
 //
-// Three locks, held across the worker and any other context of the extension:
+// Four locks, held across the worker and any other context of the extension:
 // `check` for a whole exchange with Cybond, so one refresh token is never sent
 // twice (Cybond ends a sign-in whose spent token comes back); `state` for each
 // read-then-write, so a sign-out is never undone by an answer that was already
-// on its way; `rules` for each rebuild of the browser's rules.
+// on its way; `rules` for each rebuild of the browser's rules; `tabs` for each
+// change to which tabs have been asked to move.
 
 const CHECK_LOCK = 'check'
 const STATE_LOCK = 'state'
 const RULES_LOCK = 'rules'
+const TABS_LOCK = 'tabs'
 /** The alarm for the next moment a site opens or closes, or a pause ends. */
 export const EDGE_ALARM = 'edge'
 
@@ -37,19 +54,21 @@ export interface Env {
 }
 
 export interface Blocker {
-  /**
-   * Rebuilds the browser's rules and the edge alarm from what is stored, then
-   * sends the open tabs that show a blocked site to the blocked page.
-   */
+  /** Rebuilds the browser's rules and the edge alarm from what is stored. Moves no open tab. */
   apply(): Promise<void>
-  /** Asks Cybond for the list, when signed in, then applies it. */
+  /**
+   * Asks Cybond for the list, when signed in, and applies what is stored then,
+   * new or not. Last, the open tabs that show a blocked site go to the blocked page.
+   */
   check(): Promise<void>
+  /** Moves the open tabs as a check does, asking Cybond only when the last answer is outdated. */
+  guardTabs(): Promise<void>
   /** Opens every site for 15 minutes, when the last check brought no list or it cannot be read. */
   pause(): Promise<Snapshot>
   signIn(): Promise<SignInResult>
   signOut(): Promise<SignOutResult>
   snapshot(): Promise<Snapshot>
-  /** Sends a tab showing a blocked site to the blocked page. */
+  /** Does so when this tab, whose address has changed, shows a blocked site. */
   guardTab(tabId: number, url: string): Promise<void>
 }
 
@@ -76,7 +95,7 @@ function nextChange(state: State, now: number): number | null {
 }
 
 export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker {
-  const area = chrome.storage.local
+  const { local: area, session: memory } = chrome.storage
   const server = createServer(send, now)
   let signingIn: Promise<SignInResult> | null = null
 
@@ -152,28 +171,77 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
     })
   }
 
-  /** Sends a tab showing a site that `state` blocks to the blocked page. */
-  async function guard(state: State, tabId: number, url: string): Promise<void> {
-    if (state.list === null) return
-    const site = blockingRule(state.list, new URL(url).hostname)
-    if (site === undefined || !blockedNow(state).includes(site.domain)) return
-    await chrome.tabs.update(tabId, { url: chrome.runtime.getURL(blockedPagePath(site.domain)) })
+  /**
+   * Whether the last check still says what is open: since then no window began or
+   * ended, no pause ended and no other check fell due.
+   */
+  function isCurrent(state: State): boolean {
+    if (state.lastCheck === null) return false
+    const { at } = state.lastCheck
+    const change = nextChange(state, at) ?? Infinity
+    return at <= now() && now() < Math.min(change, at + CHECK_EVERY_MINUTES * MINUTE_MS)
   }
 
-  async function guardOpenTabs(): Promise<void> {
+  /** The listed site that keeps `url` blocked now, if one does. */
+  function siteBlocking(state: State, url: string): string | undefined {
+    if (state.list === null || !URL.canParse(url)) return undefined
+    const domain = blockingRule(state.list, new URL(url).hostname)?.domain
+    return blockedNow(state).find((blocked) => blocked === domain)
+  }
+
+  /** The open tabs that show a blocked site, each with that site. */
+  async function blockedTabs(): Promise<ReadonlyMap<number, string>> {
     const state = await loadState(area)
-    const tabs = await chrome.tabs.query({})
-    // Settled, not all: a tab may close meanwhile, and the others still move.
-    await Promise.allSettled(
-      tabs.map(async ({ id, url }) => {
-        if (id !== undefined && url !== undefined) await guard(state, id, url)
-      }),
+    const found = new Map<number, string>()
+    for (const { id, url } of await chrome.tabs.query({})) {
+      const site = url === undefined ? undefined : siteBlocking(state, url)
+      if (id !== undefined && site !== undefined) found.set(id, site)
+    }
+    return found
+  }
+
+  /** Keeps of the tabs asked to move those that `stays` holds for. */
+  async function keepAsked(stays: (tabId: number) => boolean): Promise<void> {
+    const asked = await loadAsked(memory)
+    const kept = asked.filter(stays)
+    if (kept.length < asked.length) await saveAsked(memory, kept)
+  }
+
+  const forgetTab = (tabId: number): Promise<void> =>
+    locks.request(TABS_LOCK, () => keepAsked((asked) => asked !== tabId))
+
+  /** Forgets the tabs that are closed or whose site is open. */
+  async function forgetOpenSites(): Promise<void> {
+    const blocked = await blockedTabs()
+    await keepAsked((tabId) => blocked.has(tabId))
+  }
+
+  /**
+   * Sends the open tabs that show a blocked site to the blocked page. A page may
+   * have the browser ask the person first, who can choose to stay: each tab is
+   * asked once, until its site has been open or its address changes.
+   */
+  async function moveTabs(): Promise<void> {
+    const moving = await locks.request(TABS_LOCK, async () => {
+      const blocked = await blockedTabs()
+      const asked = await loadAsked(memory)
+      const unasked = [...blocked].filter(([tabId]) => !asked.includes(tabId))
+      if (unasked.length > 0) await saveAsked(memory, [...blocked.keys()])
+      return unasked
+    })
+    await Promise.all(
+      moving.map(([tabId, site]) =>
+        // One that closed meanwhile, or that the browser holds, keeps no other back.
+        chrome.tabs
+          .update(tabId, { url: chrome.runtime.getURL(blockedPagePath(site)) })
+          .catch(() => forgetTab(tabId)),
+      ),
     )
   }
 
   async function apply(): Promise<void> {
     await locks.request(RULES_LOCK, rebuild)
-    await guardOpenTabs()
+    await locks.request(TABS_LOCK, forgetOpenSites)
   }
 
   async function snapshot(): Promise<Snapshot> {
@@ -233,13 +301,18 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
     })
   }
 
-  async function check(): Promise<void> {
+  /** Reads the list where `due` says so, applies what is stored, then moves the open tabs. */
+  async function update(due: (state: State) => boolean): Promise<void> {
     await locks.request(CHECK_LOCK, async () => {
-      const { session } = await loadState(area)
-      if (session !== null) await readList(session)
+      const state = await loadState(area)
+      if (state.session !== null && due(state)) await readList(state.session)
     })
     await apply()
+    await moveTabs()
   }
+
+  const check = (): Promise<void> => update(() => true)
+  const guardTabs = (): Promise<void> => update((state) => !isCurrent(state))
 
   async function runSignIn(): Promise<SignInResult> {
     if ((await loadState(area)).session !== null) return 'done'
@@ -262,6 +335,7 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
   return {
     apply,
     check,
+    guardTabs,
     snapshot,
     pause: async () => {
       await locks.request(STATE_LOCK, async () => {
@@ -290,6 +364,9 @@ export function createBlocker({ chrome, fetch: send, locks, now }: Env): Blocker
       if (session === null) return 'done'
       return (await server.revoke(session.refreshToken)) ? 'done' : 'unconfirmed'
     },
-    guardTab: async (tabId, url) => guard(await loadState(area), tabId, url),
+    guardTab: async (tabId, url) => {
+      await forgetTab(tabId)
+      if (siteBlocking(await loadState(area), url) !== undefined) await guardTabs()
+    },
   }
 }

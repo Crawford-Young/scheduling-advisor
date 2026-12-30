@@ -38,7 +38,8 @@ const isRequest = (message: unknown): message is Request =>
   typeof message === 'string' && Object.hasOwn(answers, message)
 
 chrome.alarms.onAlarm.addListener(async ({ name }) => {
-  // At an edge the clock alone decides; Cybond is asked after the rules moved.
+  // At an edge the rules follow the clock at once. The open tabs wait for the
+  // check, which may tell of an event that goes on.
   if (name === EDGE_ALARM) await blocker.apply()
   await blocker.check()
 })
@@ -49,7 +50,10 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 })
 chrome.runtime.onStartup.addListener(blocker.check)
 
-chrome.permissions.onAdded.addListener(blocker.apply)
+chrome.permissions.onAdded.addListener(async () => {
+  await blocker.apply()
+  await blocker.guardTabs()
+})
 chrome.permissions.onRemoved.addListener(blocker.apply)
 
 chrome.tabs.onUpdated.addListener(async (tabId, { url }) => {

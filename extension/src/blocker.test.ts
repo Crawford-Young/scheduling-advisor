@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBlocker, type Blocker } from './blocker'
-import { FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
+import { EXTENSION_ID, FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
 import { FakeCybond } from './test-support/fake-cybond'
 import { at, listOf, windowOf } from './test-support/lists'
 
@@ -507,14 +507,25 @@ describe('signed in', () => {
     })
   })
 
-  describe('a page that opened without the rules seeing it', () => {
+  describe('a tab showing a blocked site', () => {
+    const URL_SHOWN = `https://www.${SITE}/watch?v=secret`
+    const MOVED = {
+      tabId: 7,
+      url: `chrome-extension://${EXTENSION_ID}/blocked.html?site=${SITE}`,
+    }
+    /** The tab goes to `url`, and the browser says so. */
+    const goTo = async (url: string) => {
+      chrome.shownTabs = [{ id: 7, url }]
+      await wake().guardTab(7, url)
+    }
+    /** How often tab 7 was asked to move since the last call. */
+    const moves = () => chrome.openedTabs.splice(0).length
+
     beforeEach(() => chrome.origins.add(`*://*.${SITE}/*`))
 
-    it('goes to the blocked page while its site is blocked', async () => {
-      await blocker.guardTab(7, `https://www.${SITE}/watch?v=secret`)
-      expect(chrome.openedTabs).toEqual([
-        { tabId: 7, url: `chrome-extension://${chrome.runtime.id}/blocked.html?site=${SITE}` },
-      ])
+    it('goes to the blocked page when its page changes the address', async () => {
+      await goTo(URL_SHOWN)
+      expect(chrome.openedTabs).toEqual([MOVED])
     })
 
     it.each([
@@ -522,22 +533,23 @@ describe('signed in', () => {
       ['Cybond', 'https://cybond.crawfordyoung.dev/calendar'],
       ['the blocked page itself', `chrome-extension://x/blocked.html?site=${SITE}`],
     ])('leaves %s alone', async (_, url) => {
-      await blocker.guardTab(7, url)
+      await goTo(url)
       expect(chrome.openedTabs).toEqual([])
     })
 
     it('goes there when its window ends, and every other tab stays', async () => {
       now = at('12:30')
-      await blocker.apply()
       chrome.shownTabs = [
         { id: 1, url: 'https://cybond.crawfordyoung.dev/calendar' },
         { id: 2, url: `https://${SITE}/` },
         // A site without access: the browser does not say what the tab shows.
         { id: 3 },
+        // Nothing loaded yet.
+        { id: 5, url: '' },
         { url: `https://${SITE}/` },
-        { id: 4, url: `https://www.${SITE}/watch` },
+        { id: 7, url: `https://www.${SITE}/watch` },
       ]
-      await blocker.apply()
+      await blocker.check()
       expect(chrome.openedTabs).toEqual([])
       // One closed meanwhile keeps no other from moving.
       const update = chrome.tabs.update
@@ -545,26 +557,124 @@ describe('signed in', () => {
         tabId === 2 ? Promise.reject(new Error('No tab with id: 2.')) : update(tabId, properties),
       )
       now = at('13:00')
-      await blocker.apply()
-      expect(chrome.openedTabs).toEqual([
-        { tabId: 4, url: `chrome-extension://${chrome.runtime.id}/blocked.html?site=${SITE}` },
-      ])
+      await blocker.check()
+      expect(chrome.openedTabs).toEqual([MOVED])
     })
 
-    it('leaves every site alone once signed out', async () => {
+    it('is asked once, by whichever worker runs, while its page stays', async () => {
+      chrome.shownTabs = [{ id: 7, url: URL_SHOWN }]
+      await blocker.check()
+      expect(moves()).toBe(1)
+      await blocker.check()
+      await wake().check()
+      chrome.shownTabs = [
+        { id: 7, url: URL_SHOWN },
+        { id: 8, url: `https://${SITE}/` },
+      ]
+      await wake().guardTab(8, `https://${SITE}/`)
+      expect(chrome.openedTabs.map(({ tabId }) => tabId)).toEqual([8])
+    })
+
+    it('is asked again once its address has changed, on the site or back from another', async () => {
+      await goTo(URL_SHOWN)
+      expect(moves()).toBe(1)
+      await goTo(`https://${SITE}/other`)
+      expect(moves()).toBe(1)
+      await goTo('https://other.example/')
+      expect(moves()).toBe(0)
+      await goTo(URL_SHOWN)
+      expect(moves()).toBe(1)
+    })
+
+    it('is asked again once its site has been open', async () => {
+      chrome.shownTabs = [{ id: 7, url: URL_SHOWN }]
+      now = at('11:59')
+      await blocker.check()
+      expect(moves()).toBe(1)
+      now = at('12:00')
+      await wake().apply()
+      expect(moves()).toBe(0)
+      now = at('13:00')
+      await wake().check()
+      expect(moves()).toBe(1)
+    })
+
+    it('is asked again when the browser would not move it', async () => {
+      chrome.shownTabs = [{ id: 7, url: URL_SHOWN }]
+      const refused = new Error('Tabs cannot be edited right now (user may be dragging a tab).')
+      vi.spyOn(chrome.tabs, 'update').mockRejectedValueOnce(refused)
+      await blocker.check()
+      expect(moves()).toBe(0)
+      await blocker.check()
+      expect(moves()).toBe(1)
+    })
+
+    it('is remembered by its number alone, while it is open', async () => {
+      await goTo(URL_SHOWN)
+      expect(chrome.session.items).toEqual({ asked: [7] })
+      chrome.shownTabs = []
+      await blocker.apply()
+      expect(chrome.session.items).toEqual({ asked: [] })
+    })
+
+    it('waits for one new list, however many tabs there are, when the last is outdated', async () => {
+      const lists = () => cybond.count(LIST_PATH)
+      chrome.shownTabs = [
+        { id: 7, url: URL_SHOWN },
+        { id: 8, url: URL_SHOWN },
+      ]
+      const guardBoth = () =>
+        Promise.all([blocker.guardTab(7, URL_SHOWN), blocker.guardTab(8, URL_SHOWN)])
+      const before = lists()
+      now = at('10:04')
+      await guardBoth()
+      expect(lists()).toBe(before)
+      // As old as the time between two checks.
+      now = at('10:05')
+      await guardBoth()
+      expect(lists()).toBe(before + 1)
+      // A clock set back says nothing about age.
+      now = at('09:00')
+      await guardBoth()
+      expect(lists()).toBe(before + 2)
+      // Never checked, as far as can be read.
+      chrome.area.items.lastCheck = 'gone'
+      await guardBoth()
+      expect(lists()).toBe(before + 3)
+      // A window ended since.
+      now = at('12:59')
+      await blocker.check()
+      now = at('13:00')
+      await guardBoth()
+      expect(lists()).toBe(before + 5)
+    })
+
+    it('goes there at once when Cybond ended the sign-in, since nothing can be asked', async () => {
+      fail(LIST_PATH, 401)
+      fail(TOKEN_PATH, 400, { error: 'invalid_grant' })
+      await blocker.check()
+      const asked = cybond.seen.length
+      now = at('11:00')
+      await goTo(URL_SHOWN)
+      expect(chrome.openedTabs).toEqual([MOVED])
+      expect(cybond.seen).toHaveLength(asked)
+    })
+
+    it('stays once signed out', async () => {
       await blocker.signOut()
-      await blocker.guardTab(7, `https://${SITE}/`)
+      await goTo(`https://${SITE}/`)
       expect(chrome.openedTabs).toEqual([])
     })
 
-    it('leaves an open site alone, during its event and during a pause', async () => {
+    it('stays while its site is open, during its event and during a pause', async () => {
       now = at('12:30')
-      await blocker.guardTab(7, `https://${SITE}/`)
+      await goTo(`https://${SITE}/`)
       now = at('13:00')
       goOffline()
+      chrome.shownTabs = []
       await blocker.check()
       await blocker.pause()
-      await blocker.guardTab(7, `https://${SITE}/`)
+      await goTo(`https://${SITE}/`)
       expect(chrome.openedTabs).toEqual([])
     })
   })

@@ -111,6 +111,8 @@ export interface ChromeApi {
   }
   readonly storage: {
     readonly local: StorageArea
+    /** In memory: it outlives the service worker and ends with the browser. */
+    readonly session: StorageArea
     readonly onChanged: ChromeEvent<() => void>
   }
   readonly tabs: {

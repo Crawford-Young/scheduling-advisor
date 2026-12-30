@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from 'zod'
-import { FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
+import { EXTENSION_ID, FakeLocks, fakeChrome, type FakeChrome } from './test-support/fake-chrome'
 import { FakeCybond } from './test-support/fake-cybond'
 import { at, listOf, windowOf } from './test-support/lists'
 import { blockingState } from './test-support/stored'
@@ -70,25 +70,6 @@ describe('the service worker, each time it starts', () => {
     await vi.waitFor(() => expect(chrome.alarmDue.get('check')).toBe(at('08:05')))
   })
 
-  it('moves a tab the browser brought back to the blocked page, with Cybond out of reach', async () => {
-    cybond.overrides.set(LIST_PATH, () => Promise.reject(new TypeError('Failed to fetch')))
-    chrome.origins.add(`*://*.${SITE}/*`)
-    vi.setSystemTime(at('12:30'))
-    await start()
-    await vi.waitFor(() => expect(chrome.alarmTimes.get('edge')).toEqual({ when: at('13:00') }))
-    expect(blocksSite()).toBe(false)
-
-    // Closed inside the window and opened after its end: the tab loads before the worker runs.
-    chrome.shownTabs = [{ id: 7, url: `https://${SITE}/` }]
-    vi.setSystemTime(at('13:30'))
-    await start()
-    await vi.waitFor(() =>
-      expect(chrome.openedTabs).toEqual([
-        { tabId: 7, url: chrome.runtime.getURL(`/blocked.html?site=${SITE}`) },
-      ]),
-    )
-  })
-
   it('compiles no code, which the extension pages refuse', async () => {
     config({ jitless: false })
     await start()
@@ -150,20 +131,115 @@ describe('site access', () => {
   })
 })
 
-describe('tabs', () => {
-  beforeEach(start)
+describe('tabs already open', () => {
+  const TAB = { id: 7, url: `https://www.${SITE}/watch?v=1` }
+  const MOVED = { tabId: 7, url: `chrome-extension://${EXTENSION_ID}/blocked.html?site=${SITE}` }
+  const RULES = [{ domain: SITE, titles: ['Puzzles'] }]
+  const settled = (listeners: unknown[]) => Promise.all(listeners)
+  const goOffline = () =>
+    cybond.overrides.set(LIST_PATH, () => Promise.reject(new TypeError('Failed to fetch')))
 
-  it('sends a tab that shows a blocked site to the blocked page', async () => {
-    chrome.events.tab.fire(7, { url: `https://www.${SITE}/watch?v=1` })
-    await vi.waitFor(() =>
-      expect(chrome.openedTabs).toEqual([
-        { tabId: 7, url: chrome.runtime.getURL(`/blocked.html?site=${SITE}`) },
-      ]),
-    )
+  beforeEach(async () => {
+    chrome.origins.add(`*://*.${SITE}/*`)
+    vi.setSystemTime(at('12:30'))
+    Object.assign(chrome.area.items, blockingState(cybond, at('12:30')))
+    chrome.shownTabs = [TAB]
+    await start()
+    await vi.waitFor(() => expect(chrome.alarmTimes.get('edge')).toEqual({ when: at('13:00') }))
   })
 
-  it('leaves a tab whose address it is not told', () => {
-    expect(() => chrome.events.tab.fire(7, {})).not.toThrow()
+  it.each([
+    ['the event was extended', [windowOf('12:00', '14:00', 'Puzzles')]],
+    [
+      'another event of that title follows',
+      [windowOf('12:00', '13:00', 'Puzzles'), windowOf('13:00', '14:00', 'Puzzles')],
+    ],
+  ])('stay at the end last read when %s', async (_, windows) => {
+    cybond.list = listOf(RULES, windows)
+    vi.setSystemTime(at('13:00'))
+    await settled(chrome.events.alarm.fire({ name: 'edge' }))
+    expect(lists()).toBe(1)
+    expect(blocksSite()).toBe(false)
+    expect(chrome.openedTabs).toEqual([])
+  })
+
+  it('move at the end once the check has failed, and not before', async () => {
+    let fail = (): void => undefined
+    cybond.overrides.set(
+      LIST_PATH,
+      () => new Promise((_, reject) => (fail = () => reject(new TypeError('Failed to fetch')))),
+    )
+    vi.setSystemTime(at('13:00'))
+    const done = settled(chrome.events.alarm.fire({ name: 'edge' }))
+    await vi.waitFor(() => expect(lists()).toBe(1))
+    expect(blocksSite()).toBe(true)
+    expect(chrome.openedTabs).toEqual([])
+    fail()
+    await done
+    expect(chrome.openedTabs).toEqual([MOVED])
+  })
+
+  describe('after a day with the browser closed', () => {
+    const DAY_LATER = at('12:30') + 24 * 60 * 60_000
+    const iso = (time: number) => new Date(time).toISOString()
+
+    beforeEach(() => vi.setSystemTime(DAY_LATER))
+
+    const open = async () => {
+      await start()
+      await Promise.all([
+        settled(chrome.events.startup.fire()),
+        settled(chrome.events.tab.fire(TAB.id, { url: TAB.url })),
+      ])
+    }
+
+    it('stay when an event is on that was never read', async () => {
+      const [start, end] = [iso(DAY_LATER - 60_000), iso(DAY_LATER + 60_000)]
+      cybond.list = listOf(RULES, [{ start, end, title: 'Puzzles' }])
+      await open()
+      expect(blocksSite()).toBe(false)
+      expect(chrome.openedTabs).toEqual([])
+    })
+
+    it('move when Cybond cannot be asked', async () => {
+      goOffline()
+      await open()
+      expect(chrome.openedTabs).toEqual([MOVED])
+    })
+  })
+
+  it('stay when a page is opened or the worker starts, which ask Cybond nothing', async () => {
+    vi.setSystemTime(at('13:00'))
+    await start()
+    await chrome.send('snapshot')
+    expect(blocksSite()).toBe(true)
+    expect(lists()).toBe(0)
+    expect(chrome.openedTabs).toEqual([])
+  })
+
+  it('move when access is given while their site is blocked', async () => {
+    chrome.shownTabs = [{ id: TAB.id }]
+    vi.setSystemTime(at('13:00'))
+    await settled(chrome.events.alarm.fire({ name: 'check' }))
+    chrome.shownTabs = [TAB]
+    await settled(chrome.events.added.fire())
+    expect(chrome.openedTabs).toEqual([MOVED])
+    expect(lists()).toBe(1)
+  })
+
+  it('move when their page changes its address while the site is blocked', async () => {
+    chrome.shownTabs = []
+    vi.setSystemTime(at('13:00'))
+    await settled(chrome.events.alarm.fire({ name: 'check' }))
+    chrome.shownTabs = [TAB]
+    await settled(chrome.events.tab.fire(TAB.id, { url: TAB.url }))
+    expect(chrome.openedTabs).toEqual([MOVED])
+    expect(lists()).toBe(1)
+  })
+
+  it('are left when the browser does not tell their address', async () => {
+    vi.setSystemTime(at('13:00'))
+    await settled(chrome.events.tab.fire(TAB.id, {}))
     expect(chrome.openedTabs).toEqual([])
   })
 })

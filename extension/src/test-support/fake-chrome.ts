@@ -63,6 +63,8 @@ export class FakeEvent<Args extends readonly unknown[]> implements ChromeEvent<
 
 export interface FakeChrome extends ChromeApi {
   readonly area: FakeStorage
+  /** Kept while the browser runs: a stopped worker finds it again. */
+  readonly session: FakeStorage
   readonly alarmTimes: Map<string, AlarmTiming>
   /** When each alarm fires next. */
   readonly alarmDue: Map<string, number>
@@ -93,6 +95,7 @@ export interface FakeChrome extends ChromeApi {
 
 export function fakeChrome(): FakeChrome {
   const area = fakeStorage()
+  const session = fakeStorage()
   const events: FakeChrome['events'] = {
     clicked: new FakeEvent(),
     alarm: new FakeEvent(),
@@ -109,6 +112,7 @@ export function fakeChrome(): FakeChrome {
   const origins = new Set<string>(['https://cybond.crawfordyoung.dev/*'])
   const fake: FakeChrome = {
     area,
+    session,
     events,
     alarmTimes,
     alarmDue,
@@ -175,7 +179,7 @@ export function fakeChrome(): FakeChrome {
       onStartup: events.startup,
       onMessage: events.message as ChromeEvent<MessageListener>,
     },
-    storage: { local: area, onChanged: events.stored },
+    storage: { local: area, session, onChanged: events.stored },
     tabs: {
       query: async () => fake.shownTabs,
       update: async (tabId, { url }) => fake.openedTabs.push({ tabId, url }),

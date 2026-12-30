@@ -7,9 +7,10 @@ import {
 import type { StorageArea } from './chrome-api'
 import type { Problem } from './messages'
 
-// Everything the extension keeps, in `chrome.storage.local`. The service worker
-// is stopped at will, so it holds nothing else. Each part is checked on its own
-// as it is read: a damaged one counts as absent and costs none of the others.
+// Everything the extension keeps, in `chrome.storage.local`, but for the tabs it
+// has asked to move (`loadAsked`). The service worker is stopped at will, so it
+// holds nothing itself. Each part is checked on its own as it is read: a damaged
+// one counts as absent and costs none of the others.
 
 export interface Session {
   /** Names one sign-in, so a request begun under another can be told apart. */
@@ -95,4 +96,19 @@ export async function saveState(area: StorageArea, part: Partial<State>): Promis
 
 export async function clearState(area: StorageArea): Promise<void> {
   await area.remove(KEYS)
+}
+
+// In `chrome.storage.session`, which is memory and ends with the browser, as the
+// numbers of the tabs do.
+const ASKED_KEY = 'asked'
+const askedSchema = z.array(z.number())
+
+/** The tabs already asked to leave the blocked site they still show: numbers, no addresses. */
+export async function loadAsked(area: StorageArea): Promise<readonly number[]> {
+  const stored = await area.get([ASKED_KEY])
+  return askedSchema.safeParse(stored[ASKED_KEY]).data ?? []
+}
+
+export async function saveAsked(area: StorageArea, tabIds: readonly number[]): Promise<void> {
+  await area.set({ [ASKED_KEY]: tabIds })
 }

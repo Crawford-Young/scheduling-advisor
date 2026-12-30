@@ -34,6 +34,7 @@ const TEST_TIMEOUT_MS = 240_000
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
+const DAY_MS = 24 * HOUR_MS
 // Chrome holds an alarm to at least half a minute from when it was set.
 const TO_EDGE_MS = 45_000
 const EDGE_TIMEOUT_MS = 90_000
@@ -177,6 +178,40 @@ async function storedList(options: Page): Promise<BlockedSites> {
   return list as BlockedSites
 }
 
+const DRAFT = 'Typed and not sent'
+
+/** Opens SITE in a tab of its own and types into it. */
+async function openWithDraft(context: BrowserContext): Promise<Page> {
+  const tab = await context.newPage()
+  expect(await visit(tab, `http://${SITE}/`)).toBe(`http://${SITE}/`)
+  await tab.evaluate(() => document.body.append(document.createElement('textarea')))
+  await tab.getByRole('textbox').pressSequentially(DRAFT)
+  return tab
+}
+
+async function expectDraft(tab: Page): Promise<void> {
+  expect(new URL(tab.url()).hostname).toBe(SITE)
+  await expect(tab.getByRole('textbox')).toHaveValue(DRAFT)
+}
+
+/** When the extension last had an answer from Cybond, or none in time. */
+async function lastCheckAt(options: Page): Promise<number> {
+  const { lastCheck } = await options.evaluate(() =>
+    (globalThis as unknown as ExtensionPage).chrome.storage.local.get('lastCheck'),
+  )
+  return (lastCheck as { readonly at: number }).at
+}
+
+/** Has every window the extension knows end a minute ago, as after a day without a worker. */
+async function endStoredWindows(options: Page): Promise<void> {
+  const list = await storedList(options)
+  const end = new Date(Date.now() - MINUTE_MS).toISOString()
+  await store(options, {
+    list: { ...list, windows: list.windows.map((window) => ({ ...window, end })) },
+    lastCheck: { at: Date.now() - DAY_MS, problem: null },
+  })
+}
+
 test('blocks the listed sites, opens one for its event and closes it at the end', async ({
   extension: { context, network, userId, options, errors },
   baseURL,
@@ -206,6 +241,7 @@ test('blocks the listed sites, opens one for its event and closes it at the end'
   )
   expect(await visit(tab, `http://${SITE}/`)).toBe(`http://${SITE}/`)
   await expectRefused(context, `http://${PLAIN_SITE}/`)
+  const left = await openWithDraft(context)
 
   // The end comes from what is stored: Cybond is out of reach by then.
   network.setApp('down')
@@ -213,6 +249,8 @@ test('blocks the listed sites, opens one for its event and closes it at the end'
     .poll(() => visit(tab, `http://${SITE}/`), { timeout: EDGE_TIMEOUT_MS })
     .toBe(BLOCKED_PAGE)
   expect(Date.now()).toBeGreaterThanOrEqual(end)
+  // The tab left open follows once the check has failed.
+  await expect.poll(() => left.url()).toBe(BLOCKED_PAGE)
   expect(errors.filter((error) => !error.includes('ERR_EMPTY_RESPONSE'))).toEqual([])
 })
 
@@ -260,13 +298,15 @@ test('acts on what is stored without Cybond: a tab left open, and a list it cann
 
   // The window ended while no worker ran, so the browser's rules still let the site load.
   network.setApp('down')
-  const list = await storedList(options)
   await stopWorker(context, options)
-  const end = new Date(Date.now() - MINUTE_MS).toISOString()
-  await store(options, { list: { ...list, windows: list.windows.map((w) => ({ ...w, end })) } })
+  await endStoredWindows(options)
+  await refresh(options, /^Cybond could not be reached/)
   await expect.poll(() => tab.url()).toBe(BLOCKED_PAGE)
 
-  await store(options, { list: { rules: 'none' } })
+  await store(options, {
+    list: { rules: 'none' },
+    lastCheck: { at: Date.now(), problem: null },
+  })
   await expect(options.getByText(/^The stored list cannot be read/)).toBeVisible()
   expect(await visit(tab, `http://${SITE}/`)).toBe(BLOCKED_PAGE)
   await expectRefused(context, `http://${PLAIN_SITE}/`)
@@ -280,6 +320,93 @@ test('acts on what is stored without Cybond: a tab left open, and a list it cann
   await expect(options.getByRole('button', { name: 'Pause for 15 minutes' })).toBeVisible()
   expect(await visit(tab, `http://${SITE}/`)).toBe(BLOCKED_PAGE)
   await expectRefused(context, `http://${PLAIN_SITE}/`)
+})
+
+test('keeps an open tab, and what is typed in it, when another event follows the last one read', async ({
+  extension: { context, userId, options },
+}) => {
+  const end = new Date(Date.now() + TO_EDGE_MS)
+  await seedTimedEvent(userId, TITLE, new Date(Date.now() - MINUTE_MS), end)
+  await refresh(options, /^Open until/)
+  const tab = await openWithDraft(context)
+  await seedTimedEvent(userId, TITLE, end, new Date(end.getTime() + HOUR_MS))
+
+  await expect
+    .poll(() => lastCheckAt(options), { timeout: EDGE_TIMEOUT_MS })
+    .toBeGreaterThanOrEqual(end.getTime())
+  await expect(options.getByText(/^Open until/)).toBeVisible()
+  await expectDraft(tab)
+})
+
+test('keeps an open tab when every event it has read is over and one is on', async ({
+  extension: { context, userId, options },
+}) => {
+  await seedTimedEvent(
+    userId,
+    TITLE,
+    new Date(Date.now() - 2 * MINUTE_MS),
+    new Date(Date.now() + HOUR_MS),
+  )
+  await refresh(options, /^Open until/)
+  const tab = await openWithDraft(context)
+  await stopWorker(context, options)
+  await endStoredWindows(options)
+  await expect(options.getByText(/^Open until/)).toBeHidden()
+  await expectDraft(tab)
+
+  // A change of address is what a tab brought back tells too.
+  const before = Date.now()
+  await tab.evaluate(() => history.pushState(null, '', '/next'))
+  await expect.poll(() => lastCheckAt(options)).toBeGreaterThanOrEqual(before)
+  await expect(options.getByText(/^Open until/)).toBeVisible()
+  await expectDraft(tab)
+})
+
+test('asks a tab once when the person chooses to stay on its page', async ({
+  extension: { context, network, userId, options },
+}) => {
+  await seedTimedEvent(
+    userId,
+    TITLE,
+    new Date(Date.now() - 2 * MINUTE_MS),
+    new Date(Date.now() + HOUR_MS),
+  )
+  await refresh(options, /^Open until/)
+  const tab = await openWithDraft(context)
+  await tab.evaluate(() => addEventListener('beforeunload', (event) => event.preventDefault()))
+  let asked = 0
+  let leave = false
+  tab.on('dialog', async (dialog) => {
+    asked += 1
+    // A question left open holds up nothing else.
+    await expect(options.getByRole('button', { name: 'Refresh now' })).toBeEnabled()
+    await (leave ? dialog.accept() : dialog.dismiss())
+  })
+  const checkAgain = async (): Promise<void> => {
+    const before = Date.now()
+    await options.getByRole('button', { name: 'Refresh now' }).click()
+    await expect.poll(() => lastCheckAt(options)).toBeGreaterThanOrEqual(before)
+    await expect(options.getByRole('button', { name: 'Refresh now' })).toBeEnabled()
+  }
+
+  network.setApp('down')
+  await endStoredWindows(options)
+  await checkAgain()
+  await expect.poll(() => asked).toBe(1)
+  await checkAgain()
+  await stopWorker(context, options)
+  await checkAgain()
+  // Another tab that is sent on shows that the round is over.
+  const other = await context.newPage()
+  expect(await visit(other, `http://${SITE}/`)).toBe(BLOCKED_PAGE)
+  await checkAgain()
+  expect(asked).toBe(1)
+  await expectDraft(tab)
+
+  leave = true
+  await tab.evaluate(() => history.pushState(null, '', '/next'))
+  await expect.poll(() => tab.url()).toBe(BLOCKED_PAGE)
+  expect(asked).toBe(2)
 })
 
 test('keeps the list and offers the pause whatever Cybond answers, until signed out', async ({
