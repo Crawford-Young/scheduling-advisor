@@ -9,19 +9,26 @@ import type { FetchLike } from '@/api/transport'
 import { getPhoneAuth, type PhoneAuth } from '@/auth/phone-auth'
 import { createQueue } from '@/auth/queue'
 import { API_BASE_URL } from '@/config'
+import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
+import type { SessionMark } from '@/auth/tokens'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { createWeekCache } from '@/storage/week-cache'
 
+import { createCheckInsOnPhone, type EarlierCheckIns } from './check-ins-on-phone'
 import { createLiveSource, type CybondSource } from './source'
 
 export interface SignedInData {
   readonly source: CybondSource
   readonly store: KeyValueStore
+  /** The only one that sends check-ins. It takes none once the sign-in is over. */
+  readonly queue: CheckInQueue
+  /** What an earlier sign-in left, which needs a yes or a no before anything else happens to it. */
+  readonly earlier: EarlierCheckIns
 }
 
 export interface SignedIn {
   readonly auth: PhoneAuth
-  /** For whoever is signed in now. The next sign-in needs its own. */
+  /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
   /** Removes the kept week, after any save that had begun. Rejects when it stays behind. */
   readonly clearData: () => Promise<void>
@@ -35,32 +42,66 @@ export interface SignedInOptions {
 
 export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedIn {
   const inTurn = createQueue()
-  const client = createApiClient({
-    baseUrl: API_BASE_URL,
-    fetch,
-    getAccessToken: () => auth.tokens.getAccessToken(),
-    onUnauthorized: (failedToken) => auth.tokens.onUnauthorized(failedToken),
+  const checkIns = createCheckInsOnPhone(store)
+  let open: { readonly mark: SessionMark; readonly data: SignedInData } | undefined
+
+  auth.session.beforeChange(() => {
+    const mark = auth.session.mark()
+    return checkIns.leave(() => auth.session.isCurrent(mark))
   })
+  auth.tokens.onExpired(() => checkIns.stop())
+
+  function openFor(isOpen: () => boolean): SignedInData {
+    /** Who asked belongs to this sign-in: a token of the next one is not for them. */
+    async function ownToken(token: () => Promise<string | null>): Promise<string | null> {
+      const answer = isOpen() ? await token() : null
+      return isOpen() ? answer : null
+    }
+    const client = createApiClient({
+      baseUrl: API_BASE_URL,
+      fetch,
+      getAccessToken: () => ownToken(() => auth.tokens.getAccessToken()),
+      onUnauthorized: (failed) => ownToken(() => auth.tokens.onUnauthorized(failed)),
+    })
+    const source = createLiveSource(client, isOpen)
+    const { queue, earlier, knownAs } = checkIns.open({
+      send: (eventId, checkIn) => source.saveCheckIn(eventId, checkIn),
+      isCurrent: isOpen,
+    })
+    return {
+      queue,
+      earlier,
+      source: {
+        ...source,
+        async getProfile(...args) {
+          const profile = await source.getProfile(...args)
+          // Not kept: the next sign-in is asked about what this one leaves.
+          if (profile.ok && profile.data.id) knownAs(profile.data.id).catch(() => undefined)
+          return profile
+        },
+      },
+      store: {
+        async getItem(key) {
+          const text = await store.getItem(key)
+          return isOpen() ? text : null
+        },
+        setItem: (key, value) =>
+          inTurn(async () => {
+            if (isOpen()) await store.setItem(key, value)
+          }),
+        removeItem: (key) => inTurn(() => store.removeItem(key)),
+      },
+    }
+  }
 
   return {
     auth,
     openData() {
       const mark = auth.session.mark()
-      const isOpen = (): boolean => auth.session.isCurrent(mark)
-      return {
-        source: createLiveSource(client, isOpen),
-        store: {
-          async getItem(key) {
-            const text = await store.getItem(key)
-            return isOpen() ? text : null
-          },
-          setItem: (key, value) =>
-            inTurn(async () => {
-              if (isOpen()) await store.setItem(key, value)
-            }),
-          removeItem: (key) => inTurn(() => store.removeItem(key)),
-        },
+      if (open?.mark !== mark) {
+        open = { mark, data: openFor(() => auth.session.isCurrent(mark)) }
       }
+      return open.data
     },
     clearData: () => inTurn(() => createWeekCache(store, 'live').clear()),
   }

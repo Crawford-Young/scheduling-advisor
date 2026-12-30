@@ -46,10 +46,10 @@ export interface Session {
   readonly signOut: () => Promise<void>
 }
 
-/** A phone that can't keep the choice still follows it until the app closes. */
-async function quietly(write: Promise<void>): Promise<void> {
+/** For what the person's choice does not wait for. It is followed until the app closes. */
+async function quietly(job: Promise<void>): Promise<void> {
   try {
-    await write
+    await job
   } catch {
     // The next start asks again.
   }
@@ -102,14 +102,11 @@ export function createSessionStore(
     ): Promise<SignInResult['kind']> {
       running += 1
       set({ signingIn: true })
-      try {
-        const result = await call.catch((): SignInResult => ({ kind: 'try_again' }))
-        await follow(result, app)
-        return result.kind
-      } finally {
-        running -= 1
-        set({ signingIn: running > 0 })
-      }
+      const result = await call.catch((): SignInResult => ({ kind: 'try_again' }))
+      await quietly(follow(result, app))
+      running -= 1
+      set({ signingIn: running > 0 })
+      return result.kind
     }
 
     async function readPhone(): Promise<void> {

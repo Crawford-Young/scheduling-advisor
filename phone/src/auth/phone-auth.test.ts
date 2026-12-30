@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
+import type * as ReactNative from 'react-native'
 
 import { ISSUER, REDIRECT_URI } from './oauth'
 import { getPhoneAuth } from './phone-auth'
@@ -24,6 +25,25 @@ jest.mock('expo-crypto', () => ({
       jest.requireActual<typeof import('./testing')>('./testing').sha256(text, encoding),
   ),
 }))
+
+it.each([
+  ['android', 'ignored'],
+  ['ios', 'try_again'],
+] as const)('takes a link from another app on %s for: %s', async (os, kind) => {
+  const foreign = { type: 'success', url: `${REDIRECT_URI}?code=made-up` } as const
+  let auth!: ReturnType<typeof getPhoneAuth>
+  jest.isolateModules(() => {
+    // Its own copies: what the app imports in here is not what this file imported.
+    jest.replaceProperty(jest.requireActual<typeof ReactNative>('react-native').Platform, 'OS', os)
+    const browser = jest.requireMock<typeof WebBrowser>('expo-web-browser')
+    jest.mocked(browser.openAuthSessionAsync).mockResolvedValue(foreign)
+    auth = jest.requireActual<typeof import('./phone-auth')>('./phone-auth').getPhoneAuth()
+  })
+  expect(await auth.session.signIn({ clearCaches: async () => undefined })).toEqual({ kind })
+  await AsyncStorage.clear()
+  mockItems.clear()
+  jest.restoreAllMocks()
+})
 
 it('is one for the whole app, wired to the phone', async () => {
   const server = createFakeTokenServer()

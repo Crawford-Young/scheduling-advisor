@@ -356,6 +356,15 @@ describe('on a phone', () => {
     expect(session().signingIn).toBe(false)
   })
 
+  it('is not busy for good when what comes after a sign-in breaks', async () => {
+    const { phone, session, app } = await signedIn()
+    const link = await linkToCome(phone, { session })
+    phone.server.next('offline')
+    jest.spyOn(app.auth.session, 'restore').mockRejectedValueOnce(new Error('made up'))
+    expect(await session().completeFromLink(link)).toBe('offline')
+    expect(session()).toMatchObject({ mode: 'signed-in', signingIn: false })
+  })
+
   it('notices when a failed sign-in ended the one before it', async () => {
     const phone = createFakePhone()
     let clears = 0
@@ -459,6 +468,22 @@ describe('on a phone', () => {
     await session().signIn()
     await session().signOut()
     expect(session()).toMatchObject({ mode: 'signed-in', signingOut: false, notice: null })
+  })
+
+  it('keeps a sign-in that finished before the sign-out was agreed to', async () => {
+    const { phone, session, app } = await signedIn()
+    const signOut = app.auth.session.signOut
+    jest.spyOn(app.auth.session, 'signOut').mockImplementationOnce((needs) => {
+      const signIn = async (): Promise<boolean> => {
+        await session().signIn()
+        return true
+      }
+      return signOut({ ...needs, confirm: [...needs.confirm, signIn] })
+    })
+    await session().signOut()
+    expect(session()).toMatchObject({ mode: 'signed-in', signIns: 2, signingOut: false })
+    expect(await app.openData().source.getProfile()).toMatchObject({ ok: true })
+    expect(phone.server.liveSignIns()).toBe(1)
   })
 
   it('keeps a sign-in that finished while the one before was signed out', async () => {

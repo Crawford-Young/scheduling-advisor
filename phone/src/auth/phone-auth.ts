@@ -1,6 +1,7 @@
 /** The sign-in wired to the phone: its keychain, its browser, its network. */
 import * as Crypto from 'expo-crypto'
 import * as WebBrowser from 'expo-web-browser'
+import { Platform } from 'react-native'
 
 import { createAsyncStorageStore } from '@/storage/key-value'
 
@@ -42,7 +43,9 @@ function create(): PhoneAuth {
     redirectUri: string,
   ): Promise<WebBrowser.WebBrowserAuthSessionResult> =>
     WebBrowser.openAuthSessionAsync(url, redirectUri)
-  return { session: createSession({ tokens, attempts, oauth, openBrowser }), tokens }
+  const browserTakesAnyLink = Platform.OS === 'android'
+  const session = createSession({ tokens, attempts, oauth, openBrowser, browserTakesAnyLink })
+  return { session, tokens }
 }
 
 /** One for the whole app: two would refresh side by side, which ends the sign-in. */

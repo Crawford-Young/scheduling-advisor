@@ -90,6 +90,11 @@ export interface CheckInQueue {
    * answer still on its way counts for nothing.
    */
   stop(): Promise<void>
+  /**
+   * Takes over an older list, in front of its own and each entry with its own moment. Rejects when
+   * it could not be saved, or once stopped.
+   */
+  take(older: StoredList): Promise<void>
 }
 
 export interface CheckInQueueOptions {
@@ -170,9 +175,12 @@ function withUnreadableAnswer(entry: WaitingCheckIn, at: number): WaitingCheckIn
   return { ...entry, unreadableAnswers: answers, ...(stuck && { stuck }) }
 }
 
+/** Where an account's list is kept. */
+export const checkInsKey = (account: string): string => `cybond.check-ins.${account}`
+
 export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
   const { store, account, send, isCurrent, now = () => new Date() } = options
-  const key = `cybond.check-ins.${account}`
+  const key = checkInsKey(account)
   const listeners = new Set<() => void>()
   const clock = (): number => now().getTime()
 
@@ -451,6 +459,21 @@ export function createCheckInQueue(options: CheckInQueueOptions): CheckInQueue {
       await alone(async () => {
         await store.removeItem(key)
         show({ loaded: true, waiting: [], refused: [], unreadable: [] })
+      })
+    },
+
+    async take({ waiting, refused, unreadable }) {
+      if (stopped) throw new Error('The check-in queue is stopped')
+      await alone(async () => {
+        await load()
+        const next = withoutReplaced({
+          loaded: true,
+          waiting: [...waiting, ...list.waiting],
+          refused: [...refused, ...list.refused],
+          unreadable: [...unreadable, ...list.unreadable],
+        })
+        await write(next)
+        show(next)
       })
     },
 

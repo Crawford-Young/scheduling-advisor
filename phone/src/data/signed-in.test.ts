@@ -2,11 +2,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { Platform } from 'react-native'
 
 import { getPhoneAuth } from '@/auth/phone-auth'
+import { reply } from '@/auth/testing'
 import { API_BASE_URL } from '@/config'
+import type { TappedCheckIn } from '@/features/check-in-queue/check-in-queue'
+import { createGate } from '@/features/check-in-queue/testing'
 import { createWeekCache, type LoadedWeek } from '@/storage/week-cache'
 
-import { getSignedIn, type SignedIn } from './signed-in'
-import { createFakePhone, PROFILE } from './testing'
+import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
+import { createFakePhone, PROFILE, type FakePhone } from './testing'
 
 jest.mock('@/auth/phone-auth', () => ({ getPhoneAuth: jest.fn() }))
 
@@ -15,6 +18,8 @@ const WEEK: LoadedWeek = {
   profile: PROFILE,
   habits: null,
 }
+
+const nextTick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 const signIn = ({ auth, clearData }: SignedIn): Promise<unknown> =>
   auth.session.signIn({ clearCaches: clearData })
@@ -101,6 +106,209 @@ it('says so when the week cannot be emptied', async () => {
   const { phone, app } = await signedInPhone()
   phone.store.locked = true
   await expect(app.clearData()).rejects.toThrow()
+})
+
+describe('the check-ins', () => {
+  const DID: TappedCheckIn = { kind: 'day', answer: 'did' }
+  const UNKNOWN = 'cybond.check-ins.unknown'
+
+  /** What the API received to keep: the event, and the token it came with. */
+  function savedOn(phone: FakePhone) {
+    const saved: { path: string; token: string }[] = []
+    phone.onSave = (path, token) => void saved.push({ path, token })
+    return saved
+  }
+
+  /** Someone whose sign-in is over by itself, with a check-in that was not sent. */
+  async function leftBehind(id?: string) {
+    const phone = createFakePhone()
+    if (id !== undefined) phone.answers.set('/profile', () => reply(200, { ...PROFILE, id }))
+    const app = phone.start()
+    await signIn(app)
+    const data = app.openData()
+    await data.source.getProfile()
+    await data.queue.enqueue('run', DID)
+    const accepts = jest.spyOn(phone.server, 'accepts').mockReturnValue(false)
+    phone.server.next(reply(400, { error: 'invalid_grant' }))
+    await data.source.getProfile()
+    accepts.mockRestore()
+    return { phone, app, data, saved: savedOn(phone) }
+  }
+
+  const loaded = async ({ queue }: SignedInData): Promise<void> => {
+    await queue.flush()
+    await nextTick()
+  }
+
+  it('wait in one queue for as long as the sign-in lasts, also over a restart', async () => {
+    const { phone, app, data } = await signedInPhone()
+    const saved = savedOn(phone)
+    expect(app.openData()).toBe(data)
+    await data.queue.enqueue('run', DID)
+
+    const again = phone.start()
+    await again.auth.session.restore()
+    const next = again.openData()
+    await loaded(next)
+    expect(next.earlier.asks()).toBe(false)
+    expect(saved).toEqual([{ path: '/events/run/check-in', token: 'access-1' }])
+  })
+
+  it('stay on the phone when the sign-in ends by itself, and take no more', async () => {
+    const { phone, data, saved } = await leftBehind()
+    await expect(data.queue.enqueue('swim', DID)).rejects.toThrow('stopped')
+    expect(await data.queue.flush()).toMatchObject({ stopped: 'closed' })
+    expect(saved).toEqual([])
+    expect(JSON.stringify([...phone.store.entries])).toContain('run')
+  })
+
+  it('of an earlier sign-in are sent only after a yes, with the first moment', async () => {
+    const { app, data, saved } = await leftBehind()
+    const { checkIn } = data.queue.list().waiting[0]!
+    await signIn(app)
+    const next = app.openData()
+    const heard = jest.fn()
+    const stopListening = next.earlier.subscribe(heard)
+    await loaded(next)
+    expect(next.earlier.asks()).toBe(true)
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(next.queue.list().waiting).toEqual([])
+    expect(saved).toEqual([])
+
+    await Promise.all([next.earlier.send(), next.earlier.send()])
+    expect(next.earlier.asks()).toBe(false)
+    expect(next.queue.list().waiting).toEqual([{ eventId: 'run', checkIn }])
+    await next.queue.flush()
+    expect(saved).toEqual([{ path: '/events/run/check-in', token: 'access-2' }])
+    stopListening()
+    expect(heard).toHaveBeenCalledTimes(2)
+  })
+
+  it('of an earlier sign-in are deleted after a no, and nothing else', async () => {
+    const { phone, app, saved } = await leftBehind()
+    await signIn(app)
+    const next = app.openData()
+    await next.queue.enqueue('swim', DID)
+    await next.earlier.remove()
+    expect(next.earlier.asks()).toBe(false)
+    expect(phone.store.entries.has(UNKNOWN)).toBe(false)
+    await next.queue.flush()
+    expect(saved.map(({ path }) => path)).toEqual(['/events/swim/check-in'])
+  })
+
+  it('are still asked about when the answer could not be kept', async () => {
+    const { phone, app } = await leftBehind()
+    await signIn(app)
+    const { earlier, queue } = app.openData()
+    await queue.flush()
+    phone.store.locked = true
+    await expect(earlier.send()).rejects.toThrow()
+    await expect(earlier.remove()).rejects.toThrow()
+    expect(earlier.asks()).toBe(true)
+  })
+
+  it('of two sign-ins that nobody was asked about wait together', async () => {
+    const { phone, app } = await leftBehind()
+    await signIn(app)
+    await app.openData().queue.enqueue('swim', DID)
+    await signIn(app)
+    const { earlier, queue } = app.openData()
+    await earlier.send()
+    expect(queue.list().waiting.map(({ eventId }) => eventId)).toEqual(['run', 'swim'])
+    expect([...phone.store.entries.keys()]).toEqual(['cybond.check-ins.signed-in'])
+  })
+
+  it('cannot be answered for once the sign-in that was asked is over', async () => {
+    const { phone, app } = await leftBehind()
+    await signIn(app)
+    const { earlier } = app.openData()
+    await signIn(app)
+    await expect(earlier.send()).rejects.toThrow('over')
+    await expect(earlier.remove()).rejects.toThrow('over')
+    expect(phone.store.entries.has(UNKNOWN)).toBe(true)
+  })
+
+  it('go on without a question when the same person is known to be back', async () => {
+    const { phone, app } = await leftBehind('sam')
+    await signIn(app)
+    const next = app.openData()
+    await next.source.getProfile()
+    await nextTick()
+    expect(next.earlier.asks()).toBe(false)
+    expect(next.queue.list().waiting).toMatchObject([{ eventId: 'run' }])
+    await next.queue.clear()
+    await signOut(app)
+    expect(phone.store.entries.size).toBe(0)
+  })
+
+  it('never stand in the way of the rest when the phone cannot be read', async () => {
+    const phone = createFakePhone()
+    const profile = { ...PROFILE, id: 'sam' }
+    phone.answers.set('/profile', () => reply(200, profile))
+    const app = phone.start()
+    await signIn(app)
+    phone.store.locked = true
+    const { source, earlier } = app.openData()
+    expect(await source.getProfile()).toMatchObject({ ok: true, data: profile })
+    await nextTick()
+    expect(earlier.asks()).toBe(false)
+  })
+
+  it('wait for their own person when another one signs in', async () => {
+    const { phone, app, saved } = await leftBehind('sam')
+    phone.answers.set('/profile', () => reply(200, { ...PROFILE, id: 'alex' }))
+    await signIn(app)
+    const next = app.openData()
+    await next.source.getProfile()
+    await loaded(next)
+    expect(next.earlier.asks()).toBe(false)
+    expect(saved).toEqual([])
+    expect(phone.store.entries.get('cybond.check-ins.id.sam')).toContain('run')
+  })
+
+  it('never go out with the next token, however late the renewal ends', async () => {
+    const { phone, app, data } = await signedInPhone()
+    const saved = savedOn(phone)
+    await data.queue.enqueue('run', DID)
+    jest.spyOn(phone.server, 'accepts').mockReturnValueOnce(false)
+    const release = phone.server.holdAnswers()
+    const round = data.queue.flush()
+    await nextTick()
+    expect(phone.server.refreshes()).toBe(1)
+    const over = signOut(app)
+    await nextTick()
+    phone.server.holdAnswers()()
+    await signIn(app)
+    await app.openData().queue.flush()
+    release()
+    await Promise.all([round, over])
+    await nextTick()
+    expect(saved.map(({ token }) => token)).toEqual(['access-1'])
+  })
+
+  it.each(['getAccessToken', 'onUnauthorized'] as const)(
+    'never go out with a token that %s answers after the sign-in',
+    async (call) => {
+      const { phone, app } = await signedInPhone()
+      const saved = savedOn(phone)
+      if (call === 'onUnauthorized') jest.spyOn(phone.server, 'accepts').mockReturnValueOnce(false)
+      const next = createGate()
+      const late = jest.spyOn(app.auth.tokens, call).mockImplementationOnce(async () => {
+        await next.opened
+        return 'of-the-next-person'
+      })
+      const { queue } = app.openData()
+      await queue.enqueue('run', DID)
+      const round = queue.flush()
+      await nextTick()
+      expect(late).toHaveBeenCalledTimes(1)
+      await signOut(app)
+      await signIn(app)
+      next.open()
+      await round
+      expect(saved.map(({ token }) => token)).not.toContain('of-the-next-person')
+    },
+  )
 })
 
 describe('on this device', () => {

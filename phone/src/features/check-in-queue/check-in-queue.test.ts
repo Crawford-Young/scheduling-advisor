@@ -1277,6 +1277,47 @@ describe('clear', () => {
   })
 })
 
+describe('take', () => {
+  const MORNING = '2027-01-05T08:00:00.000Z'
+  const older: StoredList = {
+    waiting: [
+      { eventId: 'run', checkIn: at(DIDNT, MORNING) },
+      { eventId: 'gym', checkIn: at(SESSION, MORNING) },
+    ],
+    refused: [{ eventId: 'swim', checkIn: at(DID, MORNING), code: 'not_found' }],
+    unreadable: ['made up'],
+  }
+
+  it('puts an older list in front, each with its own moment, and the later answer wins', async () => {
+    const queue = open()
+    await queue.enqueue('run', DID)
+    await queue.take(older)
+    expect(waitingEvents(queue)).toEqual(['gym', 'run'])
+    expect(queue.list()).toMatchObject({ refused: older.refused, unreadable: older.unreadable })
+    const reopened = open()
+    await reopened.flush()
+    expect(server.calls).toEqual([
+      { eventId: 'gym', checkIn: at(SESSION, MORNING) },
+      { eventId: 'run', checkIn: at(DID, '2027-01-05T18:00:00.000Z') },
+    ])
+  })
+
+  it('rejects when it could not be saved, and takes nothing', async () => {
+    const queue = open()
+    await settled()
+    disk.full = true
+    await expect(queue.take(older)).rejects.toThrow('disk full')
+    expect(queue.list().waiting).toEqual([])
+  })
+
+  it('takes nothing once it is stopped', async () => {
+    const queue = open()
+    await queue.stop()
+    await expect(queue.take(older)).rejects.toThrow('stopped')
+    expect(disk.entries.size).toBe(0)
+  })
+})
+
 describe('stop', () => {
   it('finishes the writes under way, then takes, sends and writes nothing', async () => {
     const queue = open()

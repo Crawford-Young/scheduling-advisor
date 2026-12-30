@@ -9,7 +9,7 @@ const LIFETIME = 1_800_000
 const THIRTY_DAYS = 30 * 86_400_000
 const SPIED = ['log', 'info', 'warn', 'error', 'debug'] as const
 
-function setup() {
+function setup({ browserTakesAnyLink = false } = {}) {
   const server = createFakeTokenServer()
   const items = createBreakableStore()
   const oauth = createOAuthClient({ fetch: server.fetch })
@@ -36,7 +36,8 @@ function setup() {
       pages.push(new URL(url))
       return browser.open(url, redirect)
     }
-    return { tokens, session: createSession({ tokens, attempts, oauth, openBrowser }) }
+    const options = { tokens, attempts, oauth, openBrowser, browserTakesAnyLink }
+    return { tokens, session: createSession(options) }
   }
   const clearCaches = jest.fn(async () => undefined)
   return { server, items, pages, allow, browser, start, clearCaches, ...start() }
@@ -358,6 +359,27 @@ describe('a sign-in that is over before its code is exchanged', () => {
     expect(pages).toHaveLength(2)
   })
 
+  it('leaves the attempt of the next one when it ends without one of its own', async () => {
+    const { session, items, browser, allow, clearCaches } = setup()
+    let link = ''
+    browser.open = async (page) => {
+      link = allow(new URL(page))
+      return { type: 'dismiss' }
+    }
+    const setItem = items.setItem
+    items.setItem = async () => {
+      items.setItem = setItem
+      await nextTick()
+      throw new Error('full')
+    }
+    const signIn = session.signIn({ clearCaches })
+    await session.signOut({ confirm: [], clearCaches })
+    await session.signIn({ clearCaches })
+    expect(await signIn).toEqual({ kind: 'storage' })
+    await nextTick()
+    expect(await session.completeFromLink(link, { clearCaches })).toEqual({ kind: 'signed_in' })
+  })
+
   /** Two at once: the browser said "closed", its link came late, and a second one was started. */
   async function two() {
     const parts = setup()
@@ -447,6 +469,25 @@ describe('what can go wrong', () => {
     }
     expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
   })
+
+  it.each<[string, string]>([
+    ['no state', url({ code: 'x', iss: ISSUER })],
+    ['a state of its own', url({ code: 'x', state: 'x', iss: ISSUER })],
+    ['parts that cannot be read', `${REDIRECT_URI}?code=%E0%A4%A&state=x`],
+    ['a longer address', `${REDIRECT_URI}s?code=x`],
+  ])(
+    'on Android another app sends a link with %s: the real one still signs in',
+    async (_, link) => {
+      const { session, browser, allow, clearCaches } = setup({ browserTakesAnyLink: true })
+      let real = ''
+      browser.open = async (page) => {
+        real = allow(new URL(page))
+        return { type: 'success', url: link }
+      }
+      expect(await session.signIn({ clearCaches })).toEqual({ kind: 'ignored' })
+      expect(await session.completeFromLink(real, { clearCaches })).toEqual({ kind: 'signed_in' })
+    },
+  )
 
   it.each([{ type: 'cancel' }, { type: 'dismiss' }, { type: 'locked' }, { type: 'success' }])(
     'the browser says %j',
@@ -665,6 +706,61 @@ describe('signing out', () => {
       expect(server.liveSignIns()).toBe(1)
     })
 
+    it('keeps a sign-in that finishes before the answer', async () => {
+      const { session, server, tokens, browser, allowed, agree, signOut, clearCaches } =
+        await asking()
+      browser.open = allowed
+      expect(await session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
+      agree()
+      expect(await signOut).toEqual({ kind: 'kept' })
+      expect(server.accepts((await tokens.getAccessToken())!)).toBe(true)
+      expect(server.liveSignIns()).toBe(1)
+    })
+
+    /** The keychain takes no new attempt: the one before is what stays on the phone. */
+    function takesNoAttempt(items: ReturnType<typeof setup>['items']): () => void {
+      const { setItem, removeItem } = items
+      items.setItem = () => Promise.reject(new Error('locked'))
+      items.removeItem = () => Promise.reject(new Error('locked'))
+      return () => Object.assign(items, { setItem, removeItem })
+    }
+
+    it.each(['before', 'after'] as const)(
+      'drops the older sign-in when the keychain took no newer one, %s the answer',
+      async (when) => {
+        const { session, items, links, agree, signOut, start, clearCaches } = await asking()
+        const setItem = items.setItem
+        items.setItem = async () => {
+          if (when === 'after') await nextTick()
+          throw new Error('full')
+        }
+        const signIn = session.signIn({ clearCaches })
+        if (when === 'before') await signIn
+        agree()
+        expect(await signOut).toMatchObject({ kind: 'signed_out' })
+        expect(await signIn).toEqual({ kind: 'storage' })
+        items.setItem = setItem
+
+        const link = links[0]!
+        expect(await start().session.completeFromLink(link, { clearCaches })).toEqual({
+          kind: 'ignored',
+        })
+      },
+    )
+
+    it('drops the older sign-in when the keychain could not even remove it', async () => {
+      const { session, server, items, links, agree, signOut, clearCaches } = await asking()
+      const unlock = takesNoAttempt(items)
+      expect(await session.signIn({ clearCaches })).toEqual({ kind: 'storage' })
+      agree()
+      await signOut
+      unlock()
+      expect(await session.completeFromLink(links[0]!, { clearCaches })).toEqual({
+        kind: 'ignored',
+      })
+      expect(server.liveSignIns()).toBe(0)
+    })
+
     it('drops a sign-in from before, also when its link comes only now', async () => {
       const { session, server, links, agree, signOut, clearCaches } = await asking()
       const release = server.holdAnswers()
@@ -737,6 +833,139 @@ describe('signing out', () => {
       expect(server.received.at(-1)!.form.get('token')).toBe('refresh-2')
       expect(server.liveSignIns()).toBe(0)
     })
+  })
+})
+
+describe('what has to stop before the tokens change', () => {
+  /** Somebody is signed in, and what they leave behind stops only when `stop` is called. */
+  async function leaving() {
+    const parts = setup()
+    const { session, clearCaches } = parts
+    await session.signIn({ clearCaches })
+    const stops: (() => void)[] = []
+    const job = jest.fn(() => new Promise<void>((resolve) => void stops.push(resolve)))
+    session.beforeChange(job)
+    return { ...parts, job, stops }
+  }
+
+  it('is waited for by a new sign-in, once it has its tokens', async () => {
+    const { session, server, tokens, stops, clearCaches } = await leaving()
+    const signIn = session.signIn({ clearCaches })
+    await nextTick()
+    expect(server.received).toHaveLength(2)
+    expect(await tokens.getAccessToken()).toBe('access-1')
+    stops[0]!()
+    expect(await signIn).toEqual({ kind: 'signed_in' })
+    expect(await tokens.getAccessToken()).toBe('access-2')
+    expect(stops).toHaveLength(1)
+  })
+
+  it('goes on when a new sign-in fails before that', async () => {
+    const { session, server, job, clearCaches } = await leaving()
+    server.next('offline')
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'offline' })
+    expect(job).not.toHaveBeenCalled()
+  })
+
+  it('is waited for by a sign-out', async () => {
+    const { session, tokens, stops, clearCaches } = await leaving()
+    const signOut = session.signOut({ confirm: [], clearCaches })
+    await nextTick()
+    expect(await tokens.getAccessToken()).toBe('access-1')
+    stops[0]!()
+    expect(await signOut).toEqual({ kind: 'signed_out', revoked: true, wiped: true })
+    expect(stops).toHaveLength(1)
+  })
+
+  it('is left alone when a hook keeps the person', async () => {
+    const { session, job, clearCaches } = await leaving()
+    await session.signOut({ confirm: [async () => false], clearCaches })
+    expect(job).not.toHaveBeenCalled()
+  })
+
+  it('signs nobody in when it cannot, so that the next person takes nothing over', async () => {
+    const { session, server, clearCaches } = await leaving()
+    session.beforeChange(() => Promise.reject(new Error('disk')))
+    expect(await session.signIn({ clearCaches })).toEqual({ kind: 'storage' })
+    await nextTick()
+    expect(await session.restore()).toBe('signed_out')
+    expect(server.liveSignIns()).toBe(0)
+  })
+
+  it('does not keep a person who signs out when it cannot', async () => {
+    const { session, clearCaches } = await leaving()
+    session.beforeChange(() => Promise.reject(new Error('disk')))
+    expect(await session.signOut({ confirm: [], clearCaches })).toEqual({
+      kind: 'signed_out',
+      revoked: true,
+      wiped: false,
+    })
+  })
+
+  it('ends a sign-in that waits for it when the person signs out', async () => {
+    const { session, server, stops, clearCaches } = await leaving()
+    const signIn = session.signIn({ clearCaches })
+    await nextTick()
+    const signOut = session.signOut({ confirm: [], clearCaches })
+    await nextTick()
+    stops.forEach((stop) => stop())
+    expect(await signIn).toEqual({ kind: 'cancelled' })
+    expect(await signOut).toMatchObject({ kind: 'signed_out' })
+    await nextTick()
+    expect(server.liveSignIns()).toBe(0)
+  })
+
+  /** A sign-in from the browser, and its link: it can come at any time after. */
+  async function linkOf({ session, browser, allow, clearCaches }: ReturnType<typeof setup>) {
+    const allowed = browser.open
+    let link = ''
+    browser.open = async (page) => {
+      link = allow(new URL(page))
+      return { type: 'dismiss' }
+    }
+    await session.signIn({ clearCaches })
+    browser.open = allowed
+    return link
+  }
+
+  it('is asked of the older of two sign-ins too, when that one lands in between', async () => {
+    const parts = await leaving()
+    const { session, tokens, server, stops, clearCaches } = parts
+    const older = session.completeFromLink(await linkOf(parts), { clearCaches })
+    await nextTick()
+    const newer = session.signIn({ clearCaches })
+    await nextTick()
+    expect(stops).toHaveLength(2)
+    stops[0]!()
+    expect(await older).toEqual({ kind: 'signed_in' })
+    stops[1]!()
+    await nextTick()
+    expect(await tokens.getAccessToken()).toBe('access-2')
+    expect(stops).toHaveLength(3)
+    stops[2]!()
+    expect(await newer).toEqual({ kind: 'signed_in' })
+    expect(await tokens.getAccessToken()).toBe('access-3')
+    await nextTick()
+    expect(server.liveSignIns()).toBe(1)
+  })
+
+  it('lets a newer sign-in live that lands while a sign-out waits for it', async () => {
+    const parts = await leaving()
+    const { session, server, stops, clearCaches } = parts
+    let agree!: () => void
+    const agreed = new Promise<boolean>((resolve) => (agree = () => resolve(true)))
+    const signOut = session.signOut({ confirm: [() => agreed], clearCaches })
+    const newer = session.signIn({ clearCaches })
+    await nextTick()
+    agree()
+    await nextTick()
+    expect(stops).toHaveLength(2)
+    stops[0]!()
+    expect(await newer).toEqual({ kind: 'signed_in' })
+    stops[1]!()
+    expect(await signOut).toEqual({ kind: 'kept' })
+    expect(await session.restore()).toBe('signed_in')
+    expect(server.liveSignIns()).toBe(1)
   })
 })
 
