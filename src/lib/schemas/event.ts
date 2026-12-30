@@ -8,7 +8,11 @@ import {
 import { trackingShape } from '@/lib/schemas/tracking'
 import { timeSeenSchema } from '@/lib/time-changed'
 import { reminderShape } from '@/lib/schemas/reminders'
-import { detailBlocksSchema, sharedChangedSchema } from '@/lib/schemas/detail-blocks'
+import {
+  detailBlocksSchema,
+  detailsBaseSchema,
+  sharedChangedSchema,
+} from '@/lib/schemas/detail-blocks'
 
 export const MAX_TITLE_LENGTH = 200
 export const MAX_COLOR_LENGTH = 32
@@ -73,6 +77,7 @@ export const updateEventSchema = eventFieldsSchema.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
   detailsSharedChanged: sharedChangedSchema.optional(),
+  detailsBase: detailsBaseSchema.optional(),
   // The stored time the edit form opened over: compared, never written.
   timeSeen: timeSeenSchema,
 })
@@ -83,6 +88,7 @@ export type UpdateEvent = z.infer<typeof updateEventSchema>
 export const eventChangeSchema = updateEventSchema.omit({
   id: true,
   detailsSharedChanged: true,
+  detailsBase: true,
   timeSeen: true,
 })
 

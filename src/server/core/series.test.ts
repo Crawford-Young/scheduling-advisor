@@ -238,7 +238,7 @@ import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { SERIES_CHANGED, SERIES_MERGED } from '@/lib/refusals'
+import { DETAILS_FULL, SERIES_CHANGED, SERIES_MERGED } from '@/lib/refusals'
 import { SERIES_DELETE_FAILED, SERIES_PARTLY_DELETED } from '@/lib/schemas/event-bulk'
 import { localDayKeys } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
@@ -829,6 +829,90 @@ describe('a series create is safe to retry after a lost reply (#646)', () => {
       'Series create failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+})
+
+describe('updateSeriesFor over lists changed since the form opened', () => {
+  const note = (id: string): Record<string, unknown> => ({
+    id,
+    kind: 'note',
+    text: 'kept',
+    shared: false,
+  })
+  const theirs = Array.from({ length: 20 }, (_, at) => note(`t${at}`))
+  const base = { opened: [], edited: [] }
+
+  it.each([
+    ['its own list', { details: [note('mine')], detailsBase: base }],
+    [
+      'one weekday’s list',
+      {
+        dayVariants: [{ weekday: 1, details: [note('mine')] }],
+        dayVariantsSharedChanged: [{ weekday: 1, ids: [], base }],
+      },
+    ],
+  ])('writes nothing when %s no longer fits', async (_label, change) => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: theirs })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+
+    expect(result).toEqual({ error: DETAILS_FULL })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor when its list moves before the write', () => {
+  const block = { id: 'a', kind: 'note', text: 'typed here', shared: false }
+  const save = {
+    id: SERIES_ID,
+    details: [block],
+    detailsBase: { opened: ['a'], edited: ['a'] },
+  }
+  const commitPoint = new DrizzleQueryError(
+    'select 1',
+    [],
+    Object.assign(new Error('division by zero'), { name: 'NeonDbError', code: '22012' }),
+  )
+  const read = (): void => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+  }
+  /** The read that finds the list moved, the rule and sharing as they were. */
+  const listMoved = (): void => {
+    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+  }
+
+  it('merges again over the new list and writes', async () => {
+    const updated = seriesRow({ details: [block] })
+    mockUpdateReturning.mockResolvedValue([updated])
+    read()
+    listMoved()
+    read()
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ data: updated })
+    expect(mockBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the refusal after the last try', async () => {
+    read()
+    listMoved()
+    read()
+    listMoved()
+    read()
+    mockBatch.mockRejectedValue(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ error: SERIES_CHANGED })
+    expect(mockBatch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not try again when something else refused the write', async () => {
+    read()
+    mockSelectLimit.mockResolvedValueOnce([])
+    mockBatch.mockRejectedValueOnce(commitPoint)
+
+    expect(await updateSeriesFor(USER_B, save)).toEqual({ error: SERIES_CHANGED })
+    expect(mockBatch).toHaveBeenCalledTimes(1)
   })
 })
 

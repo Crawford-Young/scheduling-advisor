@@ -59,6 +59,17 @@ const blockIdSchema = boundedText(MAX_BLOCK_ID_LENGTH)
  */
 export const sharedChangedSchema = z.array(blockIdSchema).max(MAX_DETAIL_BLOCKS)
 
+/**
+ * What a form's list was typed over: the ids of the list it opened with, and
+ * those whose content the person changed. The server keeps every other block
+ * as stored (`mergeDetails`). Never stored.
+ */
+export const detailsBaseSchema = z.strictObject({
+  opened: z.array(blockIdSchema).max(MAX_DETAIL_BLOCKS),
+  edited: z.array(blockIdSchema).max(MAX_DETAIL_BLOCKS),
+})
+export type DetailsBase = z.infer<typeof detailsBaseSchema>
+
 // Per-detail visibility (cybond-specs#8): whether a viewer who sees the event
 // in full also sees this block. A block stored before the flag existed has no
 // key and reads as not shared, so no stored list is invalidated.

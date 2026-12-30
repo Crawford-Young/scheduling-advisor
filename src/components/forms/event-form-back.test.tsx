@@ -139,6 +139,13 @@ describe('Back on an unchanged editor', () => {
     expect(editor()).toBeNull()
   })
 
+  it('counts an added extra time as a change', async () => {
+    const { user } = await openEditor({ initialValues: STORED_SERIES, editsSeries: true })
+    await user.click(screen.getByRole('button', { name: 'Add a time' }))
+    await back()
+    expect(question()).not.toBeNull()
+  })
+
   it('counts a change taken back as no change', async () => {
     const { user } = await openEditor()
     const title = screen.getByRole('textbox', { name: 'Title' })

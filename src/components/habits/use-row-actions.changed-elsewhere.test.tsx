@@ -1,9 +1,10 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventActionsRow, seriesActionsRow } from '../../../tests/mocks/events-table-fixtures'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
+import { SERIES_CHANGED, SERIES_TIMES_CHANGED } from '@/lib/refusals'
 import {
   useEventActions,
   useSeriesActions,
@@ -273,14 +274,32 @@ describe('useEventActions: a row changed elsewhere under the open dialog', () =>
     expect(clock('Start time hour').value).toBe('15')
   })
 
-  it('says the event was deleted elsewhere', async () => {
+  it('returns focus from the next dialog after one closed before its save was refused', async () => {
+    let answer: (result: object) => void = () => undefined
+    updateEventMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    updateEventMock.mockResolvedValueOnce(elsewhere(time(13, 14)))
+    const { user } = await open()
+    const edit = screen.getByRole('button', { name: 'edit', hidden: true })
+    await typeHour(user, 'End', 12)
+    await pressSave(user)
+    await user.keyboard('{Escape}')
+    await act(async () => answer(elsewhere(time(13, 14))))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    await user.click(edit)
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(edit).toHaveFocus())
+  })
+
+  it('says the event has been deleted', async () => {
     updateEventMock.mockResolvedValueOnce({ error: 'Not found' })
     const { user } = await open()
     await typeHour(user, 'End', 12)
     await pressSave(user)
 
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event was deleted elsewhere.'),
+      expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith('This event has been deleted.'),
     )
   })
 
@@ -337,6 +356,240 @@ describe('useSeriesActions: a series changed elsewhere under the open dialog', (
 
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesMock.mock.calls[0]![0]).toEqual({ id: 'ser-1', usesGear: true })
+  })
+})
+
+describe('useSeriesActions: a save refused as changed', () => {
+  const onClosed = vi.fn()
+
+  function SeriesHarness({ series }: { readonly series: SeriesActionsRow }): React.JSX.Element {
+    const { dialogs } = useSeriesActions({
+      series,
+      use24h: true,
+      initialEditOpen: true,
+      onEditClosed: onClosed,
+    })
+    return <>{dialogs}</>
+  }
+
+  const LATER = new Date(Date.UTC(2027, 0, 2)).toISOString()
+  const latest = (over: Partial<SeriesActionsRow>): React.JSX.Element => (
+    <SeriesHarness series={seriesActionsRow({ ...over, updatedAt: LATER })} />
+  )
+  const sentSeries = (call: number): unknown => updateSeriesMock.mock.calls[call]![0]
+
+  async function refusedSave(
+    user: User,
+    edit: () => Promise<void>,
+    refusal = SERIES_CHANGED,
+  ): Promise<void> {
+    updateSeriesMock.mockResolvedValueOnce({ error: refusal })
+    await edit()
+    await pressSave(user)
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledExactlyOnceWith(refusal))
+  }
+
+  beforeEach(() => onClosed.mockReset())
+
+  it('stays open with everything typed, says why and loads the latest row', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, async () => {
+      await typeText(user, 'Title', 'Mine')
+      await typeHour(user, 'End', 12)
+    })
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+    expect(textBox('Title').value).toBe('Mine')
+    expect(clock('End time hour').value).toBe('12')
+  })
+
+  it('shows the latest row under what was typed, and a second save sends only that', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, async () => {
+      await typeText(user, 'Title', 'Mine')
+      await typeHour(user, 'End', 12)
+    })
+    rerender(latest({ startMinutes: 600, location: 'Track' }))
+
+    expect(textBox('Title').value).toBe('Mine')
+    expect(textBox('Location').value).toBe('Track')
+    expect(clock('Start time hour').value).toBe('10')
+    expect(clock('End time hour').value).toBe('12')
+    await waitFor(() => expect(screen.getByRole('dialog')).toContainElement(focused()))
+
+    await pressSave(user)
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    expect(sentSeries(1)).toEqual({
+      id: 'ser-1',
+      title: 'Mine',
+      startMinutes: 600,
+      durationMin: 150,
+      expectedTime: { startMinutes: 600, durationMin: 30 },
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps a typed start with the end stored now', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, () => typeHour(user, 'Start', 6))
+    rerender(latest({ durationMin: 45 }))
+
+    await pressSave(user)
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    expect(sentSeries(1)).toEqual({
+      id: 'ser-1',
+      startMinutes: 360,
+      durationMin: 105,
+      expectedTime: { startMinutes: 420, durationMin: 45 },
+    })
+  })
+
+  it('keeps an extra time typed beside one added elsewhere', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(
+      user,
+      () => user.click(screen.getByRole('button', { name: 'Add a time' })),
+      SERIES_TIMES_CHANGED,
+    )
+    const mine = (updateSeriesMock.mock.calls[0]![0] as { slots: object[] }).slots[0]!
+    const theirs = { slot: 1, startMinutes: 1080, durationMin: 45 }
+    rerender(latest({ slots: [theirs] }))
+
+    await pressSave(user)
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    expect(sentSeries(1)).toEqual({
+      id: 'ser-1',
+      slots: [theirs, { ...mine, slot: 2 }],
+      expectedSlots: [theirs],
+    })
+  })
+
+  it('keeps All day on when that was the typed change', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, () => user.click(screen.getByRole('switch', { name: 'All day' })))
+    rerender(latest({ startMinutes: 600 }))
+
+    expect(screen.getByRole('switch', { name: 'All day' })).toBeChecked()
+  })
+
+  it('keeps what is typed between the refusal and the latest row', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    await refusedSave(user, () => typeText(user, 'Title', 'Mine'))
+    await typeText(user, 'Title', 'Mine, at last')
+    await typeText(user, 'Location', 'Pool')
+    await typeHour(user, 'End', 12)
+    rerender(latest({ startMinutes: 600, description: 'Laps' }))
+
+    expect(textBox('Title').value).toBe('Mine, at last')
+    expect(textBox('Location').value).toBe('Pool')
+    expect(textBox('Description').value).toBe('Laps')
+    expect(clock('End time hour').value).toBe('12')
+  })
+
+  it('keeps what is typed while the refused save is in flight', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<SeriesHarness series={seriesActionsRow()} />)
+    let answer: (result: object) => void = () => undefined
+    updateSeriesMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await typeText(user, 'Title', 'Mine')
+    await pressSave(user)
+    await typeText(user, 'Location', 'Pool')
+    await act(async () => answer({ error: SERIES_CHANGED }))
+    rerender(latest({ startMinutes: 600 }))
+
+    expect(textBox('Title').value).toBe('Mine')
+    expect(textBox('Location').value).toBe('Pool')
+    expect(clock('Start time hour').value).toBe('10')
+  })
+
+  it('returns focus from the next dialog after one closed before the latest row', async () => {
+    const user = userEvent.setup()
+    function Reopenable({ series }: { readonly series: SeriesActionsRow }): React.JSX.Element {
+      const { openEdit, dialogs } = useSeriesActions({ series, use24h: true })
+      return (
+        <>
+          <button type="button" onClick={openEdit}>
+            edit
+          </button>
+          {dialogs}
+        </>
+      )
+    }
+    const { rerender } = render(<Reopenable series={seriesActionsRow()} />)
+    const edit = screen.getByRole('button', { name: 'edit' })
+    await user.click(edit)
+    await refusedSave(user, () => typeText(user, 'Title', 'Mine'))
+    await user.click(screen.getByRole('button', { name: /^cancel$/i }))
+    await waitFor(() => expect(edit).toHaveFocus())
+    rerender(<Reopenable series={seriesActionsRow({ startMinutes: 600, updatedAt: LATER })} />)
+    await user.click(edit)
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(edit).toHaveFocus())
+  })
+
+  it('returns focus from the next dialog after one closed while its save was in flight', async () => {
+    const user = userEvent.setup()
+    function Reopenable(): React.JSX.Element {
+      const { openEdit, dialogs } = useSeriesActions({ series: seriesActionsRow(), use24h: true })
+      return (
+        <>
+          <button type="button" onClick={openEdit}>
+            edit
+          </button>
+          {dialogs}
+        </>
+      )
+    }
+    render(<Reopenable />)
+    const edit = screen.getByRole('button', { name: 'edit' })
+    await user.click(edit)
+    let answer: (result: object) => void = () => undefined
+    updateSeriesMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await typeText(user, 'Title', 'Mine')
+    await pressSave(user)
+    await user.keyboard('{Escape}')
+    await act(async () => answer({ error: SERIES_CHANGED }))
+    await user.click(edit)
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(edit).toHaveFocus())
+  })
+
+  it('opens on the row as it is once closed, not on the typed draft', async () => {
+    const user = userEvent.setup()
+    function Reopenable({ series }: { readonly series: SeriesActionsRow }): React.JSX.Element {
+      const { openEdit, dialogs } = useSeriesActions({ series, use24h: true })
+      return (
+        <>
+          <button type="button" onClick={openEdit}>
+            edit
+          </button>
+          {dialogs}
+        </>
+      )
+    }
+    const { rerender } = render(<Reopenable series={seriesActionsRow()} />)
+    await user.click(screen.getByRole('button', { name: 'edit' }))
+    await refusedSave(user, () => typeText(user, 'Title', 'Mine'))
+    rerender(<Reopenable series={seriesActionsRow({ startMinutes: 600, updatedAt: LATER })} />)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'edit' })).toHaveFocus())
+    await user.click(screen.getByRole('button', { name: 'edit' }))
+
+    expect(textBox('Title').value).toBe('Morning run')
+    expect(clock('Start time hour').value).toBe('10')
   })
 })
 

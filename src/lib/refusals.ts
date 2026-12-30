@@ -5,11 +5,21 @@
 
 /** The caller has no such row (or it is someone else's). */
 export const NOT_FOUND = 'Not found'
-/** What an edit form says to `NOT_FOUND`: the row it opened over has gone since. */
-export const EVENT_DELETED_ELSEWHERE = 'This event was deleted elsewhere.'
-export const SERIES_DELETED_ELSEWHERE = 'This series was deleted elsewhere.'
+/**
+ * What an edit or drag says to `NOT_FOUND`: the row it started from has gone
+ * since. It does not say who: it can be this tab's own earlier delete.
+ */
+export const EVENT_GONE = 'This event has been deleted.'
+export const SERIES_GONE = 'This series has been deleted.'
+/** What a drag or Move to… of `count` events says when one of them has gone. */
+export function movesGoneText(count: number): string {
+  return count > 1 ? 'Nothing was moved: an event has been deleted.' : EVENT_GONE
+}
 /** The event is all-day, or has no start, so a time-based write cannot place it. */
 export const NO_TIME = 'This event has no time'
+/** Two changes to one list of details that do not fit in it together. */
+export const DETAILS_FULL =
+  'The details have changed, and yours no longer fit beside them. Nothing was saved. Open it again.'
 /** The event's details are no longer what the plan editor read, so its save would undo a change. */
 export const PLAN_CHANGED =
   'This plan changed while you were editing. Reload the page to see the latest version.'
@@ -24,7 +34,7 @@ export const SERIES_SLOTS_IMPORTED =
   'This series comes from Google Calendar, which gives a repeating event one time a day. Add the other time as its own series.'
 /** An edit that sent no extra times lost to another change of the series' rule (cybond-specs#58). */
 export const SERIES_CHANGED =
-  "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest."
+  "This series changed since you opened it, so your changes weren't saved. Check the form and save again."
 const FIXED_IN_THE_WAY_START = "Your changes weren't saved: the Fixed session on "
 /**
  * A save that would take a time from a Fixed session while another session of its
@@ -38,4 +48,4 @@ export function isFixedSessionInTheWay(error: unknown): error is string {
 }
 /** An edit of a series' extra times opened before they changed elsewhere (cybond-specs#58). */
 export const SERIES_TIMES_CHANGED =
-  "This series changed since you opened it, so your changes weren't saved. Reopen to see the latest times."
+  "This series changed since you opened it, so your changes weren't saved. Check the times and save again."

@@ -224,6 +224,12 @@ export interface EventFormDialogProps {
    * browser's Back then asks before it closes, with no field touched here (#799).
    */
   readonly openedUnsaved?: boolean
+  /**
+   * Told what Save would send, blank list items kept: once when first given,
+   * then each time a field changes. Nothing while there is no date. A form
+   * opened again over a later row keeps what was typed by it.
+   */
+  readonly onFieldsChange?: (values: EventFormValues) => void
   readonly isPending?: boolean
   /** Display event times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
@@ -826,6 +832,7 @@ export function EventFormDialog({
   initialValues,
   baselineValues,
   openedUnsaved = false,
+  onFieldsChange,
   isPending = false,
   use24h = false,
   mode,
@@ -994,6 +1001,7 @@ export function EventFormDialog({
     usesGear,
     details,
     remindMinutesBefore,
+    slots,
   })
   const [openedDraftKey] = React.useState(draftKey)
   const discardQuestion = useDiscardOnBack({
@@ -1356,33 +1364,22 @@ export function EventFormDialog({
     return { freq, ...untilField }
   }
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>): void => {
-    e.preventDefault()
-
-    // A date is required in both modes — all-day events map to real 00:00–23:59
-    // instants of the picked local day so the library can place them.
-    if (built === null) return
-
-    // Blank checklist items (a template seeds empty ones) are dropped, not errors.
-    const savedDetails = dropBlankChecklistItems(details)
-    const problem = findDetailsProblem(savedDetails)
-    if (problem !== null) {
-      errorCountRef.current += 1
-      setDetailsError({ ...problem, id: errorCountRef.current })
-      return
-    }
-
+  /** What Save sends for the date's `time`, with `saved` the list. */
+  function valuesOf(
+    time: NonNullable<typeof built>,
+    saved: readonly DetailBlock[],
+  ): EventFormValues {
     const recurrence = showRecurrence ? buildRecurrence() : undefined
     const tracking = showTracking
       ? { tracked: isTracked, weeklyTarget: isHabit ? (weeklyTarget ?? null) : null }
       : {}
 
-    const { slot } = built
+    const { slot } = time
     // Fields that read an end equal to the start can't tell no time from whole
     // days, so an untouched row goes out with the instants it is stored with.
-    const { startAt, endAt } = keptTime !== null && endIsStart ? keptTime : built
+    const { startAt, endAt } = keptTime !== null && endIsStart ? keptTime : time
 
-    onSubmit({
+    return {
       title,
       startAt,
       endAt,
@@ -1404,8 +1401,35 @@ export function EventFormDialog({
       ...(variantsChanged ? { dayVariants: savedVariants } : {}),
       ...(slotsChanged ? { slots: ruleSlots } : {}),
       ...(showReminder ? { remindMinutesBefore } : {}),
-      ...(isEdit && sameDetails(savedDetails, storedDetails) ? {} : { details: savedDetails }),
-    })
+      ...(isEdit && sameDetails(saved, storedDetails) ? {} : { details: saved }),
+    }
+  }
+
+  const listening = onFieldsChange !== undefined
+  const reportFields = React.useEffectEvent((): void => {
+    if (built !== null) onFieldsChange?.(valuesOf(built, details))
+  })
+  React.useEffect(() => {
+    if (listening) reportFields()
+  }, [listening, draftKey])
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>): void => {
+    e.preventDefault()
+
+    // A date is required in both modes — all-day events map to real 00:00–23:59
+    // instants of the picked local day so the library can place them.
+    if (built === null) return
+
+    // Blank checklist items (a template seeds empty ones) are dropped, not errors.
+    const savedDetails = dropBlankChecklistItems(details)
+    const problem = findDetailsProblem(savedDetails)
+    if (problem !== null) {
+      errorCountRef.current += 1
+      setDetailsError({ ...problem, id: errorCountRef.current })
+      return
+    }
+
+    onSubmit(valuesOf(built, savedDetails))
   }
 
   return (

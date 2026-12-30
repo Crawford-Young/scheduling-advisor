@@ -36,6 +36,14 @@ import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import type { SharedEventPatch } from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { deleteEvents, editEvents, moveEvents } from '@/server/actions/event-bulk'
+import {
+  saveMovesOnCurrentTime,
+  timeRefusalOf,
+  type SentMove,
+  type TimeRefusal,
+} from '@/components/forms/save-on-current-time'
+import { NOTHING_MOVED } from '@/lib/time-changed'
+import { NOT_FOUND, movesGoneText } from '@/lib/refusals'
 import { noticeActionError } from '@/lib/action-error-notice'
 
 export interface SelectionToolbarProps {
@@ -171,13 +179,20 @@ export function SelectionToolbar({
 
   // Runs one bulk call: an error result or a thrown call (network, server
   // crash) toasts; success clears the selection; either way the grid resyncs.
-  async function run(call: () => Promise<BulkResult>, failure: string): Promise<void> {
+  // A move refused for a time changed elsewhere says that instead of `failure`,
+  // and one of an event that has gone says `gone`.
+  async function run(
+    call: () => Promise<BulkResult | TimeRefusal>,
+    failure: string,
+    gone: string = failure,
+  ): Promise<void> {
     if (inFlightRef.current) return
     inFlightRef.current = true
     setPending(true)
     try {
       const result = await call()
-      if ('error' in result) toast.error(failure)
+      if (timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
+      else if ('error' in result) toast.error(result.error === NOT_FOUND ? gone : failure)
       else ctx.clear()
     } catch (error) {
       if (!noticeActionError(error)) toast.error(failure)
@@ -198,8 +213,20 @@ export function SelectionToolbar({
       id: e.id,
       startAt: shiftLocalDays(e.start, days),
       endAt: shiftLocalDays(e.end, days),
+      // The time its chip shows, which the write holds the row to.
+      opening: {
+        startAt: new Date(e.start).toISOString(),
+        endAt: new Date(e.end).toISOString(),
+        allDay: e.allDay === true,
+      },
     }))
-    await run(() => moveEvents({ moves, ...gate }), 'Could not move events — calendar restored')
+    const send = (sent: readonly SentMove[]): Promise<BulkResult> =>
+      moveEvents({ moves: sent, ...gate })
+    await run(
+      () => saveMovesOnCurrentTime({ moves, send }),
+      'Could not move events — calendar restored',
+      movesGoneText(moves.length),
+    )
   }
 
   async function remove(): Promise<void> {
