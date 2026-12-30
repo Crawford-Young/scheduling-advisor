@@ -76,10 +76,10 @@ it.each<[string, (value: Record<string, unknown>) => string]>([
   expect(await createWeekCache(store, 'live', now).read()).toBeNull()
 })
 
-it('never throws when the store fails', async () => {
+it('never throws when the store fails, except for a week that stays behind', async () => {
   const fail = (): Promise<never> => Promise.reject(new Error('disk full'))
   const cache = createWeekCache({ getItem: fail, setItem: fail, removeItem: fail }, 'live', now)
   await expect(cache.save(await loaded())).resolves.toBeUndefined()
   await expect(cache.read()).resolves.toBeNull()
-  await expect(cache.clear()).resolves.toBeUndefined()
+  await expect(cache.clear()).rejects.toThrow('disk full')
 })

@@ -1,0 +1,60 @@
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import * as SecureStore from 'expo-secure-store'
+import * as WebBrowser from 'expo-web-browser'
+
+import { ISSUER, REDIRECT_URI } from './oauth'
+import { getPhoneAuth } from './phone-auth'
+import { createFakeTokenServer } from './testing'
+
+const mockItems = new Map<string, string>()
+
+jest.mock('expo-secure-store', () => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
+  getItemAsync: jest.fn(async (key: string) => mockItems.get(key) ?? null),
+  setItemAsync: jest.fn(async (key: string, value: string) => void mockItems.set(key, value)),
+  deleteItemAsync: jest.fn(async (key: string) => void mockItems.delete(key)),
+}))
+jest.mock('expo-web-browser', () => ({ openAuthSessionAsync: jest.fn() }))
+jest.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+  CryptoEncoding: { BASE64: 'base64' },
+  getRandomBytesAsync: jest.fn(async (count: number) => new Uint8Array(count).fill(7)),
+  digestStringAsync: jest.fn(
+    async (_: string, text: string, { encoding }: { encoding: 'base64' }) =>
+      jest.requireActual<typeof import('./testing')>('./testing').sha256(text, encoding),
+  ),
+}))
+
+it('is one for the whole app, wired to the phone', async () => {
+  const server = createFakeTokenServer()
+  const request = jest.spyOn(globalThis, 'fetch').mockImplementation(
+    // The fake answers the part of a response that the app reads.
+    server.fetch as unknown as typeof globalThis.fetch,
+  )
+  jest.mocked(WebBrowser.openAuthSessionAsync).mockImplementation(async (url) => {
+    const { searchParams } = new URL(url)
+    const answer = new URLSearchParams({
+      code: server.issueCode(searchParams.get('code_challenge')!),
+      state: searchParams.get('state')!,
+      iss: ISSUER,
+    })
+    return { type: 'success', url: `${REDIRECT_URI}?${answer.toString()}` }
+  })
+  mockItems.set('cybond.tokens', 'left by an earlier install')
+  mockItems.set('cybond.sign-in-attempt', 'left by an earlier install')
+
+  const auth = getPhoneAuth()
+  expect(getPhoneAuth()).toBe(auth)
+  expect(await auth.session.restore()).toBe('signed_out')
+  expect(mockItems.size).toBe(0)
+  expect(await AsyncStorage.getAllKeys()).toHaveLength(1)
+
+  const clearCaches = async () => undefined
+  expect(await auth.session.signIn({ clearCaches })).toEqual({ kind: 'signed_in' })
+  expect(WebBrowser.openAuthSessionAsync).toHaveBeenCalledWith(expect.any(String), REDIRECT_URI)
+  expect(server.accepts((await auth.tokens.getAccessToken())!)).toBe(true)
+  expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith('cybond.tokens', expect.any(String), {
+    keychainAccessible: 1,
+  })
+  request.mockRestore()
+})

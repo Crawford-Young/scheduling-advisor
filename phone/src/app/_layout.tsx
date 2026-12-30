@@ -10,6 +10,8 @@ import { Geist_600SemiBold } from '@expo-google-fonts/geist/600SemiBold'
 import { Geist_700Bold } from '@expo-google-fonts/geist/700Bold'
 import { GeistMono_500Medium } from '@expo-google-fonts/geist-mono/500Medium'
 import { useSession } from '@/data/session-store'
+import { useRestore } from '@/data/useRestore'
+import { UnreadableScreen } from '@/features/sign-in/UnreadableScreen'
 import { useTheme } from '@/theme/useTheme'
 
 void SplashScreen.preventAutoHideAsync()
@@ -23,17 +25,17 @@ export default function RootLayout(): ReactElement | null {
     GeistMono_500Medium,
   })
   const { scheme, color } = useTheme()
-  const { mode, restore } = useSession()
+  const mode = useSession((session) => session.mode)
+  const unreadable = useRestore()
   // A font that will not load must not hold the app shut: the system font stands in.
-  const ready = (loaded || error !== null) && mode !== 'starting'
-
-  useEffect(() => void restore(), [restore])
+  const ready = (loaded || error !== null) && (mode !== 'starting' || unreadable)
 
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync()
   }, [ready])
 
   if (!ready) return null
+  if (unreadable) return <UnreadableScreen />
 
   const base = scheme === 'dark' ? DarkTheme : DefaultTheme
 
@@ -58,6 +60,8 @@ export default function RootLayout(): ReactElement | null {
         <Stack.Protected guard={mode === 'signed-out'}>
           <Stack.Screen name="sign-in" />
         </Stack.Protected>
+        {/* Last, so that it is never where the app starts; open to all, as a sign-in ends here. */}
+        <Stack.Screen name="oauth/callback" />
       </Stack>
       <StatusBar style="auto" />
     </ThemeProvider>

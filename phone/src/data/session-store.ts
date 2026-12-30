@@ -1,18 +1,49 @@
+/** Who uses the app: nobody yet, the demo, or a person who signed in. */
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
+import type { SignInResult, SignOutResult } from '@/auth/session'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { createWeekCache } from '@/storage/week-cache'
+
+import { getSignedIn, type SignedIn } from './signed-in'
 
 const KEY = 'cybond.session'
 const DEMO = 'demo'
 
+/** What the sign-in screen has to say, if anything. */
+export type Notice =
+  /** The server ended the sign-in. */
+  | { readonly kind: 'ended' }
+  /** Signed out, but not everywhere. */
+  | Extract<SignOutResult, { readonly kind: 'signed_out' }>
+  /** Why a sign-in failed. */
+  | Exclude<SignInResult, { readonly kind: 'signed_in' | 'ignored' | 'cancelled' }>
+
 export interface Session {
   /** `starting` until what the phone keeps has been read. */
-  readonly mode: 'starting' | 'signed-out' | 'demo'
-  /** Picks up where the app was closed. None of the three rejects. */
+  readonly mode: 'starting' | 'signed-out' | 'demo' | 'signed-in'
+  /** How many sign-ins finished since the app started: each takes its own data. */
+  readonly signIns: number
+  /** The browser is open, or its answer is being checked. */
+  readonly signingIn: boolean
+  readonly signingOut: boolean
+  readonly notice: Notice | null
+  /** How many tries of `restore` the keychain did not open for. */
+  readonly unreadable: number
+  /**
+   * Picks up where the app was closed. With a locked keychain it stays `starting`: call again. A
+   * call during another one joins it, and both are one try.
+   */
   readonly restore: () => Promise<void>
+  /** Out of `starting` without what the keychain holds: the next sign-in replaces that. */
+  readonly startOver: () => void
   readonly startDemo: () => Promise<void>
-  readonly leave: () => Promise<void>
+  readonly leaveDemo: () => Promise<void>
+  /** None of these rejects: how it went is in `mode` and `notice`. */
+  readonly signIn: () => Promise<void>
+  /** The redirect as the phone handed it to the app. Answers what became of it. */
+  readonly completeFromLink: (link: string) => Promise<SignInResult['kind']>
+  readonly signOut: () => Promise<void>
 }
 
 /** A phone that can't keep the choice still follows it until the app closes. */
@@ -24,24 +55,137 @@ async function quietly(write: Promise<void>): Promise<void> {
   }
 }
 
-export function createSessionStore(store: KeyValueStore): UseBoundStore<StoreApi<Session>> {
-  return create<Session>()((set, get) => ({
-    mode: 'starting',
-    async restore() {
-      const kept = await store.getItem(KEY).catch(() => null)
-      if (get().mode === 'starting') set({ mode: kept === DEMO ? 'demo' : 'signed-out' })
-    },
-    async startDemo() {
-      set({ mode: 'demo' })
-      await quietly(store.setItem(KEY, DEMO))
-    },
-    /** What was loaded goes with the DataProvider, which only the signed-in part of the app has. */
-    async leave() {
-      set({ mode: 'signed-out' })
+/** `getSignedIn` answers null where there is only the demo. */
+export function createSessionStore(
+  store: KeyValueStore,
+  getSignedIn: () => SignedIn | null,
+): UseBoundStore<StoreApi<Session>> {
+  return create<Session>()((set, get) => {
+    let phone: SignedIn | null | undefined
+    /** The redirect can come in two ways at once, and only one of them does the work. */
+    let running = 0
+    let restoring: Promise<void> | null = null
+
+    /** Listens before the first use: a sign-in can end with any request. */
+    function thisPhone(): SignedIn | null {
+      if (phone !== undefined) return phone
+      const app = (phone = getSignedIn())
+      app?.auth.tokens.onExpired(() => {
+        if (get().mode === 'signed-in') set({ mode: 'signed-out', notice: { kind: 'ended' } })
+        void quietly(app.clearData())
+      })
+      return app
+    }
+
+    async function forgetDemo(): Promise<void> {
       await quietly(store.removeItem(KEY))
-      await createWeekCache(store, 'demo').clear()
-    },
-  }))
+      await quietly(createWeekCache(store, 'demo').clear())
+    }
+
+    async function follow(result: SignInResult, { auth }: SignedIn): Promise<void> {
+      if (result.kind === 'ignored' || result.kind === 'cancelled') return
+      if (result.kind === 'signed_in') {
+        set(({ signIns }) => ({ mode: 'signed-in', signIns: signIns + 1, notice: null }))
+        await forgetDemo()
+        return
+      }
+      // A failure can come so late that it ended the sign-in before it, too.
+      if (get().mode === 'signed-in' && (await auth.session.restore()) === 'signed_out') {
+        set({ mode: 'signed-out' })
+      }
+      if (get().mode === 'signed-out') set({ notice: result })
+    }
+
+    async function whileSigningIn(
+      app: SignedIn,
+      call: Promise<SignInResult>,
+    ): Promise<SignInResult['kind']> {
+      running += 1
+      set({ signingIn: true })
+      try {
+        const result = await call.catch((): SignInResult => ({ kind: 'try_again' }))
+        await follow(result, app)
+        return result.kind
+      } finally {
+        running -= 1
+        set({ signingIn: running > 0 })
+      }
+    }
+
+    async function readPhone(): Promise<void> {
+      const kept = await store.getItem(KEY).catch(() => null)
+      if (get().mode !== 'starting') return
+      const app = thisPhone()
+      const found = (await app?.auth.session.restore()) ?? 'signed_out'
+      if (get().mode !== 'starting') return
+      if (found === 'signed_in') {
+        set({ mode: 'signed-in' })
+        // The app was closed before the sign-in could remove it.
+        if (kept === DEMO) await forgetDemo()
+        return
+      }
+      // Also with a locked keychain, which the demo has no use for.
+      if (kept === DEMO) return set({ mode: 'demo' })
+      if (found === 'unreadable') return set(({ unreadable }) => ({ unreadable: unreadable + 1 }))
+      set({ mode: 'signed-out' })
+      // What a sign-out could not remove.
+      if (app !== null) await quietly(app.clearData())
+    }
+
+    return {
+      mode: 'starting',
+      signIns: 0,
+      signingIn: false,
+      signingOut: false,
+      notice: null,
+      unreadable: 0,
+      restore() {
+        restoring ??= readPhone().finally(() => {
+          restoring = null
+        })
+        return restoring
+      },
+      startOver() {
+        if (get().mode === 'starting') set({ mode: 'signed-out' })
+      },
+      async startDemo() {
+        set({ mode: 'demo', notice: null })
+        await quietly(store.setItem(KEY, DEMO))
+      },
+      /** What was loaded goes with the DataProvider, which only the signed-in part of the app has. */
+      async leaveDemo() {
+        set({ mode: 'signed-out', notice: null })
+        await forgetDemo()
+      },
+      async signIn() {
+        const app = thisPhone()
+        if (app === null) return
+        set({ notice: null })
+        await whileSigningIn(app, app.auth.session.signIn({ clearCaches: app.clearData }))
+      },
+      async completeFromLink(link) {
+        const app = thisPhone()
+        if (app === null) return 'ignored'
+        const { session } = app.auth
+        return whileSigningIn(app, session.completeFromLink(link, { clearCaches: app.clearData }))
+      },
+      async signOut() {
+        const app = thisPhone()
+        if (app === null || get().signingOut) return
+        set({ signingOut: true })
+        const before = get()
+        // `confirm` is where the check-ins still waiting to be sent will ask first.
+        const needs = { confirm: [], clearCaches: app.clearData }
+        const result = await app.auth.session.signOut(needs)
+        set({ signingOut: false })
+        if (result.kind === 'kept') return
+        // The sign-in ended by itself meanwhile, and perhaps the demo or another one began.
+        const { mode, signIns } = get()
+        if (mode !== before.mode || signIns !== before.signIns) return
+        set({ mode: 'signed-out', notice: result.revoked && result.wiped ? null : result })
+      },
+    }
+  })
 }
 
-export const useSession = createSessionStore(createAsyncStorageStore())
+export const useSession = createSessionStore(createAsyncStorageStore(), getSignedIn)

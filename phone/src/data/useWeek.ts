@@ -6,15 +6,8 @@ import { createWeekCache } from '@/storage/week-cache'
 
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
-import {
-  dataOf,
-  habitsKey,
-  LoadError,
-  loadWeek,
-  profileKey,
-  weekKey,
-  type LoadedSchedule,
-} from './queries'
+import { dataOf, habitsKey, LoadError, loadWeek, weekKey, type LoadedSchedule } from './queries'
+import { useProfile } from './useProfile'
 import type { WeekState } from './week-state'
 
 function reasonOf(error: Error | null): 'offline' | 'failed' {
@@ -39,11 +32,7 @@ export function useWeek(): WeekState {
     },
     enabled: ready,
   })
-  const profile = useQuery({
-    queryKey: profileKey(mode),
-    queryFn: () => dataOf(source.getProfile()),
-    enabled: ready,
-  })
+  const profile = useProfile()
   const habits = useQuery({
     queryKey: habitsKey(mode),
     queryFn: () => dataOf(source.getHabits({ timeZone })),
