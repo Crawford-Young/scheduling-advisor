@@ -429,6 +429,31 @@ describe('createSeries', () => {
     )
   })
 
+  it('generates from an anchor earlier today, its begun session marked as reminded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-03T15:00:00.000Z'))
+    const anchor = new Date('2026-09-03T13:00:00.000Z')
+    const later = new Date('2026-09-04T13:00:00.000Z')
+    mockPlanSeriesGeneration.mockResolvedValueOnce({
+      rows: [{ startAt: anchor }, { startAt: later }],
+      generatedThrough: later,
+    })
+
+    await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
+    vi.useRealTimers()
+
+    const [, , window] = mockPlanSeriesGeneration.mock.calls[0]! as [
+      unknown,
+      Date,
+      GenerationWindow,
+    ]
+    expect(window.from).toEqual(anchor)
+    expect(mockInsertValues).toHaveBeenCalledWith([
+      { startAt: anchor, reminderSentAt: new Date('2026-09-03T15:00:00.000Z') },
+      { startAt: later },
+    ])
+  })
+
   it('stores anchorStartAt as the series start (#202)', async () => {
     const anchor = new Date('2026-09-03T13:00:00.000Z')
 
