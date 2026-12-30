@@ -194,6 +194,37 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(await screen.findByText('Could not save your name. Try again.')).toBeVisible()
   })
 
+  it('sends the name put back after a save with no answer, as that save may be stored', async () => {
+    saveProfileMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Name'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save your name. Try again.')
+    await user.type(screen.getByLabelText('Name'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(saveProfileMock).toHaveBeenLastCalledWith({ name: 'Maya Rivera' })
+  })
+
+  it('sends the username put back after a save with no answer', async () => {
+    setUsernameMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Could not save username — try again.')
+    await user.type(screen.getByLabelText('Username'), '{Backspace}')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(setUsernameMock).toHaveBeenLastCalledWith('maya_4821')
+  })
+
+  it('leaves an untouched name with spaces around it alone', async () => {
+    const { user } = renderFirstRun({ profile: { ...PROPS.profile, name: ' Maya Rivera ' } })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3')
+    expect(saveProfileMock).not.toHaveBeenCalled()
+  })
+
   it('shows the username read-only while the rename window is open', () => {
     renderFirstRun({ profile: { ...PROPS.profile, canRename: false } })
     expect(screen.getByLabelText('Username')).toHaveAttribute('readonly')

@@ -112,18 +112,18 @@ export function FirstRun({
   // The start step's event editor mounts only as it opens.
   useBackGuardSweep()
   const [step, setStep] = useState(0)
-  const [savedUsername, setSavedUsername] = useState(profile.username ?? '')
+  // What is stored, as last read or saved here; null after a save with no answer, which
+  // may be stored, so the next Next sends whatever stands in the field.
+  const [savedUsername, setSavedUsername] = useState<string | null>(profile.username ?? '')
   // A rename here opens the rename window, which `profile` (read once) cannot know.
   const [renamed, setRenamed] = useState(false)
   const canRename = profile.canRename && !renamed
   const [username, setUsernameDraft] = useState(profile.username ?? '')
-  const [savedName, setSavedName] = useState(profile.name ?? '')
+  const [savedName, setSavedName] = useState<string | null>((profile.name ?? '').trim())
   const [name, setName] = useState(profile.name ?? '')
   const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
   const [sleep, setSleep] = useState(windDownTime(sleepMinutes))
-  // The hours as last read or saved here: Next sends them only when changed, since
-  // another tab may have saved others since. Null after a save with no answer: it may
-  // be stored, so the next Next sends whatever stands here.
+  // Next sends the hours only when changed, since another tab may have saved others since.
   const [savedHours, setSavedHours] = useState<{ wake: string; sleep: string } | null>({
     wake,
     sleep,
@@ -176,7 +176,10 @@ export function FirstRun({
       if (username !== savedUsername) {
         const result = await setUsername(username).catch(noticeElse(null))
         if (result === NOTICED) return
-        if (result === null) return fail(USERNAME_ERROR_FALLBACK)
+        if (result === null) {
+          setSavedUsername(null)
+          return fail(USERNAME_ERROR_FALLBACK)
+        }
         if ('error' in result) {
           const field = isUsernameFieldError(result.error) ? 'username' : null
           return fail(mapUsernameError(result.error), field)
@@ -188,8 +191,9 @@ export function FirstRun({
         try {
           await saveProfile({ name: trimmedName })
         } catch (error) {
-          if (!noticeActionError(error)) fail(NAME_ERROR)
-          return
+          if (noticeActionError(error)) return
+          setSavedName(null)
+          return fail(NAME_ERROR)
         }
         setSavedName(trimmedName)
       }
