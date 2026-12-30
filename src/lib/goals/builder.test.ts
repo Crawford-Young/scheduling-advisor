@@ -458,3 +458,18 @@ describe('two targets on one new measure', () => {
     })
   })
 })
+
+describe('typed amounts', () => {
+  const typed = (value: string): ReturnType<typeof buildGoalInput> =>
+    buildGoalInput('Lighter', [draft({ newName: 'Weight', value })], [], DEFAULT_UNIT_PREFS, newId)
+
+  it('reads a decimal comma as a decimal point', () => {
+    expect(typed('82,5')).toMatchObject({ input: { targets: [{ value: 82.5 }] } })
+  })
+
+  it('refuses a number that reads two ways', () => {
+    expect(typed('1.000')).toEqual({
+      errors: { [`${draft({}).key}.value`]: 'Write 1000 or 1 instead of 1.000' },
+    })
+  })
+})

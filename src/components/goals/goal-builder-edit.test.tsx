@@ -142,10 +142,10 @@ describe('GoalBuilder editing a goal', () => {
     expect(screen.getByLabelText('Goal kind')).toHaveValue('milestone')
     expect(screen.getByLabelText('Target date')).toHaveValue('2027-10-10')
     expect(target(1).getByLabelText('Measure')).toHaveValue(RUNS_ID)
-    expect(target(1).getByLabelText('Value (mi)')).toHaveValue(18.64)
+    expect(target(1).getByLabelText('Value (mi)')).toHaveValue('18.64')
     expect(target(2).getByLabelText('Goal type')).toHaveValue('checkpoint')
     expect(target(2).getByLabelText('Due')).toHaveValue('2027-08-01')
-    expect(target(3).getByLabelText('Amount (lb)')).toHaveValue(11)
+    expect(target(3).getByLabelText('Amount (lb)')).toHaveValue('11')
     expect(target(3).getByLabelText('Direction')).toHaveValue('down')
   })
 
@@ -208,7 +208,7 @@ describe('GoalBuilder editing a goal', () => {
     const user = userEvent.setup()
     renderEdit()
     const baseline = target(3).getByLabelText('Starting value (lb)')
-    expect(baseline).toHaveValue(180.8)
+    expect(baseline).toHaveValue('180.8')
     expect(baseline).toHaveAttribute('readonly')
     expect(baseline).toHaveAccessibleDescription(
       'Kept from when this target was made. Editing a goal never changes it.',

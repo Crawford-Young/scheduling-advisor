@@ -166,9 +166,31 @@ describe('GoalBuilder', () => {
     expect(toastErrorMock).toHaveBeenCalledOnce()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled())
     expect(screen.getByLabelText('Title')).toHaveValue('Kept')
-    expect(target(1).getByLabelText('Value (lb)')).toHaveValue(150)
+    expect(target(1).getByLabelText('Value (lb)')).toHaveValue('150')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('takes a decimal comma, and says what to type for a number that reads two ways', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Lighter')
+    await user.type(target(1).getByLabelText('Measure name'), 'Weight')
+    const value = target(1).getByLabelText('Value (lb)')
+    expect(value).toHaveAttribute('inputmode', 'decimal')
+    await user.type(value, '1,000')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+    expect(await screen.findByText('Write 1000 or 1 instead of 1,000')).toBeInTheDocument()
+    expect(value).toHaveValue('1,000')
+    expect(createGoalMock).not.toHaveBeenCalled()
+
+    await user.clear(value)
+    await user.type(value, '82,5')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+    await waitFor(() => expect(createGoalMock).toHaveBeenCalled())
+    const sent = createGoalMock.mock.calls[0]![0] as { targets: { value: number }[] }
+    expect(sent.targets[0]!.value).toBeCloseTo(82.5 * KG_PER_LB)
   })
 
   it('stops offering Add target at the cap', async () => {
