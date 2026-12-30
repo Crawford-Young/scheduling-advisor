@@ -289,6 +289,17 @@ describe('a delete', () => {
     expect(remove.mock.calls[0]?.[1]).toMatchObject({ scope: 'series' })
   })
 
+  it('of a series that is fixed by now asks again, and still says what stays', async () => {
+    remove.mockResolvedValueOnce(refused('event_fixed'))
+    await show(IN_SERIES, null)
+    await press('All in series')
+    await press('Delete all in series')
+
+    expect(screen.getByText(/^2 sessions to come stay, because/)).toBeOnTheScreen()
+    await press('Delete all in series')
+    expect(remove.mock.calls[1]?.[1]).toMatchObject({ scope: 'series', allowFixed: 'true' })
+  })
+
   it('of a fixed series that keeps nothing says only what goes', async () => {
     const data = { ...PREVIEW, fixed: true, keptSessions: 0, keptAddedEvents: 0 }
     jest.spyOn(source, 'getSeriesDeletePreview').mockResolvedValue({ ok: true, data })
@@ -403,9 +414,15 @@ it('is left by Cancel and by a tap beside it, with nothing sent', async () => {
 
 it('names the present time of an event, of one all day and of one without a time', () => {
   const clock = { timeZone: 'UTC', use24h: false }
-  expect(presentTimeText({ ...SINGLE, allDay: true }, clock)).toBe(
+  const day = { startAt: '2027-01-05T00:00:00.000Z', endAt: '2027-01-05T23:59:00.000Z' }
+  expect(presentTimeText({ ...day, allDay: true }, clock)).toBe(
     'It is on Tuesday, January 5, all day now.',
   )
+  // All day on January 5 in Berlin.
+  const berlin = { startAt: '2027-01-04T23:00:00.000Z', endAt: '2027-01-05T22:59:00.000Z' }
+  expect(
+    presentTimeText({ ...berlin, allDay: true }, { ...clock, timeZone: 'America/New_York' }),
+  ).toBe('It is on Tuesday, January 5, all day now.')
   expect(presentTimeText({ startAt: null, endAt: null, allDay: false }, clock)).toBe(
     'It has no time now.',
   )

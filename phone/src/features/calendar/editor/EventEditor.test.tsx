@@ -296,7 +296,11 @@ describe('the day and the time', () => {
       allDay: true,
     })
 
+    await type('Title', 'Fair')
+    await type('Notes', 'Tickets')
     await press('All day', 'switch')
+    expect(field('Title')).toHaveProp('value', 'Fair')
+    expect(field('Notes')).toHaveProp('value', 'Tickets')
     expect(button('Starts, Tue, 6:30 PM')).toBeOnTheScreen()
     expect(button('Ends, Tue, 8:30 PM')).toBeOnTheScreen()
   })
@@ -434,6 +438,48 @@ describe('an event that could not be added', () => {
     })
     expect(onSaved).toHaveBeenCalledTimes(1)
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ title: 'Green tea' }))
+  })
+
+  it.each([
+    ['nothing was typed since', null],
+    ['a title was typed since', 'Green tea'],
+  ])('but was, and then moved somewhere else, stays there: %s', async (_what, title) => {
+    const real = create.getMockImplementation()!
+    create.mockImplementationOnce(async (request) => {
+      const answer = await real(request)
+      if (answer.ok) await moveElsewhere(answer.data.event)
+      return OFFLINE
+    })
+    await show()
+    await type('Title', 'Tea')
+    await press('Add event')
+    if (title !== null) await type('Title', title)
+    await press('Try again')
+
+    const timeSeen = { startAt: at('19:00'), endAt: at('20:00'), allDay: false }
+    expect(edit.mock.calls.map(([, request]) => request)).toEqual(
+      title === null ? [] : [{ scope: 'event', timeSeen, title }],
+    )
+    expect(onSaved).toHaveBeenCalledWith(
+      expect.objectContaining({ title: title ?? 'Tea', startAt: at('19:00') }),
+    )
+  })
+
+  it('and goes back to what was typed first when a later try was the one saved', async () => {
+    const real = create.getMockImplementation()!
+    create.mockResolvedValueOnce(OFFLINE).mockImplementationOnce(async (request) => {
+      await real(request)
+      return OFFLINE
+    })
+    await show()
+    await type('Title', 'Tea')
+    await press('Add event')
+    await type('Title', 'Green tea')
+    await press('Try again')
+    await type('Title', 'Tea')
+    await press('Try again')
+
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ title: 'Tea' }))
   })
 
   it('and whose rest is not saved either becomes an event being edited', async () => {
@@ -623,6 +669,34 @@ describe('editing', () => {
         'This event was changed somewhere else. It is on Tuesday, January 5, 7:00 to 8:00 PM now.',
       ),
     ).toBeOnTheScreen()
+  })
+
+  it('says nothing of a change that was saved and whose answer was lost', async () => {
+    const event = await held()
+    const real = edit.getMockImplementation()!
+    edit.mockImplementationOnce(async (...request) => {
+      await real(...request)
+      return OFFLINE
+    })
+    await show({ kind: 'edit', event })
+    await type('Title', 'Clay')
+    const load = source.getEvent
+    let arrive = (): void => undefined
+    const until = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    const getEvent = jest.spyOn(source, 'getEvent').mockImplementation(async (id) => {
+      await until
+      return load(id)
+    })
+    await press('Save')
+    await closeQuestion()
+    arrive()
+    await pass()
+
+    expect(getEvent).toHaveBeenCalled()
+    expect(field('Title')).toHaveProp('value', 'Clay')
+    expect(screen.queryByText(/changed somewhere else/)).toBeNull()
   })
 
   it('leaves what is typed alone when the event is loaded as it was', async () => {

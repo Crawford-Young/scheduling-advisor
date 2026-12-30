@@ -10,6 +10,7 @@ import {
   newDraft,
   problemText,
   rebased,
+  type EditedEvent,
   type EventDraft,
 } from '@/pure/event-draft'
 import { timedAgain, withAllDay } from '@/pure/event-form'
@@ -75,6 +76,8 @@ export function useEventForm(options: EventFormOptions): EventForm {
   const [isLocked, setIsLocked] = useState(false)
   // A ref too, since two taps can come before the first one is drawn.
   const locked = useRef(false)
+  // The draft of every try to add it that may have made it.
+  const sent = useRef<readonly EventDraft[]>([])
   const isShown = useRef(false)
   useEffect(() => {
     isShown.current = true
@@ -107,23 +110,33 @@ export function useEventForm(options: EventFormOptions): EventForm {
   async function create(request: CreateEventRequest): Promise<void> {
     if (locked.current) return
     lock(true)
+    sent.current = [...sent.current, draft]
     const answer = await writes.create(request)
     if (!isShown.current) return
     lock(false)
     if (answer.outcome === 'refused') {
-      if (answer.code === 'not_saved') setId(newEventId())
+      if (answer.code === 'not_saved') {
+        setId(newEventId())
+        sent.current = []
+      }
       fail(refusalText(answer.code, 'create'), false)
     } else if (answer.outcome === 'unknown') {
       fail(unknownText(answer.kind, 'create'), true)
     } else {
-      // An earlier try may have made it, and the person typed on since then.
-      const rest = changesOf(answer.event, draft)
+      // An earlier try may have made it, and the person typed on since then. Only what differs
+      // from a try is theirs: the event may have been changed somewhere else in the meantime.
+      const mine = sent.current.reduce<EditedEvent>(
+        (now, one) => ({ ...now, ...rebased({ ...one, seriesId: null }, now, draft) }),
+        answer.event,
+      )
+      const rest = changesOf(answer.event, draftOf(mine))
       if (rest === null) {
         announce('Event saved')
         finish(answer.event)
       } else {
         setFailure(null)
         setEvent(answer.event)
+        setDraft(draftOf(mine))
         questions.ask(answer.event, rest)
       }
     }
@@ -166,11 +179,15 @@ export function useEventForm(options: EventFormOptions): EventForm {
     save,
     take(now) {
       setEvent(now)
-      if (event === null || changesOf(event, draftOf(now)) === null) return
+      if (event === null) return
+      const news = changesOf(event, draftOf(now))
+      if (news === null) return
       setDraft(rebased(event, now, draft))
-      // The list of events leaves out the notes: to learn them is no news. Nor is an own save, or
-      // what the question on show says already.
-      if (event.description !== undefined && stage === null && !isLocked) setIsNews(true)
+      // The list of events leaves out the notes: to learn them is no news. Nor is an own save, also
+      // one whose answer was lost, or what the question on show says already.
+      const open = changesOf(now, draft) ?? {}
+      const isOther = Object.keys(news).some((field) => field in open)
+      if (isOther && event.description !== undefined && stage === null && !isLocked) setIsNews(true)
     },
   }
 }

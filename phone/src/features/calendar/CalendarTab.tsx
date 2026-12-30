@@ -9,6 +9,7 @@ import { useOpenedEvent } from '@/data/useOpenedEvent'
 import { openSession } from '@/features/session/way-in'
 import { datesFor, isViewName, type CalendarViewName } from '@/pure/calendar'
 import { localDateOf } from '@/pure/days'
+import { slotsOf } from '@/pure/event-form'
 import { nextFreeStart, type Slot } from '@/pure/event-times'
 import type { EventDetail, ScheduleEvent } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
@@ -157,9 +158,11 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     closeEditor()
     const { startAt } = event
     if (startAt === null) return close()
-    const localDate = localDateOf(startAt, timeZone)
-    if (!inView(localDate)) onDateChange(localDate)
-    if (editor?.kind === 'edit') open({ ...event, startAt, localDate })
+    const { day } = slotsOf(event, timeZone).start!
+    if (!inView(day)) onDateChange(day)
+    if (editor?.kind === 'edit') {
+      open({ ...event, startAt, localDate: localDateOf(startAt, timeZone) })
+    }
   }
 
   function sheet(): ReactElement | null {

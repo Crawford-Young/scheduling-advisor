@@ -76,6 +76,15 @@ describe('endedAt', () => {
     )
   })
 
+  it('gets to a later hour over the time of the start', () => {
+    const ten = newDraft({ day: DAY, minute: 600, timeZone: ZONE })
+    const none = endedAt(ten, { day: DAY, minute: 600 }, ZONE)
+    expect(none.endAt).toBe(none.startAt)
+    expect(endedAt(none, { day: DAY, minute: 660 }, ZONE).endAt).toBe(
+      instant('2027-01-05T11:00+01:00'),
+    )
+  })
+
   it('takes a day that was chosen as it is', () => {
     const later = endedAt(LATE, { day: '2027-01-07', minute: 23 * 60 }, ZONE)
     expect(later.endAt).toBe(instant('2027-01-07T23:00+01:00'))
@@ -178,6 +187,17 @@ describe('lasting', () => {
     expect(long.endAt).toBe(instant('2027-01-06T00:30+01:00'))
   })
 
+  it.each([
+    ['01:30-04:00', 30, '01:00-05:00'],
+    ['01:00-05:00', 30, '01:30-05:00'],
+    ['01:00-05:00', 90, '02:30-05:00'],
+  ])('from %s in the hour shown twice, %i minutes end at %s', (start, minutes, end) => {
+    const startAt = instant(`2026-11-01T${start}`)
+    expect(lasting({ ...LATE, startAt }, minutes, 'America/New_York').endAt).toBe(
+      instant(`2026-11-01T${end}`),
+    )
+  })
+
   it('has nothing to end without a start', () => {
     const none = { ...LATE, startAt: null, endAt: null }
     expect(lasting(none, 120, ZONE)).toBe(none)
@@ -187,6 +207,12 @@ describe('lasting', () => {
 describe('timedAgain', () => {
   const long = lasting(LATE, 120, ZONE)
   const day = withAllDay(long, true, ZONE, 0)
+
+  it.each([DAY, '2027-01-10'])('keeps what was entered since then, on %s', (first) => {
+    const entered = { title: 'Tea', location: 'Mill', description: 'Cups', color: 'teal' }
+    const typed = { ...startedAt(day, { day: first, minute: 0 }, ZONE), ...entered, fixed: true }
+    expect(timedAgain(typed, long, ZONE)).toMatchObject({ ...entered, fixed: true })
+  })
 
   it('has the time it had before, to the instant', () => {
     expect(timeOf(timedAgain(day, long, ZONE))).toEqual(timeOf(long))

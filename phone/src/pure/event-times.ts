@@ -56,9 +56,20 @@ function isShownAgain(startMs: number, laterMs: number, timeZone: string): boole
 }
 
 /**
- * An event with a time of day, `minutes` long on the wall clock. One that starts in the hour the
- * clocks show twice is that long in real time, or it would get the second pass on top.
+ * The end of an event that starts then and is `minutes` long on the wall clock. One that starts in
+ * the hour the clocks show twice is that long in real time, or a pass would be added or left out.
  */
+export function endAfter(startAt: string, minutes: number, timeZone: string): string {
+  const { day, minute } = slotOf(startAt, timeZone)
+  const onTheWall = instantOf({ day, minute: minute + minutes }, timeZone)
+  const startMs = Date.parse(startAt)
+  const extraMs = Date.parse(onTheWall) - startMs - minutes * MINUTE_MS
+  return extraMs !== 0 && isShownAgain(startMs, extraMs, timeZone)
+    ? new Date(startMs + minutes * MINUTE_MS).toISOString()
+    : onTheWall
+}
+
+/** An event with a time of day, `minutes` long on the wall clock. */
 export function timedAt(
   slot: Slot,
   timeZone: string,
@@ -66,15 +77,7 @@ export function timedAt(
 ): EventTime {
   const startAt = instantOf(slot, timeZone)
   // Counted from what the clock shows then: a start that the clocks skip is a later one.
-  const { day, minute } = slotOf(startAt, timeZone)
-  const onTheWall = instantOf({ day, minute: minute + minutes }, timeZone)
-  const startMs = Date.parse(startAt)
-  const extraMs = Date.parse(onTheWall) - startMs - minutes * MINUTE_MS
-  const endAt =
-    extraMs > 0 && isShownAgain(startMs, extraMs, timeZone)
-      ? new Date(startMs + minutes * MINUTE_MS).toISOString()
-      : onTheWall
-  return { startAt, endAt, allDay: false }
+  return { startAt, endAt: endAfter(startAt, minutes, timeZone), allDay: false }
 }
 
 /** An all-day event: midnight of its first day to 23:59 of its last. */

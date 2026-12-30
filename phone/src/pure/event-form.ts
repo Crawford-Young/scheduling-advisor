@@ -4,6 +4,7 @@ import { formatTime } from './event-time'
 import {
   allDayOn,
   DEFAULT_LENGTH_MINUTES,
+  endAfter,
   instantOf,
   lengthOf,
   movedBy,
@@ -77,7 +78,8 @@ export function startedAt(draft: EventDraft, slot: Slot, timeZone: string): Even
 
 /**
  * Ends it there. An event shorter than a day whose time alone was changed ends at the next such
- * time after its start: 12:30 AM is of the next day, and 11:00 PM not any more.
+ * time after its start: 12:30 AM is of the next day, and 11:00 PM not any more. The time of the
+ * start itself stays on that day: it is there on the way from 10:45 over 10:00 to 11:00.
  */
 export function endedAt(draft: EventDraft, slot: Slot, timeZone: string): EventDraft {
   const { start, end } = slotsOf(draft, timeZone)
@@ -85,7 +87,7 @@ export function endedAt(draft: EventDraft, slot: Slot, timeZone: string): EventD
   if (draft.allDay) return { ...draft, ...allDayOn(start.day, slot.day, timeZone) }
   const isSameDay = slot.day === (end ?? start).day
   if (isSameDay && lengthOfDraft(draft, timeZone) < MINUTES_PER_DAY) {
-    const day = slot.minute > start.minute ? start.day : addDays(start.day, 1)
+    const day = slot.minute >= start.minute ? start.day : addDays(start.day, 1)
     return { ...draft, endAt: instantOf({ day, minute: slot.minute }, timeZone) }
   }
   return { ...draft, endAt: instantOf(slot, timeZone) }
@@ -111,8 +113,7 @@ export function withAllDay(
 /** Lasts that long; its start stays, to the instant. */
 export function lasting(draft: EventDraft, minutes: number, timeZone: string): EventDraft {
   if (draft.startAt === null) return draft
-  const { day, minute } = slotOf(draft.startAt, timeZone)
-  return { ...draft, endAt: instantOf({ day, minute: minute + minutes }, timeZone) }
+  return { ...draft, endAt: endAfter(draft.startAt, minutes, timeZone) }
 }
 
 /** An all-day event with the time of day it had `before`, on the day it starts on by now. */
@@ -124,7 +125,9 @@ export function timedAgain(
   const { start } = slotsOf(draft, timeZone)
   const was = before === null ? null : slotsOf(before, timeZone).start
   if (start === null || was === null) return withAllDay(draft, false, timeZone, MORNING)
-  const timed = { ...draft, ...before, allDay: false }
+  // Its time only: what was typed since then stays.
+  const { startAt, endAt } = before!
+  const timed = { ...draft, startAt, endAt, allDay: false }
   return start.day === was.day
     ? timed
     : startedAt(timed, { day: start.day, minute: was.minute }, timeZone)

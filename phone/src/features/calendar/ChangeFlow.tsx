@@ -18,7 +18,8 @@ import {
 import { announce } from '@/features/session/check-in/useCheckInForm'
 import { asksFirst, deleteQuery, editRequest, type EditedEvent } from '@/pure/event-draft'
 import { formatTimeRange } from '@/pure/event-time'
-import { formatDayLabel, localDateOf } from '@/pure/days'
+import { slotsOf } from '@/pure/event-form'
+import { formatDayLabel } from '@/pure/days'
 import { refusalText } from '@/pure/refusal-text'
 import type { EventChanges, EventDetail, SeriesDeletePreview, WriteScope } from '@/pure/types'
 import { unknownText } from '@/pure/unknown-text'
@@ -150,7 +151,12 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
       return () =>
         setStage(
           changes === null
-            ? { name: 'delete', scope, fixed: true, preview: null }
+            ? {
+                name: 'delete',
+                scope,
+                fixed: true,
+                preview: stage?.name === 'delete' ? stage.preview : null,
+              }
             : { name: 'fixed', scope },
         )
     })
@@ -235,7 +241,7 @@ export function presentTimeText(
   { timeZone, use24h }: EventClock,
 ): string {
   if (startAt === null) return 'It has no time now.'
-  const day = formatDayLabel(localDateOf(startAt, timeZone))
+  const day = formatDayLabel(slotsOf({ startAt, endAt, allDay }, timeZone).start!.day)
   const time = allDay ? 'all day' : formatTimeRange(startAt, endAt, timeZone, use24h)
   return `It is on ${day}, ${time} now.`
 }
