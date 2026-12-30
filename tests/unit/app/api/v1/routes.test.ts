@@ -14,8 +14,10 @@ const reads = vi.hoisted(() => ({
 }))
 const saveAppCheckInFor = vi.hoisted(() => vi.fn())
 const syncAfterRead = vi.hoisted(() => vi.fn())
+const reportError = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportError, reportMessage: vi.fn() }))
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/lib/redis', () => {
   const limiter = {
@@ -38,6 +40,8 @@ vi.mock('@/server/core/app-reads', () => reads)
 vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
 
+import type { ApiEvent, ApiHabits, ApiProfile, ApiSchedule } from '@/lib/api-v1/contract'
+
 const profile = await import('@/app/api/v1/profile/route')
 const schedule = await import('@/app/api/v1/schedule/route')
 const habits = await import('@/app/api/v1/habits/route')
@@ -58,8 +62,45 @@ function get(path: string, token: string | null = TOKEN): Request {
 const getEvent = (req: Request): Promise<Response> =>
   event.GET(req, { params: Promise.resolve({ eventId: EVENT_ID }) })
 
+const PROFILE: ApiProfile = {
+  name: 'Robin',
+  timeZone: 'Europe/Paris',
+  massUnit: 'kg',
+  distanceUnit: 'km',
+  use24h: true,
+}
+const SCHEDULE: ApiSchedule = {
+  timeZone: 'Europe/Paris',
+  from: '2026-01-05',
+  to: '2026-01-11',
+  events: [],
+  truncated: false,
+}
+const HABITS: ApiHabits = {
+  timeZone: 'Europe/Paris',
+  weekStart: '2026-01-04',
+  weekEnd: '2026-01-10',
+  habits: [],
+}
+const EVENT: ApiEvent = {
+  id: EVENT_ID,
+  title: 'Core',
+  startAt: null,
+  endAt: null,
+  allDay: false,
+  status: 'pending',
+  fixed: false,
+  tracked: false,
+  seriesId: null,
+  location: null,
+  description: null,
+  checkIn: null,
+  hasPlan: false,
+  plan: null,
+}
+
 const ROUTES = [
-  ['profile', profile, profile.GET, '/profile', reads.getAppProfileFor, []],
+  ['profile', profile, profile.GET, '/profile', reads.getAppProfileFor, [], PROFILE],
   [
     'schedule',
     schedule,
@@ -67,6 +108,7 @@ const ROUTES = [
     `/schedule?${WEEK}`,
     reads.getAppScheduleFor,
     [{ from: '2026-01-05', to: '2026-01-11' }],
+    SCHEDULE,
   ],
   [
     'habits',
@@ -75,8 +117,17 @@ const ROUTES = [
     '/habits?timeZone=Europe/Paris',
     reads.getAppHabitsFor,
     [{ timeZone: 'Europe/Paris' }],
+    HABITS,
   ],
-  ['events/[eventId]', event, getEvent, `/events/${EVENT_ID}`, reads.getAppEventFor, [EVENT_ID]],
+  [
+    'events/[eventId]',
+    event,
+    getEvent,
+    `/events/${EVENT_ID}`,
+    reads.getAppEventFor,
+    [EVENT_ID],
+    EVENT,
+  ],
 ] as const
 
 beforeEach(() => {
@@ -87,16 +138,25 @@ beforeEach(() => {
     clientId: 'cybond-phone-app',
     scopes: ['app:use'],
   })
-  for (const read of Object.values(reads)) read.mockResolvedValue({ data: { mine: true } })
+  for (const [, , , , read, , data] of ROUTES) read.mockResolvedValue({ data })
 })
 
-describe.each(ROUTES)('/api/v1/%s', (_, route, GET, path, read, args) => {
+describe.each(ROUTES)('/api/v1/%s', (_, route, GET, path, read, args, data) => {
   it('answers its read for the token’s user, never cached', async () => {
     const answer = await GET(get(path))
     expect(answer.status).toBe(200)
     expect(answer.headers.get('Cache-Control')).toBe('no-store')
-    expect(await answer.json()).toEqual({ mine: true })
+    expect(await answer.json()).toEqual(data)
     expect(read).toHaveBeenCalledExactlyOnceWith('user-1', ...args)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('answers 500 when its read is off the contract', async () => {
+    read.mockResolvedValue({ data: { ...data, timeZone: 7, title: 7 } })
+    const answer = await GET(get(path))
+    expect(answer.status).toBe(500)
+    expect(await answer.json()).toMatchObject({ error: { code: 'server_error' } })
+    expect(reportError).toHaveBeenCalledOnce()
   })
 
   it('answers 401 and reads nothing with no token or a dead one', async () => {
@@ -140,7 +200,7 @@ describe('/api/v1/schedule: the Google import', () => {
     })
     reads.getAppScheduleFor.mockImplementationOnce(async () => {
       vi.advanceTimersByTime(4_000)
-      return { data: {} }
+      return { data: SCHEDULE }
     })
     await schedule.GET(get(`/schedule?${WEEK}`))
     expect(syncAfterRead).toHaveBeenCalledExactlyOnceWith('user-1', {
@@ -186,6 +246,17 @@ describe('/api/v1/events/[eventId]/check-in', () => {
     expect(answer.headers.get('Cache-Control')).toBe('no-store')
     expect(await answer.json()).toEqual(SAVED)
     expect(saveAppCheckInFor).toHaveBeenCalledExactlyOnceWith('user-1', EVENT_ID, BODY)
+  })
+
+  it('still answers a save that is off the contract, and reports only where', async () => {
+    const off = { ...SAVED, checkIn: { ...SAVED.checkIn, note: 7 } }
+    saveAppCheckInFor.mockResolvedValue({ data: off })
+    const answer = await put(BODY)
+    expect(answer.status).toBe(200)
+    expect(await answer.json()).toEqual(off)
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      new Error('API answer of PUT /events/{eventId}/check-in is off the contract at checkIn.note'),
+    )
   })
 
   it('answers the save’s refusal by its code', async () => {

@@ -151,6 +151,14 @@ describe('the errors', () => {
     expect(Object.values(API_ERROR_STATUS).every((status) => status >= HTTP_ERROR_MIN)).toBe(true)
   })
 
+  it('name clock_ahead on the check-in only', () => {
+    const named = Object.entries(API_ROUTES).filter(([, { errors }]) =>
+      (errors as readonly string[]).includes('clock_ahead'),
+    )
+    expect(named.map(([name]) => name)).toEqual(['saveCheckIn'])
+    expect(API_ERROR_STATUS.clock_ahead).toBe(400)
+  })
+
   // Every route refuses a query parameter it does not know.
   it('name invalid_request on every route', () => {
     for (const { errors } of Object.values(API_ROUTES)) expect(errors).toContain('invalid_request')

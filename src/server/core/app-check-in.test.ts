@@ -82,7 +82,9 @@ const START = '2027-01-05T09:00:00.000Z'
 const TAP = '2027-01-05T10:00:00.000Z'
 const BEFORE_TAP = '2027-01-05T09:59:59.999Z'
 const AFTER_TAP = '2027-01-05T10:00:00.001Z'
-const LATER_THAN_NOW = '2027-01-05T18:00:00.000Z'
+/** As far ahead of the server as a phone's clock may be, and one millisecond more. */
+const MOST_AHEAD = '2027-01-05T12:05:00.000Z'
+const TOO_FAR_AHEAD = '2027-01-05T12:05:00.001Z'
 
 const DETAILS = [
   {
@@ -228,11 +230,22 @@ describe('a first check-in', () => {
     expect(writes()[0]!.params).toContain('pending')
   })
 
-  it('counts a tap in the future as now', async () => {
-    expect(await save({ ...DAY, checkedInAt: LATER_THAN_NOW })).toMatchObject({
+  it('counts a tap up to 5 minutes ahead as now', async () => {
+    expect(await save({ ...DAY, checkedInAt: MOST_AHEAD })).toMatchObject({
       data: { checkIn: { checkedInAt: NOW.toISOString() } },
     })
-    expect(writes()[0]!.params).not.toContain(LATER_THAN_NOW)
+    expect(writes()[0]!.params).not.toContain(MOST_AHEAD)
+  })
+
+  it.each([
+    ['a yes or no', DAY],
+    ['a session', SESSION],
+  ])('refuses %s tapped further ahead, and asks the database nothing', async (_, request) => {
+    expect(await save({ ...request, checkedInAt: TOO_FAR_AHEAD })).toEqual({
+      refusal: 'clock_ahead',
+    })
+    expect(proxy.calls).toEqual([])
+    expect(stubs.error).not.toHaveBeenCalled()
   })
 
   it('keeps the save when the upcoming sessions could not be moved', async () => {

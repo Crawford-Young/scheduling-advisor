@@ -443,6 +443,13 @@ describe('a stored check-in that no longer reads', () => {
     expect(await rowsOf()).toMatchObject([{ updatedAt: new Date(tap(3)) }])
     expect(await statusOf()).toBe('completed')
   })
+
+  it('of a session is not written over by a later yes or no', async () => {
+    await broken({ routeId: ROUTE, updatedAt: new Date(tap(2)) })
+    const before = await rowsOf()
+    await refused(await put(day(tap(3))), 409, 'session_check_in_exists')
+    expect(await rowsOf()).toEqual(before)
+  })
 })
 
 describe('text that cannot be stored', () => {
@@ -455,6 +462,27 @@ describe('text that cannot be stored', () => {
     const noted = { ...session(tap(1)), results: [{ ...result!, note }] }
     await refused(await put(noted), 400, 'invalid_request')
     expect(await rowsOf()).toEqual([])
+  })
+})
+
+describe('a phone whose clock is ahead', () => {
+  const ahead = (minutes: number): string =>
+    new Date(Date.now() + minutes * MS_PER_MINUTE).toISOString()
+
+  it('by a little: the tap counts as now', async () => {
+    const answer = await saved(day(ahead(4)))
+    expect(answer.outcome).toBe('saved')
+    expect(Date.parse(answer.checkIn.checkedInAt)).toBeLessThanOrEqual(Date.now())
+    expect(await rowsOf()).toMatchObject([{ updatedAt: new Date(answer.checkIn.checkedInAt) }])
+  })
+
+  it('by more than 5 minutes: refused, and what is stored stays', async () => {
+    await refused(await put(day(ahead(6))), 400, 'clock_ahead')
+    expect(await rowsOf()).toEqual([])
+    await saved(day(tap(1)))
+    const before = await rowsOf()
+    await refused(await put(session(ahead(6))), 400, 'clock_ahead')
+    expect(await rowsOf()).toEqual(before)
   })
 })
 
@@ -512,6 +540,30 @@ describe('the event', () => {
     await refused(answer, 404, 'not_found')
     expect(await db.select().from(checkIns)).toEqual([])
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('given to another person between the read and the write is not found, and takes nothing', async () => {
+    const ran = justBefore('select "id" from "event_series"', () =>
+      db.update(events).set({ userId: OTHER, seriesId: null }).where(eq(events.id, eventId)),
+    )
+    const answer = await put(day(tap(1)))
+    expect(ran()).toBe(true)
+    await refused(answer, 404, 'not_found')
+    expect(await db.select().from(checkIns)).toEqual([])
+    expect(await statusOf()).toBe('pending')
+  })
+
+  it.each([
+    ['a first check-in', false],
+    ['one over an older check-in', true],
+  ])('that leaves its series between the read and the write: %s is in none', async (_, older) => {
+    if (older) await saved(day(tap(0)))
+    const ran = justBefore('select "id" from "event_series"', () =>
+      db.update(events).set({ seriesId: null }).where(eq(events.id, eventId)),
+    )
+    expect(await saved(day(tap(1), 'didnt'))).toMatchObject({ outcome: 'saved' })
+    expect(ran()).toBe(true)
+    expect(await rowsOf()).toMatchObject([{ seriesId: null, updatedAt: new Date(tap(1)) }])
   })
 
   it('that loses its time between the read and the write is refused', async () => {

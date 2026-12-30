@@ -6,6 +6,8 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { readCheckInTimes, restampCheckInEntries } from '@/server/check-in-entry-days'
 import { currentSeriesId, lockSeriesOfEvents } from '@/server/check-in-writes'
@@ -100,7 +102,10 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   // Both reads and writes of the progression are extra to the save: a failure is logged only.
   const { seriesId } = event
   const logProgressionFailure = (error: unknown): void =>
-    logger.error({ eventId, seriesId, error }, 'saveCheckIn: progression failed')
+    logger.error(
+      { userId, eventId, seriesId, errorName: errorName(unwrapQueryError(error)) },
+      'saveCheckIn: progression failed',
+    )
   let canProgress = seriesId !== null
   let previous: RouteResults | null = null
   if (canProgress) {
@@ -142,7 +147,10 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
       .set({ status, updatedAt: now })
       .where(and(eq(events.id, eventId), eq(events.userId, userId)))
   } catch (error) {
-    logger.error({ error }, 'saveCheckIn failed')
+    logger.error(
+      { userId, eventId, errorName: errorName(unwrapQueryError(error)) },
+      'saveCheckIn failed',
+    )
     failed = true
   }
 

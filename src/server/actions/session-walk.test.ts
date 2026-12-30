@@ -32,6 +32,7 @@ import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
 import type { PlanChangeProposal } from '@/lib/chat/plan-change'
 import { buildPlanChangeProposal } from '@/lib/chat/plan-change-proposal'
 import { WALK_REFUSALS, type SessionWalk } from '@/lib/chat/session-walk'
+import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
@@ -183,6 +184,10 @@ describe('startSessionWalk', () => {
   it('refuses when the balance cannot be read', async () => {
     vi.mocked(getTokenBalance).mockRejectedValue(new Error('down'))
     await startFailsWith('Could not check your tokens')
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER, errorName: 'Error' },
+      'startSessionWalk balance read failed',
+    )
   })
 
   it('refuses when the limiter is down or says no', async () => {
@@ -209,6 +214,8 @@ describe('startSessionWalk', () => {
     await startFailsWith('Failed to start the chat')
     mockBatch.mockRejectedValueOnce(new Error('down'))
     expect(await startSessionWalk(EVENT)).toEqual({ error: 'Failed to start the chat' })
+    const logged = [{ userId: USER, eventId: EVENT, errorName: 'Error' }, 'startSessionWalk failed']
+    expect(vi.mocked(logger.error).mock.calls).toEqual([logged, logged])
   })
 })
 
@@ -289,6 +296,10 @@ describe('saveWalkCheckIn', () => {
   it('says so when the session cannot be read', async () => {
     vi.mocked(readSessionWalk).mockRejectedValue(new Error('down'))
     await refusesWith({ error: 'Failed to save check-in' })
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER, eventId: EVENT, errorName: 'Error' },
+      'saveWalkCheckIn read failed',
+    )
   })
 })
 
@@ -462,5 +473,10 @@ describe('saveWalkPlanChange', () => {
     await refusesWith({ error: 'Failed to save the change' })
     vi.mocked(saveSessionPlanFor).mockRejectedValueOnce(new Error('down'))
     expect(await saveWalkPlanChange(CARD)).toEqual({ error: 'Failed to save the change' })
+    const logged = [
+      { userId: USER, eventId: EVENT, errorName: 'Error' },
+      'saveWalkPlanChange failed',
+    ]
+    expect(vi.mocked(logger.error).mock.calls).toEqual([logged, logged])
   })
 })

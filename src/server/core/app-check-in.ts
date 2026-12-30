@@ -4,7 +4,12 @@ import { and, eq, isNotNull, lt, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
-import type { ApiErrorCode, SaveCheckInRequest, SaveCheckInResponse } from '@/lib/api-v1/contract'
+import {
+  MAX_MINUTES_AHEAD,
+  type ApiErrorCode,
+  type SaveCheckInRequest,
+  type SaveCheckInResponse,
+} from '@/lib/api-v1/contract'
 import { wholeEventResults } from '@/lib/day-check-in'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -41,6 +46,7 @@ const refusals = {
   noStartTime: { refusal: 'no_start_time' },
   planMismatch: { refusal: 'plan_mismatch' },
   sessionCheckInExists: { refusal: 'session_check_in_exists' },
+  clockAhead: { refusal: 'clock_ahead' },
   serverError: { refusal: 'server_error' },
 } as const satisfies Readonly<Record<string, AppCheckInRefused>>
 
@@ -51,6 +57,13 @@ const refusals = {
  * not a queue.
  */
 const MAX_TRIES = 3
+
+const MS_PER_MINUTE = 60_000
+/**
+ * The most a tap may be ahead of this server's clock and count as now. One from
+ * a phone whose clock is further ahead has no moment to go by, so it is refused.
+ */
+const MAX_AHEAD_MS = MAX_MINUTES_AHEAD * MS_PER_MINUTE
 
 interface StoredCheckIn {
   readonly id: string
@@ -298,7 +311,8 @@ async function saveOnce(tap: Tap, eventId: string): Promise<AppCheckInResult | n
  * writes nothing, whether it says the same (`unchanged`) or not (`kept_newer`).
  * Only a save that wrote goes on to the plan of upcoming sessions. The same
  * content tapped again later does write, and moves that plan no second time: to
- * the progression it is a check-in saved over itself. Never throws.
+ * the progression it is a check-in saved over itself. One tapped too far in the
+ * future is refused before anything is read. Never throws.
  */
 export async function saveAppCheckInFor(
   userId: string,
@@ -308,6 +322,7 @@ export async function saveAppCheckInFor(
   if (!z.guid().safeParse(eventId).success) return refusals.notFound
   const now = new Date()
   const tapped = new Date(request.checkedInAt)
+  if (tapped.getTime() - now.getTime() > MAX_AHEAD_MS) return refusals.clockAhead
   const tap: Tap = { userId, answer: answerOf(request), at: tapped > now ? now : tapped, now }
   try {
     for (let tries = 0; tries < MAX_TRIES; tries += 1) {

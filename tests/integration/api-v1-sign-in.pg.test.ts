@@ -187,7 +187,7 @@ const CHECK_IN = {
   kind: 'day',
   answer: 'did',
   note: null,
-  checkedInAt: '2027-05-10T10:05:00.000Z',
+  checkedInAt: '2026-05-10T10:05:00.000Z',
 } as const
 
 type AskRoute = (token: string, eventId: string) => Promise<Response>

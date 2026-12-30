@@ -32,6 +32,9 @@ export const MAX_API_SCHEDULE_DAYS = 7
 /** The most events one schedule read answers. */
 export const MAX_API_SCHEDULE_EVENTS = 500
 
+/** How many minutes a tap's moment may be ahead of the server's clock. */
+export const MAX_MINUTES_AHEAD = 5
+
 /** An instant carries milliseconds, as `Date.toISOString()` writes it. */
 const INSTANT_PRECISION = 3
 
@@ -45,13 +48,18 @@ export const API_ERROR_CODES = [
   'no_start_time',
   'plan_mismatch',
   'session_check_in_exists',
+  'clock_ahead',
   'payload_too_large',
   'unsupported_media_type',
   'too_many_requests',
   'server_error',
 ] as const
 
-export const apiErrorCodeSchema = z.enum(API_ERROR_CODES)
+export const apiErrorCodeSchema = z
+  .enum(API_ERROR_CODES)
+  .describe(
+    'On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`.',
+  )
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>
 
 /** The one HTTP status each code answers with. */
@@ -63,6 +71,7 @@ export const API_ERROR_STATUS = {
   no_start_time: 409,
   plan_mismatch: 409,
   session_check_in_exists: 409,
+  clock_ahead: 400,
   payload_too_large: 413,
   unsupported_media_type: 415,
   too_many_requests: 429,
@@ -158,7 +167,7 @@ const checkedInAtSchema = z.iso
   .datetime({ precision: INSTANT_PRECISION, abort: true })
   .refine(hasStorableYear, { message: STORABLE_YEAR_MESSAGE })
   .describe(
-    'The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One in the future counts as now.',
+    `The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to ${MAX_MINUTES_AHEAD} minutes ahead of the server counts as now; one further ahead is refused with \`clock_ahead\`, and nothing is written.`,
   )
 
 export const saveDayCheckInRequestSchema = z.strictObject({
@@ -335,6 +344,7 @@ export const API_ROUTES = {
       'no_start_time',
       'plan_mismatch',
       'session_check_in_exists',
+      'clock_ahead',
       'payload_too_large',
       'unsupported_media_type',
     ],

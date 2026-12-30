@@ -6,6 +6,8 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events, goalSeriesLinks, goals, measureEntries, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
 import {
@@ -162,7 +164,10 @@ export async function logCheckInMeasures(input: unknown): Promise<LogResult> {
       .returning({ id: measureEntries.id })
     if (rows.length !== entries.length) return SAVE_FAILED
   } catch (error) {
-    logger.error({ error }, 'logCheckInMeasures failed')
+    logger.error(
+      { userId, errorName: errorName(unwrapQueryError(error)) },
+      'logCheckInMeasures failed',
+    )
     return SAVE_FAILED
   }
   revalidatePath('/goals', 'layout')

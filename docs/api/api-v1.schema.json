@@ -10,6 +10,7 @@
     "no_start_time": 409,
     "plan_mismatch": 409,
     "session_check_in_exists": 409,
+    "clock_ahead": 400,
     "payload_too_large": 413,
     "unsupported_media_type": 415,
     "too_many_requests": 429,
@@ -69,6 +70,7 @@
         "no_start_time",
         "plan_mismatch",
         "session_check_in_exists",
+        "clock_ahead",
         "payload_too_large",
         "unsupported_media_type"
       ]
@@ -115,11 +117,13 @@
         "no_start_time",
         "plan_mismatch",
         "session_check_in_exists",
+        "clock_ahead",
         "payload_too_large",
         "unsupported_media_type",
         "too_many_requests",
         "server_error"
-      ]
+      ],
+      "description": "On a check-in, every code of status 400, 404 or 409 is final: sending the same request again does not help. Show the person, load the event again, and drop the request. `clock_ahead` is final until the clock of the phone is right; the person then checks in again, with a new `checkedInAt`."
     },
     "Id": {
       "type": "string",
@@ -753,7 +757,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One in the future counts as now."
+          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "answer", "checkedInAt"],
@@ -775,7 +779,7 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z))$",
-          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One in the future counts as now."
+          "description": "The moment the person tapped, a UTC instant with milliseconds. Send the same one on every retry. One up to 5 minutes ahead of the server counts as now; one further ahead is refused with `clock_ahead`, and nothing is written."
         }
       },
       "required": ["kind", "routeId", "results", "checkedInAt"],

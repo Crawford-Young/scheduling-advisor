@@ -1,8 +1,14 @@
 import { after } from 'next/server'
 import { z } from 'zod'
-import { API_ERROR_STATUS, type ApiError, type ApiErrorCode } from '@/lib/api-v1/contract'
+import {
+  API_ERROR_STATUS,
+  type ApiError,
+  type ApiErrorCode,
+  type ApiRoute,
+} from '@/lib/api-v1/contract'
 import { clientIp } from '@/lib/client-ip'
 import { NOT_FOUND } from '@/lib/refusals'
+import { reportError } from '@/lib/report-error'
 import type { ReadResult } from '@/server/core/read-rows'
 import { APP_ACCESS } from '@/server/oauth/first-party-clients'
 import {
@@ -35,6 +41,8 @@ import { verifyClientToken } from '@/server/oauth/tokens'
 const RETRY_AFTER_SECONDS = 60
 /** Room for the longest session check-in, notes included. */
 export const API_BODY_MAX_BYTES = 256 * 1024
+/** How many places a report names when an answer is off the contract. */
+const MAX_REPORTED_PLACES = 5
 /** RFC 6750 §2.1; the scheme's case does not matter (RFC 9110 §11.1). */
 const BEARER = /^Bearer +(\S+)$/i
 
@@ -47,6 +55,7 @@ const API_ERROR_MESSAGES: Readonly<Record<ApiErrorCode, string>> = Object.freeze
   no_start_time: 'This event has no start time',
   plan_mismatch: 'The session plan has changed; load it again',
   session_check_in_exists: 'This session already has a session check-in',
+  clock_ahead: 'The clock of this phone is ahead; set it right and check in again',
   payload_too_large: 'Request body too large',
   unsupported_media_type: 'Send application/json',
   too_many_requests: 'Too many requests',
@@ -71,7 +80,7 @@ export function apiError(
   })
 }
 
-export function apiData(data: unknown): Response {
+function apiData(data: unknown): Response {
   return Response.json(data, { headers: NO_STORE_HEADERS })
 }
 
@@ -130,14 +139,55 @@ export async function serveApi(
   }
 }
 
-/** A read core's answer as this API's: its data, `not_found`, or a fault it has already logged. */
-export function readResponse<T>(result: ReadResult<T>): Response {
-  if ('data' in result) return apiData(result.data)
-  return apiError(result.error === NOT_FOUND ? 'not_found' : 'server_error')
+/** What a route's answer is held to: its entry in `API_ROUTES`. */
+export interface AnsweringRoute<Answer> extends Pick<ApiRoute, 'method' | 'path'> {
+  readonly response: z.ZodType<Answer>
+}
+/** A read's entry in `API_ROUTES`; one without a `query` takes no parameter. */
+export interface QueryRoute<Query, Answer> extends AnsweringRoute<Answer> {
+  readonly query?: z.ZodType<Query>
+}
+
+/**
+ * Reports an answer that is off the contract by its route and the fields at
+ * fault: never a value, nor Zod's message, which can hold one.
+ */
+function reportOffContract<Answer>(route: AnsweringRoute<Answer>, error: z.ZodError): void {
+  const places = new Set(error.issues.map(({ path }) => path.join('.') || 'answer'))
+  const named = [...places].slice(0, MAX_REPORTED_PLACES).join(', ')
+  reportError(
+    new Error(`API answer of ${route.method} ${route.path} is off the contract at ${named}`),
+  )
+}
+
+/**
+ * A read core's answer as this API's: its data as the contract parses it, so a
+ * field the contract does not name is never sent; `not_found`; or a fault. Data
+ * off the contract is one too, and nothing of it is sent.
+ */
+function readResponse<Answer>(route: AnsweringRoute<Answer>, result: ReadResult<Answer>): Response {
+  if ('error' in result) {
+    return apiError(result.error === NOT_FOUND ? 'not_found' : 'server_error')
+  }
+  const answer = route.response.safeParse(result.data)
+  if (answer.success) return apiData(answer.data)
+  reportOffContract(route, answer.error)
+  return apiError('server_error')
+}
+
+/**
+ * The answer of a write that ran. Data off the contract is reported and sent as
+ * it is: an error here would have the app send a stored check-in again.
+ */
+export function writtenResponse<Answer>(route: AnsweringRoute<Answer>, data: Answer): Response {
+  const answer = route.response.safeParse(data)
+  if (answer.success) return apiData(answer.data)
+  reportOffContract(route, answer.error)
+  return apiData(data)
 }
 
 /** The query of a route that takes no parameter. */
-export const noQuerySchema = z.strictObject({})
+const noQuerySchema = z.strictObject({})
 
 /**
  * The request's query, held to `schema`. A parameter given more than once is a
@@ -152,16 +202,18 @@ function parseQuery<Query>(req: Request, schema: z.ZodType<Query>): z.ZodSafePar
   return schema.safeParse(Object.fromEntries(given))
 }
 
-/** `serveApi` for a read: `read` gets the query parsed by the contract. */
-export function serveQuery<Query, T>(
+/** `serveApi` for a read: `read` gets the query, and answers data, both parsed by the contract. */
+export function serveQuery<Query, Answer>(
   req: Request,
-  schema: z.ZodType<Query>,
-  read: (userId: string, query: Query) => Promise<ReadResult<T>>,
+  route: QueryRoute<Query, Answer>,
+  read: (userId: string, query: Query) => Promise<ReadResult<Answer>>,
 ): Promise<Response> {
+  // A route without a query leaves `Query` unknown, which `{}` is.
+  const schema = route.query ?? (noQuerySchema as z.ZodType<unknown> as z.ZodType<Query>)
   return serveApi(req, async (userId) => {
     const query = parseQuery(req, schema)
     if (!query.success) return invalidRequest(query.error)
-    return readResponse(await read(userId, query.data))
+    return readResponse(route, await read(userId, query.data))
   })
 }
 

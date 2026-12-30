@@ -36,11 +36,11 @@ import {
   API_BODY_MAX_BYTES,
   apiError,
   invalidRequest,
-  readResponse,
   refuseAllBut,
   serveApi,
   serveQuery,
   serveWrite,
+  writtenResponse,
 } from '@/server/api-v1/endpoint'
 import { READ_FAILED } from '@/server/core/read-rows'
 import { hashSecret } from '@/server/oauth/crypto'
@@ -194,21 +194,57 @@ describe('serveApi: after the answer, and faults', () => {
   })
 })
 
+const answerSchema = z.object({
+  title: z.string(),
+  days: z.array(z.object({ note: z.string().max(3) })).optional(),
+})
+
 describe('serveQuery', () => {
-  const schema = z.strictObject({ day: z.iso.date() })
+  const route = {
+    method: 'GET',
+    path: '/days/{dayId}',
+    query: z.strictObject({ day: z.iso.date() }),
+    response: answerSchema,
+  } as const
 
   it('hands the read its parsed query and answers its data, never cached', async () => {
-    const read = vi.fn(async () => ({ data: { fine: true } }))
-    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), schema, read)
+    const read = vi.fn(async () => ({ data: { title: 'Run' } }))
+    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), route, read)
     expect(read).toHaveBeenCalledExactlyOnceWith('user-1', { day: '2026-01-05' })
     expect(answer.status).toBe(200)
     expect(answer.headers.get('Cache-Control')).toBe('no-store')
-    expect(await answer.json()).toEqual({ fine: true })
+    expect(await answer.json()).toEqual({ title: 'Run' })
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('sends no field the contract does not name', async () => {
+    const read = vi.fn(async () => ({ data: { title: 'Run', visibility: 'private' } }))
+    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), route, read)
+    expect(await answer.json()).toEqual({ title: 'Run' })
+  })
+
+  it('answers 500 for data off the contract, and reports the route and where, never what', async () => {
+    const days = [{ note: 'ok' }, { note: 'my secret note' }]
+    const read = vi.fn(async () => ({ data: { title: 'Run', days } }))
+    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), route, read)
+    await expectError(answer, 'server_error')
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      new Error('API answer of GET /days/{dayId} is off the contract at days.1.note'),
+    )
+  })
+
+  it('takes no parameter on a route that names none', async () => {
+    const read = vi.fn(async () => ({ data: { title: 'Run' } }))
+    const bare = { method: 'GET', path: '/days', response: answerSchema } as const
+    expect((await serveQuery(request(), bare, read)).status).toBe(200)
+    const asked = await serveQuery(request(undefined, `${URL_BASE}?day=2026-01-05`), bare, read)
+    await expectError(asked, 'invalid_request')
+    expect(read).toHaveBeenCalledOnce()
   })
 
   it('answers 400 naming the bad parameter, and reads nothing', async () => {
     const read = vi.fn()
-    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=monday`), schema, read)
+    const answer = await serveQuery(request(undefined, `${URL_BASE}?day=monday`), route, read)
     expect(await answer.clone().json()).toMatchObject({
       error: { message: expect.stringMatching(/^day: /) as string },
     })
@@ -222,7 +258,7 @@ describe('serveQuery', () => {
     ['an unknown parameter', '?day=2026-01-05&week=1', /"week"/],
   ])('answers 400 to %s, and reads nothing', async (_, query, message) => {
     const read = vi.fn()
-    const answer = await serveQuery(request(undefined, `${URL_BASE}${query}`), schema, read)
+    const answer = await serveQuery(request(undefined, `${URL_BASE}${query}`), route, read)
     expect(await answer.clone().json()).toMatchObject({
       error: { message: expect.stringMatching(message) as string },
     })
@@ -307,9 +343,47 @@ describe('the answers', () => {
     })
   })
 
-  it('maps a read core’s refusal: not found, else a fault', async () => {
-    await expectError(readResponse({ error: NOT_FOUND }), 'not_found')
-    await expectError(readResponse({ error: READ_FAILED }), 'server_error')
+  it('maps a read core’s refusal: not found, else a fault it has reported', async () => {
+    const route = { method: 'GET', path: '/days', response: answerSchema } as const
+    const failed = (error: string) => serveQuery(request(), route, async () => ({ error }))
+    await expectError(await failed(NOT_FOUND), 'not_found')
+    await expectError(await failed(READ_FAILED), 'server_error')
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('of a write that ran is sent as it is when it is off the contract, and reported', () => {
+    const route = { method: 'PUT', path: '/days/{dayId}', response: answerSchema } as const
+    const data = { title: 7, days: [{ note: 'my secret note' }] }
+    const answer = writtenResponse(route, data as never)
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('Cache-Control')).toBe('no-store')
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(
+      new Error('API answer of PUT /days/{dayId} is off the contract at title, days.0.note'),
+    )
+    return expect(answer.json()).resolves.toEqual(data)
+  })
+
+  it('of a write that ran is held to the contract otherwise', async () => {
+    const route = { method: 'PUT', path: '/days/{dayId}', response: answerSchema } as const
+    const data = { title: 'Run', visibility: 'private' }
+    const answer = writtenResponse(route, data)
+    expect(await answer.json()).toEqual({ title: 'Run' })
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('names at most 5 places of a fault, and the whole answer when it is in no field', () => {
+    const route = { method: 'GET', path: '/days', response: answerSchema } as const
+    const days = Array.from({ length: 9 }, () => ({ note: 'too long' }))
+    writtenResponse(route, { title: 'Run', days })
+    writtenResponse(route, null as never)
+    expect(reportError.mock.calls).toEqual([
+      [
+        new Error(
+          'API answer of GET /days is off the contract at days.0.note, days.1.note, days.2.note, days.3.note, days.4.note',
+        ),
+      ],
+      [new Error('API answer of GET /days is off the contract at answer')],
+    ])
   })
 
   it('refuses every method but the allowed one, in the error shape, with no CORS header', async () => {

@@ -1,5 +1,5 @@
-import { habitsQuerySchema, scheduleQuerySchema } from '@/lib/api-v1/contract'
-import { noQuerySchema, serveQuery } from '@/server/api-v1/endpoint'
+import { API_ROUTES } from '@/lib/api-v1/contract'
+import { serveQuery } from '@/server/api-v1/endpoint'
 import {
   getAppEventFor,
   getAppHabitsFor,
@@ -14,7 +14,7 @@ import type { SyncLifetime } from '@/lib/google-import'
 // which one they serve. Each hands its read the user the token names.
 
 export function getProfile(req: Request): Promise<Response> {
-  return serveQuery(req, noQuerySchema, (userId) => getAppProfileFor(userId))
+  return serveQuery(req, API_ROUTES.getProfile, (userId) => getAppProfileFor(userId))
 }
 
 /**
@@ -22,7 +22,7 @@ export function getProfile(req: Request): Promise<Response> {
  * after the answer, as the calendar page and the MCP schedule read do.
  */
 export function getSchedule(req: Request, lifetime: SyncLifetime): Promise<Response> {
-  return serveQuery(req, scheduleQuerySchema, async (userId, query) => {
+  return serveQuery(req, API_ROUTES.getSchedule, async (userId, query) => {
     const schedule = await getAppScheduleFor(userId, query)
     if ('data' in schedule) syncAfterRead(userId, lifetime)
     return schedule
@@ -30,9 +30,9 @@ export function getSchedule(req: Request, lifetime: SyncLifetime): Promise<Respo
 }
 
 export function getHabits(req: Request): Promise<Response> {
-  return serveQuery(req, habitsQuerySchema, getAppHabitsFor)
+  return serveQuery(req, API_ROUTES.getHabits, getAppHabitsFor)
 }
 
 export function getEvent(req: Request, eventId: string): Promise<Response> {
-  return serveQuery(req, noQuerySchema, (userId) => getAppEventFor(userId, eventId))
+  return serveQuery(req, API_ROUTES.getEvent, (userId) => getAppEventFor(userId, eventId))
 }
