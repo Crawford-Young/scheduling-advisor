@@ -7,6 +7,7 @@ import { stepLabel, type HabitStep } from '@/pure/today'
 import { useTheme } from '@/theme/useTheme'
 import { nodeCentreX, nodeSize, pathLines, type RowBox } from './path-line'
 import { StepNode } from './StepNode'
+import { WaitingMark } from './WaitingMark'
 import { WeekBars } from './WeekBars'
 
 const LINE_WIDTH = 6
@@ -15,10 +16,12 @@ const DOTS = '1 13'
 
 interface StepProps {
   readonly step: HabitStep
+  /** Its check-in is still on this phone only. */
+  readonly waits?: boolean
 }
 
 /** What the step is, read as one text. */
-function StepText({ step }: StepProps): ReactElement {
+function StepText({ step, waits = false }: StepProps): ReactElement {
   const { event, state, timeText, progress } = step
   const isNext = state === 'next'
   const time = (
@@ -26,7 +29,10 @@ function StepText({ step }: StepProps): ReactElement {
   )
 
   return (
-    <View accessible accessibilityLabel={stepLabel(step)}>
+    <View
+      accessible
+      accessibilityLabel={waits ? `${stepLabel(step)}, waiting to be sent` : stepLabel(step)}
+    >
       {isNext ? time : null}
       <Text
         className={`font-sans-semibold ${isNext ? 'text-lg leading-6' : 'text-base leading-[22px]'} ${
@@ -36,6 +42,7 @@ function StepText({ step }: StepProps): ReactElement {
         {event.title}
       </Text>
       {isNext ? null : time}
+      {waits ? <WaitingMark /> : null}
       {progress === null ? null : (
         <View className={isNext ? 'pt-2' : 'pt-1'}>
           <WeekBars progress={progress} />
@@ -59,26 +66,26 @@ function StepButton({ step: { event, state } }: StepProps): ReactElement {
   )
 }
 
-function StepBody({ step }: StepProps): ReactElement {
+function StepBody({ step, waits }: StepProps): ReactElement {
   switch (step.state) {
     case 'next':
       return (
         <View className="my-1 flex-1 gap-2.5 rounded-xl border border-border bg-surface px-3.5 py-3">
-          <StepText step={step} />
+          <StepText step={step} waits={waits} />
           <StepButton step={step} />
         </View>
       )
     case 'missed':
       return (
         <View className="my-3 flex-1 items-start gap-2">
-          <StepText step={step} />
+          <StepText step={step} waits={waits} />
           <StepButton step={step} />
         </View>
       )
     default:
       return (
         <View className="my-2 flex-1">
-          <StepText step={step} />
+          <StepText step={step} waits={waits} />
         </View>
       )
   }
@@ -86,10 +93,11 @@ function StepBody({ step }: StepProps): ReactElement {
 
 export interface HabitPathProps {
   readonly steps: readonly HabitStep[]
+  readonly waiting?: ReadonlySet<string>
 }
 
 /** The day's habits as steps on a winding path, drawn behind rows that take the height they need. */
-export function HabitPath({ steps }: HabitPathProps): ReactElement {
+export function HabitPath({ steps, waiting }: HabitPathProps): ReactElement {
   const { color } = useTheme()
   const [boxes, setBoxes] = useState<Readonly<Record<string, RowBox>>>({})
   const lines = pathLines(
@@ -134,7 +142,7 @@ export function HabitPath({ steps }: HabitPathProps): ReactElement {
           }}
         >
           <StepNode step={step} />
-          <StepBody step={step} />
+          <StepBody step={step} waits={waiting?.has(step.event.id) ?? false} />
         </View>
       ))}
     </View>

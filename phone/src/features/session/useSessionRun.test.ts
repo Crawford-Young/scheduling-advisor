@@ -88,4 +88,33 @@ describe('two quick taps', () => {
     await tap({ type: 'pause' }, 100)
     expect(result.current.moment?.reading?.status).toBe('paused')
   })
+
+  it('on "Not done" do not count a set or start the timer that takes its place', async () => {
+    const { result, tap } = await open(calfRaise, wallSit)
+    await tap({ type: 'markDone', itemId: 'calf-raise' }, 1000)
+    await tap({ type: 'open', itemId: 'calf-raise' }, 1000)
+    await tap({ type: 'markNotDone' }, 1000)
+    await tap({ type: 'setDone', itemId: 'calf-raise', setsDone: 0 }, 200)
+    expect(result.current.moment?.state.doneIds).toEqual([])
+    expect(result.current.moment?.reading).toBeNull()
+  })
+
+  it('on an exercise open it, and press nothing in it', async () => {
+    const { result, tap } = await open(calfRaise, wallSit)
+    await tap({ type: 'open', itemId: 'wall-sit' }, 1000)
+    await tap({ type: 'start' }, 200)
+    expect(result.current.moment?.state.openId).toBe('wall-sit')
+    expect(result.current.moment?.reading).toBeNull()
+  })
+
+  it('on a version, or on changing it, choose once', async () => {
+    const { result, tap } = await open(wallSit)
+    await tap({ type: 'changeRoute' }, 1000)
+    const before = result.current.moment?.state
+    await tap({ type: 'pickRoute', routeId: 'only' }, 200)
+    expect(result.current.moment?.state).toBe(before)
+    await tap({ type: 'pickRoute', routeId: 'only' }, 1000)
+    await tap({ type: 'start' }, 200)
+    expect(result.current.moment?.reading).toBeNull()
+  })
 })

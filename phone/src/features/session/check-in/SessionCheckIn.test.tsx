@@ -462,11 +462,11 @@ describe('Back', () => {
       expect(alert.mock.calls.at(-1)?.[0]).toBe(LEAVE_TITLE)
     })
 
-    it('does nothing once the form is gone, also not read out a failure', async () => {
+    it('only tells of a failure once the form is gone', async () => {
       await screen.unmount()
       announce.mockClear()
       await act(async () => fail(new Error('disk full')))
-      press(1)
+      expect(alert.mock.calls.at(-1)?.[0]).toBe('Check-in not saved')
       expect(onBack).not.toHaveBeenCalled()
       expect(announce).not.toHaveBeenCalled()
     })

@@ -120,7 +120,10 @@ describe('the check-ins', () => {
   /** What the API received to keep: the event, and the token it came with. */
   function savedOn(phone: FakePhone) {
     const saved: { path: string; token: string }[] = []
-    phone.onSave = (path, token) => void saved.push({ path, token })
+    phone.onSave = (path, token) => {
+      saved.push({ path, token })
+      return undefined
+    }
     return saved
   }
 

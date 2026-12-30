@@ -4,6 +4,8 @@ import { useWeek } from '@/data/useWeek'
 import { TodayScreen } from './TodayScreen'
 import { makeWeek } from './testing'
 
+jest.mock('@/data/useWaitingCheckIns', () => ({ useWaitingEvents: () => new Set() }))
+jest.mock('./useCheckInProblems', () => ({ useCheckInProblems: () => [] }))
 jest.mock('@/data/useWeek', () => ({ useWeek: jest.fn() }))
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 47, left: 0, right: 0, bottom: 34 }),

@@ -184,6 +184,28 @@ describe('a session with a plan', () => {
   })
 })
 
+it('goes on with a session of the demo at midnight, when its week is made anew', async () => {
+  jest.setSystemTime(at(23, 58))
+  source = makeDemo()
+  jest.mocked(createDemoSource).mockImplementation(() => makeDemo())
+  const day = await source.getSchedule({ from: '2027-01-05', to: '2027-01-05' })
+  const id = day.ok ? day.data.events.find(({ title }) => title === STRENGTH)?.id : undefined
+  await openApp(`/session/${id}`)
+  await press(/^Full/)
+  await press('Mark done')
+  const progress = () => screen.getByRole('progressbar', { name: 'Exercises done' })
+  expect(progress()).toHaveAccessibilityValue({ now: 1 })
+
+  await wait(180_000)
+  // Back from another app, the event is loaded again, with the new day.
+  await act(async () => focusManager.setFocused(false))
+  await wait(600_000)
+  await act(async () => focusManager.setFocused(true))
+  await wait(1_500)
+  await act(async () => focusManager.setFocused(undefined))
+  expect(progress()).toHaveAccessibilityValue({ now: 1 })
+})
+
 describe('a plan that changes while the check-in is open', () => {
   type Items = NonNullable<EventDetail['plan']>['routes'][number]['items']
   const added = (items: Items): Items => [{ ...items[1]!, id: 'new', name: 'New step' }, ...items]
@@ -300,36 +322,23 @@ describe('an event without a plan', () => {
 })
 
 describe('a check-in that is not saved', () => {
-  it.each([
-    [{ kind: 'offline' }, /^You're offline/],
-    [{ kind: 'server', status: 500 }, /^Cybond couldn't save it/],
-    [{ kind: 'unreadable' }, /^Cybond couldn't save it/],
-    [{ kind: 'rate_limited', status: 429 }, /^Too many tries/],
-    [{ kind: 'unauthorized', status: 401 }, /^You're signed out/],
-  ] as const)('keeps the form as typed and says why for %j', async (failure, words) => {
+  it('keeps the form as typed, and the session', async () => {
     await openForm()
-    const failing = failSaving(failure)
-    await choose('Partly')
-    await userEvent.type(screen.getByLabelText('Squat, set 1, reps'), '1', {
-      submitEditing: false,
-    })
-    const typed = screen.getByLabelText('Squat, set 1, reps').props.value as string
+    const failing = failSaving({ kind: 'server', status: 500 })
     await choose('Done')
+    await userEvent.type(screen.getByLabelText('Squat, set 1, reps'), '1')
+    const typed = screen.getByLabelText('Squat, set 1, reps').props.value as string
 
     await press('Save')
 
-    expect(screen.getByText(words)).toBeOnTheScreen()
+    expect(screen.getByText(/^This phone couldn't save it/)).toBeOnTheScreen()
     expect(screen.getByLabelText('Squat, set 1, reps')).toHaveDisplayValue(typed)
     const kept = await AsyncStorage.getAllKeys()
     expect(kept.filter((key) => key.startsWith('cybond.run.demo.2027-01-05.'))).toHaveLength(1)
 
-    const [, first] = failing.mock.calls[0] as readonly unknown[]
     failing.mockRestore()
-    const again = jest.spyOn(source, 'saveCheckIn')
     await press('Save')
     expect(has('header', "That's 2 of 3")).toBe(true)
-    // The same moment, so the server can tell that it is the same check-in.
-    expect(again.mock.calls[0]?.[1]).toEqual(first)
   })
 
   it('shows one that was refused for good, and loads the event again', async () => {

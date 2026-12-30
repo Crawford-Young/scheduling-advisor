@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
 import { DemoBadge } from '@/components/DemoBadge'
+import { Notice } from '@/components/StaleNotice'
 import type { WeekState } from '@/data/week-state'
 import { formatDayLabel, formatDayTitle } from '@/pure/days'
 import { buildDay, datesWithEvents, type Day } from '@/pure/today'
@@ -19,6 +20,14 @@ const SKELETON_STEPS = 3
 interface Marked {
   /** The events are made up, which every state of the screen says. */
   readonly demo: boolean
+}
+
+/** The check-ins the server doesn't have. */
+interface OnThisPhone {
+  /** The ids of the events with one. */
+  readonly waiting?: ReadonlySet<string>
+  /** What is wrong with some of them, in words. */
+  readonly problems?: readonly string[]
 }
 
 interface TitleProps {
@@ -102,7 +111,7 @@ interface LoadedProps extends Marked {
   readonly week: Extract<WeekState, { readonly status: 'ready' }>
 }
 
-function Loaded({ week, demo }: LoadedProps): ReactElement {
+function Loaded({ week, demo, waiting, problems = [] }: LoadedProps & OnThisPhone): ReactElement {
   const { color } = useTheme()
   const { events, habits, today, nowMs, timeZone, use24h, refreshing, refresh } = week
   // A choice counts on the day it was made: at midnight the screen moves on to the new today.
@@ -132,36 +141,41 @@ function Loaded({ week, demo }: LoadedProps): ReactElement {
         onSelect={(chosen) => setChoice({ madeOn: today, date: chosen })}
       />
       <Notices week={week} showsCounts={day.path.some(({ progress }) => progress !== null)} />
+      {problems.map((text) => (
+        <View key={text} className="px-4 pb-3">
+          <Notice text={text} />
+        </View>
+      ))}
       <CyLine line={lineOf(day, date === today)} />
-      {day.path.length > 0 ? <HabitPath steps={day.path} /> : null}
-      {day.rest.length > 0 ? <RestOfDay rows={day.rest} /> : null}
+      {day.path.length > 0 ? <HabitPath steps={day.path} waiting={waiting} /> : null}
+      {day.rest.length > 0 ? <RestOfDay rows={day.rest} waiting={waiting} /> : null}
     </ScrollView>
   )
 }
 
-function content(week: WeekState, demo: boolean): ReactNode {
+function content(week: WeekState, demo: boolean, onPhone: OnThisPhone): ReactNode {
   switch (week.status) {
     case 'loading':
       return <Loading demo={demo} />
     case 'error':
       return <LoadFailed week={week} demo={demo} />
     case 'ready':
-      return <Loaded week={week} demo={demo} />
+      return <Loaded week={week} demo={demo} {...onPhone} />
   }
 }
 
-export interface TodayViewProps {
+export interface TodayViewProps extends OnThisPhone {
   readonly demo?: boolean
   readonly week: WeekState
 }
 
 /** One day of the week: Cy's line, the habits as a path, and everything else below. */
-export function TodayView({ week, demo = false }: TodayViewProps): ReactElement {
+export function TodayView({ week, demo = false, ...onPhone }: TodayViewProps): ReactElement {
   const insets = useSafeAreaInsets()
 
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
-      {content(week, demo)}
+      {content(week, demo, onPhone)}
     </View>
   )
 }

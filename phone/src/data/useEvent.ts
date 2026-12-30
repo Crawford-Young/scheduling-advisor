@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
+import { useMemo } from 'react'
 
 import type { EventDetail } from '@/pure/types'
 
+import { withCheckIn } from './check-in-changes'
 import { useData } from './DataProvider'
 import { eventQuery, LoadError } from './queries'
+import { useLaidCheckIns } from './useWaitingCheckIns'
 
 export type EventState =
   | { readonly status: 'loading' }
@@ -22,9 +25,15 @@ export function useEvent(eventId: string): EventState {
     ...eventQuery({ mode, source }, eventId),
     enabled: ready,
   })
+  const waiting = useLaidCheckIns().find((one) => one.eventId === eventId)?.checkIn
+  // The same object while nothing changes: a screen may keep it.
+  const event = useMemo(
+    () => data && (waiting ? withCheckIn(data, waiting) : data),
+    [data, waiting],
+  )
   const failure = error instanceof LoadError ? error : null
 
-  if (data !== undefined && !failure?.isGone) return { status: 'ready', event: data }
+  if (event !== undefined && !failure?.isGone) return { status: 'ready', event }
   if (error === null) return { status: 'loading' }
   const isOffline = failure?.kind === 'offline'
   return {

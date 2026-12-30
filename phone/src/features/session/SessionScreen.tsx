@@ -1,10 +1,12 @@
-import { useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import type { SaveCheckInRequest } from '@/api/contract'
+import { answerOf } from '@/data/check-in-changes'
 import { phoneUses24h } from '@/data/clock'
 import { useData } from '@/data/DataProvider'
 import { useEvent } from '@/data/useEvent'
 import { useSaveCheckIn, type SaveResult } from '@/data/useSaveCheckIn'
+import { useWaitingEvents } from '@/data/useWaitingCheckIns'
 import { useWeek } from '@/data/useWeek'
 import { afterCheckIn } from '@/pure/after-check-in'
 import { localDateOf } from '@/pure/days'
@@ -14,14 +16,13 @@ import { CheckInRefused } from './check-in/CheckInRefused'
 import { DayCheckIn } from './check-in/DayCheckIn'
 import { SessionCheckIn } from './check-in/SessionCheckIn'
 import { SessionDone } from './check-in/SessionDone'
-import { NotSaved } from './check-in/useCheckInForm'
 import { EventNotShown } from './EventNotShown'
-import { whyNotSaved } from './not-saved'
+import { Waits } from './ScreenHeader'
 import { SessionPlan } from './SessionPlan'
 import type { FinishedRun } from './types'
 
 type Saved = Extract<SaveResult, { readonly ok: true }>
-type Refused = Extract<SaveResult, { readonly ok: false }>
+type Refused = Extract<SaveResult, { readonly why: 'refused' }>
 
 /**
  * Where the person is. From the form on, the event is the one the form was opened with: one that
@@ -93,23 +94,35 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
   )
   const use24h = week.status === 'ready' ? week.use24h : phoneUses24h()
   const date = event.startAt === null ? null : localDateOf(event.startAt, timeZone)
-  const runKey = runKeyOf(mode, event.id, date)
+  // Held while it is open: at midnight the demo gives the same event another day, and the session
+  // under way must not start again.
+  const [runKey] = useState(() => runKeyOf(mode, event.id, date))
+  const waits = useWaitingEvents().has(event.id)
 
   // What is loaded stays: the week drops its habits when they alone fail to load again.
   const [counts, setCounts] = useState<Habits | null>(null)
   const loadedCounts = week.status === 'ready' ? week.habits : null
   if (loadedCounts !== null && loadedCounts !== counts) setCounts(loadedCounts)
 
-  const save = async (opened: EventDetail, request: SaveCheckInRequest): Promise<void> => {
-    const result = await saveCheckIn(opened.id, request)
-    if (result.ok) {
-      await clearRun(store, runKey)
-      setPhase({ name: 'done', event: opened, request, result })
-    } else if (result.kind === 'refused') {
-      setPhase({ name: 'refused', event: opened, request, result })
-    } else {
-      throw new NotSaved(whyNotSaved(result.kind))
+  // What is on the screen now, or null once the person left it.
+  const current = useRef<Phase | null>(null)
+  useEffect(() => {
+    current.current = phase
+    return () => {
+      current.current = null
     }
+  }, [phase])
+
+  const save = async (form: FormProps['phase'], request: SaveCheckInRequest): Promise<void> => {
+    const { event: opened } = form
+    const result = await saveCheckIn(opened.id, request)
+    if (result.ok) await clearRun(store, runKey)
+    else if (result.why === 'not_kept') throw new Error('The phone did not keep the check-in')
+    // An answer that comes late must not take the place of what was opened since.
+    if (current.current !== form) return
+    if (result.ok) setPhase({ name: 'done', event: opened, request, result })
+    else if (result.isShown) onLeave()
+    else setPhase({ name: 'refused', event: opened, request, result })
   }
 
   const content = (): ReactElement => {
@@ -130,7 +143,7 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
         return (
           <Form
             phase={phase}
-            onSave={(request) => save(phase.event, request)}
+            onSave={(request) => save(phase, request)}
             onBack={phase.run === null ? onLeave : () => setPhase({ name: 'run' })}
           />
         )
@@ -168,14 +181,9 @@ function OpenEvent({ event, onLeave }: OpenEventProps): ReactElement {
     <>
       {/* The iPhone's swipe can't ask before it leaves what was entered. */}
       <Stack.Screen options={{ gestureEnabled: phase.name === 'run' }} />
-      {content()}
+      <Waits value={waits && (phase.name === 'run' || phase.name === 'form')}>{content()}</Waits>
     </>
   )
-}
-
-function answerOf(request: SaveCheckInRequest): 'did' | 'didnt' {
-  if (request.kind === 'day') return request.answer
-  return request.results.some(({ status }) => status !== 'skipped') ? 'did' : 'didnt'
 }
 
 function EventScreen({ eventId }: { readonly eventId: string }): ReactElement {

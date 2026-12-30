@@ -7,8 +7,11 @@ import { CheckInScreen, SectionTitle } from './CheckInScreen'
 import { ANSWER_CHOICES } from './DayCheckIn'
 import { STATUS_CHOICES } from './ExerciseFields'
 
+type RefusalCode = ErrorCode | 'kept_newer'
+
 /** The rest are faults of the app, which the person can't mend by trying again. */
-const REASONS: Readonly<Partial<Record<ErrorCode, string>>> = {
+const REASONS: Readonly<Partial<Record<RefusalCode, string>>> = {
+  kept_newer: 'A newer answer was already saved. Here is what you entered.',
   clock_ahead:
     "This phone's clock is ahead of the real time. Set it to the right time, then check in again.",
   not_found: 'This event is no longer in your calendar.',
@@ -68,10 +71,10 @@ function entriesOf(request: SaveCheckInRequest, items: readonly PlanItem[]): rea
 }
 
 export interface CheckInRefusedProps {
-  /** The name of the event. */
-  readonly title: string
+  /** The name of the event, when it is known. */
+  readonly title: string | undefined
   /** The server's reason; undefined when its answer had none. */
-  readonly code: ErrorCode | undefined
+  readonly code: RefusalCode | undefined
   /** What was sent, and is now dropped. */
   readonly request: SaveCheckInRequest
   /** The exercises as last known, for their names. One that is gone gets a number. */

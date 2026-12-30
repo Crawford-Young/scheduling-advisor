@@ -16,10 +16,14 @@ const TICK_MS = 200
  */
 const DOUBLE_TAP_MS = 400
 const ONCE_PER_TAP: ReadonlySet<RunAction['type']> = new Set([
+  'pickRoute',
+  'changeRoute',
+  'open',
   'start',
   'startOver',
   'setDone',
   'markDone',
+  'markNotDone',
   'skip',
 ])
 const KEEP_AWAKE_TAG = 'session-timer'

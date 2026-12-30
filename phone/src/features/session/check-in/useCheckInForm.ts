@@ -3,9 +3,6 @@ import { AccessibilityInfo, Alert, BackHandler, Platform } from 'react-native'
 
 const FAILED = "This phone couldn't save it. What you entered is still here. Try again."
 
-/** Thrown by `onSave` to say why, in words for the person. */
-export class NotSaved extends Error {}
-
 /** Says a problem aloud: it may be off the screen when it comes up. */
 export function announce(text: string): void {
   AccessibilityInfo.announceForAccessibility(text)
@@ -43,13 +40,13 @@ export function useSaveOnce<Request>(
     setFailure(null)
     try {
       await onSave(request)
-    } catch (error) {
-      const reason = error instanceof NotSaved ? error.message : FAILED
+    } catch {
       locked.current = false
       setSaving(false)
-      setFailure(reason)
+      setFailure(FAILED)
+      if (isShown.current) announce(FAILED)
       // Left while it was on its way: there is nothing here to try again.
-      if (isShown.current) announce(reason)
+      else Alert.alert('Check-in not saved', "This phone couldn't save it. Open the event again.")
     }
   }
 

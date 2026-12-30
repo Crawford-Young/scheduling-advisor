@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { weekStartOf } from '@/pure/days'
 
+import { withCheckIn } from './check-in-changes'
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
 import {
@@ -14,11 +15,12 @@ import {
   type LoadedSchedule,
 } from './queries'
 import { useProfile } from './useProfile'
+import { useCountedHabits, useLaidCheckIns } from './useWaitingCheckIns'
 import type { WeekState } from './week-state'
 
 /** The current week and the day before it. */
 export function useWeek(): WeekState {
-  const { mode, source, nowMs, timeZone, today, ready } = useData()
+  const { mode, source, nowMs, timeZone, today, ready, checkIns } = useData()
   const [refreshing, setRefreshing] = useState(false)
   const weekStart = weekStartOf(today)
 
@@ -39,6 +41,15 @@ export function useWeek(): WeekState {
 
   const loadedAtMs = week.dataUpdatedAt
   const loadedWeek = week.data
+  const countedHabits = useCountedHabits(habits.data)
+  const laid = useLaidCheckIns()
+  const events = useMemo(() => {
+    const byEvent = new Map(laid.map(({ eventId, checkIn }) => [eventId, checkIn]))
+    return loadedWeek?.events.map((event) => {
+      const checkIn = byEvent.get(event.id)
+      return checkIn === undefined ? event : withCheckIn(event, checkIn)
+    })
+  }, [laid, loadedWeek])
   // From before the shown week was asked for, so of an earlier load.
   const isOlder = habits.dataUpdatedAt < (loadedWeek?.askedAtMs ?? 0)
 
@@ -47,7 +58,7 @@ export function useWeek(): WeekState {
   }
 
   const reason = reasonOf(week.error)
-  if (loadedWeek === undefined) {
+  if (loadedWeek === undefined || events === undefined) {
     if (!week.isError) return { status: 'loading' }
     const hasOtherWeek = client
       .getQueriesData({ queryKey: ['week', mode] })
@@ -62,8 +73,8 @@ export function useWeek(): WeekState {
 
   return {
     status: 'ready',
-    events: loadedWeek.events,
-    habits: habits.data ?? null,
+    events,
+    habits: countedHabits ?? null,
     // Loaded ones with newer on their way get no line: it would be gone again at once.
     olderHabits:
       habits.data !== undefined && isOlder && (habits.isError || habits.data.kept === true)
@@ -82,6 +93,7 @@ export function useWeek(): WeekState {
     refreshing,
     refresh: () => {
       setRefreshing(true)
+      checkIns?.flush()
       void loadAll().finally(() => setRefreshing(false))
     },
   }
