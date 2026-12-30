@@ -270,3 +270,32 @@ describe('useCalendarReturn after several events are deleted', () => {
     expect(document.body).toHaveFocus()
   })
 })
+
+describe('useCalendarReturn from a chip action', () => {
+  it('goes to the neighbor when the event it belonged to is gone', () => {
+    const week = (events: readonly string[]): React.JSX.Element => (
+      <div data-testid="week-calendar">
+        <button aria-pressed="false">Tue 6</button>
+        <div data-chip-layer="">
+          {events.map((title) => (
+            <div key={title}>
+              <button>{title}</button>
+              <button aria-label="Quick delete">{`x ${title}`}</button>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+    const view = render(week(['A', 'B', 'C']))
+    const { result } = renderHook(() => useCalendarReturn())
+    render(<FollowCalendar follow={result.current.follow} view="day" anchor={ANCHOR} />)
+    const action = screen.getAllByRole('button', { name: 'Quick delete' })[1]!
+    action.focus()
+    action.blur()
+    view.rerender(week(['A', 'C']))
+
+    result.current.restore()
+
+    expect(screen.getByRole('button', { name: 'C' })).toHaveFocus()
+  })
+})

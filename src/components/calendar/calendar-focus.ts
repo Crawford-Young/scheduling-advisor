@@ -183,7 +183,10 @@ export function placeOf(
   if (!(element instanceof HTMLElement) || element === document.body) return null
   if (element.closest(OVERLAY)) return null
   const spot = spotOf(element, view, anchor)
-  const index = eventButtons(view, anchor).indexOf(element)
+  // A chip's own actions stand for their event.
+  const index = drawnDays(view, anchor)
+    .flatMap(({ events }) => events)
+    .findIndex((buttons) => buttons.includes(element))
   return { element, spot, index }
 }
 
