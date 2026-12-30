@@ -1,3 +1,4 @@
+import { focusManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { router } from 'expo-router'
 
@@ -248,6 +249,67 @@ describe('an event', () => {
     await fireEvent(screen.getByRole('header', { name: 'Swim' }), 'requestClose')
 
     expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+  })
+
+  /** A minute or more later, the app comes back to the front and loads again. */
+  async function comeBack(): Promise<void> {
+    await pass(2 * 60_000)
+    await act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await pass()
+  }
+
+  it('shows a change that a later load brings', async () => {
+    await open()
+    await press(/^Swim/)
+    events = [{ ...SWIM, title: 'Laps' }, READ]
+
+    await comeBack()
+
+    expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
+  })
+
+  it('closes when a later load no longer has it, and stays closed', async () => {
+    await open()
+    await press(/^Swim/)
+    events = [READ]
+
+    await comeBack()
+    expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+    events = [SWIM, READ]
+    await comeBack()
+
+    expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+  })
+
+  it('closes when it is gone, though another week did not load', async () => {
+    const asked = jest.spyOn(source, 'getSchedule')
+    const answer = asked.getMockImplementation()!
+    asked.mockImplementation(async (query) =>
+      query.from > '2027-01-05' ? { ok: false, error: { kind: 'refused' } } : answer(query),
+    )
+    await open()
+    await press(/^Swim/)
+    events = [READ]
+
+    await comeBack()
+
+    expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
+    asked.mockRestore()
+  })
+
+  it('stays open, as last known, when the days on show move to another week', async () => {
+    await open()
+    await press(/^Swim/)
+    events = [{ ...SWIM, title: 'Laps' }, READ]
+    await comeBack()
+
+    jest.setSystemTime(Date.parse(at('12:00', '2027-01-19')))
+    await pass(2 * 60_000)
+
+    expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
   })
 
   it.each([

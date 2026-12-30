@@ -1,3 +1,4 @@
+import { addDays } from './days'
 import {
   openingMinute,
   partLabel,
@@ -122,6 +123,25 @@ describe('partsByDay', () => {
       [],
     ])
     expect(days.map((day) => day.timed.map((part) => part.event.id))).toEqual([['call'], [], []])
+  })
+
+  // As stored: 00:00 to 23:59 where it was made.
+  it.each([
+    ['from a zone ahead of it', '05:00', '2027-01-05', '04:59', '2027-01-06', ['2027-01-05']],
+    ['two days long', '05:00', '2027-01-05', '04:59', '2027-01-07', ['2027-01-05', '2027-01-06']],
+    ['on a 23 hour day', '06:00', '2027-03-14', '04:59', '2027-03-15', ['2027-03-14']],
+    ['on a 25 hour day', '05:00', '2027-11-07', '05:59', '2027-11-08', ['2027-11-07']],
+  ])('puts an all-day event %s on its own days', (_, from, first, to, last, expected) => {
+    const fair = event('fair', at(from, first), at(to, last), { allDay: true })
+    const around = [-1, 0, 1, 2].map((n) => addDays(expected[0]!, n))
+    const days = partsByDay([fair], around, 'America/Chicago')
+    expect(days.filter((day) => day.allDay.length > 0).map((day) => day.date)).toEqual(expected)
+  })
+
+  it('gives an all-day event with no length one day', () => {
+    const fair = event('fair', at('00:00'), null, { allDay: true })
+    const days = partsByDay([fair], [TODAY, TOMORROW], 'UTC')
+    expect(days.map((day) => day.allDay.length)).toEqual([1, 0])
   })
 
   it('reads in time order, what goes on from the day before first', () => {

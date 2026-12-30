@@ -3,7 +3,7 @@
 // stands where the clock on the wall says it does.
 
 import { yearOf } from './calendar'
-import { formatDayLabel, zonedTime } from './days'
+import { allDayDates, formatDayLabel, zonedTime } from './days'
 import { formatTime, formatTimeRange, formatUntil } from './event-time'
 import type { ScheduleEvent } from './types'
 
@@ -52,6 +52,10 @@ function minuteOfDay(instant: number, timeZone: string): number {
 function spanOf(event: ScheduleEvent, timeZone: string): Span {
   const startMs = Date.parse(event.startAt)
   const endMs = event.endAt === null ? startMs : Math.max(startMs, Date.parse(event.endAt))
+  if (event.allDay) {
+    const [firstDate, lastDate] = allDayDates(startMs, endMs, timeZone)
+    return { event, firstDate, lastDate, startMinute: 0, endMinute: MINUTES_PER_DAY }
+  }
   // An end at midnight belongs to the day that ends there.
   const lastDate = zonedTime(Math.max(startMs, endMs - 1), timeZone).date
   const end = zonedTime(endMs, timeZone)

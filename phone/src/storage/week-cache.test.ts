@@ -50,6 +50,14 @@ it('reads back each answer with its own time', async () => {
   })
 })
 
+it('keeps how old the days before the week are, when the last call for them failed', async () => {
+  const cache = createWeekCache(createMemoryStore(), 'live')
+  const { week } = await loaded()
+  const partly = { ...week, incomplete: true, earlierAtMs: EARLIER_MS }
+  await cache.save('week', partly, NOW_MS)
+  expect(await cache.read()).toEqual({ ...NOTHING, week: { data: partly, loadedAtMs: NOW_MS } })
+})
+
 it('keeps habits when there is no week to keep', async () => {
   const cache = createWeekCache(createMemoryStore(), 'live')
   const { habits } = await loaded()

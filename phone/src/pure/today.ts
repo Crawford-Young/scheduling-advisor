@@ -2,7 +2,7 @@
 // the rest, with the texts Today shows and Cy's line, which is built from counts.
 
 import { endMsOf } from './calendar-layout'
-import { addDays, localDateOf, todayIn } from './days'
+import { addDays, allDayDates, localDateOf, todayIn } from './days'
 import { formatStartAndLength, formatTime, formatUntil } from './event-time'
 import type { Habits, ScheduleEvent } from './types'
 import { weekProgress, type WeekProgress } from './week-progress'
@@ -60,6 +60,7 @@ export interface DayInput {
 function span(event: ScheduleEvent, timeZone: string): readonly [string, string] {
   const startMs = Date.parse(event.startAt)
   const endMs = event.endAt === null ? startMs : Date.parse(event.endAt)
+  if (event.allDay) return allDayDates(startMs, endMs, timeZone)
   return [
     localDateOf(startMs, timeZone),
     localDateOf(Math.max(startMs, endMs - 1), timeZone),

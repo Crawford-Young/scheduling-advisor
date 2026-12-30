@@ -6,6 +6,7 @@ import { useData } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import { useCalendarRange } from '@/data/useCalendarRange'
 import { useEventDescription } from '@/data/useEventDescription'
+import { useOpenedEvent } from '@/data/useOpenedEvent'
 import { datesFor, isViewName, type CalendarViewName } from '@/pure/calendar'
 import type { ScheduleEvent } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
@@ -54,7 +55,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const [chosen, setChosen] = useState<string | null>(null)
   const date = chosen ?? today
   const { range, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
-  const [opened, setOpened] = useState<ScheduleEvent | null>(null)
+  const { event: opened, open, close } = useOpenedEvent()
   const description = useEventDescription(opened?.id ?? null)
   const demo = useSession((session) => session.mode === 'demo')
 
@@ -63,11 +64,13 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     (next: string): void => setChosen(next === today ? null : next),
     [today],
   )
-  const close = useCallback((): void => setOpened(null), [])
-  const toSession = useCallback((event: ScheduleEvent): void => {
-    setOpened(null)
-    router.navigate({ pathname: '/session/[eventId]', params: { eventId: event.id } })
-  }, [])
+  const toSession = useCallback(
+    (event: ScheduleEvent): void => {
+      close()
+      router.navigate({ pathname: '/session/[eventId]', params: { eventId: event.id } })
+    },
+    [close],
+  )
 
   return (
     <>
@@ -84,7 +87,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         habits={habits}
         olderHabits={olderHabits}
         demo={demo}
-        onOpenEvent={setOpened}
+        onOpenEvent={open}
       />
       {opened === null ? null : (
         // No animation, so there is none to reduce.

@@ -417,3 +417,17 @@ describe('datesWithEvents', () => {
     ])
   })
 })
+
+it('puts an all-day event made in another zone on its own day only', () => {
+  // New York's January 5, stored as 00:00 to 23:59 there.
+  const fair = event('Fair', at('05:00'), {
+    tracked: false,
+    allDay: true,
+    endAt: at('04:59', '2027-01-06'),
+  })
+  const inChicago = (date: string) =>
+    day([fair], { date, timeZone: 'America/Chicago' }).rest.map(({ event: { id } }) => id)
+  expect(inChicago('2027-01-04')).toEqual([])
+  expect(inChicago(TODAY)).toEqual(['Fair'])
+  expect(datesWithEvents([fair], 'America/Chicago')).toEqual(new Set([TODAY]))
+})

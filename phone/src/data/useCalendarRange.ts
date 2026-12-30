@@ -22,17 +22,34 @@ export interface CalendarData {
 }
 
 type Week = UseQueryResult<LoadedSchedule>
+type HeldWeek = Pick<Week, 'data' | 'dataUpdatedAt'>
+
+/** Whether another week has, from a later load, the day of a copy held from before this week. */
+function isOutdated(event: ScheduleEvent, week: LoadedSchedule, all: readonly HeldWeek[]): boolean {
+  const { localDate } = event
+  if (!week.incomplete || localDate >= weekStartOf(week.to)) return false
+  return all.some(({ data, dataUpdatedAt }) => {
+    if (data === undefined || data === week || dataUpdatedAt <= (week.earlierAtMs ?? 0))
+      return false
+    const from = data.incomplete ? weekStartOf(data.to) : data.from
+    if (localDate < from || localDate > data.to) return false
+    // A list cut short says nothing about what it lacks.
+    return !data.truncated || data.events.some(({ id }) => id === event.id)
+  })
+}
 
 /**
  * Each event once, as the week loaded last has it: two weeks both bring what runs over the edge
  * between them. What that load should have brought and did not is no longer there.
  */
-function joined(weeks: readonly Week[]): readonly ScheduleEvent[] {
+export function joined(weeks: readonly HeldWeek[]): readonly ScheduleEvent[] {
   const byId = new Map<string, ScheduleEvent>()
   for (const { data } of [...weeks].sort((a, b) => a.dataUpdatedAt - b.dataUpdatedAt)) {
     if (data === undefined) continue
     for (const event of byId.values()) if (wouldBring(data, event)) byId.delete(event.id)
-    for (const event of data.events) byId.set(event.id, event)
+    for (const event of data.events) {
+      if (!isOutdated(event, data, weeks)) byId.set(event.id, event)
+    }
   }
   return [...byId.values()]
 }
@@ -104,7 +121,8 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
         ? Math.min(...weeks.flatMap((week) => (week.data ? [week.dataUpdatedAt] : [])))
         : null,
       truncated: loaded.some((week) => week.truncated),
-      incomplete: loaded.some((week) => week.incomplete),
+      // The first week, when it is all there, has the days the second one missed.
+      incomplete: (start.data ?? end?.data)?.incomplete === true,
       partial: isThere && missing.length > 0 ? partial : null,
       retry: () => void loadAll(),
       refreshing,

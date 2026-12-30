@@ -21,7 +21,7 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
-  and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`),
+  and the zone), `useWeek`, `useCalendarRange` (any dates, from the same weeks as `useWeek`), `useOpenedEvent`,
   `useHabits`, `useProfile` and `session-store.ts` (signed out or demo). `src/demo/`: made-up data
   that answers as the API would. `src/storage/`: the key-value store and the phone's copy
   (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only

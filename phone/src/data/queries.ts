@@ -73,6 +73,8 @@ export interface LoadedSchedule extends Schedule {
   readonly askedAtMs: number
   /** The last call for the days before the week failed, so some events may be missing. */
   readonly incomplete: boolean
+  /** When incomplete: when the days before the week, held from an earlier load, were loaded. */
+  readonly earlierAtMs?: number | undefined
   /** Read from the phone, and not loaded since. */
   readonly kept?: boolean
 }
@@ -208,8 +210,12 @@ export function weekQuery(
     queryFn: async () => {
       const askedAtMs = loadBeganAt(client, queryKey)
       const previous = client.getQueryData<LoadedSchedule>(queryKey)
+      const heldAtMs = previous?.incomplete
+        ? previous.earlierAtMs
+        : client.getQueryState(queryKey)?.dataUpdatedAt
       // Not spread over `previous`: what comes back is loaded, so it is not `kept`.
-      return { ...(await loadWeek(source, weekStart, timeZone, previous)), askedAtMs }
+      const loaded = await loadWeek(source, weekStart, timeZone, previous)
+      return { ...loaded, askedAtMs, earlierAtMs: loaded.incomplete ? heldAtMs : undefined }
     },
     // What is there is shown at once, and what is missing from it asked for again.
     staleTime: ({ state }) => (state.data?.incomplete ? 0 : STALE_MS),

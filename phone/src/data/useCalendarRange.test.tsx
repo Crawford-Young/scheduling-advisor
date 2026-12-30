@@ -8,7 +8,7 @@ import { createWeekCache } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from './source'
-import { useCalendarRange, type CalendarData } from './useCalendarRange'
+import { joined, useCalendarRange, type CalendarData } from './useCalendarRange'
 import { useWeek } from './useWeek'
 import type { WeekState } from './week-state'
 
@@ -263,7 +263,75 @@ describe('a range', () => {
       await pass(2_000)
 
       expect(ids(result.current)).toEqual(['tue', 'sat', 'mon'])
-      expect(result.current.range).toMatchObject({ incomplete: true, partial: null })
+      // The week before is all there, so nothing is left out.
+      expect(result.current.range).toMatchObject({ incomplete: false, partial: null })
+    })
+  })
+
+  describe('with days before the later week kept from an earlier load', () => {
+    const LATER = ['2027-01-12']
+    const sat = (title: string): ScheduleEvent => event('sat', '2027-01-09', title)
+    /** The first week's seven days, which are also the days before the week after it. */
+    const isFirstWeek = ({ from }: ScheduleQuery): boolean => from === WEEK
+
+    it.each([
+      ['deleted', [], []],
+      ['renamed', [sat('Renamed')], ['Renamed']],
+      ['moved', [event('sat', '2027-01-08', 'Moved')], ['Moved']],
+    ])('shows an event %s since as the first week now has it', async (_, now, titles) => {
+      const { result, rerender } = await openAndSettle(OVER_THE_EDGE)
+      calls.getSchedule.mockImplementation(async (query) =>
+        query.from >= NEXT_WEEK ? bad('refused') : answerTo(query, false, now),
+      )
+      await pass(2 * MINUTE)
+      await rerender(TODAY)
+      await act(() => result.current.range.refresh())
+      await pass(2_000)
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query),
+      )
+
+      await rerender(OVER_THE_EDGE)
+      await pass(2_000)
+
+      const shown = result.current.range.events.filter((item) => item.id === 'sat')
+      expect(shown.map((item) => item.title)).toEqual(titles)
+    })
+
+    it('still shows the kept copy when that is the fresher one', async () => {
+      calls.getSchedule.mockImplementation(async (query) =>
+        query.from >= NEXT_WEEK ? bad('refused') : answerTo(query, false, [sat('Old')]),
+      )
+      const { result, rerender } = await openAndSettle()
+      await pass(2 * MINUTE)
+      // The later week gets the days before it; the first week's own refresh does not work.
+      let asked = 0
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) && asked++ > 0 ? bad('refused') : answerTo(query, false, [sat('New')]),
+      )
+      await rerender(LATER)
+      await pass(2_000)
+      await pass(2 * MINUTE)
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query, false, [sat('New')]),
+      )
+
+      await rerender(OVER_THE_EDGE)
+      await pass(2_000)
+      // Twice, so the copy is carried over a copy.
+      await act(() => result.current.range.refresh())
+      await pass(2_000)
+
+      expect(result.current.range.events.map((item) => item.title)).toEqual(['New'])
+    })
+
+    it('says some are left out when the first week did not load either', async () => {
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query),
+      )
+      const { result } = await openAndSettle(OVER_THE_EDGE)
+
+      expect(result.current.range).toMatchObject({ incomplete: true, partial: 'failed' })
     })
   })
 
@@ -397,6 +465,41 @@ describe('a range', () => {
     await pass(2_000)
 
     expect(result.current.range.status).toBe('ready')
+  })
+})
+
+describe('a copy held from before a week', () => {
+  const held = event('sat', '2027-01-09', 'Held')
+  const fresh = event('sat', '2027-01-09', 'Fresh')
+  const week = (
+    from: string,
+    events: readonly ScheduleEvent[],
+    over: { readonly truncated?: boolean; readonly incomplete?: boolean } = {},
+  ) => ({
+    timeZone: ZONE,
+    from,
+    to: addDays(from, 7),
+    events,
+    truncated: false,
+    incomplete: false,
+    askedAtMs: NOW,
+    ...over,
+  })
+  /** The week after `sat`, which could not refresh the days before it. */
+  const later = {
+    data: { ...week('2027-01-09', [held], { incomplete: true }), earlierAtMs: NOW - 2 },
+    dataUpdatedAt: NOW,
+  }
+  const titles = (other: ReturnType<typeof week>): string[] =>
+    joined([later, { data: other, dataUpdatedAt: NOW - 1 }]).map((item) => item.title)
+
+  it.each([
+    ['cut short without it', week('2027-01-02', [], { truncated: true }), ['Held']],
+    ['cut short with it', week('2027-01-02', [fresh], { truncated: true }), ['Fresh']],
+    ['that missed its own earlier days', week('2027-01-02', [], { incomplete: true }), []],
+    ['that ends before its day', week('2026-12-19', []), ['Held']],
+  ])('gives way or not to a fresher week %s', (_, other, expected) => {
+    expect(titles(other)).toEqual(expected)
   })
 })
 
