@@ -142,9 +142,13 @@ describe('a rule change and the sessions it replaces', () => {
   }
 
   /** The stored series, and `standing` for the read of the rows the DELETE takes. */
+  /** The days a save that keeps the upcoming sessions' sharing plans through. */
+  const LAST_DAYS_READ = 'select coalesce('
+
   function answers(standing: unknown[][]) {
     return ({ sql }: Call): unknown[][] => {
       if (sql.startsWith('select "id", "start_at"')) return standing
+      if (sql.startsWith(LAST_DAYS_READ)) return []
       return sql.startsWith('select 1 /') || !sql.includes('"event_series"') ? [] : seriesAnswer()
     }
   }

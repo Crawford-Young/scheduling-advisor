@@ -147,6 +147,8 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
 /** Plays a stored series through a rule change: the read, then the row's own UPDATE. */
 function ruleChangeOf(stored: Record<string, unknown>) {
   return ({ sql }: Call): unknown[][] => {
+    // The days a save that keeps the upcoming sessions' sharing plans through.
+    if (sql.startsWith('select coalesce(')) return []
     if (sql.startsWith('select') && sql.includes('from "event_series"')) return seriesAnswer(stored)
     if (sql.startsWith('update "event_series"')) {
       return seriesAnswer({ ...stored, fixed: false, startMinutes: 600 })

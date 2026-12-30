@@ -268,4 +268,19 @@ describe('a rule edit that opens the series and keeps its sessions as they are',
 
     expect(shares(await sessionOn(seriesId, HAND + 1))).toBe(expected)
   })
+
+  it('a weekday given a new time and no blocks of its own any more: it shares as the series does', async () => {
+    const weekday = weekdayOf(HAND)
+    const seriesId = await seedSeries({ series: SERIES })
+    const own = [note('n1', false), note('n2', false)]
+    await save(seriesId, { ...SERIES, dayVariants: [{ weekday, details: own }] })
+    expect((await daysBySharing(seriesId))['busy description']).toContain(HAND)
+
+    await save(seriesId, {
+      ...SERIES,
+      dayVariants: [{ weekday, startMinutes: NEW_START_MINUTES }],
+    })
+
+    expect(shares(await sessionOn(seriesId, HAND))).toBe(AS_SERIES)
+  })
 })

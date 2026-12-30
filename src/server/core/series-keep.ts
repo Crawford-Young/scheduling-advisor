@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, lte, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -8,8 +8,10 @@ import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
   generateSeriesSeeds,
+  localDayEnd,
   localDayKeys,
   type GenerationSeries,
+  type GenerationWindow,
 } from '@/lib/series-generation'
 import { SHARING_FIELDS } from '@/lib/series-merge'
 import type { SessionPairing } from '@/lib/series-match'
@@ -58,6 +60,8 @@ export interface KeepRequest {
   /** What a stored row shares without its choice, by id. */
   readonly counted: ReadonlyMap<string, SharingLevel>
   readonly pairing: SessionPairing | undefined
+  /** How far the last sessions moved to other days can stand (`reachingMoved`). */
+  readonly through: Date | null
   /** The rows the save removes, and those it could. */
   readonly removed: SQL
   readonly removable: SQL
@@ -71,7 +75,73 @@ export interface KeptPlan {
   readonly held: BatchItem<'pg'>
 }
 
+interface MovedRequest {
+  /** The series before the save, and as saved. */
+  readonly current: SeriesRow
+  readonly next: SeriesRow
+  /** The rows the save removes. */
+  readonly removed: SQL
+  /** Whether it plans every weekday, and not one alone. */
+  readonly everyDay: boolean
+  readonly window: GenerationWindow
+}
+
+interface MovedReach {
+  readonly window: GenerationWindow
+  /** The end of the days the last removed sessions can go to, or null when each keeps its own. */
+  readonly through: Date | null
+}
+
+/** How many days after a session its rule has run on every day it has. */
+const DAYS_AFTER_WEEKLY = 6
+const DAYS_AFTER_MONTHLY = 30
+
 const daySlotKey = (day: string, slot: number): string => `${day}#${slot}`
+
+/**
+ * `window`, reaching to where the last sessions of `removed` go: through the
+ * local day of the last one, for a later time that day, and where the saved
+ * rule leaves one of the last days out, on through the last day of that week or
+ * month it adds. So the save makes those itself, from the sessions they stand
+ * for, and the series' mark follows. A session counts by the day it was made
+ * for, up to the last day the series was generated through. A yearly rule is
+ * followed no further than a monthly one. The series' end still stops the
+ * generation.
+ */
+export async function reachingMoved(request: MovedRequest): Promise<MovedReach> {
+  const { current, next, removed, everyDay, window } = request
+  const zone = current.timeZone ?? DEFAULT_TIME_ZONE
+  const madeFor = sql<Date>`coalesce(${events.movedFromAt}, ${events.startAt})`.mapWith(
+    events.startAt,
+  )
+  const generated = localDayEnd(zone, current.generatedThrough ?? window.to)
+  const rows = await db
+    .select({ at: madeFor })
+    .from(events)
+    .where(and(removed, lte(madeFor, generated)))
+    .orderBy(desc(madeFor))
+  const [last] = rows
+  if (last === undefined) return { window, through: null }
+  const daysAfter =
+    next.freq === 'monthly' || next.freq === 'yearly' ? DAYS_AFTER_MONTHLY : DAYS_AFTER_WEEKLY
+  const [before, end, after] = [-daysAfter - 1, 0, daysAfter].map((days) =>
+    localDayEnd(zone, last.at, days),
+  ) as [Date, Date, Date]
+  const dayOf = (at: Date): string => [...localDayKeys(zone, [at.getTime()])].join()
+  const startsOf = (rule: SeriesRow): Date[] =>
+    generateSeriesSeeds({
+      series: { ...rule, generatedThrough: null, until: null },
+      window: { from: before, to: after },
+    }).map(({ startAt }) => startAt)
+  const starts = startsOf(next)
+  const runs = new Set(starts.map(dayOf))
+  const ran = new Set(startsOf(current).map(dayOf))
+  const leavesOne = everyDay && rows.some(({ at }) => at > before && !runs.has(dayOf(at)))
+  const added = leavesOne ? starts.findLast((at) => at > end && !ran.has(dayOf(at))) : undefined
+  const through = added === undefined ? null : localDayEnd(zone, added)
+  const to = through ?? end
+  return { window: to > window.to ? { from: window.from, to } : window, through }
+}
 
 /** The day and time of each session the rule as it was would still have made, up to `last`. */
 function owedByOldRule(current: GenerationSeries, now: Date, last: number): ReadonlySet<string> {
@@ -109,7 +179,7 @@ function nearestTo<T extends { readonly at: number }>(sessions: readonly T[], at
 function matchSessions(
   planned: readonly PlannedSession[],
   standing: readonly StandingSession[],
-  { current, pairing, now }: KeepRequest,
+  { current, pairing, through, now }: KeepRequest,
 ): void {
   if (planned.length === 0) return
   const left = new Set(standing.filter(({ goes }) => goes))
@@ -133,6 +203,7 @@ function matchSessions(
   )
   const reach = Math.max(
     current.generatedThrough?.getTime() ?? 0,
+    through?.getTime() ?? 0,
     ...standing.map((session) => session.at),
   )
   const takes = unmatched

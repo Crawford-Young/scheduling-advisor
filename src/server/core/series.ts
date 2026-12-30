@@ -150,7 +150,7 @@ import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { addedAtDelete, deleteWithAdded } from '@/server/core/series-added-delete'
-import { keepUpcomingSharing } from '@/server/core/series-keep'
+import { keepUpcomingSharing, reachingMoved } from '@/server/core/series-keep'
 import {
   addedSharingSet,
   sharingSetMark,
@@ -2455,7 +2455,18 @@ async function editRule(
     const horizon = stored ?? editWindow.to
     // A session whose time no save has any more takes no new one, so it asks for no reach.
     const reachable = allOf(upcoming, ...unkept, ...scopeOf(slotRows), ...spared)
-    const window = await reachingOwnPlans(current, reachable, bounded, horizon)
+    const ownPlans = await reachingOwnPlans(current, reachable, bounded, horizon)
+    // A save that keeps the upcoming sessions' sharing makes the last of them
+    // again itself, wherever their new time or day is (`reachingMoved`).
+    const { window, through } = fills.keepsSharing
+      ? await reachingMoved({
+          current,
+          next,
+          removed: reachable,
+          everyDay: stored === null,
+          window: ownPlans,
+        })
+      : { window: ownPlans, through: null }
     const reached = window.to > bounded.to
     const imported = {
       skipStartAtMs: skipSlots.get(seriesId),
@@ -2547,6 +2558,7 @@ async function editRule(
           bases: plannedRows.bases,
           counted,
           pairing: plan.pairing,
+          through,
           removed,
           removable,
           now,
@@ -3065,15 +3077,17 @@ export async function updateSeriesFor(
   // changes no plan would read as one that does; and while a new time still has
   // the number it was sent with, so each list is compared with its own.
   const sentPlans = markedPlans(fields, current)
-  const days = ruleDaysOf(
-    fields.freq ?? current.freq,
-    fields.weekdays ?? (freqChanging ? null : current.weekdays) ?? [],
+  const times = mergedTimes(
+    current,
+    await numberedTimes(userId, current, {
+      slots: fields.slots,
+      dayVariants: sentPlans.dayVariants,
+    }),
+    ruleDaysOf(
+      fields.freq ?? current.freq,
+      fields.weekdays ?? (freqChanging ? null : current.weekdays) ?? [],
+    ),
   )
-  const numbered = await numberedTimes(userId, current, {
-    slots: fields.slots,
-    dayVariants: sentPlans.dayVariants,
-  })
-  const times = mergedTimes(current, numbered, days)
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
@@ -3229,13 +3243,16 @@ export async function updateSeriesFor(
   const dayFills = variantFills(current, merged, ruleDaysOf(merged.freq, merged.weekdays ?? []))
   const saved = { ...merged, details: merged.details ?? current.details }
   const opening = seriesOpening(current, saved, current.slots)
-  // Own blocks that go with their weekday or their time open nothing by
-  // themselves: only what the save shares more on the times that stay is kept
-  // from the upcoming sessions.
-  const { dayVariants: staying } = mergedTimes(current, { slots: times.slots }, days)
+  // Own blocks that go, with their weekday or their time or for the series' own
+  // blocks there, open nothing by themselves: only what the save shares more
+  // where its blocks stay is kept from the upcoming sessions.
+  const ownStays = current.dayVariants.filter(
+    ({ weekday, slot }) =>
+      variantAt(merged.dayVariants, weekday, slot ?? BASE_SLOT)?.details !== undefined,
+  )
   const keepsSharing =
     upcomingSharing !== 'share' &&
-    seriesOpening({ ...current, dayVariants: staying }, saved, current.slots) !== null
+    seriesOpening({ ...current, dayVariants: ownStays }, saved, current.slots) !== null
   const fills: SaveFills = {
     days: dayFills,
     base: baseFills(current, merged),

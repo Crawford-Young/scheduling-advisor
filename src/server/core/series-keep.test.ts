@@ -26,7 +26,7 @@ import type { events, eventSeries } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPairing, StoredSession } from '@/lib/series-match'
 import type { SharingLevel } from '@/lib/session-sharing'
-import { heldOnUpcoming, keepUpcomingSharing, type KeptPlan } from './series-keep'
+import { heldOnUpcoming, keepUpcomingSharing, reachingMoved, type KeptPlan } from './series-keep'
 
 type EventInsert = (typeof events)['$inferInsert']
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -113,6 +113,7 @@ interface Extra {
   readonly bases?: ReadonlyMap<EventInsert, SharingLevel>
   readonly counted?: ReadonlyMap<string, SharingLevel>
   readonly pairing?: SessionPairing
+  readonly through?: Date
 }
 
 function keep(rows: readonly EventInsert[], extra: Extra = {}): Promise<KeptPlan> {
@@ -120,6 +121,7 @@ function keep(rows: readonly EventInsert[], extra: Extra = {}): Promise<KeptPlan
     bases: new Map(),
     counted: new Map(),
     pairing: undefined,
+    through: null,
     ...extra,
     current: { ...CURRENT, ...extra.current },
     planned: rows,
@@ -192,6 +194,20 @@ describe('keepUpcomingSharing', () => {
 
     expect(kept.rows).toEqual([])
     expect(kept.bases).toEqual(new Map())
+  })
+
+  it('counts every planned one up to where the moved ones can go', async () => {
+    stand({ id: 'a', start: at(5), visibility: 'private' })
+    const next = { current: { freq: 'weekly', weekdays: [4] } } as unknown as Extra
+    const rows = [planned(6), planned(7)]
+
+    // The 6th is nearest to the moved one; the 7th is new, or one of its week.
+    expect((await keep(rows, next)).rows.map(({ visibility }) => visibility)).toEqual([
+      'private',
+      'public',
+    ])
+    const reaching = await keep(rows, { ...next, through: at(11) })
+    expect(reaching.rows.map(({ visibility }) => visibility)).toEqual(['private', 'private'])
   })
 
   it('never shares more than planned, and takes a row without blocks', async () => {
@@ -334,6 +350,86 @@ describe('keepUpcomingSharing', () => {
         },
       }),
     )
+  })
+})
+
+describe('reachingMoved', () => {
+  const WINDOW = { from: NOW, to: at(5, 6) }
+  const WEEKLY = { freq: 'weekly', weekdays: [3, 4] } as const
+  const MONTHLY = { freq: 'monthly', weekdays: null, dayOfMonth: 5 } as const
+
+  /** The reach of a save on `current` that removes the sessions of `days` in March. */
+  const reach = (
+    days: readonly number[],
+    next: Partial<SeriesRow>,
+    { current = {}, everyDay = true }: { current?: Partial<SeriesRow>; everyDay?: boolean } = {},
+  ): ReturnType<typeof reachingMoved> => {
+    proxy.rows = days.map((day) => [at(day).toISOString()])
+    const before = { ...CURRENT, ...current }
+    return reachingMoved({
+      current: before,
+      next: { ...before, ...next },
+      removed: sql`goes`,
+      everyDay,
+      window: WINDOW,
+    })
+  }
+  const endOf = (day: number): Date => new Date(at(day + 1, 0).getTime() - 1)
+
+  it('goes through the day of the last session, and leaves a window past it', async () => {
+    expect(await reach([5, 4], {})).toEqual({
+      window: { from: NOW, to: endOf(5) },
+      through: null,
+    })
+    expect(await reach([4, 3], {})).toEqual({ window: WINDOW, through: null })
+    expect(await reach([], {})).toEqual({ window: WINDOW, through: null })
+  })
+
+  it.each([
+    ['a week', { ...WEEKLY, weekdays: [0, 3, 5] }, 8],
+    ['the week, past the days it had', { ...WEEKLY, weekdays: [2, 3] }, 10],
+    ['a month', { ...MONTHLY, dayOfMonth: 3 }, 34],
+    ['a month for a yearly rule', { ...MONTHLY, dayOfMonth: 3, freq: 'yearly', month: 4 }, 34],
+  ] as const)(
+    'goes on for %s where the saved rule leaves a last day out',
+    async (_name, to, day) => {
+      // The 4th and 5th of March 2026 are a Wednesday and a Thursday.
+      expect(await reach([5, 4], to as Partial<SeriesRow>, { current: WEEKLY as never })).toEqual({
+        window: { from: NOW, to: endOf(day) },
+        through: endOf(day),
+      })
+    },
+  )
+
+  it.each([
+    ['only leaves days out', { weekdays: [3] }],
+    ['only adds some', { weekdays: [3, 4, 5] }],
+    ['next runs past that', { ...MONTHLY, freq: 'yearly', month: 6 }],
+  ])('stays on the day for a rule that %s', async (_name, next) => {
+    const to = next as unknown as Partial<SeriesRow>
+    expect(await reach([5, 4], to, { current: WEEKLY as never })).toEqual({
+      window: { from: NOW, to: endOf(5) },
+      through: null,
+    })
+  })
+
+  it('stays on the day for a save that plans one weekday alone', async () => {
+    const next = { ...WEEKLY, weekdays: [5] } as unknown as Partial<SeriesRow>
+    expect(await reach([5], next, { everyDay: false })).toEqual({
+      window: { from: NOW, to: endOf(5) },
+      through: null,
+    })
+  })
+
+  it('reads the days the sessions were made for, up to the last one generated', async () => {
+    proxy.calls.length = 0
+    await reach([], {})
+    await reach([], {}, { current: { generatedThrough: null } })
+
+    const [first, unmarked] = proxy.calls
+    expect(first!.sql).toContain('coalesce("events"."moved_from_at", "events"."start_at") <= $1')
+    expect(first!.params).toEqual([endOf(5)])
+    expect(unmarked!.params).toEqual([endOf(5)])
   })
 })
 
