@@ -122,6 +122,23 @@ describe('nextGeneratedThrough', () => {
 })
 
 describe('generateSeriesSeeds — seed shape', () => {
+  it('makes nothing in a window whose end is no date', () => {
+    const asked = 10
+    class CountedDays extends Set<string> {
+      private days = 0
+      override has(): boolean {
+        this.days += 1
+        if (this.days > asked) throw new Error('walked past the window')
+        return false
+      }
+    }
+    const window = { from: new Date('2026-01-05T00:00:00.000Z'), to: new Date(NaN) }
+
+    expect(
+      generateSeriesSeeds({ series: makeSeries(), window, skipLocalDays: new CountedDays() }),
+    ).toEqual([])
+  })
+
   it('copies title/description/location/color/visibility and computes endAt from durationMin', () => {
     const series = makeSeries({
       title: 'Morning Run',

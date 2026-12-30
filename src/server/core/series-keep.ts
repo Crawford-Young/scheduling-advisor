@@ -111,6 +111,7 @@ function matchSessions(
   standing: readonly StandingSession[],
   { current, pairing, now }: KeepRequest,
 ): void {
+  if (planned.length === 0) return
   const left = new Set(standing.filter(({ goes }) => goes))
   for (const session of planned) {
     const paired = pairing?.byStart.get(session.at)?.id

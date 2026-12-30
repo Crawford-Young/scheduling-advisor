@@ -664,7 +664,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
   let cursor: { year: number; month: number; day: number } = zonedWallClock(timeZone, window.from)
   for (;;) {
     const dayStartUtc = wallClockToUtc(timeZone, cursor.year, cursor.month, cursor.day, 0, 0, 0, 0)
-    if (dayStartUtc.getTime() >= window.to.getTime()) break
+    // Asked this way round, an end that is no date makes nothing.
+    if (!(dayStartUtc.getTime() < window.to.getTime())) break
 
     const day = cursor
     const weekday = localWeekday(day.year, day.month, day.day)

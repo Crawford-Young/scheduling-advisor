@@ -188,6 +188,14 @@ describe('a rule edit that opens the series and keeps its sessions as they are',
     )
   })
 
+  it('an end before the next session: none is left, and the save still ends', async () => {
+    const seriesId = await seedClosed()
+
+    await save(seriesId, { until: new Date(Date.now() + 1) })
+
+    expect(await daysBySharing(seriesId)).toEqual({})
+  })
+
   it('a session moved to another day and time keeps what it shared at the day it is of', async () => {
     const start = at(HAND + 1, NEW_START_MINUTES / 60)
     const seriesId = await seedClosed({

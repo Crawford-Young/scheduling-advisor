@@ -180,6 +180,20 @@ describe('keepUpcomingSharing', () => {
     expect(rows[1]).toEqual(planned(4))
   })
 
+  it('plans nothing for a save that leaves no session, without asking the old rule', async () => {
+    stand({ id: 'a', start: at(3), visibility: 'private' })
+    // A weekday list that answers no question: every day the old rule is asked for throws.
+    const weekdays = Object.assign([2], {
+      includes: (): boolean => {
+        throw new Error('the old rule was asked')
+      },
+    })
+    const kept = await keep([], { current: { freq: 'weekly', weekdays } })
+
+    expect(kept.rows).toEqual([])
+    expect(kept.bases).toEqual(new Map())
+  })
+
   it('never shares more than planned, and takes a row without blocks', async () => {
     stand({ id: 'a', start: at(3), visibility: 'public' })
     const row: EventInsert = {
