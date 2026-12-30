@@ -2,7 +2,14 @@
 // A place is a day and a minute on the wall clock; speeds and heights are in points.
 
 import { addDays } from './days'
-import { movedBy, slotOf, SNAP_MINUTES, type EventTime, type Slot } from './event-times'
+import {
+  MINUTES_PER_DAY,
+  movedBy,
+  slotOf,
+  SNAP_MINUTES,
+  type EventTime,
+  type Slot,
+} from './event-times'
 import type { ScheduleEvent } from './types'
 import { daysBetween } from './zone'
 
@@ -41,7 +48,12 @@ export function dropTime(
   // An event that starts off the quarters must not jump to one because it was held.
   if (days === 0 && Math.abs(minutes) < SNAP_MINUTES / 2) return null
   const start = slotOf(event.startAt, timeZone)
-  const slot = { day: addDays(start.day, days), minute: start.minute + minutes }
+  const minute = start.minute + minutes
+  // Held by its morning, an event over midnight can move down until it starts on that day.
+  const over = grabbed.day !== start.day && minute >= MINUTES_PER_DAY
+  const slot = over
+    ? { day: addDays(start.day, days + 1), minute: minute - MINUTES_PER_DAY }
+    : { day: addDays(start.day, days), minute }
   const time = movedBy(event, slot, timeZone)
   return Date.parse(time.startAt) === Date.parse(event.startAt) ? null : time
 }

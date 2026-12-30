@@ -20,15 +20,12 @@ const HOLD_MS = 400
  * where a move of just that far lifts the event at once in a browser. */
 const STILL = [-10, 10] as [number, number]
 
-/** With a promise back, the event stays where it was dropped until that settles. */
-export type DropEvent = (event: ScheduleEvent, time: EventTime) => void | Promise<unknown>
+export type DropEvent = (event: ScheduleEvent, time: EventTime) => void
 
-/** The event that is out of its place, and the time it stands at. */
+/** The event under the finger, and the time it would get. */
 export interface Dragged {
   readonly event: ScheduleEvent
   readonly time: Pick<ScheduleEvent, 'startAt' | 'endAt'>
-  /** Still under the finger; false once it was dropped and is being saved. */
-  readonly held: boolean
 }
 
 interface Point {
@@ -70,8 +67,7 @@ export interface DragGrid {
 
 export interface EventDrag {
   readonly handle: DragHandle
-  /** Those dropped before and still being saved, then the one under the finger. */
-  readonly moved: readonly Dragged[]
+  readonly held: Dragged | null
   readonly onGridLayout: (event: LayoutChangeEvent) => void
   readonly onColumnsLayout: (event: LayoutChangeEvent) => void
   readonly onTouchStart: (event: GestureResponderEvent) => void
@@ -110,7 +106,6 @@ function current({ event, dates }: Hold, days: readonly DayParts[]): ScheduleEve
 /** Holds the one drag of an hour grid: where the event is, the scroll at the edges, its end. */
 export function useEventDrag(grid: DragGrid): EventDrag {
   const [held, setHeld] = useState<Dragged | null>(null)
-  const [dropped, setDropped] = useState<readonly Dragged[]>([])
   const gridRef = useRef(grid)
   const holdRef = useRef<Hold | null>(null)
   const frameRef = useRef(0)
@@ -139,7 +134,7 @@ export function useEventDrag(grid: DragGrid): EventDrag {
       const time = dropTime(hold.event, { grabbed: hold.grabbed, pointed }, timeZone)
       if (time?.startAt === hold.time?.startAt) return
       hold.time = time
-      setHeld({ event: hold.event, time: time ?? hold.event, held: true })
+      setHeld({ event: hold.event, time: time ?? hold.event })
     }
 
     function scrollOn(hold: Hold, since: number): void {
@@ -186,7 +181,7 @@ export function useEventDrag(grid: DragGrid): EventDrag {
           time: null,
         }
         holdRef.current = hold
-        setHeld({ event: part.event, time: part.event, held: true })
+        setHeld({ event: part.event, time: part.event })
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined)
         scrollOn(hold, performance.now())
       },
@@ -199,18 +194,9 @@ export function useEventDrag(grid: DragGrid): EventDrag {
         const hold = holdRef.current
         if (hold === null) return
         const event = current(hold, gridRef.current.days)
-        const saving =
-          hold.time === null || event === undefined
-            ? undefined
-            : gridRef.current.onDrop?.(event, hold.time)
         letGo()
         setHeld(null)
-        if (hold.time === null || saving === undefined) return
-        const latest = { event: hold.event, time: hold.time, held: false }
-        // An event dropped twice stands where it was dropped last.
-        setDropped((now) => [...now.filter(({ event: { id } }) => id !== hold.event.id), latest])
-        const clear = (): void => setDropped((now) => now.filter((one) => one !== latest))
-        saving.then(clear, clear)
+        if (hold.time !== null && event !== undefined) gridRef.current.onDrop?.(event, hold.time)
       },
     }
   }, [])
@@ -233,7 +219,7 @@ export function useEventDrag(grid: DragGrid): EventDrag {
 
   return {
     handle,
-    moved: held === null ? dropped : [...dropped, held],
+    held,
     onGridLayout: ({ nativeEvent }) => {
       heightRef.current = nativeEvent.layout.height
     },

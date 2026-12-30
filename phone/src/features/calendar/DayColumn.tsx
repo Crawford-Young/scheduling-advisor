@@ -137,13 +137,13 @@ export interface DayColumnProps extends Clock {
   readonly onAddAt: (slot: Slot) => void
   /** Left out where events stay where they are. */
   readonly drag?: DragHandle
-  /** The ids of the events that are out of their place. */
-  readonly liftedIds: ReadonlySet<string>
+  /** The id of the event that is under the finger. */
+  readonly liftedId: string | null
 }
 
 /** One day of the hour grid. Its blocks come in time order, which is how they are read out. */
 export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactElement {
-  const { day, parts, sizes, nowMinute, timeZone, use24h, drag, liftedIds } = props
+  const { day, parts, sizes, nowMinute, timeZone, use24h, drag, liftedId } = props
   const { onOpenEvent, onAddAt } = props
   const placed = useMemo(
     () =>
@@ -165,7 +165,7 @@ export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactEl
           timeZone,
           use24h,
           onOpenEvent,
-          lifted: liftedIds.has(id),
+          lifted: id === liftedId,
         }
         return drag === undefined ? (
           <EventBlock key={id} {...block} />

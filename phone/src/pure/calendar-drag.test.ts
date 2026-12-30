@@ -104,6 +104,30 @@ describe('dropTime', () => {
     })
   })
 
+  it('goes past midnight only when it is held by the part after it', () => {
+    const late = {
+      startAt: '2027-01-04T23:00:00.000Z',
+      endAt: '2027-01-05T01:00:00.000Z',
+      allDay: false,
+    }
+    const byTheMorning = (minute: number): DragTarget => ({
+      grabbed: { day: '2027-01-05', minute: 30 },
+      pointed: { day: '2027-01-05', minute },
+    })
+    const byTheEvening = {
+      grabbed: { day: '2027-01-04', minute: 1390 },
+      pointed: { day: '2027-01-04', minute: 1500 },
+    }
+    expect(dropTime(late, byTheMorning(75), UTC)?.startAt).toBe('2027-01-04T23:45:00.000Z')
+    expect(dropTime(late, byTheMorning(90), UTC)).toEqual({
+      startAt: '2027-01-05T00:00:00.000Z',
+      endAt: '2027-01-05T02:00:00.000Z',
+      allDay: false,
+    })
+    expect(dropTime(late, byTheMorning(630), UTC)?.startAt).toBe('2027-01-05T09:00:00.000Z')
+    expect(dropTime(late, byTheEvening, UTC)?.startAt).toBe('2027-01-04T23:45:00.000Z')
+  })
+
   it('keeps the wall clock on a day the clocks change', () => {
     const zone = 'America/New_York'
     // 9 to 10 AM on the Saturday before the clocks go forward.

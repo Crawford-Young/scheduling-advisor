@@ -1,7 +1,8 @@
 import 'react-native-gesture-handler/jestSetup'
 import { focusManager } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
+import { AccessibilityInfo } from 'react-native'
 
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
@@ -224,6 +225,57 @@ describe('the Calendar tab', () => {
     await pass(2 * 60_000)
 
     expect(screen.getByRole('button', { name: /^Monday, January 4/ })).toBeSelected()
+  })
+})
+
+describe('the month picker', () => {
+  const picker = () => screen.queryByTestId('month-picker')
+  async function pick(): Promise<void> {
+    await open()
+    await press(/choose a date$/)
+  }
+
+  it('opens from the month name, picks a day and says what came up', async () => {
+    const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    await pick()
+    expect(screen.getByRole('header', { name: 'January 2027' })).toBeOnTheScreen()
+    expect(
+      within(picker()!).getByRole('button', { name: 'Tuesday, January 5, today' }),
+    ).toBeSelected()
+
+    await press('Next month')
+    const day = screen.getByRole('button', { name: 'Sunday, February 14' })
+    expect(day).toHaveStyle({ minHeight: 44 })
+    await press('Sunday, February 14')
+
+    expect(picker()).toBeNull()
+    expect(screen.getByRole('button', { name: /^Sunday, February 14/ })).toBeSelected()
+    expect(say).toHaveBeenCalledWith('Sunday, February 14')
+  })
+
+  it('goes back over the turn of the year', async () => {
+    await pick()
+    await press('Previous month')
+    expect(screen.getByRole('header', { name: 'December 2026' })).toBeOnTheScreen()
+  })
+
+  it.each([
+    ['its button', () => press('Close')],
+    [
+      'the back gesture of the phone',
+      () =>
+        fireEvent(screen.container.queryAll(({ type }) => type === 'Modal')[0]!, 'requestClose'),
+    ],
+    ['the escape of a screen reader', () => fireEvent(picker()!, 'accessibilityEscape')],
+    [
+      'a press beside it',
+      () => userEvent.press(screen.getByTestId('month-backdrop', { includeHiddenElements: true })),
+    ],
+  ])('closes by %s without picking', async (_name, leave) => {
+    await pick()
+    await leave()
+    expect(picker()).toBeNull()
+    expect(screen.getByRole('button', { name: /^Tuesday, January 5, today/ })).toBeSelected()
   })
 })
 

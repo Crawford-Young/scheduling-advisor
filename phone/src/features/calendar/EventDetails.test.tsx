@@ -1,4 +1,4 @@
-import { render, screen, userEvent } from '@testing-library/react-native'
+import { fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { EventDetails } from './EventDetails'
 import { at, makeEvent, TODAY } from './testing'
 import type { EventDetailsProps } from './types'
@@ -105,5 +105,11 @@ it('closes, with a target that is large enough', async () => {
   expect(close).toHaveStyle({ width: 44, height: 44 })
   await userEvent.press(close)
 
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+it('closes by the escape of a screen reader', async () => {
+  const { onClose } = await show()
+  await fireEvent(screen.getByRole('header', { name: 'Pottery class' }), 'accessibilityEscape')
   expect(onClose).toHaveBeenCalledTimes(1)
 })

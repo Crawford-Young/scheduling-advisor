@@ -61,7 +61,11 @@ export function EventDetails(props: EventDetailsProps): ReactElement {
   const hasActions = Boolean(trouble || onEdit || onDelete) || hasSession(event)
 
   return (
-    <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
+    <View
+      onAccessibilityEscape={onClose}
+      className="flex-1 bg-background"
+      style={{ paddingTop: insets.top }}
+    >
       <View className="flex-row justify-end px-2 pt-1">
         <IconButton label="Close" Icon={X} onPress={onClose} />
       </View>

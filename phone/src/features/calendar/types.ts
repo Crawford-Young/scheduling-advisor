@@ -31,6 +31,8 @@ export interface CalendarProps {
   readonly demo?: boolean
   readonly onOpenEvent: (event: ScheduleEvent) => void
   readonly onAdd: () => void
+  /** The month in the header was pressed. */
+  readonly onPickDate: () => void
   /** A tap on an empty place of the grid. */
   readonly onAddAt: (slot: Slot) => void
   readonly onDrop: DropEvent

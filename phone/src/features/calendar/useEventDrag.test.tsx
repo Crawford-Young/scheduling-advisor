@@ -208,39 +208,6 @@ describe('dragging an event', () => {
     expect(ghost()).toBeNull()
   })
 
-  it.each([
-    ['saved', true],
-    ['refused', false],
-  ])('stays where it was dropped until the change is %s', async (_name, works) => {
-    let settle!: () => void
-    const saving = new Promise<void>((resolve, reject) => {
-      settle = works ? resolve : () => reject(new Error('refused'))
-    })
-    await show({ onDrop: () => saving })
-    const finger = await hold('pottery')
-    await finger.by(0, 50)
-    await finger.up()
-    expect(pieces()[0]).toHaveStyle({ top: 13 * HOUR })
-    expect(screen.queryByTestId('drag-time', { includeHiddenElements: true })).toBeNull()
-
-    await act(async () => settle())
-    expect(ghost()).toBeNull()
-  })
-
-  it('keeps a new drag when an older change is saved', async () => {
-    let settle!: () => void
-    const saving = new Promise<void>((resolve) => {
-      settle = resolve
-    })
-    await show({ onDrop: () => saving })
-    const first = await hold('pottery')
-    await first.by(0, 50)
-    await first.up()
-    await hold('pottery')
-    await act(async () => settle())
-    expect(ghost()).not.toBeNull()
-  })
-
   it('drags fixed and overlapping events at the full width of a day', async () => {
     const { onDrop } = await show({ events: [HAIRCUT, POTTERY] })
     const finger = await hold('pottery')

@@ -9,7 +9,7 @@ export const DEFAULT_LENGTH_MINUTES = 45
 /** A drag lands on these. */
 export const SNAP_MINUTES = 15
 const MINUTES_PER_HOUR = 60
-const MINUTES_PER_DAY = 1440
+export const MINUTES_PER_DAY = 1440
 const LAST_MINUTE = MINUTES_PER_DAY - 1
 const MINUTE_MS = 60_000
 

@@ -12,7 +12,6 @@ import { Agenda } from './Agenda'
 import { AllDayRow } from './AllDayRow'
 import { CalendarHeader } from './CalendarHeader'
 import { DayHeader } from './DayHeader'
-import { MonthPicker } from './MonthPicker'
 import { Notices } from './Notices'
 import { gutterOf, SIZES } from './sizes'
 import { Loading, LoadFailed } from './states'
@@ -27,11 +26,10 @@ const AGENDA_SKELETON_INSET = 16
 /** The person's calendar: Day, 3 days, Week and Agenda. */
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
-  const { habits, olderHabits, demo = false, proposed, onAdd, onDrop } = props
+  const { habits, olderHabits, demo = false, proposed, onAdd, onPickDate, onDrop } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
-  const [picking, setPicking] = useState(false)
   // Kept here, so that a change of view or of date finds the same hour again.
   const placeRef = useRef<number | null>(null)
   const [openings, setOpenings] = useState(0)
@@ -198,7 +196,7 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         view={view}
         date={date}
         today={today}
-        onPickDate={() => setPicking(true)}
+        onPickDate={onPickDate}
         onStep={step}
         onToday={goToToday}
         onAdd={onAdd}
@@ -209,17 +207,6 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         {view === 'agenda' ? <View className="h-2.5" /> : dayHeader(view)}
         {body()}
       </View>
-      {picking ? (
-        <MonthPicker
-          date={date}
-          today={today}
-          onPick={(chosen) => {
-            setPicking(false)
-            goTo(chosen, view)
-          }}
-          onClose={() => setPicking(false)}
-        />
-      ) : null}
     </View>
   )
 }

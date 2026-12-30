@@ -143,7 +143,9 @@ async function drag(id: string, hours: number): Promise<void> {
   })
   await act(() => jest.advanceTimersByTimeAsync(0))
 }
-const pieces = () => screen.queryAllByTestId('drag-piece', HIDDEN)
+const modals = () => screen.container.queryAll(({ type }) => type === 'Modal')
+const standsAt = (title: string, time: string): boolean =>
+  screen.queryByRole('button', { name: new RegExp(`^${title}, .*${time}`) }) !== null
 
 /** Answers of the server that wait until the test gives them. */
 function holdEdits(): ((answer: ApiResult<never> | 'save') => Promise<void>)[] {
@@ -432,11 +434,9 @@ describe('an event that was dropped', () => {
         endAt: at('18:00'),
       },
     ])
-    expect(pieces()[0]).toHaveStyle({ top: 17 * HOUR })
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
     await answers[0]!('save')
-
-    expect(pieces()).toHaveLength(0)
-    expect(screen.getByRole('button', { name: /^Swim, .*5:00 to 6:00 PM/ })).toBeOnTheScreen()
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
   })
 
   it('goes back when the question is cancelled', async () => {
@@ -444,10 +444,10 @@ describe('an event that was dropped', () => {
     await open()
     await drag('Swim', 4)
     await pass()
-    expect(pieces()).toHaveLength(1)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
     await press('Cancel')
 
-    expect(pieces()).toHaveLength(0)
+    expect(standsAt('Swim', '1:00 to 2:00 PM')).toBe(true)
     expect(source.editEvent).not.toHaveBeenCalled()
   })
 
@@ -460,7 +460,7 @@ describe('an event that was dropped', () => {
     await drag('Swim', 4)
     await pass()
 
-    expect(pieces()).toHaveLength(0)
+    expect(standsAt('Swim', '1:00 to 2:00 PM')).toBe(true)
     expect(button('Close')).toBeOnTheScreen()
     await press('Close')
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
@@ -471,7 +471,7 @@ describe('an event that was dropped', () => {
     await open()
     await drag('Swim', 4)
     await pass()
-    expect(pieces()).toHaveLength(1)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
     await press('Try again')
 
     expect(source.editEvent.mock.calls[1]).toEqual(source.editEvent.mock.calls[0])
@@ -484,10 +484,11 @@ describe('an event that was dropped', () => {
     await drag('Swim', 4)
     await drag('Read', 4)
     expect(source.editEvent).toHaveBeenCalledTimes(1)
-    expect(pieces()).toHaveLength(2)
-    await answers[0]!('save')
-    expect(pieces()).toHaveLength(1)
-    await answers[1]!('save')
+    for (const answer of [0, 1]) {
+      expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+      expect(standsAt('Read', '7:00 to 8:00 PM')).toBe(true)
+      await answers[answer]!('save')
+    }
 
     expect(source.editEvent.mock.calls.map(([id]) => id)).toEqual(['Swim', 'Read'])
     expect(screen.getByRole('button', { name: /^Swim, .*5:00 to 6:00 PM/ })).toBeOnTheScreen()
@@ -498,26 +499,92 @@ describe('an event that was dropped', () => {
     const answers = holdEdits()
     await open()
     await drag('Swim', 4)
-    await drag('Swim', 6)
+    await drag('Swim', 2)
+    expect(standsAt('Swim', '7:00 to 8:00 PM')).toBe(true)
     await answers[0]!('save')
 
     expect(source.editEvent.mock.calls[1]?.[1]).toMatchObject({
       timeSeen: { startAt: at('17:00') },
       startAt: at('19:00'),
     })
+    expect(standsAt('Swim', '7:00 to 8:00 PM')).toBe(true)
     await answers[1]!('save')
-    expect(screen.getByRole('button', { name: /^Swim, .*7:00 to 8:00 PM/ })).toBeOnTheScreen()
+    expect(standsAt('Swim', '7:00 to 8:00 PM')).toBe(true)
   })
 
-  it('twice at one place is sent once', async () => {
+  it('again after a first drop that was refused is sent from where it was', async () => {
     const answers = holdEdits()
     await open()
     await drag('Swim', 4)
+    await drag('Swim', 2)
+    await answers[0]!(refused('series_has_fixed'))
+    // The second drop still counts.
+    expect(standsAt('Swim', '7:00 to 8:00 PM')).toBe(true)
+    await press('Close')
+
+    expect(source.editEvent.mock.calls[1]?.[1]).toMatchObject({
+      timeSeen: { startAt: at('13:00') },
+      startAt: at('19:00'),
+    })
+  })
+
+  it('and dragged back before its turn is not sent at all', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Read', 4)
     await drag('Swim', 4)
+    await drag('Swim', -4)
+    expect(standsAt('Swim', '1:00 to 2:00 PM')).toBe(true)
     await answers[0]!('save')
 
     expect(source.editEvent).toHaveBeenCalledTimes(1)
-    expect(pieces()).toHaveLength(0)
+  })
+
+  it('stands there in every view and on another date while it is saved', async () => {
+    holdEdits()
+    await open()
+    await drag('Swim', 4)
+    for (const [view, time] of [
+      ['3 days', '5:00 to 6:00 PM'],
+      ['Agenda', '5:00 PM, 1 hr'],
+      ['Day', '5:00 to 6:00 PM'],
+    ] as const) {
+      await fireEvent.press(screen.getByRole('radio', { name: view }))
+      await pass()
+      expect(standsAt('Swim', time)).toBe(true)
+    }
+    await press(/^Next/)
+    expect(block('Swim')).toBeNull()
+    await press(/^Previous/)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+  })
+
+  it('opens at its new place while it is saved', async () => {
+    holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await press(/^Swim/)
+
+    expect(details('Swim')).toBeOnTheScreen()
+    expect(screen.getByText('5:00 to 6:00 PM')).toBeOnTheScreen()
+  })
+
+  it('asks in the same modal, once the month picker is closed', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await press(/choose a date$/)
+    await answers[0]!(OFFLINE)
+
+    expect(screen.getByTestId('month-picker')).toBeOnTheScreen()
+    expect(screen.queryByText(/There is no connection/)).toBeNull()
+    const [modal, ...others] = modals()
+    expect(others).toHaveLength(0)
+    await press('Close')
+    expect(screen.queryByTestId('month-picker')).toBeNull()
+    expect(screen.getByText(/There is no connection/)).toBeOnTheScreen()
+    expect(modals()).toEqual([modal])
+    expect(modals()[0]).toBe(modal)
   })
 
   it('asks only once what is open by then is closed, and what was typed stays', async () => {

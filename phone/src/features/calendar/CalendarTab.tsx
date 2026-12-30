@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactElement } from 'react'
-import { View } from 'react-native'
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { AccessibilityInfo, View } from 'react-native'
 
 import { useData } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
@@ -7,7 +7,7 @@ import { useCalendarRange } from '@/data/useCalendarRange'
 import { useEvent } from '@/data/useEvent'
 import { useOpenedEvent } from '@/data/useOpenedEvent'
 import { openSession } from '@/features/session/way-in'
-import { datesFor, isViewName, type CalendarViewName } from '@/pure/calendar'
+import { datesFor, isViewName, rangeLabel, type CalendarViewName } from '@/pure/calendar'
 import { localDateOf } from '@/pure/days'
 import { slotsOf } from '@/pure/event-form'
 import { nextFreeStart, type Slot } from '@/pure/event-times'
@@ -18,6 +18,7 @@ import { CalendarScreen } from './CalendarScreen'
 import { ChangeSheet, isOnShow, useChangeQuestions, type AskedEvent } from './ChangeFlow'
 import { EventEditor, type EditorStart } from './editor/EventEditor'
 import { EventDetails } from './EventDetails'
+import { MonthPicker } from './MonthPicker'
 import { SheetHost, useSheetBack } from './Sheet'
 import type { EventDetailsProps, Proposed } from './types'
 import { useDrops } from './useDrops'
@@ -115,6 +116,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const { today, nowMs, timeZone } = useData()
   // Null follows today, past midnight too.
   const [chosen, setChosen] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
   const [editor, setEditor] = useState<EditorStart | null>(null)
   const [proposed, setProposed] = useState<Proposed | null>(null)
   const kept = chosen ?? today
@@ -122,7 +124,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const proposedDay = proposed === null ? kept : localDateOf(proposed.startAt, timeZone)
   // Along with an event that is being made, and back if it is not.
   const date = inView(proposedDay) ? kept : proposedDay
-  const { range, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
+  const { range: loaded, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
   const { event: opened, open, close } = useOpenedEvent()
   const demo = useSession((session) => session.mode === 'demo')
 
@@ -140,6 +142,8 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   )
 
   const drops = useDrops()
+  const { placed } = drops
+  const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
   const deleting = useChangeQuestions({ onDeleted: close })
   const clock = { timeZone, use24h }
 
@@ -165,7 +169,18 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     }
   }
 
+  function pickDate(day: string): void {
+    setPicking(false)
+    // The header names only the month, so a screen reader needs to hear what came up.
+    AccessibilityInfo.announceForAccessibility(rangeLabel(datesFor(view, day)))
+    onDateChange(day)
+  }
+
   function sheet(): ReactElement | null {
+    if (picking) {
+      const stopPicking = (): void => setPicking(false)
+      return <MonthPicker date={date} today={today} onPick={pickDate} onClose={stopPicking} />
+    }
     if (editor !== null) {
       return (
         <EventEditor
@@ -185,7 +200,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         <Opened
           {...clock}
           key={opened.id}
-          event={opened}
+          event={events.find(({ id }) => id === opened.id) ?? opened}
           today={today}
           onOpenSession={toSession}
           onEdit={(event) => setEditor({ kind: 'edit', event })}
@@ -207,7 +222,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         onViewChange={onViewChange}
         date={date}
         onDateChange={onDateChange}
-        range={range}
+        range={{ ...loaded, events }}
         today={today}
         nowMs={nowMs}
         timeZone={timeZone}
@@ -217,6 +232,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
         demo={demo}
         onOpenEvent={open}
         onAdd={add}
+        onPickDate={() => setPicking(true)}
         onAddAt={addAt}
         onDrop={drops.onDrop}
         proposed={proposed}

@@ -1,11 +1,4 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  type ReactElement,
-  type RefObject,
-} from 'react'
+import { useEffect, useEffectEvent, useRef, type ReactElement, type RefObject } from 'react'
 import {
   ScrollView,
   Text,
@@ -114,7 +107,7 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
   const hasToday = days.some((day) => day.date === today)
 
   const contentHeight = LAST_HOUR * sizes.hour + 2 * EDGE_ROOM
-  const { handle, moved, onGridLayout, onColumnsLayout, onTouchStart } = useEventDrag({
+  const { handle, held, onGridLayout, onColumnsLayout, onTouchStart } = useEventDrag({
     days,
     hour: sizes.hour,
     timeZone,
@@ -124,10 +117,6 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
     scrollRef,
     onDrop,
   })
-
-  const held = moved.find((one) => one.held)
-  const liftedKey = moved.map(({ event }) => event.id).join()
-  const liftedIds = useMemo(() => new Set(liftedKey.split(',')), [liftedKey])
 
   function takePlace(): void {
     if (placeRef.current === null) return
@@ -163,7 +152,7 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
       testID="calendar-grid"
       className="flex-1"
       refreshControl={refreshControl}
-      scrollEnabled={held === undefined}
+      scrollEnabled={held === null}
       // So that the last hours can come above the sheet, too.
       contentContainerStyle={proposedAt === null ? undefined : { paddingBottom: windowHeight }}
       onLayout={onGridLayout}
@@ -200,7 +189,7 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
                 onOpenEvent={onOpenEvent}
                 onAddAt={onAddAt}
                 drag={onDrop === undefined ? undefined : handle}
-                liftedIds={liftedIds}
+                liftedId={held?.event.id ?? null}
               />
             </View>
           ))}
@@ -213,16 +202,15 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
               use24h={use24h}
             />
           )}
-          {moved.map((dragged) => (
+          {held === null ? null : (
             <DragLayer
-              key={`${dragged.event.id} ${String(dragged.held)}`}
-              dragged={dragged}
+              dragged={held}
               days={days}
               sizes={sizes}
               timeZone={timeZone}
               use24h={use24h}
             />
-          ))}
+          )}
         </View>
       </View>
     </ScrollView>
@@ -233,7 +221,7 @@ export function TimeGrid(props: TimeGridProps): ReactElement {
     // Android sees a hold only below one of these.
     <GestureHandlerRootView style={FILL}>
       {grid}
-      {held === undefined ? null : (
+      {held === null ? null : (
         <DragTime dragged={held} withDay={days.length > 1} timeZone={timeZone} use24h={use24h} />
       )}
     </GestureHandlerRootView>

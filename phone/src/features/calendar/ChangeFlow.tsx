@@ -314,8 +314,8 @@ export function ChangeQuestion(props: ChangeQuestionProps): ReactElement | null 
         return {
           title: `${isDelete ? 'Delete' : 'Change'} this event or all in the series?`,
           choices: [
-            { label: 'This event', onPress: () => chooseScope('event') },
-            { label: 'All in series', onPress: () => chooseScope('series') },
+            { label: 'This event', careful: true, onPress: () => chooseScope('event') },
+            { label: 'All in series', careful: true, onPress: () => chooseScope('series') },
             cancel,
           ],
         }

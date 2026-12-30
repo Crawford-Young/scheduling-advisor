@@ -179,9 +179,8 @@ export function useEventForm(options: EventFormOptions): EventForm {
     save,
     take(now) {
       setEvent(now)
-      if (event === null) return
-      const news = changesOf(event, draftOf(now))
-      if (news === null) return
+      const news = event && changesOf(event, draftOf(now))
+      if (event === null || news === null) return
       setDraft(rebased(event, now, draft))
       // The list of events leaves out the notes: to learn them is no news. Nor is an own save, also
       // one whose answer was lost, or what the question on show says already.

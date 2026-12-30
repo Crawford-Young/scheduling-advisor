@@ -471,52 +471,10 @@ describe('the place in the grid', () => {
   })
 })
 
-describe('the month picker', () => {
-  async function open(over: Partial<CalendarProps> = {}): Promise<Shown> {
-    const shown = await show(over)
-    await userEvent.press(button(/choose a date$/))
-    return shown
-  }
-
-  it('opens from the month name and picks a day', async () => {
-    const { onDateChange } = await open()
-    expect(screen.getByRole('header', { name: 'January 2027' })).toBeOnTheScreen()
-    const picker = within(screen.getByTestId('month-picker'))
-    expect(picker.getByRole('button', { name: 'Tuesday, January 5, today' })).toBeSelected()
-
-    await userEvent.press(button('Next month'))
-    const day = button('Sunday, February 14')
-    expect(day).toHaveStyle({ minHeight: 44 })
-    await userEvent.press(day)
-
-    expect(onDateChange).toHaveBeenCalledWith('2027-02-14')
-    expect(screen.queryByRole('button', { name: 'Next month' })).toBeNull()
-  })
-
-  it('goes back over the turn of the year', async () => {
-    await open()
-    await userEvent.press(button('Previous month'))
-    expect(screen.getByRole('header', { name: 'December 2026' })).toBeOnTheScreen()
-  })
-
-  it('closes without picking', async () => {
-    const { onDateChange } = await open()
-    await userEvent.press(button('Close'))
-    expect(screen.queryByRole('button', { name: 'Next month' })).toBeNull()
-    expect(onDateChange).not.toHaveBeenCalled()
-  })
-
-  it('closes by the back gesture of the phone', async () => {
-    await open()
-    await fireEvent(screen.getByTestId('month-picker'), 'requestClose')
-    expect(screen.queryByTestId('month-picker')).toBeNull()
-  })
-
-  it('closes by a press beside it', async () => {
-    await open()
-    await userEvent.press(screen.getByTestId('month-backdrop', { includeHiddenElements: true }))
-    expect(screen.queryByTestId('month-picker')).toBeNull()
-  })
+it('asks for another date with the month name', async () => {
+  const { onPickDate } = await show()
+  await userEvent.press(button(/choose a date$/))
+  expect(onPickDate).toHaveBeenCalledTimes(1)
 })
 
 describe('the agenda', () => {
