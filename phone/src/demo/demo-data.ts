@@ -99,7 +99,7 @@ const ONE_OFFS: readonly OneOff[] = [
     title: 'Dentist',
     from: [10, 0],
     to: [11, 0],
-    more: { fixed: true, location: 'Main Street', color: 'rose' },
+    more: { fixed: true, location: 'Main Street', colorHex: '#d50000' },
   },
   { day: 2, title: 'Call a friend', from: [16, 0], to: null, more: { color: 'blue' } },
 ]
@@ -136,6 +136,7 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
     ...more,
   })
 

@@ -218,8 +218,10 @@ interface EventFields {
   readonly location: string | null
   readonly hasPlan: boolean
   readonly checkIn: CheckIn | null
-  /** The stored colour name. Null when none is set, or the server doesn't send it yet. */
+  /** Its own colour, by name. Null when it has none. */
   readonly color: string | null
+  /** The colour of the calendar it was imported from, as `#rrggbb`. Drawn first when set. */
+  readonly colorHex: string | null
 }
 
 export interface ScheduleEvent extends EventFields {

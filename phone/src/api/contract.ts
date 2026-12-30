@@ -171,8 +171,8 @@ const eventFields = {
   location: z.string().nullable(),
   hasPlan: z.boolean(),
   checkIn: checkInSchema.nullable(),
-  /** Not in the schema yet: reads as null until the server sends it. */
-  color: z.string().nullable().default(null),
+  color: z.string().nullable(),
+  colorHex: z.string().nullable(),
 }
 
 export const profileSchema = z.object({

@@ -69,6 +69,7 @@ function giveWeek(name: string, title: string): void {
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
   }
   phone.answers.set('/profile', () => reply(200, { ...PROFILE, name }))
   phone.answers.set('/schedule', (query) => {

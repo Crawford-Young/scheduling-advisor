@@ -25,3 +25,12 @@ it.each(['demo', 'signed-out'] as const)('marks only the demo (%s)', async (mode
 
   expect(screen.queryAllByText('Demo')).toHaveLength(mode === 'demo' ? 1 : 0)
 })
+
+it.each(['demo', 'signed-out'] as const)('marks only the demo while loading (%s)', async (mode) => {
+  useSession.setState({ mode })
+  jest.mocked(useWeek).mockReturnValue({ status: 'loading' })
+
+  await render(<TodayScreen />)
+
+  expect(screen.queryAllByText('Demo')).toHaveLength(mode === 'demo' ? 1 : 0)
+})

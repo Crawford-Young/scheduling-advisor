@@ -41,7 +41,7 @@ export async function dataOf<T>(call: Promise<ApiResult<T>>): Promise<T> {
 }
 
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         staleTime: STALE_MS,
@@ -53,6 +53,17 @@ export function createQueryClient(): QueryClient {
       },
     },
   })
+  // A week no screen asks for is still how the app knows that one is kept (`offline-week`).
+  client.setQueryDefaults(['week'], { gcTime: Infinity })
+  return client
+}
+
+/** The week as the queries hold it. */
+export interface LoadedSchedule extends Schedule {
+  /** When it was asked for. Habit counts from before this are not of the same load. */
+  readonly askedAtMs: number
+  /** Read from the phone, and not loaded since. */
+  readonly kept?: boolean
 }
 
 export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] => [
@@ -63,11 +74,15 @@ export const weekKey = (mode: CacheMode, weekStart: string): readonly string[] =
 export const profileKey = (mode: CacheMode): readonly string[] => ['profile', mode]
 export const habitsKey = (mode: CacheMode): readonly string[] => ['habits', mode]
 
-/** The seven days, and the day before them for what runs past midnight into the first. */
+/**
+ * The seven days, and the day before them for what runs past midnight into the first. When only
+ * that day fails, the one already held in `previous` stays.
+ */
 export async function loadWeek(
   source: CybondSource,
   weekStart: string,
   timeZone: string,
+  previous?: Schedule,
 ): Promise<Schedule> {
   const dayBefore = addDays(weekStart, -1)
   // Two calls, because one answers seven days at most.
@@ -77,11 +92,16 @@ export async function loadWeek(
     ),
     source.getSchedule({ from: dayBefore, to: dayBefore, timeZone }),
   ])
-  if (!before.ok) return week
+  let earlier: Pick<Schedule, 'events' | 'truncated'>
+  if (before.ok) earlier = before.data
+  else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
+    const events = previous.events.filter((event) => event.localDate === dayBefore)
+    earlier = { events, truncated: previous.truncated }
+  } else return week
   return {
     ...week,
     from: dayBefore,
-    events: [...before.data.events, ...week.events],
-    truncated: before.data.truncated || week.truncated,
+    events: [...earlier.events, ...week.events],
+    truncated: earlier.truncated || week.truncated,
   }
 }

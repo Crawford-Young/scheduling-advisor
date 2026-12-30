@@ -239,8 +239,10 @@ function uncapitalized(text: string): string {
 }
 
 /** "Strength at home, next, 5:30 PM, 1 of 3 this week", for a screen reader. */
-export function stepLabel({ event, timeText, progress }: HabitStep): string {
+export function stepLabel({ event, state, timeText, progress }: HabitStep): string {
   const parts = [event.title, uncapitalized(timeText)]
+  // To the eye the button under it says so.
+  if (state === 'missed') parts.push('not checked in')
   if (progress !== null) parts.push(progress.text)
   return parts.join(', ')
 }

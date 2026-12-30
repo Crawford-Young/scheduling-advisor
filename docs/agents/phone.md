@@ -14,7 +14,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
-- `src/app/(app)/`: everything behind the sign-in screen; its layout sends a signed-out phone back.
+- `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
+  layout keeps a signed-out phone out, not this layout.
 - `src/data/`: the one interface the screens read from, `DataProvider` (the query client, the clock
   and the zone), `useWeek`, `useProfile`, `session-store.ts` (who uses the app: nobody, the demo or
   a signed-in person) and `signed-in.ts` (that person's API and storage). `src/demo/`: made-up data

@@ -98,7 +98,7 @@ export function HabitPath({ steps }: HabitPathProps): ReactElement {
   )
 
   return (
-    <View className="mx-4 mt-2.5">
+    <View testID="habit-path" role="list" className="mx-4 mt-2.5">
       <Svg
         style={StyleSheet.absoluteFill}
         width="100%"
@@ -124,6 +124,8 @@ export function HabitPath({ steps }: HabitPathProps): ReactElement {
         <View
           key={step.event.id}
           testID={`step-${step.event.id}`}
+          // Not `accessible`: the step's text stays one name, and its button its own.
+          role="listitem"
           className="min-h-[84px] flex-row items-center gap-3.5"
           style={{ paddingLeft: nodeCentreX(index) - nodeSize(step.state) / 2 }}
           onLayout={({ nativeEvent }) => {

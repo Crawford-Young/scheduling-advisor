@@ -33,6 +33,7 @@ export function makeEvent(
     hasPlan: false,
     checkIn: null,
     color: null,
+    colorHex: null,
     ...over,
   }
 }
@@ -59,6 +60,8 @@ export function makeWeek(over: Partial<ReadyWeek> = {}): ReadyWeek {
     status: 'ready',
     events: [],
     habits: null,
+    habitsError: null,
+    habitsLoadedAtMs: Date.parse(at('16:50')),
     today: TODAY,
     nowMs: Date.parse(at('16:52')),
     timeZone: 'UTC',

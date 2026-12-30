@@ -58,6 +58,7 @@ const eachOnce = (ids: readonly string[]): boolean => new Set(ids).size === ids.
 
 /** Whether the server would read the body at all. */
 function isReadable(request: SaveCheckInRequest): boolean {
+  if (!z.iso.datetime().safeParse(request.checkedInAt).success) return false
   if (request.kind === 'day') return (request.note?.trim().length ?? 0) <= MAX_NOTE_LENGTH
   const { results } = request
   return (

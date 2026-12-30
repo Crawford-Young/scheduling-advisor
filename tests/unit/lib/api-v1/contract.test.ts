@@ -126,6 +126,8 @@ describe('the answers', () => {
         tracked: false,
         seriesId: null,
         location: null,
+        color: null,
+        colorHex: null,
         hasPlan: false,
         checkIn: null,
         plan: null,
