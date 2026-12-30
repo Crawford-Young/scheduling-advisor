@@ -1,9 +1,11 @@
 import { memo, useMemo, type ReactElement } from 'react'
-import { Pressable, View, type ViewProps } from 'react-native'
+import { Pressable, View, type GestureResponderEvent, type ViewProps } from 'react-native'
 import { GestureDetector } from 'react-native-gesture-handler'
 import { MIN_BLOCK_MINUTES, placeParts, type PlacedPart } from '@/pure/calendar-layout'
 import { MINUTES_PER_HOUR, partLabel, partTime, type DayPart } from '@/pure/calendar-parts'
 import { formatTime } from '@/pure/event-time'
+import { quarterAt } from '@/pure/event-form'
+import type { Slot } from '@/pure/event-times'
 import type { ScheduleEvent } from '@/pure/types'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { EventFace } from './EventFace'
@@ -99,21 +101,50 @@ function DraggableBlock({ drag, ...props }: DraggableBlockProps): ReactElement {
   )
 }
 
+interface EmptyPlaceProps {
+  readonly day: string
+  readonly hour: number
+  readonly onAddAt: (slot: Slot) => void
+}
+
+/** What is behind the events of a day. A screen reader has the "Add event" button instead. */
+function EmptyPlace({ day, hour, onAddAt }: EmptyPlaceProps): ReactElement {
+  function add({ nativeEvent }: GestureResponderEvent): void {
+    // A browser sends the click itself, which names it otherwise.
+    const { locationY, offsetY } = nativeEvent as { locationY?: number; offsetY?: number }
+    onAddAt({ day, minute: quarterAt(((locationY ?? offsetY ?? 0) / hour) * MINUTES_PER_HOUR) })
+  }
+  return (
+    <Pressable
+      testID={`empty ${day}`}
+      aria-hidden
+      accessible={false}
+      focusable={false}
+      tabIndex={-1}
+      onPress={add}
+      className="absolute inset-0"
+    />
+  )
+}
+
 export interface DayColumnProps extends Clock {
+  readonly day: string
   readonly parts: readonly DayPart[]
   readonly sizes: GridSizes
   /** Minutes since midnight; null on every day but today. */
   readonly nowMinute: number | null
   readonly onOpenEvent: (event: ScheduleEvent) => void
+  readonly onAddAt: (slot: Slot) => void
   /** Left out where events stay where they are. */
   readonly drag?: DragHandle
-  /** The id of the event that is out of its place. */
-  readonly liftedId?: string | null
+  /** The ids of the events that are out of their place. */
+  readonly liftedIds: ReadonlySet<string>
 }
 
 /** One day of the hour grid. Its blocks come in time order, which is how they are read out. */
 export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactElement {
-  const { parts, sizes, nowMinute, timeZone, use24h, onOpenEvent, drag, liftedId } = props
+  const { day, parts, sizes, nowMinute, timeZone, use24h, drag, liftedIds } = props
+  const { onOpenEvent, onAddAt } = props
   const placed = useMemo(
     () =>
       placeParts(parts, {
@@ -125,6 +156,7 @@ export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactEl
 
   return (
     <View className="flex-1">
+      <EmptyPlace day={day} hour={sizes.hour} onAddAt={onAddAt} />
       {placed.map((item) => {
         const { id } = item.part.event
         const block = {
@@ -133,7 +165,7 @@ export const DayColumn = memo(function DayColumn(props: DayColumnProps): ReactEl
           timeZone,
           use24h,
           onOpenEvent,
-          lifted: id === liftedId,
+          lifted: liftedIds.has(id),
         }
         return drag === undefined ? (
           <EventBlock key={id} {...block} />

@@ -16,7 +16,7 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
   `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
-- `src/features/calendar/`: the Calendar tab, read only. `CalendarTab` holds the view (kept on the
+- `src/features/calendar/`: the Calendar tab, where events are made, changed, dragged and deleted. `CalendarTab` holds the view (kept on the
   phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
@@ -165,3 +165,12 @@ pre-commit tasks; `just phone` checks them.
 - A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before.
 - `setDone`, `markDone`, `skip` and `startOver` say what they were tapped on, and the run ignores one that comes too late. `useSessionRun` also takes two such taps within 400 ms for one (`src/pure/double-tap.ts`), because another button can take the first one's place. A test leaves time between its presses.
 - `gestureEnabled` is off from the check-in on, because the iPhone's swipe can't ask before it leaves. A new way out of a form goes through `useGuardedBack`.
+
+## Changing events
+
+- `data/event-writes.ts` (`useEventWrites`) sends a create, an edit, a delete and the preview of a series delete. They need a connection and nothing is queued. `data/event-changes.ts` puts the answer into every loaded week before the caller hears of it. The demo does the same in memory.
+- `pure/event-draft.ts` holds what a form or a drop would save, and makes the request with only what changed and the time the person saw. `pure/event-times.ts` and `pure/zone*` do the clock work in the profile's zone.
+- `features/calendar/ChangeFlow.tsx` asks before a change: this event or all in the series, a fixed event, each delete. `useChangeQuestions` holds the questions and "Try again", which sends the very same request. `ChangeQuestion` draws them inside a form, `ChangeSheet` those of a drop or a delete.
+- One `SheetHost` for the whole calendar, in `CalendarTab`, and its content switches: the form, a delete, the details, then a drop. An iPhone that is still closing a modal doesn't show the next, so nothing in it makes a modal of its own.
+- `useEventDrag` lifts an event after a hold. `useDrops` saves the drops one after the other; an event stays where it was dropped until the promise of `onDrop` settles, which is once the new state is in the data, or at once when nothing was saved.
+- A tap on an empty place of the grid is a `Pressable` behind the events, hidden from screen readers: they have the "Add event" button. `useSwipe` drops the press a browser sends at the end of a mouse swipe.

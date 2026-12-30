@@ -1,5 +1,5 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react-native'
-import type { ReactElement, ReactNode } from 'react'
+import { useEffect, useEffectEvent, type ReactElement, type ReactNode } from 'react'
 import { AccessibilityInfo } from 'react-native'
 
 import { DataProvider } from '@/data/DataProvider'
@@ -7,7 +7,8 @@ import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
 import { createDemoSource } from '@/demo/demo-source'
 import type { EventChanges, EventDetail, ScheduleEvent, SeriesDeletePreview } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
-import { ChangeSheet, presentTimeText, useChangeQuestions } from './ChangeFlow'
+import { ChangeSheet, isOnShow, presentTimeText, useChangeQuestions } from './ChangeFlow'
+import { SheetHost } from './Sheet'
 import { at, makeEvent } from './testing'
 
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'id' }))
@@ -49,18 +50,28 @@ async function press(name: string): Promise<void> {
   await pass()
 }
 
+interface AskedProps {
+  readonly event: ScheduleEvent
+  readonly changes: EventChanges | null
+}
+
+/** Asks at once, as a drop does. */
+function Asked({ event, changes }: AskedProps): ReactElement | null {
+  const questions = useChangeQuestions({ onSaved, onDeleted })
+  const start = useEffectEvent(() => questions.ask(event, changes))
+  useEffect(() => start(), [])
+  if (!isOnShow(questions.stage)) return null
+  return (
+    <SheetHost>
+      <ChangeSheet questions={questions} timeZone="UTC" use24h={false} onCancel={onCancel} />
+    </SheetHost>
+  )
+}
+
 async function show(event: ScheduleEvent, changes: EventChanges | null) {
   const view = await render(
     <DataProvider mode="demo" makeSource={() => source} store={createMemoryStore()}>
-      <ChangeSheet
-        event={event}
-        changes={changes}
-        timeZone="UTC"
-        use24h={false}
-        onSaved={onSaved}
-        onDeleted={onDeleted}
-        onCancel={onCancel}
-      />
+      <Asked event={event} changes={changes} />
     </DataProvider>,
   )
   await pass()

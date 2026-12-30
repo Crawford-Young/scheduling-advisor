@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import { focusManager } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { router } from 'expo-router'

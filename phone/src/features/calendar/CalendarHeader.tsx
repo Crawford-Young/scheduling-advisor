@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { Pressable, Text, View } from 'react-native'
-import { CalendarCheck, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react-native'
+import { CalendarCheck, ChevronDown, ChevronLeft, ChevronRight, Plus } from 'lucide-react-native'
 import { DemoBadge } from '@/components/DemoBadge'
 import { monthLabel, monthTitle, stepName, type CalendarViewName } from '@/pure/calendar'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
@@ -16,12 +16,13 @@ export interface CalendarHeaderProps {
   readonly onPickDate: () => void
   readonly onStep: (direction: 1 | -1) => void
   readonly onToday: () => void
+  readonly onAdd: () => void
   readonly demo: boolean
 }
 
 /** The month, which opens the picker, and the steps. With large text the steps take a new row. */
 export function CalendarHeader(props: CalendarHeaderProps): ReactElement {
-  const { view, date, today, onPickDate, onStep, onToday } = props
+  const { view, date, today, onPickDate, onStep, onToday, onAdd } = props
   const { color } = useTheme()
 
   return (
@@ -51,6 +52,7 @@ export function CalendarHeader(props: CalendarHeaderProps): ReactElement {
           onPress={() => onStep(1)}
         />
         <IconButton label="Today" Icon={CalendarCheck} onPress={onToday} />
+        <IconButton label="Add event" Icon={Plus} onPress={onAdd} />
       </View>
     </View>
   )

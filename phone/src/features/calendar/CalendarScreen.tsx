@@ -5,6 +5,7 @@ import { datesFor, rangeLabel, stepDate, type CalendarViewName } from '@/pure/ca
 import { showsCounts } from '@/pure/calendar-agenda'
 import { partsByDay } from '@/pure/calendar-parts'
 import { weekDates } from '@/pure/days'
+import type { Slot } from '@/pure/event-times'
 import type { ScheduleEvent } from '@/pure/types'
 import { useTheme } from '@/theme/useTheme'
 import { Agenda } from './Agenda'
@@ -23,10 +24,10 @@ import { ViewSwitch } from './ViewSwitch'
 const NO_EVENTS: readonly ScheduleEvent[] = []
 const AGENDA_SKELETON_INSET = 16
 
-/** The person's calendar, read only: Day, 3 days, Week and Agenda. */
+/** The person's calendar: Day, 3 days, Week and Agenda. */
 export function CalendarScreen(props: CalendarProps): ReactElement {
   const { view, onViewChange, date, onDateChange, range, today, nowMs, timeZone, use24h } = props
-  const { habits, olderHabits, demo = false, onOpenEvent } = props
+  const { habits, olderHabits, demo = false, proposed, onAdd, onDrop } = props
   const insets = useSafeAreaInsets()
   const { color } = useTheme()
   const { fontScale } = useWindowDimensions()
@@ -56,7 +57,13 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
     (direction: 1 | -1) => goTo(stepDate(view, date, direction), view),
     [goTo, view, date],
   )
-  const swipeHandlers = useSwipe(step)
+  const { handlers: swipeHandlers, press } = useSwipe(step)
+  const { onOpenEvent: openEvent, onAddAt: addAt } = props
+  const onOpenEvent = useCallback(
+    (event: ScheduleEvent) => press(() => openEvent(event)),
+    [press, openEvent],
+  )
+  const onAddAt = useCallback((slot: Slot) => press(() => addAt(slot)), [press, addAt])
 
   function goToToday(): void {
     placeRef.current = null
@@ -125,6 +132,9 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
             openings={openings}
             refreshControl={refreshControl}
             onOpenEvent={onOpenEvent}
+            onAddAt={onAddAt}
+            onDrop={onDrop}
+            proposed={proposed}
           />
           {ready ? null : <Loading gutter={gutter} />}
         </View>
@@ -191,6 +201,7 @@ export function CalendarScreen(props: CalendarProps): ReactElement {
         onPickDate={() => setPicking(true)}
         onStep={step}
         onToday={goToToday}
+        onAdd={onAdd}
         demo={demo}
       />
       <ViewSwitch view={view} onViewChange={onViewChange} />

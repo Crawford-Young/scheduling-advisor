@@ -1,8 +1,8 @@
 // The questions before a change, a move or a delete of an event, the sending, and the answer.
-// A form asks through `useChangeQuestions` and shows `ChangeQuestion` in its place; a drop, which
-// has no screen of its own, is a `ChangeSheet`.
+// All ask through `useChangeQuestions`. A form shows `ChangeQuestion` in its place; a drop and a
+// delete, which have no form, a `ChangeSheet`.
 
-import { useEffect, useEffectEvent, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { Text, View } from 'react-native'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
@@ -22,7 +22,7 @@ import { formatDayLabel, localDateOf } from '@/pure/days'
 import { refusalText } from '@/pure/refusal-text'
 import type { EventChanges, EventDetail, SeriesDeletePreview, WriteScope } from '@/pure/types'
 import { unknownText } from '@/pure/unknown-text'
-import { Sheet, SheetHost } from './Sheet'
+import { Sheet } from './Sheet'
 
 type Scope = WriteScope['scope']
 
@@ -66,8 +66,9 @@ export interface ChangeQuestions {
 }
 
 export interface ChangeAnswers {
-  readonly onSaved: (event: EventDetail) => void
-  readonly onDeleted: () => void
+  /** The next change may be asked for right here. */
+  readonly onSaved?: (event: EventDetail) => void
+  readonly onDeleted?: () => void
   /** Nothing was written, and the event is this now. The stage says so too. */
   readonly onChangedElsewhere?: (event: EventDetail) => void
 }
@@ -93,14 +94,15 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
     }
   }, [])
 
-  /** One call at a time; kept as it is for `retry`. */
-  function send(hasAsked: boolean, call: () => Promise<void>): void {
+  /** One call at a time; kept as it is for `retry`. It gives what its answer leads to. */
+  function send(hasAsked: boolean, call: () => Promise<() => void>): void {
     const run = (isAnswer: boolean): void => {
       if (locked.current) return
       locked.current = true
       setStage({ name: 'sending', asked: isAnswer })
-      void call().finally(() => {
+      void call().then((answered) => {
         locked.current = false
+        if (isShown.current) answered()
       })
     }
     again.current = () => run(true)
@@ -119,10 +121,10 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
     const action = changes === null ? 'delete' : 'edit'
     if (answer.outcome === 'saved') {
       end('Event saved')
-      answers.onSaved(answer.event)
+      answers.onSaved?.(answer.event)
     } else if (answer.outcome === 'deleted') {
       end('Event deleted')
-      answers.onDeleted()
+      answers.onDeleted?.()
     } else if (answer.outcome === 'changed_elsewhere') {
       setStage({ name: 'changed_elsewhere', event: answer.event })
       answers.onChangedElsewhere?.(answer.event)
@@ -142,12 +144,15 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
       const answer = await (request === null
         ? writes.remove(event.id, query)
         : writes.edit(event.id, request))
-      if (!isShown.current) return
       const isFixedByNow = answer.outcome === 'refused' && answer.code === 'event_fixed'
-      if (!isFixedByNow || allowFixed) finish(of, answer)
+      if (!isFixedByNow || allowFixed) return () => finish(of, answer)
       // It became fixed after the person saw it, so they are asked now.
-      else if (changes === null) setStage({ name: 'delete', scope, fixed: true, preview: null })
-      else setStage({ name: 'fixed', scope })
+      return () =>
+        setStage(
+          changes === null
+            ? { name: 'delete', scope, fixed: true, preview: null }
+            : { name: 'fixed', scope },
+        )
     })
   }
 
@@ -157,10 +162,14 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
       if (answer.outcome === 'loaded') {
         const { preview } = answer
         const fixed = event.fixed || preview.fixed
-        setStage({ name: 'delete', scope: 'series', fixed, preview })
-      } else if (answer.outcome === 'refused') {
-        setStage({ name: 'refused', text: refusalText(answer.code, 'preview') })
-      } else setStage({ name: 'unknown', text: unknownText(answer.kind, 'preview') })
+        return () => setStage({ name: 'delete', scope: 'series', fixed, preview })
+      }
+      if (answer.outcome === 'refused') {
+        const text = refusalText(answer.code, 'preview')
+        return () => setStage({ name: 'refused', text })
+      }
+      const text = unknownText(answer.kind, 'preview')
+      return () => setStage({ name: 'unknown', text })
     })
   }
 
@@ -348,36 +357,25 @@ export function ChangeQuestion(props: ChangeQuestionProps): ReactElement | null 
   return <Question key={stage.name} {...words()} />
 }
 
+/** Whether there is something to ask or to say: not for a change that is sent without a question. */
+export function isOnShow(stage: Stage | null): boolean {
+  return stage !== null && (stage.name !== 'sending' || stage.asked)
+}
+
 export interface ChangeSheetProps extends EventClock {
-  readonly event: AskedEvent
-  /** Of `changesOf(event, draft)`; null deletes. Read once: mount a new one for the next change. */
-  readonly changes: EventChanges | null
-  readonly onSaved: (event: EventDetail) => void
-  readonly onDeleted?: () => void
+  readonly questions: ChangeQuestions
   /** Cancelled, or closed after an answer that saved nothing: the event is where it was. */
   readonly onCancel: () => void
 }
 
-/**
- * A change that has no screen of its own, such as a drop. It starts at once, and nothing is on
- * show while there is nothing to ask or to say. Not beside another `SheetHost`.
- */
-export function ChangeSheet(props: ChangeSheetProps): ReactElement | null {
-  const { event, changes, onSaved, onDeleted = () => undefined, onCancel, ...clock } = props
-  const questions = useChangeQuestions({ onSaved, onDeleted })
-  const { stage } = questions
-  const start = useEffectEvent(() => questions.ask(event, changes))
-  useEffect(() => start(), [])
-
-  if (stage === null || (stage.name === 'sending' && !stage.asked)) return null
+/** A change that has no form of its own. In a `SheetHost`, while it `isOnShow`. */
+export function ChangeSheet({ questions, onCancel, ...clock }: ChangeSheetProps): ReactElement {
   const leave = (): void => {
-    if (stage.name !== 'sending') onCancel()
+    if (questions.stage?.name !== 'sending') onCancel()
   }
   return (
-    <SheetHost>
-      <Sheet onClose={leave}>
-        <ChangeQuestion {...clock} questions={questions} onCancel={onCancel} />
-      </Sheet>
-    </SheetHost>
+    <Sheet onClose={leave}>
+      <ChangeQuestion {...clock} questions={questions} onCancel={onCancel} />
+    </Sheet>
   )
 }

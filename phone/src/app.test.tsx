@@ -1,3 +1,4 @@
+import 'react-native-gesture-handler/jestSetup'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { act, screen, userEvent } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
@@ -6,6 +7,9 @@ import { useFonts } from 'expo-font'
 import * as SplashScreen from 'expo-splash-screen'
 import { useSession } from '@/data/session-store'
 import { colors, rgb } from '@/theme/tokens'
+
+// The router's stand-in leaves out what the gestures of the calendar ask for.
+Object.assign(jest.requireMock<object>('react-native-reanimated'), { isSharedValue: () => false })
 
 jest.mock('expo-font', () => ({
   ...jest.requireActual<typeof import('expo-font')>('expo-font'),
