@@ -7,6 +7,9 @@ const app = {
     // The package sends React Native to its ES module build, which Jest does not load on Node 22.
     '^lucide-react-native$':
       '<rootDir>/node_modules/lucide-react-native/dist/cjs/lucide-react-native.js',
+    // Its native half is missing in Jest; the package ships this stand-in.
+    '^@react-native-async-storage/async-storage$':
+      '<rootDir>/node_modules/@react-native-async-storage/async-storage/jest/async-storage-mock.js',
     '\\.css$': '<rootDir>/test/style-stub.js',
     '^@/(.*)$': '<rootDir>/src/$1',
   },
@@ -22,6 +25,8 @@ const lintRules = {
 
 /** @type {import('jest').Config} */
 module.exports = {
+  // The first render of the whole app also compiles it, which a busy machine takes over 5 s for.
+  testTimeout: 30_000,
   projects: [app, lintRules],
   collectCoverageFrom: [
     '<rootDir>/src/**/*.{ts,tsx}',

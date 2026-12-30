@@ -11,6 +11,12 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/theme/`: the one typed source of colours, radii, motion and fonts. `tailwind.config.ts`
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
+- `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
+  of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
+  `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
+- `src/data/`: the one interface the screens read from. `src/demo/`: made-up data that answers as
+  the API would. `src/storage/`: the key-value store and the week cache.
+- `src/config.ts`: the API's address.
 
 ## Commands
 
