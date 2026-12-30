@@ -1,11 +1,11 @@
 import { memo, type ReactElement } from 'react'
 import { Text, useWindowDimensions, View } from 'react-native'
 import { Check, Pause, Play, SkipForward } from 'lucide-react-native'
+import { Button } from '@/components/Button'
 import { ExerciseDiagram } from '@/components/ExerciseDiagram'
 import { formatDose, formatSeconds } from '@/pure/format-dose'
 import { formatClock, type TimerReading } from '@/pure/session-timer'
 import type { CircuitPart, Diagram, PlanItem } from '@/pure/types'
-import { ActionButton } from './ActionButton'
 import {
   countText,
   currentPartId,
@@ -124,7 +124,8 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
   const pair = (): ReactElement => {
     if (isDone) {
       return (
-        <ActionButton
+        <Button
+          size="large"
           label="Mark not done"
           look="outline"
           className={share}
@@ -138,14 +139,16 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
         item.dose.kind === 'sets' ? 'Skip' : nextStepText(item.dose, reading.segmentIndex)
       return (
         <>
-          <ActionButton
+          <Button
+            size="large"
             label={isPaused ? 'Resume' : 'Pause'}
             look="outline"
             icon={isPaused ? Play : Pause}
             className={share}
             onPress={() => act({ type: isPaused ? 'resume' : 'pause' })}
           />
-          <ActionButton
+          <Button
+            size="large"
             label={skipText}
             look="solid"
             icon={skipText === 'Skip' ? SkipForward : Check}
@@ -158,13 +161,15 @@ function Buttons({ item, isDone, reading, act }: ExerciseCardProps): ReactElemen
     const isCounted = item.dose.kind === 'sets'
     return (
       <>
-        <ActionButton
+        <Button
+          size="large"
           label={isCounted ? 'All sets done' : 'Mark done'}
           look="outline"
           className={share}
           onPress={() => act({ type: 'markDone' })}
         />
-        <ActionButton
+        <Button
+          size="large"
           label={isCounted ? 'Set done' : 'Start'}
           look="solid"
           icon={isCounted ? Check : Play}

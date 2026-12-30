@@ -201,6 +201,7 @@ describe('a session', () => {
     await openApp()
     await userEvent.press(screen.getByRole('button', { name: spoken('Calendar') }))
     await testRouter.push('/session/e1')
+    await settle()
     expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
 
     await userEvent.press(screen.getByRole('button', { name: 'Go back' }))

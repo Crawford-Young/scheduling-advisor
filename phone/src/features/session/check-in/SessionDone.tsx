@@ -1,16 +1,28 @@
 import type { ReactElement } from 'react'
-import { ScrollView, Text, View } from 'react-native'
+import { Image, ScrollView, Text, View } from 'react-native'
 import { Check } from 'lucide-react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Button } from '@/components/Button'
+import { StepGlyph } from '@/components/StepGlyph'
+import type { NextOfHabit, NextUp } from '@/pure/after-check-in'
 import type { WeekProgress } from '@/pure/today'
 import type { Answer } from '@/pure/types'
 import { useTheme } from '@/theme/useTheme'
-import { BigButton } from './CheckInScreen'
+import avatar from '../../../../assets/cy-avatar.png'
 import { Confetti } from './Confetti'
 
-const BADGE_SIZE = 96
-const BADGE_ICON_SIZE = 44
-const CIRCLE_SIZE = 40
+const AVATAR_SIZE = 144
+const AVATAR_BORDER = 1
+/** The picture sits a little low in its round frame. */
+const PICTURE = {
+  width: AVATAR_SIZE - 2 * AVATAR_BORDER,
+  height: AVATAR_SIZE - 2 * AVATAR_BORDER,
+  transform: [{ translateY: 6 }],
+}
+const CIRCLE_SIZE = 44
+/** A weekday's name has to stay inside its circle. */
+const CIRCLE_TEXT_SCALE = 1.4
+const NEXT_ICON_BOX = 44
 const CIRCLE_ICON_SIZE = 20
 const FOOTER_PADDING = 12
 /** The count's text ends with this, and the heading has no room for it. */
@@ -20,8 +32,16 @@ const DELIVERY = {
   sent: 'Your check-in is saved.',
   waiting: "Saved on this phone. It will be sent when you're online.",
 } as const
+const KEPT_NEWER = 'This event already had a newer check-in, and that one stays.'
 
-function WeekCircles({ segments, filled }: { readonly segments: number; readonly filled: number }) {
+interface WeekCirclesProps {
+  readonly segments: number
+  readonly filled: number
+  /** The weekday of the next one, for the first open circle. */
+  readonly day: string | null
+}
+
+function WeekCircles({ segments, filled, day }: WeekCirclesProps): ReactElement {
   const { color } = useTheme()
 
   return (
@@ -41,9 +61,18 @@ function WeekCircles({ segments, filled }: { readonly segments: number; readonly
           <View
             key={index}
             testID="circle-open"
-            className="rounded-full border-2 border-dashed border-input"
+            className="items-center justify-center rounded-full border-2 border-dashed border-input"
             style={{ width: CIRCLE_SIZE, height: CIRCLE_SIZE }}
-          />
+          >
+            {index === filled && day !== null ? (
+              <Text
+                maxFontSizeMultiplier={CIRCLE_TEXT_SCALE}
+                className="font-sans text-[13px] leading-[18px] text-muted-foreground"
+              >
+                {day}
+              </Text>
+            ) : null}
+          </View>
         ),
       )}
     </View>
@@ -55,10 +84,14 @@ export interface SessionDoneProps {
   readonly answer: Answer
   /** The week's count with this check-in in it. */
   readonly progress: WeekProgress | null
-  /** What comes next and when, or null for nothing. */
-  readonly next: string | null
+  /** When the habit comes again. */
+  readonly again: NextOfHabit | null
+  /** What is next today. */
+  readonly next: NextUp | null
   /** Whether the check-in reached the server or waits on the phone. */
   readonly delivery: keyof typeof DELIVERY
+  /** The event had a newer check-in, and `answer` is that one's. */
+  readonly keptNewer?: boolean
   readonly onClose: () => void
 }
 
@@ -66,12 +99,13 @@ export interface SessionDoneProps {
 export function SessionDone({
   answer,
   progress,
+  again,
   next,
   delivery,
+  keptNewer = false,
   onClose,
 }: SessionDoneProps): ReactElement {
   const insets = useSafeAreaInsets()
-  const { color } = useTheme()
   const did = answer === 'did'
   const praise =
     progress === null ? "That's done" : `That's ${progress.text.replace(WEEK_ENDING, '')}`
@@ -82,15 +116,12 @@ export function SessionDone({
         {did ? <Confetti /> : null}
         <View
           aria-hidden
-          className={`items-center justify-center self-center rounded-full border ${
-            did ? 'border-accent bg-accent-subtle' : 'border-border bg-surface-raised'
+          className={`self-center overflow-hidden rounded-full bg-surface ${
+            did ? 'border-accent' : 'border-input'
           }`}
-          style={{ width: BADGE_SIZE, height: BADGE_SIZE }}
+          style={{ width: AVATAR_SIZE, height: AVATAR_SIZE, borderWidth: AVATAR_BORDER }}
         >
-          <Check
-            size={BADGE_ICON_SIZE}
-            color={color(did ? 'accent-subtle-foreground' : 'muted-foreground')}
-          />
+          <Image source={avatar} accessible={false} style={PICTURE} />
         </View>
         <Text
           accessibilityRole="header"
@@ -103,30 +134,55 @@ export function SessionDone({
             {progress.text}
           </Text>
         ) : null}
-        <Text
-          accessibilityLiveRegion="polite"
-          className="pt-1 text-center font-sans text-base text-muted-foreground"
-        >
-          {DELIVERY[delivery]}
-        </Text>
+        {again === null ? null : (
+          <Text className="pt-1 text-center font-sans text-base text-muted-foreground">
+            {again.text}
+          </Text>
+        )}
         {progress === null || progress.segments === null ? null : (
-          <WeekCircles segments={progress.segments} filled={progress.filled} />
+          <WeekCircles
+            segments={progress.segments}
+            filled={progress.filled}
+            day={again?.day ?? null}
+          />
         )}
         {next === null ? null : (
           <View
             accessible
-            className="mt-8 gap-0.5 rounded-xl border border-border bg-surface px-4 py-3"
+            accessibilityLabel={`Next, ${next.title}, ${next.timeText}`}
+            className="mt-8 flex-row items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-3"
           >
-            <Text className="font-sans text-[13px] leading-[18px] text-muted-foreground">Next</Text>
-            <Text className="font-sans-semibold text-base text-foreground">{next}</Text>
+            <View
+              className="items-center justify-center rounded-full bg-surface-raised"
+              style={{ width: NEXT_ICON_BOX, height: NEXT_ICON_BOX }}
+            >
+              <StepGlyph icon={next.icon} color="foreground" />
+            </View>
+            <View className="flex-1">
+              <Text className="font-sans text-[13px] leading-[18px] text-muted-foreground">
+                Next
+              </Text>
+              <Text className="font-sans-semibold text-base leading-[22px] text-foreground">
+                {next.title}
+              </Text>
+            </View>
+            <Text className="font-sans text-[13px] leading-[18px] text-muted-foreground">
+              {next.timeText}
+            </Text>
           </View>
         )}
       </ScrollView>
       <View
-        className="px-4"
+        className="gap-3 px-4"
         style={{ paddingTop: FOOTER_PADDING, paddingBottom: insets.bottom + FOOTER_PADDING }}
       >
-        <BigButton label="Back to Today" onPress={onClose} />
+        <Text
+          accessibilityLiveRegion="polite"
+          className="text-center font-sans text-[13px] leading-[18px] text-muted-foreground"
+        >
+          {keptNewer ? KEPT_NEWER : DELIVERY[delivery]}
+        </Text>
+        <Button size="large" label="Back to Today" onPress={onClose} />
       </View>
     </View>
   )

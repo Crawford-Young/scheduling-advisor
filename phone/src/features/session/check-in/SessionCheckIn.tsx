@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactElement } from 'react'
+import { Button } from '@/components/Button'
 import {
   applyWholeStatus,
   buildCheckInResults,
@@ -11,7 +12,7 @@ import type {
   PlanItem,
   SessionCheckIn as StoredCheckIn,
 } from '@/pure/types'
-import { BigButton, CheckInScreen, Problem, SectionTitle, type Scroller } from './CheckInScreen'
+import { CheckInScreen, Problem, SectionTitle, type Scroller } from './CheckInScreen'
 import { ChoiceRow } from './ChoiceRow'
 import { ExerciseFields, STATUS_CHOICES } from './ExerciseFields'
 import type { SaveSessionCheckIn } from './requests'
@@ -99,7 +100,7 @@ function build(
 
 export function SessionCheckIn({
   title,
-  items,
+  items: latestItems,
   routeId,
   saved,
   doneItemIds,
@@ -107,6 +108,8 @@ export function SessionCheckIn({
   onSave,
   onBack,
 }: SessionCheckInProps): ReactElement {
+  // Answers are matched to the steps by place, so the form stays with those it opened with.
+  const [items] = useState(latestItems)
   const [initial] = useState(() => initialEntries({ items, routeId, saved, doneItemIds }))
   const [entries, setEntries] = useState(initial)
   const [problems, setProblems] = useState(NO_PROBLEMS)
@@ -155,7 +158,12 @@ export function SessionCheckIn({
       footer={
         <>
           {failure === null ? null : <Problem text={failure} />}
-          <BigButton label={saving ? 'Saving' : 'Save'} disabled={saving} onPress={submit} />
+          <Button
+            size="large"
+            label={saving ? 'Saving' : 'Save'}
+            disabled={saving}
+            onPress={submit}
+          />
         </>
       }
     >

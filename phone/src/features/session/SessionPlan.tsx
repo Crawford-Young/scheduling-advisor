@@ -2,8 +2,8 @@ import { useCallback, useRef, type ReactElement, type ReactNode } from 'react'
 import { Pressable, ScrollView, Text, View, type ScrollViewInstance } from 'react-native'
 import { useReducedMotion } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Button } from '@/components/Button'
 import type { Plan, PlanRoute } from '@/pure/types'
-import { ActionButton } from './ActionButton'
 import { ExerciseCard } from './ExerciseCard'
 import { ExerciseRow } from './ExerciseRow'
 import { RoutePicker } from './RoutePicker'
@@ -11,12 +11,12 @@ import { chosenRoute, doneInOrder, isUntouched, setsDoneOf } from './run-state'
 import type { RunMoment } from './run-step'
 import { planSignature } from './run-store'
 import { SessionHeader, type SessionHeaderProps } from './SessionHeader'
+import { SessionSkeleton } from './SessionSkeleton'
 import type { SessionProps } from './types'
 import { useSessionRun, type RunIntent } from './useSessionRun'
 
 /** Space above the opened exercise when it scrolls into view. */
 const SCROLL_MARGIN = 12
-const SKELETON_ROWS = 4
 
 interface FrameProps {
   readonly session: SessionProps
@@ -38,22 +38,6 @@ function Frame({ session, progress, children }: FrameProps): ReactElement {
         progress={progress}
       />
       {children}
-    </View>
-  )
-}
-
-/** The shape of the list, still: nothing here moves. */
-function Loading(): ReactElement {
-  return (
-    <View
-      accessible
-      accessibilityRole="progressbar"
-      accessibilityLabel="Loading your session"
-      className="gap-5 px-4 pt-5"
-    >
-      {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-        <View key={index} className="h-12 rounded-lg bg-surface-raised" />
-      ))}
     </View>
   )
 }
@@ -141,7 +125,7 @@ function Running({ session, plan }: RunningProps): ReactElement {
   if (moment === null) {
     return (
       <Frame session={session} progress={null}>
-        <Loading />
+        <SessionSkeleton />
       </Frame>
     )
   }
@@ -177,7 +161,8 @@ function Running({ session, plan }: RunningProps): ReactElement {
         className="border-t border-border bg-background px-4 pt-3"
         style={{ paddingBottom: Math.max(bottom, SCROLL_MARGIN) }}
       >
-        <ActionButton
+        <Button
+          size="large"
           label="Finish and check in"
           look={state.openId === null ? 'solid' : 'outline'}
           onPress={finish}

@@ -1,8 +1,9 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 import type { ErrorCode, SaveCheckInRequest } from '@/api/contract'
+import { Button } from '@/components/Button'
 import type { ItemActual, ItemResult, PlanItem } from '@/pure/types'
-import { BigButton, CheckInScreen, SectionTitle } from './CheckInScreen'
+import { CheckInScreen, SectionTitle } from './CheckInScreen'
 import { ANSWER_CHOICES } from './DayCheckIn'
 import { STATUS_CHOICES } from './ExerciseFields'
 
@@ -92,7 +93,7 @@ export function CheckInRefused({
     <CheckInScreen
       heading="Check-in not accepted"
       subtitle={title}
-      footer={<BigButton label="OK" onPress={onClose} />}
+      footer={<Button size="large" label="OK" onPress={onClose} />}
     >
       <Text className="pt-2 font-sans text-base text-foreground">{reason ?? APP_FAULT}</Text>
       <SectionTitle text="What you entered" />

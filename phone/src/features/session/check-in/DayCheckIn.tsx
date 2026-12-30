@@ -1,8 +1,9 @@
 import { useState, type ReactElement } from 'react'
 import { View } from 'react-native'
+import { Button } from '@/components/Button'
 import { cleanText } from '@/pure/check-in-draft'
 import type { Answer, DayCheckIn as StoredCheckIn } from '@/pure/types'
-import { BigButton, CheckInScreen, Problem, SectionTitle } from './CheckInScreen'
+import { CheckInScreen, Problem, SectionTitle } from './CheckInScreen'
 import { ChoiceRow, type Choice } from './ChoiceRow'
 import { MAX_NOTE_LENGTH, type SaveDayCheckIn } from './requests'
 import { TextField } from './TextField'
@@ -54,7 +55,12 @@ export function DayCheckIn({ title, saved, nowMs, onSave, onBack }: DayCheckInPr
       footer={
         <>
           {failure === null ? null : <Problem text={failure} />}
-          <BigButton label={saving ? 'Saving' : 'Save'} disabled={saving} onPress={submit} />
+          <Button
+            size="large"
+            label={saving ? 'Saving' : 'Save'}
+            disabled={saving}
+            onPress={submit}
+          />
         </>
       }
     >

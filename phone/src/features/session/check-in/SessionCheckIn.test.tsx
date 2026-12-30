@@ -1,7 +1,8 @@
+import { useState, type ReactElement } from 'react'
 import { act, fireEvent, screen, userEvent, within } from '@testing-library/react-native'
 import * as ReactNative from 'react-native'
 import { AccessibilityInfo, Alert, BackHandler, ScrollView } from 'react-native'
-import type { SessionCheckIn as StoredCheckIn } from '@/pure/types'
+import type { PlanItem, SessionCheckIn as StoredCheckIn } from '@/pure/types'
 import { SessionCheckIn, type SessionCheckInProps } from './SessionCheckIn'
 import { PLANK, renderScreen, SQUAT, STEPS, TAP, TAP_MS, WALK } from './testing'
 
@@ -448,5 +449,47 @@ describe('large text', () => {
       flexDirection: 'column',
     })
     expect(screen.getByLabelText('Squat, set 1, reps')).toHaveStyle({ width: 104 })
+  })
+})
+
+describe('a plan that changes while the form is open', () => {
+  it.each([
+    ['a step added', [PLANK, SQUAT, WALK]],
+    ['two swapped', [WALK, SQUAT]],
+    ['one taken out', [WALK]],
+  ])('keeps and sends the steps it opened with: %s', async (_, later) => {
+    let reload: (items: readonly PlanItem[]) => void = () => undefined
+    function Reloading(): ReactElement {
+      const [items, setItems] = useState<readonly PlanItem[]>([SQUAT, WALK])
+      reload = setItems
+      return (
+        <SessionCheckIn
+          items={items}
+          routeId="full"
+          saved={null}
+          doneItemIds={[]}
+          nowMs={() => TAP_MS}
+          onSave={onSave}
+          onBack={onBack}
+        />
+      )
+    }
+    await renderScreen(<Reloading />)
+    await choose('Partly')
+    await choose('Done', SQUAT.name)
+    await choose('Skipped', WALK.name)
+    await type('Squat, set 1, reps', '7')
+
+    await act(async () => reload(later))
+
+    expect(screen.getByLabelText('Squat, set 1, reps')).toHaveDisplayValue('7')
+    await save()
+    const request = onSave.mock.calls[0]![0]
+    expect(request).toMatchObject({
+      results: [
+        { itemId: SQUAT.id, status: 'done' },
+        { itemId: WALK.id, status: 'skipped' },
+      ],
+    })
   })
 })

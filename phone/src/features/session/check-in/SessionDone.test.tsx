@@ -18,7 +18,8 @@ async function show(props: Partial<SessionDoneProps> = {}): Promise<void> {
     <SessionDone
       answer="did"
       progress={{ text: '2 of 3 this week', segments: 3, filled: 2 }}
-      next="Read a chapter at 7:15 PM"
+      again={{ text: 'The next one is on Thursday at 5:30 PM.', day: 'Thu' }}
+      next={{ title: 'Read a chapter', timeText: '7:15 PM', icon: 'repeat' }}
       delivery="sent"
       onClose={onClose}
       {...props}
@@ -46,7 +47,9 @@ describe('SessionDone', () => {
     expect(screen.getByRole('header', { name: "That's 2 of 3" })).toBeOnTheScreen()
     expect(circles('filled')).toBe(2)
     expect(circles('open')).toBe(1)
-    expect(screen.getByText('Read a chapter at 7:15 PM')).toBeOnTheScreen()
+    expect(screen.getByLabelText('Next, Read a chapter, 7:15 PM')).toBeOnTheScreen()
+    expect(screen.getByText('The next one is on Thursday at 5:30 PM.')).toBeOnTheScreen()
+    expect(screen.getByText('Thu', { includeHiddenElements: true })).toBeOnTheScreen()
   })
 
   it('leaves the circles out for a target too large to draw', async () => {
@@ -57,7 +60,7 @@ describe('SessionDone', () => {
   })
 
   it('has a plain line without a weekly count, and nothing for no next', async () => {
-    await show({ progress: null, next: null })
+    await show({ progress: null, again: null, next: null })
 
     expect(screen.getByRole('header', { name: "That's done" })).toBeOnTheScreen()
     expect(screen.queryByText('Next')).toBeNull()
@@ -81,6 +84,9 @@ describe('SessionDone', () => {
     await show({ delivery: 'waiting' })
     expect(screen.getByText(WAITING)).toBeOnTheScreen()
     expect(screen.queryByText('Your check-in is saved.')).toBeNull()
+
+    await show({ keptNewer: true })
+    expect(screen.getByText(/^This event already had a newer check-in/)).toBeOnTheScreen()
   })
 
   it('has a little confetti, hidden from the screen reader and from touches', async () => {

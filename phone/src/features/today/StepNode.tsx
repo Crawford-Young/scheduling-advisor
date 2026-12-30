@@ -1,19 +1,10 @@
 import type { ReactElement } from 'react'
 import { View } from 'react-native'
-import { Check, Circle, Dumbbell, Repeat, type LucideIcon } from 'lucide-react-native'
-import type { HabitStep, StepIcon, StepState } from '@/pure/today'
+import { StepGlyph } from '@/components/StepGlyph'
+import type { HabitStep, StepState } from '@/pure/today'
 import type { ColorToken } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
 import { nodeSize } from './path-line'
-
-const ICON_SIZE = 24
-
-const ICONS: Readonly<Record<StepIcon, LucideIcon>> = {
-  check: Check,
-  dumbbell: Dumbbell,
-  repeat: Repeat,
-  circle: Circle,
-}
 
 interface NodeLook {
   readonly fill: ColorToken
@@ -51,7 +42,6 @@ export interface StepNodeProps {
 export function StepNode({ step }: StepNodeProps): ReactElement {
   const { color } = useTheme()
   const { fill, edge, edgeWidth, icon } = LOOKS[step.state]
-  const Icon = ICONS[step.icon]
   const size = nodeSize(step.state)
 
   return (
@@ -68,7 +58,7 @@ export function StepNode({ step }: StepNodeProps): ReactElement {
         borderWidth: edgeWidth,
       }}
     >
-      <Icon size={ICON_SIZE} color={color(icon)} />
+      <StepGlyph icon={step.icon} color={icon} />
     </View>
   )
 }
