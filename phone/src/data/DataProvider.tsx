@@ -44,13 +44,14 @@ function seed(client: QueryClient, mode: CacheMode, cached: CachedWeek): void {
   const { week, profile, habits } = cached
   const { nowMs, timeZone } = readClock()
   const updatedAt = Date.parse(cached.savedAt)
-  const seeds: readonly (readonly [readonly string[], unknown])[] = [
-    [weekKey(mode, weekStartOf(week.to)), { ...week, askedAtMs: updatedAt, kept: true }],
-    [profileKey(mode), profile],
-    [habitsKey(mode), habits],
+  const habitsUpdatedAt = Date.parse(cached.habitsSavedAt ?? cached.savedAt)
+  const seeds: readonly (readonly [readonly string[], unknown, number])[] = [
+    [weekKey(mode, weekStartOf(week.to)), { ...week, askedAtMs: updatedAt, kept: true }, updatedAt],
+    [profileKey(mode), profile, updatedAt],
+    [habitsKey(mode), habits, habitsUpdatedAt],
   ]
-  for (const [key, data] of seeds) {
-    if (data !== null) client.setQueryData(key, data, { updatedAt })
+  for (const [key, data, at] of seeds) {
+    if (data !== null) client.setQueryData(key, data, { updatedAt: at })
   }
   const isOfToday =
     updatedAt <= nowMs &&

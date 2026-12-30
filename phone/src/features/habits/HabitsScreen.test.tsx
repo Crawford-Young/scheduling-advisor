@@ -1,8 +1,18 @@
 import { fireEvent, render, screen } from '@testing-library/react-native'
+import { AccessibilityInfo } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import type { Habit } from '@/pure/types'
 import { HabitsScreen } from './HabitsScreen'
 import type { HabitsProps } from './types'
+
+// Stand-ins that can be told apart.
+jest.mock('lucide-react-native', () => {
+  const { View } = jest.requireActual<typeof import('react-native')>('react-native')
+  return {
+    Check: () => <View testID="icon-check" />,
+    Repeat: () => <View testID="icon-repeat" />,
+  }
+})
 
 const METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -40,6 +50,7 @@ async function renderScreen(over: Partial<HabitsProps> = {}): Promise<HabitsProp
     refreshing: false,
     refresh: jest.fn(),
     today: '2027-01-05',
+    nowMs: Date.parse('2027-01-05T17:00:00.000Z'),
     timeZone: 'UTC',
     use24h: false,
     ...over,
@@ -76,6 +87,37 @@ describe('HabitsScreen', () => {
     expect(screen.getAllByTestId('unmet', { includeHiddenElements: true })).toHaveLength(1)
   })
 
+  it('puts a check icon on the met habit and the repeat icon on the other', async () => {
+    await renderScreen({ habits: week([LETTER]) })
+
+    expect(screen.getByTestId('icon-check', { includeHiddenElements: true })).toBeOnTheScreen()
+    expect(screen.queryByTestId('icon-repeat', { includeHiddenElements: true })).toBeNull()
+  })
+
+  it('writes the next time on a 24 hour clock when asked', async () => {
+    await renderScreen({ use24h: true })
+
+    expect(screen.getByText('Next: Thursday at 18:00')).toBeOnTheScreen()
+  })
+
+  it('leaves out a next time that has passed', async () => {
+    await renderScreen({
+      habits: week([PLANTS]),
+      nowMs: Date.parse('2027-01-07T19:00:00.000Z'),
+      today: '2027-01-07',
+    })
+
+    expect(screen.queryByText(/^Next:/)).toBeNull()
+  })
+
+  it('keeps the rows below the status bar', async () => {
+    await renderScreen()
+
+    const scroll = screen.getByTestId('habits-scroll')
+    expect(scroll.parent).toHaveStyle({ paddingTop: METRICS.insets.top })
+    expect(scroll.props.contentContainerStyle).toBeUndefined()
+  })
+
   it('draws no bars over a target of seven', async () => {
     await renderScreen({ habits: week([{ ...PLANTS, weeklyTarget: 8 }]) })
 
@@ -91,22 +133,22 @@ describe('HabitsScreen', () => {
   })
 
   it('shows a skeleton while the first load runs', async () => {
-    await renderScreen({ status: 'loading', habits: null, loadedAtMs: null })
+    await renderScreen({ status: 'loading', habits: null })
 
     expect(screen.getByLabelText('Loading your habits')).toBeOnTheScreen()
     expect(screen.queryByText('Try again')).toBeNull()
   })
 
   it('offers to try again when nothing could be loaded', async () => {
-    const props = await renderScreen({ status: 'error', habits: null, loadedAtMs: null })
+    const props = await renderScreen({ status: 'error', habits: null })
 
-    expect(screen.getByText("Your habits didn't load.")).toBeOnTheScreen()
+    expect(screen.getByText('Your habits did not load.')).toBeOnTheScreen()
     await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
     expect(props.retry).toHaveBeenCalledTimes(1)
   })
 
   it('says it is offline when nothing was loaded for that reason', async () => {
-    await renderScreen({ status: 'error', habits: null, stale: 'offline', loadedAtMs: null })
+    await renderScreen({ status: 'error', habits: null, stale: 'offline' })
 
     expect(screen.getByText("You're offline and your habits aren't saved yet.")).toBeOnTheScreen()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeOnTheScreen()
@@ -121,20 +163,29 @@ describe('HabitsScreen', () => {
   it('says it is offline and when the list was loaded', async () => {
     await renderScreen({ stale: 'offline' })
 
-    expect(screen.getByText('Offline. Showing what loaded at 4:52 PM.')).toBeOnTheScreen()
+    expect(screen.getByText('Offline. Loaded at 4:52 PM.')).toBeOnTheScreen()
     expect(screen.getByText('Water the plants')).toBeOnTheScreen()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
-  it('says an update failed and when the list was loaded', async () => {
-    await renderScreen({ stale: 'failed' })
+  it('says an update failed, with a way to try again', async () => {
+    const props = await renderScreen({ stale: 'failed' })
 
-    expect(screen.getByText("Couldn't update. Showing what loaded at 4:52 PM.")).toBeOnTheScreen()
+    expect(screen.getByText('Could not refresh. Loaded at 4:52 PM.')).toBeOnTheScreen()
+    await fireEvent.press(screen.getByRole('button', { name: 'Try again' }))
+    expect(props.refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves the time out when it is not known', async () => {
-    await renderScreen({ stale: 'offline', loadedAtMs: null })
+  it.each([
+    [{ status: 'ready', stale: 'offline' }, 'Offline. Loaded at 4:52 PM.'],
+    [{ status: 'ready', stale: 'failed' }, 'Could not refresh. Loaded at 4:52 PM.'],
+    [{ status: 'error', habits: null, stale: 'failed' }, 'Your habits did not load.'],
+  ] as const)('says %o out loud', async (over, text) => {
+    const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    say.mockClear()
+    await renderScreen(over)
 
-    expect(screen.getByText('Offline. Showing what loaded before.')).toBeOnTheScreen()
+    expect(say).toHaveBeenCalledWith(text)
   })
 
   it('refreshes on a pull', async () => {

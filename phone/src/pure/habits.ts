@@ -14,7 +14,8 @@ export interface HabitRow {
   readonly progress: WeekProgress
   /** Whether the week's target is reached. */
   readonly met: boolean
-  readonly nextText: string
+  /** Null when the next start has passed. */
+  readonly nextText: string | null
   /** The whole row as one sentence, for a screen reader. */
   readonly label: string
 }
@@ -28,6 +29,7 @@ export interface HabitsInput {
   readonly habits: Habits
   /** YYYY-MM-DD in `timeZone`. */
   readonly today: string
+  readonly nowMs: number
   readonly timeZone: string
   readonly use24h: boolean
 }
@@ -66,9 +68,11 @@ function dayText(date: string, today: string): string {
   return isNear ? title.slice(0, title.indexOf(',')) : title
 }
 
-function nextTextOf({ nextStartAt }: Habit, input: HabitsInput): string {
+function nextTextOf({ nextStartAt }: Habit, input: HabitsInput): string | null {
   if (nextStartAt === null) return 'Nothing planned next'
-  const { today, timeZone, use24h } = input
+  const { today, nowMs, timeZone, use24h } = input
+  // A list kept from before can name a time that is over by now.
+  if (nowMs > Date.parse(nextStartAt)) return null
   const day = dayText(localDateOf(nextStartAt, timeZone), today)
   return `Next: ${day} at ${formatTime(nextStartAt, timeZone, use24h)}`
 }
@@ -79,24 +83,11 @@ function rowFor(habit: Habit, input: HabitsInput): HabitRow {
   const week = isThisWeek(input) ? 'this week' : 'that week'
   const progress = weekProgress(habit.completedThisWeek, target, week)
   const nextText = nextTextOf(habit, input)
-  const next = nextText.charAt(0).toLowerCase() + nextText.slice(1)
-  const label = `${habit.title}: ${met ? 'done, ' : ''}${progress.text}, ${next}.`
+  const next = nextText === null ? '' : `, ${nextText.charAt(0).toLowerCase()}${nextText.slice(1)}`
+  const label = `${habit.title}: ${met ? 'done, ' : ''}${progress.text}${next}.`
   return { id: habit.id, title: habit.title, progress, met, nextText, label }
 }
 
 export function buildHabits(input: HabitsInput): HabitsView {
   return { line: lineFor(input), rows: input.habits.habits.map((habit) => rowFor(habit, input)) }
-}
-
-/** "4:52 PM", with the day when it was not today. */
-export function loadedText(
-  loadedAtMs: number,
-  today: string,
-  timeZone: string,
-  use24h: boolean,
-): string {
-  const instant = new Date(loadedAtMs).toISOString()
-  const time = formatTime(instant, timeZone, use24h)
-  const date = localDateOf(instant, timeZone)
-  return date === today ? time : `${time} on ${formatDayTitle(date)}`
 }

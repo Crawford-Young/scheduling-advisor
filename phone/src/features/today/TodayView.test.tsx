@@ -136,6 +136,21 @@ describe('the path', () => {
     expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
   })
 
+  it.each([
+    ['older than the week', { habitsAreOlder: true }],
+    ['of an earlier week', { habitsAreOlder: false, earlier: true }],
+  ])('leaves the counts out when the habits are %s', async (_, { habitsAreOlder, ...rest }) => {
+    const habits = makeHabits({ id: 'strength', weeklyTarget: 3, completedThisWeek: 1 })
+    const old = { ...habits, weekStart: '2026-12-27', weekEnd: '2027-01-02' }
+    await show({
+      events: [makeEvent('strength', at('17:30'))],
+      habits: 'earlier' in rest ? old : habits,
+      habitsAreOlder,
+    })
+
+    expect(screen.queryByText(/this week/)).toBeNull()
+  })
+
   it('leaves the bars out for a large target', async () => {
     await show({
       events: [STRENGTH],
