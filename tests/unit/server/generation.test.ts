@@ -768,6 +768,19 @@ describe('planSeriesGeneration', () => {
     expect(starts).not.toContain('2026-01-19T10:00:00.000Z')
   })
 
+  it('counts no row it is told to leave out: its day still gets its own', async () => {
+    const onMonday = { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: true }
+    const starts = async (leftOut?: ReadonlySet<string>): Promise<string[]> => {
+      mockSelectWhere.mockResolvedValueOnce([{ ...onMonday, id: 'from-tuesday' }])
+      const options = { skipFixedDays: true, leftOut }
+      return startsOf((await planSeriesGeneration(makeSeriesRow(), now, undefined, options)).rows)
+    }
+
+    expect(await starts()).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(await starts(new Set(['another']))).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(await starts(new Set(['from-tuesday']))).toContain('2026-01-12T10:00:00.000Z')
+  })
+
   it('with replacing and keepFixed false, a fixed row is removed too: its day is rebuilt', async () => {
     mockSelectWhere.mockResolvedValueOnce([
       { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true },

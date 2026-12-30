@@ -82,6 +82,7 @@ const NOW = new Date('2026-01-05T09:30:00.000Z')
 /** A start on a zone's clock, as sent, and the offsets and instants bound for it. */
 const ON_CLOCK =
   '(("events"."start_at" at time zone \'UTC\') + (?::int[])[width_bucket("events"."start_at", ?::timestamptz[])] * interval \'1 second\')'
+const MOVED_FROM_ON_CLOCK = ON_CLOCK.replaceAll('"start_at"', '"moved_from_at"')
 const clockParams = (zone: string): unknown[] =>
   new PgDialect().sqlToQuery(zoneClock(zone)(sql``)).params
 const STAMP = '2026-01-01 00:00:00+00'
@@ -214,8 +215,16 @@ describe('the weekday-scoped rule change’s DELETE (cybond-specs#46)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and (extract(dow from ${ON_CLOCK}) = ? and "events"."series_slot" in (?)))`,
-        params: [...UPCOMING_PENDING_PARAMS, false, ...clockParams('Europe/Berlin'), 1, 0],
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED} and ${NO_CHECK_IN} and ((extract(dow from ${ON_CLOCK}) = ? and ("events"."moved_from_at" is null or coalesce(extract(dow from ${MOVED_FROM_ON_CLOCK}) = ?, false))) and "events"."series_slot" in (?)))`,
+        params: [
+          ...UPCOMING_PENDING_PARAMS,
+          false,
+          ...clockParams('Europe/Berlin'),
+          1,
+          ...clockParams('Europe/Berlin'),
+          1,
+          0,
+        ],
       },
     ])
   })

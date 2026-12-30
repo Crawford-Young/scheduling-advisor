@@ -259,6 +259,21 @@ describe('updateSeriesFor on a series with several times a day', () => {
     expect(writtenJson('day_variants')).toEqual([wednesdays])
   })
 
+  it('moving a time removes its rows on every day, and those past the stored end', async () => {
+    stores({ series: { until: '2026-02-20 00:00:00+00' } })
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      slots: [{ ...evening, startMinutes: SIX_PM + 60 }],
+      expectedSlots: [evening],
+    })
+
+    expect(result).toHaveProperty('data')
+    const [removal] = sent('delete from "events"')
+    expect(removal!.sql).toContain('("events"."series_slot" in (?) or "events"."start_at" > ?)')
+    expect(removal!.sql).not.toContain('extract(dow from ')
+  })
+
   it('writes a time’s new title on the rows of that time alone', async () => {
     const result = await updateSeriesFor(USER, {
       id: SERIES,
@@ -605,14 +620,14 @@ describe('"Every <Weekday>" on a series with several times a day', () => {
     expect(removal!.params).toEqual(expect.arrayContaining([WEDNESDAY, evening.slot]))
   })
 
-  it('rebuilds every weekday when an upcoming row is of a time the day has not', async () => {
+  it('rebuilds that weekday alone beside a row of a time the day has not', async () => {
     const stray = { ...EDITED, start_at: '2026-01-14 12:00:00+00', series_slot: 9 }
     stores({ upcoming: [EDITED, stray] })
 
     const result = await moveTo('2026-01-07T19:00:00.000Z', '2026-01-07T19:30:00.000Z')
 
     expect(result).toEqual({ data: { weekday: WEDNESDAY } })
-    expect(sent('delete from "events"')[0]!.sql).not.toContain('extract(dow from ')
+    expect(sent('delete from "events"')[0]!.sql).toContain('extract(dow from ')
     expect(sent('delete from "events"')[0]!.sql).toContain('"events"."series_slot" in (?)')
   })
 

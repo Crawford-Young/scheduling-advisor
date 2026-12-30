@@ -243,6 +243,8 @@ export interface GenerationOptions {
   readonly onlyWeekday?: number
   /** A slot-scoped rule edit (cybond-specs#58): only these slots are planned. */
   readonly onlySlots?: readonly number[]
+  /** The ids of rows the plan does not count: they stay beside what it makes. */
+  readonly leftOut?: ReadonlySet<string>
 }
 
 /**
@@ -281,7 +283,10 @@ export async function planSeriesGeneration(
   options: GenerationOptions,
 ): Promise<GenerationPlan> {
   const existingRows: readonly WindowRow[] = await db
-    .select({ ...windowColumns(), ...(options.replacing && { id: events.id }) })
+    .select({
+      ...windowColumns(),
+      ...((options.replacing ?? options.leftOut) && { id: events.id }),
+    })
     .from(events)
     .where(
       and(
@@ -445,7 +450,7 @@ function planFromRows(
   }
   const keptAllDaySpans: KeptSpan[] = [...(options.keptAllDaySpans ?? [])]
   for (const row of existingRows) {
-    if (row.startAt === null) continue
+    if (row.startAt === null || (row.id !== undefined && options.leftOut?.has(row.id))) continue
     const origin = plannedOrigin(row)
     // Read only for the day it came from: it stands outside the window.
     const elsewhere = row.startAt < window.from || row.startAt >= window.to

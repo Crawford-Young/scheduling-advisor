@@ -14,6 +14,7 @@ import {
   gt,
   gte,
   inArray,
+  isNull,
   lte,
   max,
   ne,
@@ -80,6 +81,7 @@ import {
   skippedDays,
   zonedWallClock,
   type GenerationWindow,
+  type KeptSlotStart,
 } from '@/lib/series-generation'
 import type { SessionPairing } from '@/lib/series-match'
 import { SHARING_FIELDS } from '@/lib/series-merge'
@@ -126,7 +128,7 @@ import {
 } from '@/server/core/shared-blocks'
 import { openedSharing, withChoices, type ChoiceWrites } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
-import { planSeriesGeneration } from '@/server/generation'
+import { planSeriesGeneration, type GenerationOptions } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
 import { chunks } from '@/server/guarded-generation'
 import { lockPerson } from '@/server/person-lock'
@@ -1821,36 +1823,135 @@ function sharingAsRead(
     .from(standing)
 }
 
+/** The sessions moved by hand onto the weekday a save rebuilds, and off it. */
+interface MovedSessions {
+  /** Those of another weekday that stand on it: they stay, and hold none of its times. */
+  readonly movedIn: ReadonlySet<string>
+  /** Of those, the ones with no `moved_from_at` to tell them by. */
+  readonly unrecorded: readonly string[]
+  /** Its own that stand on another day, by id (`movedOffAsRead`). */
+  readonly movedOff: readonly string[]
+  /** The days those are the session of, which get no second one. */
+  readonly keptSlotStarts: readonly KeptSlotStart[]
+  /**
+   * The start the edited session was moved from, on another weekday. Saved, it is
+   * the session of the day it stands on, so that day gets its own again.
+   */
+  readonly formerStart: Date | null
+}
+
+const NONE_MOVED: MovedSessions = {
+  movedIn: new Set(),
+  unrecorded: [],
+  movedOff: [],
+  keptSlotStarts: [],
+  formerStart: null,
+}
+
 /**
- * Whether every row the rebuild's DELETE would remove on any weekday
- * (`removable`), and the edited row itself, stands on its stored slot
- * (`onStoredSlot`). A removable row that does not was moved on its own: to
- * another weekday a weekday-scoped DELETE would miss it, onto the edited
- * weekday it would remove it. An edited row that does not may have come from
- * another weekday, which then needs its occurrence back. Either way only the
- * whole rebuild is safe. Kept rows (fixed on their own, linked, checked in)
- * are never read: they keep their time whichever rebuild runs.
+ * The `MovedSessions` of `weekday` among `later`, the rows of `current`. A session is
+ * the one of the day it was moved from (`moved_from_at`); with none stored, of the
+ * day it stands on, unless it is off its time there beside another of that time. A
+ * day some other session of the same time also stands for is not kept: that one is
+ * rebuilt like any.
  */
-async function upcomingOnPattern(
+async function movedAcross(
   current: SeriesRow,
-  userId: string,
+  later: SQL,
   removable: SQL,
+  clock: ZoneClock,
+  weekday: number,
+  now: Date,
   edited: EditedOccurrence | undefined,
-): Promise<boolean> {
-  const editedRow =
-    edited === undefined
-      ? undefined
-      : allOf(eq(events.id, edited.id), eq(events.userId, userId), eq(events.seriesId, current.id))
+): Promise<MovedSessions> {
   const rows = await db
     .select({
+      id: events.id,
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
+      movedFromAt: events.movedFromAt,
       seriesSlot: events.seriesSlot,
+      status: events.status,
+      checkedIn: hasCheckIn(),
+      goes: sql<boolean>`${removable}`,
     })
     .from(events)
-    .where(editedRow === undefined ? removable : allOf(or(removable, editedRow)))
-  return rows.every((row) => onStoredSlot(current, row))
+    .where(allOf(later, or(onWeekday(clock, weekday), cameFrom(clock, weekday))))
+    .orderBy(asc(events.startAt), asc(events.id))
+  const read = rows.flatMap((row) => {
+    if (row.startAt === null) return []
+    const origin = localDayOf(current.timeZone, row.movedFromAt ?? row.startAt)
+    return [
+      {
+        ...row,
+        own: origin.weekday === weekday,
+        time: dayTimeKey(origin.key, row.seriesSlot),
+        stands: localDayOf(current.timeZone, row.startAt).weekday === weekday,
+      },
+    ]
+  })
+  const others = read.filter(({ id }) => id !== edited?.id)
+  const stoodFor = new Set(others.flatMap(({ own, stands, time }) => (own && stands ? [time] : [])))
+  const off = others.filter(({ stands }) => !stands)
+  const strays = others.filter(
+    (row) => row.goes && row.stands && row.movedFromAt === null && !onStoredSlot(current, row),
+  )
+  // With no other session of its time that day, the first of them is that day's own.
+  const unrecorded = strays.filter((row) => {
+    const sameTime = read.filter(({ own, stands, time }) => own && stands && time === row.time)
+    const owner = sameTime.find((one) => !strays.some(({ id }) => id === one.id)) ?? sameTime[0]
+    return owner !== row
+  })
+  // One that is over, done or checked in stays the session of the day it came from.
+  const former = read.find(
+    ({ id, own, startAt, status, checkedIn }) =>
+      id === edited?.id && !own && startAt! > now && status === 'pending' && checkedIn !== true,
+  )
+  return {
+    movedIn: new Set([...others.filter(({ own }) => !own), ...unrecorded].map(({ id }) => id)),
+    unrecorded: unrecorded.map(({ id }) => id),
+    movedOff: off.map(({ id }) => id),
+    keptSlotStarts: off.flatMap(({ movedFromAt, seriesSlot, time }) =>
+      movedFromAt === null || stoodFor.has(time)
+        ? []
+        : [{ startAt: movedFromAt, slot: seriesSlot }],
+    ),
+    formerStart: former?.movedFromAt ?? null,
+  }
+}
+
+/**
+ * Fails a rebuild's batch, as `ruleWriteHeld` does, when a session of `weekday`
+ * was moved off it, or back onto it, since `movedAcross` read them: the plan has a
+ * new session for the day such a one was moved from, or none. It locks the `later`
+ * rows it compares, in the order `sharingAsRead` does.
+ */
+function movedOffAsRead(
+  later: SQL,
+  clock: ZoneClock,
+  weekday: number,
+  movedOff: readonly string[],
+): BatchItem<'pg'> {
+  const off = allOf(cameFrom(clock, weekday), not(onWeekday(clock, weekday)))
+  const read = sql`${JSON.stringify(movedOff)}::jsonb @> to_jsonb(${events.id}::text)`
+  const standing = db
+    .select({ changed: sql<boolean>`(${off}) <> (${read})`.as('changed') })
+    .from(events)
+    .where(later)
+    .orderBy(asc(events.id))
+    .for('update')
+    .as('standing')
+  return db
+    .select({
+      held: sql<number>`1 / (count(*) filter (where ${standing.changed}) = 0)::int`,
+    })
+    .from(standing)
+}
+
+/** The row was moved by hand from a day of `weekday` on `clock`. */
+function cameFrom(clock: ZoneClock, weekday: number): SQL {
+  return sql`coalesce(extract(dow from ${clock(events.movedFromAt)}) = ${weekday}, false)`
 }
 
 /** The row's start falls on `weekday` (0 = Sunday) on `clock`. */
@@ -1863,6 +1964,16 @@ export function atWeekdaySlot(clock: ZoneClock, { weekday, slot }: WeekdaySlot):
   return allOf(onWeekday(clock, weekday), eq(events.seriesSlot, slot))
 }
 
+/** The row stands on `weekday` and was not moved there by hand from another. */
+function ofWeekday(clock: ZoneClock, weekday: number): SQL {
+  return allOf(onWeekday(clock, weekday), or(isNull(events.movedFromAt), cameFrom(clock, weekday)))
+}
+
+/** `atWeekdaySlot`, but for a row moved there by hand from another weekday. */
+export function ofWeekdaySlot(clock: ZoneClock, { weekday, slot }: WeekdaySlot): SQL {
+  return allOf(ofWeekday(clock, weekday), eq(events.seriesSlot, slot))
+}
+
 /**
  * The UPDATEs a save's fills make, read on `clock`. One per
  * weekday fill (cybond-specs#46, #887): the `upcoming` rows on that weekday
@@ -1872,22 +1983,30 @@ export function atWeekdaySlot(clock: ZoneClock, { weekday, slot }: WeekdaySlot):
  * as it is (#903, owner ruling: "Skip checked-in rows"). Then one per base
  * fill (#888): the `upcoming` rows no check-in names, on every weekday but
  * those that keep their own, take the series' new title or description.
+ * `at` says which rows are a weekday's: a rebuild of one weekday leaves out
+ * those moved there from another (`ofWeekdaySlot`).
  */
-function fillWrites(upcoming: SQL, clock: ZoneClock, fills: SaveFills, now: Date) {
+function fillWrites(
+  upcoming: SQL,
+  clock: ZoneClock,
+  fills: SaveFills,
+  now: Date,
+  at = atWeekdaySlot,
+) {
   const unchecked = fills.daysFillCheckedIn ? [] : [noCheckIn()]
   const days = fills.days
     .filter(({ fill }) => Object.keys(fill).length > 0)
-    .map(({ fill, ...at }) =>
+    .map(({ fill, ...time }) =>
       db
         .update(events)
         .set({ ...fill, updatedAt: now })
-        .where(allOf(upcoming, ...unchecked, atWeekdaySlot(clock, at))),
+        .where(allOf(upcoming, ...unchecked, at(clock, time))),
     )
   const base = fills.base.map(({ fill, besides }) =>
     db
       .update(events)
       .set({ ...fill, updatedAt: now })
-      .where(allOf(upcoming, noCheckIn(), ...besides.map((at) => not(atWeekdaySlot(clock, at))))),
+      .where(allOf(upcoming, noCheckIn(), ...besides.map((time) => not(at(clock, time))))),
   )
   return [...days, ...base]
 }
@@ -2103,6 +2222,26 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
   return fixedSessionInTheWay(when)
 }
 
+/** What the rule makes on the local day of `start`, unless a session stands for that time. */
+async function formerDayRows(
+  next: SeriesRow,
+  now: Date,
+  window: GenerationWindow,
+  start: Date,
+  options: GenerationOptions,
+): Promise<readonly EventInsert[]> {
+  const day = localDayOf(next.timeZone, start)
+  const { rows } = await planSeriesGeneration(next, now, window, {
+    ...options,
+    skipFixedDays: true,
+    skipStartedDay: true,
+    onlyWeekday: day.weekday,
+  })
+  return rows.filter(
+    ({ startAt }) => startAt != null && localDayOf(next.timeZone, startAt).key === day.key,
+  )
+}
+
 /**
  * A rule change (#295): the new rule, the DELETE of the upcoming occurrences,
  * the rebuilt ones and the generation mark go in ONE `db.batch`, which neon-http
@@ -2167,8 +2306,8 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
  * the row too, since a fixed series' rows are fixed by it alone, so no fixed
  * one-off is left that no one fixed. Only the rows the DELETE would remove but
  * for their check-in: one fixed on its own or linked keeps its link, and a row
- * with no check-in is deleted as before. Not scoped to a weekday: a
- * weekday-scoped edit detaches them on every weekday. The row an "Every
+ * with no check-in is deleted as before. A weekday-scoped rebuild detaches
+ * that weekday's alone, as its DELETE takes no other. The row an "Every
  * <Weekday>" edit moves is left out of that statement, so its own move always
  * finds it; when its NEW start is past the end, two statements right after
  * the move take it out of the series on the same conditions (#882): detached
@@ -2186,9 +2325,8 @@ async function fixedInTheWay(userId: string, startAtMs: number, zone: string): P
  * reaches that weekday's upcoming rows last (an Events-page save's only those
  * no check-in names, #903), and the series' own new title or description its
  * upcoming rows no check-in names (#888), so the kept ones match the rebuilt
- * ones. A weekday-scoped rebuild also removes the rows past
- * the series' end on every weekday (#888), as the whole rule's would: a
- * mid-day `until` can leave one there.
+ * ones. A rebuild of every day also removes the rows past the series' end,
+ * whatever their time (#888): a mid-day `until` can leave one there.
  *
  * A reminder already pushed does not go out again (cybond-specs#5): a row the
  * DELETE would take whose start and lead time the plan repeats, and whose
@@ -2249,35 +2387,40 @@ async function editRule(
     const zone = current.timeZone ?? DEFAULT_TIME_ZONE
     const clock = zoneClock(zone)
     const end = next.until
-    // A weekday-scoped rebuild removes that weekday's rows alone, and every
-    // weekday's past the end (#888), unless a row was moved on its own or the
-    // series has no stored mark to stop at: then the whole rule is rebuilt.
-    // Only the slots it changed, in any case (cybond-specs#58): on a series with
-    // several times a day, a hand-moved row widens the scope to those slots on
-    // every day, never to the others.
-    const weekday = day?.weekday
+    // A weekday-scoped rebuild removes that weekday's rows alone; with no stored
+    // mark to stop at, the whole rule is rebuilt. Only the slots it changed, in any
+    // case (cybond-specs#58). A session moved by hand counts for the day it came
+    // from: one that left the weekday or came to it stays as it is (`movedAcross`).
+    // A rebuild of every day also takes the rows past the end (#888).
+    const weekday = current.generatedThrough === null ? undefined : day?.weekday
+    const oneDay = weekday !== undefined
     const slotRows = day && inArray(events.seriesSlot, [...day.slots])
     const pastEnd = (rows: SQL): SQL =>
-      end === null ? rows : allOf(or(rows, gt(events.startAt, end)))
+      end === null || oneDay ? rows : allOf(or(rows, gt(events.startAt, end)))
     // The edited row is moved by its own statement below, never removed.
     const spared = edited === undefined ? [] : [ne(events.id, edited.id)]
     // Kept on every rebuild: linked and checked-in rows, and fixed ones unless the series is.
     const unlocked = current.fixed ? [notLinked()] : [eq(events.fixed, false), notLinked()]
     const unkept = [...unlocked, noCheckIn()]
     const removable = allOf(upcoming, ...unkept, ...spared)
-    const oneDay =
-      weekday !== undefined &&
-      current.generatedThrough !== null &&
-      (await upcomingOnPattern(current, userId, allOf(removable, slotRows), edited))
+    const later = allOf(
+      eq(events.seriesId, seriesId),
+      eq(events.userId, userId),
+      or(gt(events.startAt, now), gt(events.movedFromAt, now)),
+    )
+    const moved = oneDay
+      ? await movedAcross(current, later, removable, clock, weekday, now, edited)
+      : NONE_MOVED
+    const recorded =
+      moved.unrecorded.length === 0 ? [] : [notInArray(events.id, [...moved.unrecorded])]
+    const ofDay = oneDay ? [allOf(ofWeekday(clock, weekday), ...recorded)] : []
     const severalTimes = current.slots.length > 0 || next.slots.length > 0
     // A time removed before can have sessions left.
     const manyADay = severalTimes || current.holdsExtraTime
     const scoped =
       oneDay || (day !== undefined && severalTimes && current.generatedThrough !== null)
     const scopeOf = (inSlots: SQL | undefined): SQL[] =>
-      !scoped || inSlots === undefined
-        ? []
-        : [pastEnd(oneDay ? allOf(onWeekday(clock, weekday), inSlots) : inSlots)]
+      !scoped || inSlots === undefined ? [] : [pastEnd(allOf(...ofDay, inSlots))]
     const outside = scoped ? slotNumbers(next).filter((slot) => !day!.slots.includes(slot)) : []
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
@@ -2329,13 +2472,27 @@ async function editRule(
         ...(edited && { movedId: edited.id }),
         ...(manyADay && { stored: current }),
       },
-      onlyWeekday: oneDay ? weekday : undefined,
+      ...(oneDay && { leftOut: moved.movedIn, keptSlotStarts: moved.keptSlotStarts }),
+      onlyWeekday: weekday,
       onlySlots: scoped ? day?.slots : undefined,
     })
     const blocking = plan.pairing?.blocking
     if (blocking !== undefined) {
       return { error: await fixedInTheWay(userId, blocking.startAtMs, zone) }
     }
+    // With no `replacing`, a plan is told of the kept starts here.
+    const beside = {
+      ...imported,
+      skipStartAtMs: new Set([...(skipSlots.get(seriesId) ?? []), ...keptStartAtMs]),
+    }
+    const former =
+      edited === undefined || moved.formerStart === null
+        ? []
+        : await formerDayRows(next, now, bounded, moved.formerStart, {
+            ...beside,
+            leftOut: new Set([edited.id]),
+            onlySlots: day?.slots,
+          })
     // Past the stored mark the sweep would have made the times left alone, and
     // the mark is about to pass them: they are made here as it makes them.
     const owed =
@@ -2344,12 +2501,7 @@ async function editRule(
             next,
             now,
             { from: bounded.to, to: window.to },
-            {
-              ...imported,
-              // With no `replacing`, the plan is told of the kept starts here.
-              skipStartAtMs: new Set([...(skipSlots.get(seriesId) ?? []), ...keptStartAtMs]),
-              onlySlots: outside,
-            },
+            { ...beside, onlySlots: outside },
           )
         : { rows: [] }
     const read = [...(plan.pairing?.byStart.values() ?? []), ...(plan.pairing?.unpaired ?? [])]
@@ -2380,7 +2532,7 @@ async function editRule(
     const shared = countedSessions(current, choices, sessions)
     const counted = new Map(shared.map(({ eventId, level }) => [eventId, level]))
     const plannedRows = await withHandCuts(
-      planned,
+      [...planned, ...former],
       current,
       next,
       plan.standing ?? plan.pairing,
@@ -2424,7 +2576,12 @@ async function editRule(
     // A row at a start and lead that stand is rewritten, not replaced, so a
     // reminder already pushed for it does not go out again (cybond-specs#5).
     // Split after the hand cuts, so a kept row holds them as an inserted one does.
-    const ownRows = allOf(eq(events.userId, userId), eq(events.seriesId, seriesId), ...spared)
+    const ownRows = allOf(
+      eq(events.userId, userId),
+      eq(events.seriesId, seriesId),
+      ...spared,
+      ...(oneDay ? [or(...ofDay, not(onWeekday(clock, weekday)))] : []),
+    )
     // Every number a session of this series has, but for the times left alone.
     const rebuilt = new Set(
       [...numbered, ...read.map(({ slot }) => slot)].filter((slot) => !outside.includes(slot)),
@@ -2445,7 +2602,9 @@ async function editRule(
     // (#873). The edited row is detached only after its own move, by its new start.
     const detachable = [...unlocked, hasCheckIn()]
     const detached =
-      end === null ? null : allOf(upcoming, ...detachable, gt(events.startAt, end), ...spared)
+      end === null
+        ? null
+        : allOf(upcoming, ...detachable, gt(events.startAt, end), ...ofDay, ...spared)
     // A save that un-fixes the series frees the rows it detaches too (#882): a
     // fixed series' rows are fixed by it alone, so none is left a fixed one-off.
     const detach = { seriesId: null, ...(current.fixed && !next.fixed ? { fixed: false } : {}) }
@@ -2504,8 +2663,10 @@ async function editRule(
       ruleWriteHeld(seriesId, userId),
       ...titles.before,
       ...plans.held,
+      ...(oneDay ? [movedOffAsRead(allOf(later, ...spared), clock, weekday, moved.movedOff)] : []),
+      // A row beside the one made on the edited session's former day is in no scope.
       ...(Object.keys(plannedRows.days).length > 0
-        ? [sharingAsRead(removable, scope, clock, plannedRows, outside)]
+        ? [sharingAsRead(removable, former.length > 0 ? [] : scope, clock, plannedRows, outside)]
         : []),
       db.delete(events).where(replaced),
       ...(fills.cut ? sharingCarries(seriesId, userId, fills.cut, clock, now) : []),
@@ -2601,7 +2762,9 @@ async function editRule(
       // title or description as the rebuilt ones did from the plan
       // (cybond-specs#46), on that weekday alone even when the whole rule was
       // rebuilt, and the series' own new one on the rest (#888).
-      ...fillWrites(upcoming, clock, fills, now),
+      ...(oneDay
+        ? fillWrites(allOf(upcoming, ...recorded), clock, fills, now, ofWeekdaySlot)
+        : fillWrites(upcoming, clock, fills, now)),
       // After every write that reads a row's time by its number: one that stays
       // where another time now runs is that time's session from here on.
       ...(plan.renumbered ?? []).map(({ id, slot }) =>
