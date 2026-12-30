@@ -22,7 +22,7 @@ const db = vi.hoisted(() => ({
   batch: vi.fn(),
 }))
 vi.mock('@/db', () => ({ db }))
-const stop = vi.hoisted(() => ({ deselectAll: vi.fn(), detachAll: vi.fn() }))
+const stop = vi.hoisted(() => ({ deselectAll: vi.fn(), detachAll: vi.fn(), markImported: vi.fn() }))
 vi.mock('@/server/google-import/stop', () => stop)
 vi.mock('@/server/person-lock', () => ({ lockPerson: (userId: string) => `lock ${userId}` }))
 
@@ -72,6 +72,7 @@ beforeEach(() => {
   db.delete.mockReturnValue({ where })
   stop.deselectAll.mockReturnValue('deselect')
   stop.detachAll.mockReturnValue(['detach'])
+  stop.markImported.mockReturnValue('mark')
 })
 
 describe('getConnection', () => {
@@ -263,7 +264,7 @@ describe('saveConnection', () => {
     db.batch.mockResolvedValue([[], rows])
     expect(await saveConnection(grant)).toBe(saved)
     // Nothing on record, and not an account they sign in with: picks were another's.
-    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'save', 'deselect', 'detach'])
+    expect(db.batch).toHaveBeenCalledExactlyOnceWith([LOCK, 'save', 'mark', 'deselect', 'detach'])
     const row = values.mock.lastCall![0] as Record<string, string>
     expect([row.accessToken, row.refreshToken].map((token) => decryptToken(token!))).toEqual([
       'at',
@@ -306,7 +307,9 @@ describe('saveConnection', () => {
       expect(await saveConnection(grant)).toBe(saved)
       expect(db.insert).toHaveBeenCalledTimes(inserts)
       // The import from the account that was replaced stops with it.
-      expect(db.batch.mock.calls).toEqual(saved ? [[[LOCK, 'save', 'deselect', 'detach']]] : [])
+      expect(db.batch.mock.calls).toEqual(
+        saved ? [[[LOCK, 'save', 'mark', 'deselect', 'detach']]] : [],
+      )
     },
   )
 
@@ -380,7 +383,7 @@ describe('takeSignInCalendar', () => {
     db.delete.mockReturnValue({ where: () => ({ returning }) })
     returning.mockReturnValue('forget')
     db.select.mockReturnValue({ from: () => ({ where: () => sql`select another` }) })
-    db.batch.mockResolvedValue([[], undefined, undefined, []])
+    db.batch.mockResolvedValue([[], undefined, undefined, undefined, []])
     db.query.connections.findFirst.mockResolvedValue(undefined)
   })
 
@@ -398,6 +401,7 @@ describe('takeSignInCalendar', () => {
     expect(await takeSignInCalendar('user-1', 'google-1', updates)).toBeNull()
     expect(db.batch).toHaveBeenCalledExactlyOnceWith([
       LOCK,
+      'mark',
       'deselect',
       'detach',
       'forget',
@@ -434,7 +438,13 @@ describe('takeSignInCalendar', () => {
     db.query.connections.findFirst.mockResolvedValue(
       inUse ? { ...connection, providerAccountId: inUse } : undefined,
     )
-    db.batch.mockResolvedValue([[], undefined, undefined, [{ providerAccountId, token }]])
+    db.batch.mockResolvedValue([
+      [],
+      undefined,
+      undefined,
+      undefined,
+      [{ providerAccountId, token }],
+    ])
     expect(await takeSignInCalendar('user-1', 'google-1', updates)).toEqual(
       grant && { ...grant, tokens: [{ token }] },
     )
@@ -443,6 +453,7 @@ describe('takeSignInCalendar', () => {
     const when = stop.deselectAll.mock.lastCall![2] as SQL
     expect(dialect.sqlToQuery(when).sql).toContain('select another')
     expect(stop.detachAll).toHaveBeenCalledWith('user-1', expect.any(Date), { when })
+    expect(stop.markImported).toHaveBeenCalledWith('user-1', { when })
   })
 })
 

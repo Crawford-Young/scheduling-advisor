@@ -36,7 +36,7 @@ import {
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { notLinked } from '@/server/google-import/skip-slots'
-import { deselectAll, detachAll } from '@/server/google-import/stop'
+import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
@@ -167,7 +167,8 @@ export async function refreshImportCalendars(
  * rest of its active links and resets its fallback masters' expansion. It
  * also frees the lease, as Restore does, so an in-flight sync's guard matches
  * no row and rolls back (lost-lease) even after a re-select: it never stores a
- * stale token or stale updates.
+ * stale token or stale updates. Its series are marked as imported first
+ * (`markImported`).
  */
 export async function setImportCalendarSelected(
   userId: string,
@@ -209,6 +210,7 @@ export async function setImportCalendarSelected(
   }
   await db.batch([
     lockPerson(userId),
+    markImported(userId, { calendarId }),
     db
       .update(googleImportCalendars)
       .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
@@ -500,6 +502,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
  * links, and the master links of the fallback masters and of the series it
  * ends, so a reselect imports them again; fixed, past, completed and checked-in
  * rows stay, their links detached (a checked-in plain occurrence leaves its series, #876).
+ * Both first mark the series the links name as imported (`markImported`).
  */
 export async function disconnectImport(
   userId: string,
@@ -509,6 +512,7 @@ export async function disconnectImport(
   const removal = mode === 'remove' ? removeRows(userId, now) : []
   await db.batch([
     lockPerson(userId),
+    markImported(userId),
     deselectAll(userId, now),
     ...removal,
     ...detachAll(userId, now),
