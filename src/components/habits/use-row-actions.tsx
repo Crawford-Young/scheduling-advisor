@@ -82,7 +82,9 @@ import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { NOTICED, noticeOrThrow, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { focusFell } from '@/components/events/focus-fell'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
@@ -300,8 +302,11 @@ export interface UseEventActionsArgs {
   readonly shareDetailsByDefault?: boolean
   /** Told when a complete or pending save lands, before the page refreshes. */
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
-  /** Called once the event is deleted, before the list is read again. */
-  readonly onDeleted?: () => void
+  /**
+   * Called once the event is deleted, before the list is read again; `unanswered`
+   * when it may or may not have been.
+   */
+  readonly onDeleted?: (unanswered?: boolean) => void
 }
 
 export interface UseEventActionsResult {
@@ -345,8 +350,11 @@ export function useEventActions({
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
+  // A tap may focus nothing: an unanswered delete then has no focus to keep.
+  const tappedRef = useRef(false)
   const { myTemplates, saveEventAsTemplate } = useEventTemplates()
 
   const isComplete = event.status === 'completed'
@@ -426,8 +434,13 @@ export function useEventActions({
 
   function handleConfirmDelete(): void {
     startTransition(async () => {
-      const result = await deleteEvent({ id: event.id }).catch(noticeOrThrow)
+      const result = await deleteEvent({ id: event.id }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      // Thrown from here it would take the whole page, and focus with it.
+      if (result === UNCONFIRMED) {
+        if (!tappedRef.current) onDeleted?.(true)
+        return catchUp()
+      }
       if ('error' in result) {
         toast.error('Could not delete event')
         return
@@ -440,6 +453,8 @@ export function useEventActions({
   function openDelete(): void {
     // One delete at a time: a second request while one runs would repeat it.
     if (isPending) return
+    // Ahead of both questions, the fixed one too.
+    tappedRef.current = focusFell()
     if (!event.fixed) {
       returnFocus.remember()
       setDeleteOpen(true)
@@ -618,8 +633,11 @@ export interface UseSeriesActionsArgs {
   readonly onEditClosed?: () => void
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean
-  /** Called once the series is deleted, before the list is read again. */
-  readonly onDeleted?: () => void
+  /**
+   * Called once the series is deleted, before the list is read again; `unanswered`
+   * when it may or may not have been.
+   */
+  readonly onDeleted?: (unanswered?: boolean) => void
 }
 
 export interface UseSeriesActionsResult {
@@ -1014,7 +1032,10 @@ export function useSeriesActions({
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
   const returnFocus = useReturnFocus()
+  // A tap may focus nothing: an unanswered delete then has no focus to keep.
+  const tappedRef = useRef(false)
   const editedPlans = useEditedPlansConfirm(use24h)
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
@@ -1249,8 +1270,12 @@ export function useSeriesActions({
         id: series.id,
         mode,
         ...(addedChoice === 'delete' ? { added: addedChoice } : {}),
-      }).catch(noticeOrThrow)
+      }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        if (!tappedRef.current) onDeleted?.(true)
+        return catchUp()
+      }
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
         toast.error(
@@ -1323,6 +1348,7 @@ export function useSeriesActions({
     openDelete: () => {
       // One delete at a time: a second request while one runs would repeat it.
       if (isPending) return
+      tappedRef.current = focusFell()
       returnFocus.remember()
       setAddedChoice('keep')
       setDeleteOpen(true)

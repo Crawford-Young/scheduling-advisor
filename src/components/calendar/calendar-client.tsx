@@ -1466,6 +1466,8 @@ export function CalendarClient({
         toast.error('Could not delete event')
         refused()
       },
+      // No answer: the event is drawn again too.
+      () => refused(true),
     )
   }
 

@@ -26,9 +26,10 @@ export interface CalendarReturn {
   readonly eventsDeleted: (count: number) => void
   /**
    * Call as one event's delete is sent. Run what it returns if the delete is
-   * refused: focus goes back to the event once it is drawn again.
+   * refused or gets no answer: focus goes back to the event once it is drawn
+   * again, and moves on if an unanswered one turns out to have gone.
    */
-  readonly holdDeleted: () => () => void
+  readonly holdDeleted: () => (unanswered?: boolean) => void
 }
 
 /**
@@ -86,12 +87,13 @@ export function useCalendarReturn(): CalendarReturn {
     waitFor(() => returnOnceFewer(eventIndexRef.current, ...shown))
   }
 
-  function holdDeleted(): () => void {
-    const spot = placeRef.current?.spot
-    return () => {
+  function holdDeleted(): (unanswered?: boolean) => void {
+    const { spot, index } = placeRef.current ?? {}
+    return (unanswered) => {
       const shown = shownRef.current
       if (spot?.title === undefined || shown === null) return
-      waitFor(() => returnOnceDrawn(spot, ...shown, () => placedRef.current))
+      const goneIndex = unanswered ? index : undefined
+      waitFor(() => returnOnceDrawn(spot, ...shown, () => placedRef.current, goneIndex))
     }
   }
 

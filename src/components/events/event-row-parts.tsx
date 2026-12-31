@@ -56,8 +56,8 @@ export interface EntryDisplayProps {
   readonly timeZone: string
   /** Told when marking a one-off complete (or pending again) has been saved. */
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
-  /** Told when a row's series or one-off has been deleted. */
-  readonly onDeleted?: (kind: 'series' | 'event', id: string, title: string) => void
+  /** Told when a row's series or one-off has been deleted; no `title` when it only may have been. */
+  readonly onDeleted?: (kind: 'series' | 'event', id: string, title?: string) => void
 }
 
 function yearIn(instant: Date, timeZone: string): string {
@@ -194,7 +194,8 @@ export function useSeriesEntry(
     series: shown,
     use24h,
     shareDetailsByDefault,
-    onDeleted: () => onDeleted?.('series', series.id, series.title),
+    onDeleted: (unanswered) =>
+      onDeleted?.('series', series.id, unanswered ? undefined : series.title),
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
@@ -244,7 +245,8 @@ export function useOneOffEntry(
       use24h,
       shareDetailsByDefault,
       onCompleteSaved,
-      onDeleted: () => onDeleted?.('event', event.id, event.title),
+      onDeleted: (unanswered) =>
+        onDeleted?.('event', event.id, unanswered ? undefined : event.title),
     })
   return {
     id: event.id,

@@ -8260,6 +8260,72 @@ describe('CalendarClient — focus and announcements after a question', () => {
     grid.remove()
   })
 
+  it.each([
+    ['the dialog delete', 'trigger-delete', false],
+    ['the quick delete', 'trigger-delete-just-fixed', false],
+    ['a series day', 'trigger-delete', true],
+  ])('goes back to the event when %s gets no answer', async (_case, trigger, repeats) => {
+    let fail: () => void = () => undefined
+    deleteEventMock.mockReturnValue(
+      new Promise((_done, refuse) => (fail = () => refuse(new TypeError('Failed to fetch')))),
+    )
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={repeats ? EVENTS.map((e) => ({ ...e, seriesId: 'series-1' })) : EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    const grid = document.body.appendChild(document.createElement('div'))
+    grid.dataset.testid = 'week-calendar'
+    const layer = grid.appendChild(document.createElement('div'))
+    layer.dataset.chipLayer = ''
+    const draw = (): HTMLElement => {
+      const chip = layer.appendChild(document.createElement('div'))
+      const pill = chip.appendChild(document.createElement('button'))
+      pill.textContent = STUB_EDIT_LIB_EVENT.title
+      return pill
+    }
+    draw().focus()
+    fireEvent.click(button(trigger))
+    if (trigger === 'trigger-delete') {
+      fireEvent.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+      )
+    }
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalled())
+    layer.replaceChildren()
+
+    await act(async () => fail())
+    const back = draw()
+
+    await waitFor(() => expect(back).toHaveFocus())
+
+    // A click on blank space, then any change to the page: focus stays off.
+    act(() => back.blur())
+    await act(async () => void layer.appendChild(document.createElement('span')))
+    expect(document.body).toHaveFocus()
+    act(() => back.focus())
+
+    // The server had deleted it after all: the catch-up takes the chip.
+    const neighbor = document.createElement('button')
+    neighbor.textContent = 'Neighbor'
+    const chip = document.createElement('div')
+    chip.append(neighbor)
+    layer.replaceChildren(chip)
+
+    await waitFor(() => expect(neighbor).toHaveFocus())
+    expect(screen.queryByText(/^Deleted /)).toBeNull()
+    grid.remove()
+    vi.unstubAllGlobals()
+  })
+
   it('says how many the selection toolbar deleted', () => {
     renderClient()
 

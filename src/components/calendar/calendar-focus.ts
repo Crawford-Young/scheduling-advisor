@@ -262,19 +262,28 @@ export function returnOnceFewer(index: number, view: CalendarView, anchor: Date)
 
 /**
  * For a delete that was refused: once the event is drawn again, focus goes back
- * to it from where `placed` says it was put, or from the page.
+ * to it from where `placed` says it was put, or from the page. With `goneIndex`
+ * (the delete got no answer, so it may have happened) the wait goes on, and if
+ * the event then leaves, focus moves to the one at that index.
  */
 export function returnOnceDrawn(
   spot: CalendarSpot,
   view: CalendarView,
   anchor: Date,
   placed: () => Element | null,
+  goneIndex?: number,
 ): () => void {
+  let last: Element | null = null
   return watchPage(() => {
+    // Still there: focus is the person's to move.
+    if (last?.isConnected) return false
     const found = buttonFor(spot, drawnDays(view, anchor))
-    if (!found) return false
-    const free = focusFell() || document.activeElement === placed()
-    if (free && !document.querySelector(OPEN_DIALOG)) focusInPlace(found)
-    return true
+    if (!found && !last) return false
+    const free = focusFell() || (!last && document.activeElement === placed())
+    if (!free || document.querySelector(OPEN_DIALOG)) return true
+    const events = eventButtons(view, anchor)
+    last = found ?? eventNear(events, goneIndex!) ?? document.querySelector(DATE_TITLE)
+    focusInPlace(last)
+    return goneIndex === undefined || !found
   })
 }

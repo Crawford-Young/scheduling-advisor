@@ -24,7 +24,8 @@ import { deleteEvent, updateEvent } from '@/server/actions/events'
 import { deleteSeries } from '@/server/actions/series'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ ...router, push: vi.fn(), prefetch: vi.fn() }),
 }))
 // Asked when a series' delete question opens: nothing was added in these cases.
@@ -1279,6 +1280,66 @@ describe('EventsList — deleting from a row', () => {
     expect(button).toBeEnabled()
     await waitFor(() => expect(button).toHaveFocus())
     await act(async () => settle())
+  })
+
+  it.each([
+    ['event', 'Delete event: Dentist', 'Confirm delete', deleteEvent],
+    [
+      'series',
+      `Delete series: ${seriesTableRow().series.title}`,
+      'Delete future events too',
+      deleteSeries,
+    ],
+  ])(
+    'keeps the list and focus on Delete when the %s delete gets no answer',
+    async (kind, label, confirm, send) => {
+      const user = userEvent.setup()
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+      vi.mocked(send).mockRejectedValue(new TypeError('Failed to fetch'))
+      const { rerender } = render(<EventsList {...props()} />)
+      const button = screen.getByRole('button', { name: label })
+
+      await user.click(button)
+      await user.click(await screen.findByRole('button', { name: confirm }))
+
+      await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+      expect(screen.getByRole('button', { name: label })).toBe(button)
+      await waitFor(() => expect(button).toHaveFocus())
+      expect(announced()).toEqual([])
+
+      // The server had deleted it after all: the catch-up takes the row.
+      const gone = kind === 'event' ? { upcoming: rowsOf(haircut) } : { recurring: none }
+      rerender(<EventsList {...props({ groups: groups(gone) })} />)
+
+      if (kind === 'event') {
+        expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+      } else expect(toggle(/^Upcoming/)).toHaveFocus()
+      expect(announced()).toEqual([])
+      vi.unstubAllGlobals()
+    },
+  )
+
+  it('moves no focus when nothing held it and an unanswered delete took the row', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+    let fail: () => void = () => undefined
+    vi.mocked(deleteEvent).mockReturnValue(
+      new Promise((_done, refuse) => (fail = () => refuse(new TypeError('Failed to fetch')))),
+    )
+    const { rerender } = render(<EventsList {...props()} />)
+    const button = screen.getByRole('button', { name: 'Delete event: Dentist' })
+    // As a tap in a browser that focuses no button.
+    fireEvent.click(button)
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(document.body).toHaveFocus())
+
+    await act(async () => fail())
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+    rerender(<EventsList {...props({ groups: groups({ upcoming: rowsOf(haircut) }) })} />)
+
+    expect(document.body).toHaveFocus()
+    vi.unstubAllGlobals()
   })
 
   it('moves focus to the next row and announces the delete', async () => {

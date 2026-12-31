@@ -15,8 +15,8 @@ interface RowMoveFocus {
   /** For the list's live region, which must be mounted before this has text. */
   readonly announcement: React.JSX.Element | null
   readonly completeSaved: (event: EventActionsRow, completed: boolean) => void
-  /** A series or a one-off was deleted from its row. */
-  readonly deleted: (kind: EventsListRowData['kind'], id: string, title: string) => void
+  /** A series or a one-off was deleted from its row; no `title` when it only may have been. */
+  readonly deleted: (kind: EventsListRowData['kind'], id: string, title?: string) => void
 }
 
 function isRowOf(kind: EventsListRowData['kind'], id: string): (row: EventsListRowData) => boolean {
@@ -65,8 +65,8 @@ export function useCompletedFocus(
     mark('event', id)
   }
 
-  function deleted(kind: EventsListRowData['kind'], id: string, title: string): void {
-    announce(`Deleted ${title}.`)
+  function deleted(kind: EventsListRowData['kind'], id: string, title?: string): void {
+    if (title !== undefined) announce(`Deleted ${title}.`)
     mark(kind, id)
   }
 
