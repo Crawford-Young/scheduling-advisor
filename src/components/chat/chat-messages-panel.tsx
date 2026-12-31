@@ -39,7 +39,7 @@ import { CUT_OFF_NOTE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { isStoppedEarlyMessage, STOPPED_EARLY_NOTE } from '@/lib/chat/turn-ending'
 import { extractText } from '@/lib/chat/message-content'
 import { savedCardLines } from '@/lib/chat/saved-card-lines'
-import { isConnectionLost } from '@/lib/chat/stream-error'
+import { CHAT_TOO_LARGE_MESSAGE, isConnectionLost } from '@/lib/chat/stream-error'
 import { HTTP_BAD_REQUEST, HTTP_FORBIDDEN, HTTP_PAYMENT_REQUIRED } from '@/lib/chat/final-error'
 import { confirmedRows } from '@/lib/chat/confirmed-record'
 import { SIGN_IN_AGAIN_LABEL, SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
@@ -118,6 +118,8 @@ interface RecoveryAction {
 interface ErrorRecovery {
   readonly message: string
   readonly action?: RecoveryAction | null
+  /** No Retry, whichever request was refused. */
+  readonly noRetry?: true
 }
 
 function reloadPage(): void {
@@ -132,6 +134,12 @@ function signInAgain(): void {
 }
 
 const RETRY_RECOVERY: ErrorRecovery = { message: "Cy couldn't respond. Try again." }
+/** The output cap cut the reply: the same request would be cut again. */
+const TOO_LARGE_RECOVERY: ErrorRecovery = {
+  message: CHAT_TOO_LARGE_MESSAGE,
+  action: null,
+  noRetry: true,
+}
 /** A refused request: only a reload (fresh history and conversation) can move on. */
 const REFUSED_RECOVERY: ErrorRecovery = {
   message: "Cy can't continue this chat.",
@@ -193,9 +201,10 @@ const IN_FLIGHT_RECOVERY = {
 } as const
 
 function recoveryFor(error: Error): ErrorRecovery {
-  // Every error the route streams reaches useChat as one fixed text (#335):
+  // Every error the route streams reaches useChat as a fixed text (#335):
   // that turn has ended, so a Retry starts the only one. Any other error that
   // is no HTTP answer is the connection failing on the way.
+  if (error.message === CHAT_TOO_LARGE_MESSAGE) return TOO_LARGE_RECOVERY
   if (isConnectionLost(error)) return CONNECTION_LOST_RECOVERY
   if (!APICallError.isInstance(error)) return RETRY_RECOVERY
   switch (error.statusCode) {
@@ -697,7 +706,8 @@ export function ChatMessagesPanel({
                   <p role="alert" className="text-destructive-text text-sm">
                     {recovery.message}
                   </p>
-                  {recovery.action === null && !retryRefused ? null : recovery.action?.href ? (
+                  {recovery.noRetry || (recovery.action === null && !retryRefused) ? null : recovery
+                      .action?.href ? (
                     // A replaced composer (zero balance) already offers this link; one is enough.
                     inputReplacement === undefined && (
                       <Button asChild variant="ghost" size="sm">

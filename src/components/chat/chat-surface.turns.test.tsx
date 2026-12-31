@@ -8,7 +8,7 @@ import { ChatSurface } from './chat-surface'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { takeComposerDraft } from '@/lib/chat/composer-draft'
 import { REPLY_PENDING_WINDOW_MS } from '@/lib/chat/reply-pending'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 
@@ -43,7 +43,7 @@ const reportErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/report-error', () => ({ reportError: reportErrorMock }))
 
 // 'lost': the connection drops part way, with no word from the route.
-type Ending = 'ok' | 'refused' | 'failed' | 'cut' | 'lost'
+type Ending = 'ok' | 'refused' | 'failed' | 'too-large' | 'cut' | 'lost'
 
 interface Turn {
   readonly content: string
@@ -113,7 +113,9 @@ function stubRoute(): void {
         if (ending === 'cut') {
           send({ type: 'message-metadata', messageMetadata: { cutOff: true } })
         }
-        if (ending === 'failed' || ending === 'cut') {
+        if (ending === 'too-large') {
+          send({ type: 'error', errorText: CHAT_TOO_LARGE_MESSAGE })
+        } else if (ending === 'failed' || ending === 'cut') {
           send({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE })
         } else {
           send({ type: 'finish', finishReason: ending === 'ok' ? 'stop' : 'content-filter' })
@@ -218,6 +220,22 @@ const MINUTE_MS = 60_000
 const marker = (id: string): ConversationMessage => ({ id, role: CUT_OFF_ROLE, content: '' })
 
 describe('ChatSurface against the real useChat', () => {
+  // The same request would be cut again: no Retry, and a smaller ask goes out.
+  it('says a reply was too large, offers no Retry and takes the next message', async () => {
+    render(surface({}))
+    await type('Rebuild my mornings')
+    await endTurn(0, 'too-large')
+    expect(screen.getByRole('alert')).toHaveTextContent(CHAT_TOO_LARGE_MESSAGE)
+    expect(retryButton()).not.toBeInTheDocument()
+    expect(screen.getByText('Rebuild my mornings')).toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toHaveValue('')
+
+    await type('Just Monday')
+    expect(sent()).toEqual(['Rebuild my mornings', 'Just Monday'])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await endTurn(1)
+  })
+
   const originalScrollIntoView = Element.prototype.scrollIntoView
 
   beforeEach(() => {

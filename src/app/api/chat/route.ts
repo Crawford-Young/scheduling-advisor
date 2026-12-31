@@ -3,7 +3,7 @@ import { auth } from '@/auth'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { createUIMessageStreamResponse, toUIMessageStream, type UIMessageChunk } from 'ai'
 import { chatRequestSchema } from '@/lib/schemas/chat'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import { CUT_OFF_METADATA } from '@/lib/chat/cut-off'
 import { STOPPED_EARLY_METADATA } from '@/lib/chat/turn-ending'
 import {
@@ -26,6 +26,9 @@ export const maxDuration = 300
 
 const INSUFFICIENT_TOKENS_ERROR = 'insufficient_tokens'
 const HTTP_PAYMENT_REQUIRED = 402
+// The error part of a reply the output cap cut with nothing to show: the one
+// error whose line differs, so onError knows it by identity.
+const REPLY_TOO_LARGE_ERROR = new Error('chat reply cut by the output cap')
 
 // A recorded card line's whole answer: a turn that ends with nothing to show,
 // which the browser's useChat settles as a finished turn with no reply.
@@ -76,6 +79,8 @@ function turnResponse(turn: RunningTurn): Response {
         controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
       } else if (end?.cause === 'unanswered') {
         controller.enqueue({ type: 'error', error: new Error('chat reply blank or cut short') })
+      } else if (end?.cause === 'capped') {
+        controller.enqueue({ type: 'error', error: REPLY_TOO_LARGE_ERROR })
       } else if (end?.cause === 'finish') {
         stoppedEarly = watch.stoppedEarly()
       } else if (end?.cause === 'deadline') {
@@ -97,10 +102,10 @@ function turnResponse(turn: RunningTurn): Response {
         return part.type === 'finish' && stoppedEarly ? STOPPED_EARLY_METADATA : undefined
       },
       // The error is logged here by name only, through the guard (#524); the
-      // browser gets only a fixed plain line.
+      // browser gets only a fixed plain line, its own for a capped reply.
       onError: (error) => {
         safeLogStreamError('chat stream error', error)
-        return CHAT_STREAM_ERROR_MESSAGE
+        return error === REPLY_TOO_LARGE_ERROR ? CHAT_TOO_LARGE_MESSAGE : CHAT_STREAM_ERROR_MESSAGE
       },
     }),
   })

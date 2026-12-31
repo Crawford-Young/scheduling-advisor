@@ -1,5 +1,5 @@
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
-import { createTurnTally } from '@/lib/chat/turn-ending'
+import { CAPPED_FINISH_REASON, createTurnTally } from '@/lib/chat/turn-ending'
 import { ProviderStreamCutError } from '@/server/chat-provider-stream'
 import { FAILED_FINISH_REASON, safeLogError } from '@/server/chat-settle'
 import {
@@ -23,10 +23,12 @@ export interface TurnEndSeen {
   readonly how: TurnEnd
   /**
    * `finish`: the model's own last part. `interrupted` and `deadline`: the turn
-   * was cut. `unanswered`: it finished with nothing for the person. `error`: an
-   * error part. After every cause but `finish` a Retry may follow.
+   * was cut. `unanswered`: it finished with nothing for the person. `capped`:
+   * the same, its last step cut by the output cap. `error`: an error part.
+   * After every cause but `finish` a Retry may follow; after `capped` it would
+   * be cut again.
    */
-  readonly cause: 'finish' | 'interrupted' | 'unanswered' | 'deadline' | 'error'
+  readonly cause: 'finish' | 'interrupted' | 'unanswered' | 'capped' | 'deadline' | 'error'
 }
 
 export interface TurnWatch {
@@ -66,7 +68,10 @@ export function watchTurn(turn: RunningTurn): TurnWatch {
       case 'finish':
         if (part.finishReason === INTERRUPTED_FINISH_REASON)
           return { how: 'cut_off', cause: 'interrupted' }
-        if (finishedUnanswered(part.finishReason)) return { how: 'failed', cause: 'unanswered' }
+        if (finishedUnanswered(part.finishReason)) {
+          const capped = part.finishReason === CAPPED_FINISH_REASON
+          return { how: 'failed', cause: capped ? 'capped' : 'unanswered' }
+        }
         return { how: finishedAs(part.finishReason), cause: 'finish' }
       case 'abort':
         return { how: 'cut_off', cause: 'deadline' }

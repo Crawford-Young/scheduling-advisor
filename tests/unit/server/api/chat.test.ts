@@ -426,12 +426,12 @@ describe('POST /api/chat', () => {
   // #894 owner ruling, "cap reply length": every provider call (one per step)
   // is capped, so no single step can run the turn into its deadline. The cap
   // math is in the route's comment and the commit that set it.
-  it('caps each step at 4096 output tokens', async () => {
+  it('caps each step at 16,000 output tokens', async () => {
     mockAuthed()
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
-    expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(4096)
+    expect(vi.mocked(streamText).mock.calls[0]![0].maxOutputTokens).toBe(16_000)
   })
 
   // Both tiers run at medium, set explicitly rather than left to the API
@@ -491,7 +491,13 @@ describe('POST /api/chat', () => {
     it('with no card and no write: logs its usage as failed, and ends the turn', async () => {
       await endAtCap([CAPPED_STEP])
       expect(logger.info).toHaveBeenCalledWith(
-        expect.objectContaining({ weighted: 1280, failed: true, refused: false, ending: 'failed' }),
+        expect.objectContaining({
+          weighted: 1280,
+          failed: true,
+          refused: false,
+          ending: 'failed',
+          finishReason: 'length',
+        }),
         'chat token usage',
       )
       expect(bumpConversationExpiryForUser).toHaveBeenCalledWith('u1', CONVO_ID, expect.any(String))
@@ -1114,6 +1120,7 @@ describe('POST /api/chat', () => {
           weighted: 1200,
           tier: 'sonnet',
           mode: 'advisor',
+          finishReason: 'stop',
           refused: false,
           failed: false,
           weighedFrom: 'steps',
@@ -1136,6 +1143,7 @@ describe('POST /api/chat', () => {
           weighted: 1200,
           tier: 'sonnet',
           mode: 'advisor',
+          finishReason: 'stop',
           refused: false,
           failed: false,
         },

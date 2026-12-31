@@ -10,6 +10,13 @@ describe('buildSystemPrompt', () => {
     expect(sys).not.toMatch(/\d{4}-\d{2}-\d{2}/)
   })
 
+  // One answer is capped, so a large request is done a part at a time.
+  it('has Cy do the first part of a large change and say what is left', () => {
+    expect(buildSystemPrompt()).toMatch(
+      /more than about ten other cards, propose the first part now:[^.]*same message[^.]*what is left[^.]*offers to go on/i,
+    )
+  })
+
   // cybond-specs#52: the context block opens the newest user turn, not a system message.
   it('places the context block at the start of the latest user message, as data only', () => {
     const sys = buildSystemPrompt()

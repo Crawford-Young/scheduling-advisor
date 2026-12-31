@@ -7,7 +7,7 @@ import { ChatMessagesPanel } from './chat-messages-panel'
 import { STARTER_PROMPTS } from './starter-prompts'
 import { APICallError, type UIMessage } from 'ai'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import type { PendingHabit } from '@/lib/chat/pending-proposals'
 
@@ -1028,6 +1028,27 @@ describe('ChatMessagesPanel', () => {
       expect(screen.getByRole('alert')).toHaveTextContent("Cy couldn't respond. Try again.")
       expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Reload to continue' })).not.toBeInTheDocument()
+    })
+  })
+
+  // The same request would be cut again, so the row offers no way to send it again.
+  describe('a reply that was too large for one answer', () => {
+    it.each([
+      ['a first send', false],
+      ['a Retry', true],
+    ])('after %s: says so, with no Retry and the composer open', (_, retryRefused) => {
+      render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          input="Just Monday then"
+          error={new Error(CHAT_TOO_LARGE_MESSAGE)}
+          retryRefused={retryRefused}
+        />,
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent(CHAT_TOO_LARGE_MESSAGE)
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /send/i })).toBeEnabled()
     })
   })
 

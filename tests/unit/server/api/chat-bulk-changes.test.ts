@@ -245,7 +245,7 @@ import type { ChargedReply } from '@/server/queries/tokens'
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 import { deleteChatEvent, updateChatEvent, type ChatEventUpdate } from '@/server/chat-event-writes'
 import { confirmChatActions } from '@/server/chat-action-writes'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import { actionCardSummary, confirmedLines } from '@/lib/chat/card-signal'
 import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import type { ChangeProposal, ProposedChangeCard } from '@/lib/chat/change-proposal'
@@ -481,12 +481,10 @@ describe('POST /api/chat: a whole week of changes (cybond-specs#60)', () => {
     const changeable = week.filter(({ id }) => !fixed.includes(id))
     expect(week).toHaveLength(84)
 
-    // 1. The step is cut mid call: nothing drawn, written, stored or charged; Retry is offered.
+    // 1. The step is cut mid call: nothing drawn, written, stored or charged; Cy says it was too much.
     model.plan = [CAPPED]
     const cut = await send(PLAN_WEEK)
-    expect(cut.body).toContain(
-      JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
-    )
+    expect(cut.body).toContain(JSON.stringify({ type: 'error', errorText: CHAT_TOO_LARGE_MESSAGE }))
     expect(charges).not.toHaveBeenCalled()
     expect(calendar.size).toBe(84)
 
@@ -639,7 +637,7 @@ describe('POST /api/chat: a whole week of changes (cybond-specs#60)', () => {
     const answer = await send(PLAN_WEEK)
     expect(model.calls).toBe(1)
     expect(answer.body).toContain(
-      JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+      JSON.stringify({ type: 'error', errorText: CHAT_TOO_LARGE_MESSAGE }),
     )
     expect(chunks(answer.body).some(({ type }) => type === 'tool-output-available')).toBe(false)
     expect(charges).not.toHaveBeenCalled()

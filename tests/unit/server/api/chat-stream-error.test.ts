@@ -261,7 +261,7 @@ import type { ChargedReply } from '@/server/queries/tokens'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { logger } from '@/lib/logger'
 import { POST } from '@/app/api/chat/route'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import { CHAT_TURN_DEADLINE_MS } from '@/lib/chat/reply-pending'
 import { ERROR_PART_WAIT_MS } from '@/server/chat-settle'
 
@@ -1094,7 +1094,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     it('every step is sent the cap, and the capped step ends the turn', async () => {
       model.plan = [toolStep, cappedStep, cappedStep]
       await runTurn()
-      expect(model.maxOutputTokens).toEqual([4096, 4096])
+      expect(model.maxOutputTokens).toEqual([16_000, 16_000])
     })
 
     it('is stored as a normal reply and charged in full, with no cut-off marker', async () => {
@@ -1119,7 +1119,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(body).toContain('"type":"finish"')
     })
 
-    it('with no card and no write: failed, no row, no charge, and the error chunk', async () => {
+    it('with no card and no write: failed, no row, no charge, and the too-large chunk', async () => {
       model.plan = [cappedStep]
       const body = await runTurn()
       expect(assistantInserts()).toEqual([])
@@ -1129,9 +1129,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect.objectContaining({ weighted: 1200, failed: true, refused: false }),
         'chat token usage',
       )
-      expect(body).toContain(
-        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
-      )
+      expect(body).toContain(JSON.stringify({ type: 'error', errorText: CHAT_TOO_LARGE_MESSAGE }))
     })
   })
 
@@ -1156,10 +1154,12 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       {
         name: "thinking used the whole step cap (finish 'length')",
         parts: [START, ...thinking, finish('length', 'max_tokens')],
+        errorText: CHAT_TOO_LARGE_MESSAGE,
       },
       {
         name: "a step that ends with nothing (finish 'stop')",
         parts: [START, finish('stop', 'end_turn')],
+        errorText: CHAT_STREAM_ERROR_MESSAGE,
       },
       {
         name: 'a reply of whitespace only',
@@ -1171,6 +1171,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           { type: 'text-end', id: 't1' },
           finish('stop', 'end_turn'),
         ],
+        errorText: CHAT_STREAM_ERROR_MESSAGE,
       },
     ]
 
@@ -1189,13 +1190,14 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
 
     // useChat shows "Cy couldn't respond" with Retry only on an error chunk;
     // a plain finish would leave an empty reply on screen, with no Retry.
-    it.each(blankCases)('$name: the browser gets the plain error chunk', async ({ parts }) => {
-      model.plan = [{ parts }]
-      const body = await runTurn()
-      expect(body).toContain(
-        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
-      )
-    })
+    it.each(blankCases)(
+      '$name: the browser gets its fixed error chunk',
+      async ({ parts, errorText }) => {
+        model.plan = [{ parts }]
+        const body = await runTurn()
+        expect(body).toContain(JSON.stringify({ type: 'error', errorText }))
+      },
+    )
 
     // A tool call is something the person was given (a card, a chart) or
     // work done (an event written), so a turn that made one and then said

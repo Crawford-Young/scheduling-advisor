@@ -19,7 +19,7 @@ describe('the ordinary chat, beside the session mode', () => {
   // update these only with a deliberate change to the advisor itself.
   it('sends the same system prompt, byte for byte', () => {
     expect(sha256(buildSystemPrompt())).toBe(
-      '77cc89b37d6366fcc65670baf79542d6662b13f887f8435f6d31a0d515373fe1',
+      'ebe9e44aacb6aad232fb544b3c1885b25270095e8c9a5b62f289cd1157e1320f',
     )
   })
 
