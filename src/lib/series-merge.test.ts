@@ -227,11 +227,11 @@ describe('mergeNotices', () => {
   it('says which end the merged series has when they differ', () => {
     const ending = source({ id: PULL, title: 'Gym - pull', weekdays: [TUESDAY], until: LATER })
     expect(tell(push, ending)).toEqual([
-      'The series end on different dates. The merged series has no end date.',
+      'The series end on different dates. The merged series has no end date. The days of a series that ends sooner can stop at its own end, then start again later.',
     ])
     const sooner = { ...push, until: new Date(LATER.getTime() - 1) }
     expect(tell(sooner, ending)).toEqual([
-      'The series end on different dates. All its days run to the latest one.',
+      'The series end on different dates. The merged series runs to the latest one. The days of a series that ends sooner can stop at its own end, then start again later.',
     ])
     expect(tell(ending, { ...push, until: LATER })).toEqual([])
   })

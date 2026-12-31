@@ -508,7 +508,7 @@ export function mergeNotices(
     ...clashNotices(joined),
     ...(ends.size > 1
       ? [
-          `The series end on different dates. ${ends.has(null) ? 'The merged series has no end date.' : 'All its days run to the latest one.'}`,
+          `The series end on different dates. ${ends.has(null) ? 'The merged series has no end date.' : 'The merged series runs to the latest one.'} The days of a series that ends sooner can stop at its own end, then start again later.`,
         ]
       : []),
   ]
