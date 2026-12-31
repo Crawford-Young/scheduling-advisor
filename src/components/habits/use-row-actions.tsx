@@ -22,6 +22,7 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { ownDaysOf } from '@/components/calendar/own-days'
 import { editTimeFields, type TypedTime } from '@/components/forms/event-form-submit'
 import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
@@ -318,6 +319,25 @@ function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
 }
 
 /**
+ * The event as its row shows it, an all-day one on its own dates in this zone:
+ * the dialog and its messages work with that, and `ownDays` names the stored
+ * time behind it to the server.
+ */
+function ownDaysRow(event: EventActionsRow): {
+  readonly ownDays: ReturnType<typeof ownDaysOf>
+  readonly shown: EventActionsRow
+} {
+  const { id, startAt, endAt, allDay } = event
+  const timed = startAt === null || endAt === null
+  const ownDays = ownDaysOf(timed ? [] : [{ id, start: startAt, end: endAt, allDay }])
+  const [row] = ownDays.rows
+  return {
+    ownDays,
+    shown: row === undefined ? event : { ...event, startAt: row.start, endAt: row.end },
+  }
+}
+
+/**
  * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
  * wiring for a one-off event. A fixed event is deleted only after the calendar's
  * own "This is a fixed event" question (`useFixedConfirm`), which stands in for
@@ -336,6 +356,7 @@ export function useEventActions({
   // only what the person changed from it, so what was saved elsewhere since then
   // stands (#943). A stale `fixed: false` never lifts updateEvent's fixed guard.
   const [opened, setOpened] = useState(event)
+  const { ownDays, shown } = ownDaysRow(opened)
   // What the person had typed when a save was refused over the time stored now.
   const [draft, setDraft] = useState<EventFormValues | null>(null)
   // True from that refusal until the dialog showing the draft has taken over.
@@ -377,15 +398,19 @@ export function useEventActions({
     // No time while the event stays fixed as the dialog showed it (its time
     // read-only), nor while it reads as the opened row (#139); the new time otherwise.
     const time = editTimeFields(values, opened.fixed, {
-      start: opened.startAt,
-      end: opened.endAt,
-      allDay: opened.allDay,
+      start: shown.startAt,
+      end: shown.endAt,
+      allDay: shown.allDay,
     })
     startTransition(async () => {
       const save =
         time.startAt === undefined
           ? send(time)
-          : saveOnCurrentTime({ values: time, opening: timeOf(opened), send })
+          : saveOnCurrentTime({
+              values: time,
+              opening: timeOf(shown),
+              send: ownDays.saving(opened.id, send),
+            })
       const result = await save.catch(noticeOrThrow)
       if (result === NOTICED) return
       const refused = timeRefusalOf(result)
@@ -394,7 +419,7 @@ export function useEventActions({
         // next try is measured from it.
         toast.error(timeRefusalText(refused.refusedTime, refused.reason, use24h ?? false))
         reopeningRef.current = true
-        setOpened({ ...opened, ...refused.refusedTime })
+        setOpened({ ...opened, ...ownDays.stored(opened.id, refused.refusedTime) })
         setDraft({ ...values, wallClockSlot: undefined, ...refused.shownTime })
         router.refresh()
         return
@@ -456,9 +481,9 @@ export function useEventActions({
 
   const openedValues: Partial<EventFormValues> = {
     title: opened.title,
-    startAt: opened.startAt ?? undefined,
-    endAt: opened.endAt ?? undefined,
-    allDay: opened.allDay,
+    startAt: shown.startAt ?? undefined,
+    endAt: shown.endAt ?? undefined,
+    allDay: shown.allDay,
     color: opened.color ?? undefined,
     ...sharingSeed(opened),
     location: opened.location ?? undefined,
