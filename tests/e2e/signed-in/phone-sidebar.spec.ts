@@ -119,21 +119,21 @@ test('a phone has no floating Cy button, and the Chat tab opens Reflections', as
 test('the Chat tab opens Reflections and stays lit there and in a chat', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)
-  const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Chat' })
-  await cyTab.click()
+  const chatTab = page.locator(TAB_BAR).getByRole('link', { name: 'Chat' })
+  await chatTab.click()
   // Reflections, never a chat (owner ruling): see cy-tab.spec.ts.
   await expect(page).toHaveURL(/\/reflections$/, { timeout: NAVIGATION_TIMEOUT_MS })
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toHaveCount(0)
-  await expect(cyTab).toHaveAttribute('aria-current', 'page')
+  await expect(chatTab).toHaveAttribute('aria-current', 'page')
   await page.goto(`/chat/${CHAT_FIXTURE_ID}`)
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible({
     timeout: NAVIGATION_TIMEOUT_MS,
   })
-  await expect(cyTab).toHaveAttribute('aria-current', 'page')
+  await expect(chatTab).toHaveAttribute('aria-current', 'page')
   await waitForHydrated(page, 'button[aria-label="Back to reflections"]')
   await page.getByRole('button', { name: 'Back to reflections' }).click()
   await expect(page).toHaveURL(/\/reflections$/, { timeout: NAVIGATION_TIMEOUT_MS })
-  await expect(cyTab).toHaveAttribute('aria-current', 'page')
+  await expect(chatTab).toHaveAttribute('aria-current', 'page')
 })
 
 test('Sign out is reachable through the Me tab, signs the user out and clears kept chat data', async ({
