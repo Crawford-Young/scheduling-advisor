@@ -1033,3 +1033,76 @@ describe('a private session a Google link names', () => {
     expect((await row(far)).visibility).toBe('private')
   })
 })
+
+describe('Restore after a merged series was deleted with its listed sessions kept', () => {
+  const start = at(5, 4 * HOUR)
+  const rule = `RRULE:FREQ=MONTHLY;BYMONTHDAY=${start.getUTCDate()}`
+  const monthly = item({ id: 'bills0001', summary: 'Bills', recurrence: [rule] }, start)
+  const bills = async () => (await standing()).rows.filter(({ title }) => title === 'Bills')
+
+  it.each([1, 2])('brings none of them in twice: merged %s deep', async (depth) => {
+    await sync([walk, monthly])
+    const billsId = (await standing()).series.find(({ title }) => title === 'Bills')!.id
+    let { seriesId } = await merge(own, billsId)
+    if (depth === 2) seriesId = (await merge(seriesId, await ownSeries('Other'))).seriesId
+    const kept = await bills()
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept.every((row) => row.seriesId === null)).toBe(true)
+
+    await deleteSeriesFor(OWNER, { id: seriesId, mode: 'deleteFuture' })
+    expect((await bills()).map(({ id }) => id)).toEqual(kept.map(({ id }) => id))
+    await restoreImport(OWNER, CAL, new Date())
+    await sync([walk, monthly])
+    await generateEvents(OWNER)
+
+    const after = await bills()
+    const starts = after.map(({ startAt }) => startAt!.getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+    expect(after.map(({ id }) => id)).toEqual(expect.arrayContaining(kept.map(({ id }) => id)))
+    // The series itself is back, for the months past the kept ones.
+    expect((await standing()).series.filter(({ title }) => title === 'Bills')).toHaveLength(2)
+  })
+
+  const keptAlone = async (listed: readonly GoogleEvent[]) => {
+    await sync(listed)
+    const billsId = (await standing()).series.find(({ title }) => title === 'Bills')!.id
+    const { seriesId } = await merge(own, billsId)
+    await deleteSeriesFor(OWNER, { id: seriesId, mode: 'deleteFuture' })
+  }
+  const restoreWith = async (listed: readonly GoogleEvent[]) => {
+    await restoreImport(OWNER, CAL, new Date())
+    await sync(listed)
+    await generateEvents(OWNER)
+  }
+
+  it('holds the day of one that was moved in Google', async () => {
+    const day = start.toISOString().replace(/[-:]|\.\d+/g, '')
+    const far = item(
+      {
+        id: `bills0001_${day}`,
+        recurringEventId: 'bills0001',
+        originalStartTime: googleTime(start),
+        summary: 'Bills',
+      },
+      at(6, 4 * HOUR),
+    )
+    await keptAlone([walk, monthly, far])
+    await restoreWith([walk, monthly, far])
+    const near = (await bills()).filter(({ startAt }) => startAt! < at(10))
+    expect(near.map(({ startAt }) => startAt)).toEqual([at(6, 4 * HOUR)])
+  })
+
+  it('brings back one the person deleted since', async () => {
+    await keptAlone([walk, monthly])
+    await db.delete(events).where(and(eq(events.userId, OWNER), eq(events.title, 'Bills')))
+    await restoreWith([walk, monthly])
+    expect((await bills()).map(({ startAt }) => startAt)).toContainEqual(start)
+  })
+
+  it('leaves them to the person when the calendar goes, rows and all', async () => {
+    await keptAlone([walk, monthly])
+    const kept = await bills()
+    await disconnectImport(OWNER, 'remove', new Date())
+    expect((await bills()).map(({ id }) => id)).toEqual(kept.map(({ id }) => id))
+  })
+})

@@ -5,6 +5,7 @@ import { events, eventSeries, seriesMerges } from '@/db/schema'
 import type { AddedAtDelete } from '@/lib/schemas/series'
 import { NONE_ADDED, type AddedAtDeleteCount } from '@/lib/series-added'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { keepListedDays } from '@/server/google-import/merge-links'
 import { lockPerson } from '@/server/person-lock'
 import { addedTo, addRecordsOf } from '@/server/queries/added-events'
 import { seriesFamilyOf } from '@/server/queries/series-family'
@@ -94,7 +95,8 @@ export interface DeletedWithAdded {
 /**
  * Deletes `userId`'s series `seriesId` and, told to, the events added to it
  * that `deletable` names. The others stay as loose one-offs: their records go
- * with the series, those under a series merged into it too. ONE `db.batch`,
+ * with the series, those under a series merged into it too. One a merge took from
+ * a Google series keeps that series' day by a link (`keepListedDays`). ONE `db.batch`,
  * with the locks `deleteSeriesFor` takes; every statement holds on `series`,
  * so a series that cannot be deleted loses nothing.
  */
@@ -107,7 +109,7 @@ export async function deleteWithAdded(
   const goes = exists(db.select({ id: eventSeries.id }).from(eventSeries).where(series))
   const family = seriesFamilyOf([seriesId], userId)
   const none = sql`false`
-  const [, locked, upcomingRemoved, addedRemoved, , removed] = await db.batch([
+  const [, locked, upcomingRemoved, addedRemoved, , , removed] = await db.batch([
     lockPerson(userId),
     db
       .select({ id: eventSeries.id })
@@ -122,6 +124,7 @@ export async function deleteWithAdded(
       .delete(events)
       .where(added === 'delete' ? and(addedTo(family, userId), deletable(now), goes) : none)
       .returning({ id: events.id }),
+    keepListedDays(userId, sql`(${addedTo(family, userId)} and ${goes})`),
     db.delete(seriesMerges).where(and(addRecordsOf(family, userId), goes)),
     db.delete(eventSeries).where(series).returning({ id: eventSeries.id }),
   ])

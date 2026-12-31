@@ -79,6 +79,13 @@ export const DESELECTED_ETAG = 'deselected'
  */
 export const MERGED_ETAG = 'merged'
 
+/**
+ * The etag of the detached link of a session a merge listed and the person kept
+ * when they deleted the merged series: no etag of Google's, so it says only that
+ * the session holds its day of the Google series (`keepListedDays`).
+ */
+export const LISTED_ETAG = 'listed'
+
 /** Google's `calendarList` access roles. Also a CHECK on `google_import_calendars`. */
 export const GOOGLE_CALENDAR_ACCESS_ROLES = ['owner', 'writer', 'reader', 'freeBusyReader'] as const
 export type GoogleCalendarAccessRole = (typeof GOOGLE_CALENDAR_ACCESS_ROLES)[number]

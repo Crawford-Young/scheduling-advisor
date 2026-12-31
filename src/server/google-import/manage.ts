@@ -27,6 +27,7 @@ import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
   DESELECTED_ETAG,
+  LISTED_ETAG,
   MERGED_ETAG,
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
@@ -335,7 +336,8 @@ function notInFixedSeries(): SQL {
  * never a row a check-in names (#876, `detachCheckedIn` below).
  */
 function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
-  const heldLinks = and(userLinks(userId), heldLink())
+  // A session kept from a deleted merged series is the person's own; its link only holds its day.
+  const heldLinks = and(userLinks(userId), heldLink(), ne(googleEventLinks.etag, LISTED_ETAG))
   return db
     .delete(events)
     .where(
