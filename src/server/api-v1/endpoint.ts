@@ -1,3 +1,4 @@
+import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { after } from 'next/server'
 import { z } from 'zod'
 import {
@@ -271,15 +272,20 @@ function parsedJson(text: string): unknown {
 /**
  * `serveApi` for a write with a JSON body and no query: `write` gets the body
  * parsed by the contract. The user's write limit counts on top of the one every request
- * counts against, and the body is read only once both let it through.
+ * counts against, then `limit`, a route's own; the body is read only once all let it through.
  */
 export function serveWrite<Body>(
   req: Request,
   schema: z.ZodType<Body>,
   write: (userId: string, body: Body) => Promise<Response>,
+  limit?: (userId: string) => Promise<RateLimitOutcome>,
 ): Promise<Response> {
   return serveApi(req, async (userId) => {
     if ((await apiWriteLimit(userId)) !== 'ok') return apiError('too_many_requests')
+    const allowed = (await limit?.(userId)) ?? 'ok'
+    if (allowed !== 'ok') {
+      return apiError(allowed === 'limited' ? 'too_many_requests' : 'unavailable')
+    }
     const query = parseQuery(req, noQuerySchema)
     if (!query.success) return invalidRequest(query.error)
     if (!hasContentType(req, JSON_CONTENT_TYPE)) return apiError('unsupported_media_type')

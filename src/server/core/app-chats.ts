@@ -10,7 +10,12 @@ import type {
   CreateChatResponse,
 } from '@/lib/api-v1/contract'
 import { chatPathIdSchema } from '@/lib/api-v1/contract'
-import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
+import {
+  isHiddenSignal,
+  userBubbleText,
+  deniedParts,
+  CONFIRM_SIGNAL_PREFIX,
+} from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { savedCardLines } from '@/lib/chat/saved-card-lines'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -97,7 +102,19 @@ export async function createAppChatFor(
   return chat === undefined ? { refusal: 'not_saved' } : { data: { chat: toItem(chat) } }
 }
 
-/** The messages as `ChatMessagesPanel` shows them after a reload, by the same helpers. */
+/** The line of an answered card that asks Cy nothing: listed, it would read as a question with no reply. */
+function isUnlisted(text: string): boolean {
+  return (
+    isHiddenSignal(text) ||
+    text.startsWith(CONFIRM_SIGNAL_PREFIX) ||
+    deniedParts(text)?.reason === ''
+  )
+}
+
+/**
+ * The messages as `ChatMessagesPanel` shows them after a reload, by the same
+ * helpers, but for the lines of cards that ask nothing (`isUnlisted`).
+ */
 function shownMessages(stored: readonly ConversationMessage[]): ApiChatMessage[] {
   const cardLines = savedCardLines(
     stored.map(({ id, role, content }) => ({
@@ -106,11 +123,19 @@ function shownMessages(stored: readonly ConversationMessage[]): ApiChatMessage[]
       parts: role === CUT_OFF_ROLE ? [] : [{ type: 'text', text: content }],
     })),
   )
+  // Whether a listed message may still be sent again: a card's line after its reply ends that.
+  let isAsked = true
+  let isReplied = false
   return stored.flatMap(({ id, role, content }): ApiChatMessage[] => {
-    if (role === CUT_OFF_ROLE) return [{ id, role, text: CUT_OFF_NOTE }]
+    // It offers to send a listed message again: after a card's line alone, it is left out.
+    if (role === CUT_OFF_ROLE) return isAsked ? [{ id, role, text: CUT_OFF_NOTE }] : []
     if (role === 'user') {
-      return isHiddenSignal(content) ? [] : [{ id, role, text: userBubbleText(content) }]
+      const isListed = !isUnlisted(content)
+      isAsked = isListed || (isAsked && !isReplied)
+      isReplied = false
+      return isListed ? [{ id, role, text: userBubbleText(content) }] : []
     }
+    isReplied = true
     const text = cardLines.get(id) ?? content
     return text === '' ? [] : [{ id, role, text }]
   })

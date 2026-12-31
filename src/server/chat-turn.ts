@@ -36,6 +36,11 @@ export interface ChatTurn {
   readonly readTimeZone: () => Promise<string>
   /** Refuses the walk-through of a session before anything is locked or stored. */
   readonly refuseWalkThrough?: boolean
+  /**
+   * An answered card's line with nothing to answer is only ever recorded, even
+   * after a question with no reply, and a resent question is found past such lines.
+   */
+  readonly recordsCardLines?: boolean
 }
 
 /**
@@ -65,6 +70,7 @@ export async function runChatTurn({
   requestStartedAt,
   readTimeZone,
   refuseWalkThrough = false,
+  recordsCardLines = false,
 }: ChatTurn): Promise<ChatTurnOutcome> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) })
   if (!user) return { kind: 'no_user' }
@@ -149,15 +155,25 @@ export async function runChatTurn({
     // turn, like a store that fails below.
     const endsOnQuestion = async (): Promise<boolean> =>
       endsUnanswered(await readReplayHistory(conversationId, mode.historyWindow))
-    const pastUnanswered = isCardLine(lastMessage.content) && (await endsOnQuestion())
-    recordOnly = isRecordOnlySignal(lastMessage.content) && !pastUnanswered
+    const recordable = isRecordOnlySignal(lastMessage.content)
+    const pastUnanswered =
+      !(recordable && recordsCardLines) &&
+      isCardLine(lastMessage.content) &&
+      (await endsOnQuestion())
+    recordOnly = recordable && !pastUnanswered
     if (!recordOnly && (await getTokenBalance(userId)) < MIN_CREDITS) {
       await lock.release()
       return { kind: 'out_of_tokens' }
     }
     const resent =
       trigger === 'regenerate-message'
-        ? await readResentTurn(userId, conversationId, lastMessage.content, lastMessage.id)
+        ? await readResentTurn(
+            userId,
+            conversationId,
+            lastMessage.content,
+            lastMessage.id,
+            ...(recordsCardLines ? [{ pastRecordedLines: true }] : []),
+          )
         : 'unstored'
     if (resent === 'answered') {
       await lock.release()
