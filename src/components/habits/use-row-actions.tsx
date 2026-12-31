@@ -22,7 +22,7 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
-import { editTimeFields, type TypedTime } from '@/components/forms/event-form-submit'
+import { editTimeFields, typedTimeOver, type TypedTime } from '@/components/forms/event-form-submit'
 import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
 import { typedOverSeries, type TypedSeries } from './series-draft'
@@ -316,6 +316,24 @@ function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
 }
 
 /**
+ * The time a form shows after a refused save: what the person has changed in it
+ * over the time stored now.
+ */
+function timeToShow(
+  now: EventFormValues,
+  opened: EventActionsRow,
+  refusedTime: EventTime,
+): TypedTime {
+  const typed = editTimeFields(now, opened.fixed, {
+    start: opened.startAt,
+    end: opened.endAt,
+    allDay: opened.allDay,
+  })
+  if (typed.startAt === undefined) return refusedTime
+  return typedTimeOver(typed, timeOf(opened), refusedTime)
+}
+
+/**
  * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
  * wiring for a one-off event. A fixed event is deleted only after the calendar's
  * own "This is a fixed event" question (`useFixedConfirm`), which stands in for
@@ -335,8 +353,14 @@ export function useEventActions({
   const [opened, setOpened] = useState(event)
   // What the person had typed when a save was refused over the time stored now.
   const [draft, setDraft] = useState<EventFormValues | null>(null)
-  // True from that refusal until the dialog showing the draft has taken over.
-  const reopeningRef = useRef(false)
+  // What the form holds now, as Save would send it.
+  const formRef = useRef<EventFormValues | null>(null)
+  // The row as the form shows it when a save is answered, which can be a later
+  // dialog's than the one that sent it.
+  const openedRef = useRef(opened)
+  useLayoutEffect(() => {
+    openedRef.current = opened
+  })
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const fixedConfirm = useFixedConfirm()
@@ -389,9 +413,12 @@ export function useEventActions({
         // Nothing was written: the dialog shows the time stored now, and the
         // next try is measured from it.
         toast.error(timeRefusalText(refused.refusedTime, refused.reason, use24h ?? false))
-        reopeningRef.current = true
-        setOpened({ ...opened, ...refused.refusedTime })
-        setDraft({ ...values, wallClockSlot: undefined, ...refused.shownTime })
+        const shownOver = openedRef.current
+        setOpened({ ...shownOver, ...refused.refusedTime })
+        // What was typed while the save was pending is kept too.
+        const now = formRef.current ?? values
+        const shownTime = timeToShow(now, shownOver, refused.refusedTime)
+        setDraft({ ...now, wallClockSlot: undefined, ...shownTime })
         router.refresh()
         return
       }
@@ -404,17 +431,6 @@ export function useEventActions({
       setEditOpen(false)
       router.refresh()
     })
-  }
-
-  // The dialog that takes over a refused save's draft is new, and the one it
-  // replaces must not hand focus back to the button behind them.
-  function handleCloseAutoFocus(closing: Event): void {
-    if (!reopeningRef.current) {
-      returnFocus.onCloseAutoFocus(closing)
-      return
-    }
-    reopeningRef.current = false
-    closing.preventDefault()
   }
 
   function handleConfirmDelete(): void {
@@ -469,13 +485,18 @@ export function useEventActions({
     <>
       {editOpen && (
         <EventFormDialog
-          // A draft shown over the time stored now starts its fields again.
-          key={draft === null ? 'opened' : `${opened.startAt} ${opened.endAt} ${opened.allDay}`}
+          // A draft shown over the time stored now is taken into the fields in place.
+          rebaseKey={
+            draft === null ? undefined : `${opened.startAt} ${opened.endAt} ${opened.allDay}`
+          }
           open
           mode="edit"
           onOpenChange={setEditOpen}
-          onCloseAutoFocus={handleCloseAutoFocus}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
+          onFieldsChange={(values) => {
+            formRef.current = values
+          }}
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
@@ -512,9 +533,8 @@ export function useEventActions({
     openEdit: () => {
       returnFocus.remember()
       setOpened(event)
-      // A save answered after its dialog closed leaves these set.
+      // A save answered after its dialog closed leaves this set.
       setDraft(null)
-      reopeningRef.current = false
       setEditOpen(true)
     },
     openDelete,
@@ -996,11 +1016,11 @@ export function useSeriesActions({
   // what the person changed from it, so what was saved elsewhere since stands
   // (#423, #932, #933), and names the time and extra times it was typed over.
   const [opened, setOpened] = useState(series)
+  // What the form holds now, as Save would send it.
+  const formRef = useRef<EventFormValues | null>(null)
   // What was typed, over the latest row, once a save was refused as changed.
   const [refused, setRefused] = useState<RefusedSeriesSave | null>(null)
   const [draft, setDraft] = useState<Partial<EventFormValues> | null>(null)
-  // True from the draft's dialog taking over until the one it replaced closed.
-  const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
@@ -1025,7 +1045,6 @@ export function useSeriesActions({
     if (open) return
     setRefused(null)
     setDraft(null)
-    reopeningRef.current = false
     onEditClosed?.()
   }
 
@@ -1035,7 +1054,7 @@ export function useSeriesActions({
     setOpened(row)
   }
 
-  // The page has the row a save was refused over: the form starts again on it.
+  // The page has the row a save was refused over: the form takes it in place.
   if (refused !== null && series.updatedAt !== opened.updatedAt) {
     const latest = withSavedRule(series)
     const typed = refused.onto(latest)
@@ -1044,35 +1063,14 @@ export function useSeriesActions({
     setRefused(null)
   }
 
-  useLayoutEffect(() => {
-    if (draft !== null) reopeningRef.current = true
-  }, [draft])
-
-  // The dialog replaced by the draft's must not hand focus back behind them.
-  function handleCloseAutoFocus(closing: Event): void {
-    if (!reopeningRef.current) {
-      returnFocus.onCloseAutoFocus(closing)
-      return
-    }
-    reopeningRef.current = false
-    closing.preventDefault()
-  }
-
   function handleEditSubmit(values: EventFormValues): void {
     const recurrence = values.recurrence
     if (!recurrence) {
       toast.error(SERIES_REQUIRES_RECURRENCE_MESSAGE)
       return
     }
-    const { input, refusal } = seriesSaveOf(values, recurrence)
     editedPlans.remember()
-    saveSeries(input, refusal)
-  }
-
-  // Told by the form while a refused save waits for the latest row: what is
-  // typed meanwhile is put over that row too.
-  function handleRefusedFields(values: EventFormValues): void {
-    setRefused(seriesSaveOf(values, values.recurrence ?? seed.recurrence).refusal)
+    saveSeries(seriesSaveOf(values, recurrence).input, values)
   }
 
   /** What saving `values` sends, and the same changes to put over a later row. */
@@ -1191,12 +1189,31 @@ export function useSeriesActions({
     }
   }
 
+  /** The changes in `values`, to put over a later row. */
+  function refusalOf(values: EventFormValues): RefusedSeriesSave {
+    return seriesSaveOf(values, values.recurrence ?? seed.recurrence).refusal
+  }
+
+  // The form may have taken a later row by the time a save is answered, so what
+  // was typed is read against the row it shows then.
+  const refusalRef = useRef(refusalOf)
+  useLayoutEffect(() => {
+    refusalRef.current = refusalOf
+  })
+
+  // While a refused save waits for the latest row, what is typed meanwhile is
+  // put over that row too.
+  function handleFieldsChange(values: EventFormValues): void {
+    formRef.current = values
+    if (refused !== null) setRefused(refusalOf(values))
+  }
+
   // A save that would remove sessions with an edited plan writes nothing and
   // names them (#1152): the dialog stays open behind the question, and a yes
   // sends the same save with their ids.
   function saveSeries(
     input: Readonly<Record<string, unknown>>,
-    typed: RefusedSeriesSave,
+    values: EventFormValues,
     replaceEditedPlans?: readonly string[],
   ): void {
     startTransition(async () => {
@@ -1210,7 +1227,7 @@ export function useSeriesActions({
             if (ok)
               saveSeries(
                 input,
-                typed,
+                values,
                 sessions.map(({ id }) => id),
               )
           })
@@ -1220,7 +1237,8 @@ export function useSeriesActions({
         // The dialog's seeds are from before the change: it stays open with what
         // was typed, and starts again on the latest row once the page has it.
         if (refusedAsChanged(result.error)) {
-          setRefused(typed)
+          // What was typed while the save was pending is kept too.
+          setRefused(refusalRef.current(formRef.current ?? values))
           router.refresh()
         }
         return
@@ -1254,15 +1272,15 @@ export function useSeriesActions({
     <>
       {editOpen && (
         <EventFormDialog
-          // A draft shown over a later row starts its fields again.
-          key={draft === null ? 'opened' : opened.updatedAt}
+          // A draft shown over a later row is taken into the fields in place.
+          rebaseKey={draft === null ? undefined : opened.updatedAt}
           open
           mode="edit"
           editsSeries
           onOpenChange={setEditOpen}
-          onCloseAutoFocus={handleCloseAutoFocus}
+          onCloseAutoFocus={returnFocus.onCloseAutoFocus}
           onSubmit={handleEditSubmit}
-          onFieldsChange={refused === null ? undefined : handleRefusedFields}
+          onFieldsChange={handleFieldsChange}
           isPending={isPending}
           use24h={use24h}
           showTracking
@@ -1303,7 +1321,6 @@ export function useSeriesActions({
       // A save answered after its dialog closed leaves these set.
       setRefused(null)
       setDraft(null)
-      reopeningRef.current = false
       setEditOpen(true)
     },
     openDelete: () => {

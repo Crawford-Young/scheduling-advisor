@@ -152,6 +152,12 @@ describe('typedOverClocks', () => {
       clock(600, 30),
       clock(600, 90),
     ],
+    [
+      'the stored time, where the typed length would run into the next day',
+      clock(420, 150),
+      clock(1380, 30),
+      clock(1380, 30),
+    ],
   ])('takes %s', (_name, typed, latest, expected) => {
     expect(typedOverClocks({ seeded, typed, latest })).toEqual(expected)
   })

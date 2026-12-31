@@ -25,6 +25,7 @@ export interface SeriesTimesFieldsProps extends Pick<
   | 'timeDisabled'
   | 'timeDescribedBy'
   | 'use24h'
+  | 'timeFieldsKey'
 > {
   /** Every extra time, one whose own days are all off the rule included (it is not listed). */
   readonly slots: readonly SeriesSlot[]

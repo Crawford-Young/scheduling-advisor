@@ -367,3 +367,22 @@ describe('a list another save changes while this one is in flight', () => {
     expect(await eventDetails(first!.id)).toEqual(BOTH)
   })
 })
+
+describe('a block removed from one session', () => {
+  it('is removed from the series too by "All in series", as before', async () => {
+    const seriesId = await weekly()
+    const [first] = await sessions(seriesId)
+    const kept = [OPENED[0]!]
+    await save(first!.id, form(kept))
+    const retyped = [note('x', 'x two')]
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, {
+        eventId: first!.id,
+        fields: form(retyped, kept),
+      }),
+    ).not.toHaveProperty('error')
+    expect((await seriesRow(seriesId)).details).toEqual(retyped)
+    for (const row of await sessions(seriesId)) expect(row.details).toEqual(retyped)
+  })
+})

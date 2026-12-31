@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
-import { rebaseTime, type TypedTime } from './event-form-submit'
+import { rebaseTime, typedTimeOver, type TypedTime } from './event-form-submit'
 import type { EventTime } from '@/lib/time-changed'
 
 const ORIGINAL_TZ = process.env['TZ']
@@ -22,6 +22,54 @@ afterAll(() => {
 
 // A time edit over a time changed elsewhere since the form opened: the parts the
 // person changed are theirs, the rest is as stored now.
+describe('typedTimeOver', () => {
+  const at = (day: number, hour: number, minute = 0): string =>
+    new Date(2026, 0, day, hour, minute).toISOString()
+  const span = (startAt: string, endAt: string): EventTime => ({ startAt, endAt, allDay: false })
+  const opening = span(at(7, 9), at(7, 10))
+
+  it.each<[string, TypedTime, EventTime, EventTime]>([
+    [
+      'the typed length after the start stored now, over an end typed before it',
+      span(at(7, 9), at(7, 11)),
+      span(at(7, 13), at(7, 14)),
+      span(at(7, 13), at(7, 15)),
+    ],
+    [
+      'the stored length where the typed one would end the next day',
+      span(at(7, 9), at(7, 11)),
+      span(at(7, 22, 30), at(7, 23)),
+      span(at(7, 22, 30), at(7, 23)),
+    ],
+    [
+      'an end in the last minute of the day where neither length ends that day',
+      span(at(7, 22), at(7, 10)),
+      span(at(7, 12), at(7, 15)),
+      span(at(7, 22), at(7, 23, 59)),
+    ],
+    [
+      'midnight for a start typed in the last minute of the day',
+      span(at(7, 23, 59), at(7, 10)),
+      span(at(7, 12), at(7, 15)),
+      span(at(7, 23, 59), at(8, 0)),
+    ],
+    [
+      'the stored length after a start typed past the end stored now',
+      span(at(7, 15), at(7, 10)),
+      span(at(7, 12), at(7, 14)),
+      span(at(7, 15), at(7, 17)),
+    ],
+    [
+      'an end typed on the next day, after the start stored now',
+      span(at(7, 9), at(8, 1)),
+      span(at(7, 13), at(7, 14)),
+      span(at(7, 13), at(8, 1)),
+    ],
+  ])('shows %s', (_name, typed, current, shown) => {
+    expect(typedTimeOver(typed, opening, current)).toEqual(shown)
+  })
+})
+
 describe('rebaseTime', () => {
   const at = (day: number, hour: number, minute = 0, second = 0): string =>
     new Date(2026, 0, day, hour, minute, second).toISOString()

@@ -36,21 +36,22 @@ export interface MergedTimes {
   readonly renumbered: ReadonlyMap<number, number>
 }
 
+const MINUTES_PER_DAY = 24 * 60
+
 const endOf = ({ startMinutes, durationMin }: Clocks): number => startMinutes + durationMin
 
 /**
  * The series' own time: the start and the end are each theirs when changed,
  * else the stored one. An end that would come before the start keeps the typed
- * length.
+ * length, or the stored one where that would run into the next day.
  */
 export function typedOverClocks({ seeded, typed, latest }: ClockSides): Clocks {
   const startMinutes =
     typed.startMinutes !== seeded.startMinutes ? typed.startMinutes : latest.startMinutes
   const end = endOf(typed) !== endOf(seeded) ? endOf(typed) : endOf(latest)
-  return {
-    startMinutes,
-    durationMin: end > startMinutes ? end - startMinutes : typed.durationMin,
-  }
+  if (end > startMinutes) return { startMinutes, durationMin: end - startMinutes }
+  const sameDay = startMinutes + typed.durationMin <= MINUTES_PER_DAY
+  return { startMinutes, durationMin: sameDay ? typed.durationMin : latest.durationMin }
 }
 
 function sortedKeys(_key: string, value: unknown): unknown {
