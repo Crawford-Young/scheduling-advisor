@@ -91,7 +91,7 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - uses: extractions/setup-just@v4
       - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: unit-blob-*
           path: vitest-blob/
