@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 import {
+  heldBeside,
   isStricter,
   keepHandCuts,
   loosensSharing,
@@ -300,5 +301,52 @@ describe('openedParts', () => {
   it('is null for a change that shares nothing more', () => {
     expect(openedParts(before, { visibility: 'busy', locationVisible: false })).toBeNull()
     expect(openedParts(before, { details: [note('new', true)] })).toBeNull()
+  })
+})
+
+describe('heldBeside', () => {
+  const START = new Date('2026-01-05T10:00:00.000Z')
+  const row = { ...sharing({ visibility: 'public' }), startAt: START, title: 'Swim' }
+
+  it.each(PAIRS)('$a beside $b is the stricter', ({ a, b, i, j }) => {
+    const beside = new Map([[START.getTime(), [sharing({ visibility: b })]]])
+
+    const [held] = heldBeside([{ ...row, visibility: a }], beside)
+
+    expect(held!.visibility).toBe(LEVELS[Math.max(i, j)])
+  })
+
+  it('shares a part, or a block of the same id, only where every one there does', () => {
+    const beside = new Map([
+      [
+        START.getTime(),
+        [
+          sharing({ visibility: 'public', locationVisible: false }),
+          sharing({ visibility: 'public', details: [note('n1', false), note('other', false)] }),
+        ],
+      ],
+    ])
+
+    expect(heldBeside([row], beside)).toEqual([
+      { ...row, locationVisible: false, details: [note('n1', false), note('n2', true)] },
+    ])
+  })
+
+  it('opens nothing that is closed', () => {
+    const closed = {
+      ...row,
+      ...sharing({ visibility: 'private', locationVisible: false, descriptionVisible: false }),
+      details: [note('n1', false)],
+    }
+    const beside = new Map([[START.getTime(), [sharing({ visibility: 'public' })]]])
+
+    expect(heldBeside([closed], beside)).toEqual([closed])
+  })
+
+  it('leaves a session at any other start, or with none beside it, as it is', () => {
+    const later = new Map([[START.getTime() + 1, [sharing({ visibility: 'private' })]]])
+
+    expect(heldBeside([row], later)).toEqual([row])
+    expect(heldBeside([row])).toEqual([row])
   })
 })

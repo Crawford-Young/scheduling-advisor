@@ -14,6 +14,7 @@ import {
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lte,
   max,
@@ -1520,26 +1521,50 @@ function blocksByIds(
   return [...blocks.values()].map(({ slots, ...cut }) => ({ ...cut, ...slotRows(slots, every) }))
 }
 
-/**
- * What a save makes stricter (`sharingCut`), or null for nothing. Blocks are
- * compared weekday by weekday and time by time (cybond-specs#58), as each one's
- * rows have them, so a variant's own blocks count at its own time of its weekday
- * alone, also when the save adds or drops them. `stored` is the extra times the
- * series has before the save: one it adds has no rows yet.
- */
-function seriesCut(
+/** What a save makes stricter at one time of a weekday. */
+interface TimeCut extends SharingCut, WeekdaySlot {}
+
+/** Every time of a series whose rows a save compares; `stored` is its extra ones before the save. */
+function comparedSlots(stored: readonly SeriesSlot[]): readonly number[] {
+  return [BASE_SLOT, ...stored.map(({ slot }) => slot), REMOVED_SLOTS]
+}
+
+/** What `after` shares less than `before` (`sharingCut`), at each of the times `every`. */
+function timeCuts(
   before: SharingSource,
   after: SharingSource,
-  stored: readonly SeriesSlot[],
-): SeriesCut | null {
-  const every = [BASE_SLOT, ...stored.map(({ slot }) => slot), REMOVED_SLOTS]
-  const cuts = every.flatMap((slot) =>
+  every: readonly number[],
+): TimeCut[] {
+  return every.flatMap((slot) =>
     WEEKDAYS.flatMap((weekday) => {
       const at = { weekday, slot }
       const cut = sharingCut(sharingOn(before, at), sharingOn(after, at))
       return cut === null ? [] : [{ ...cut, ...at }]
     }),
   )
+}
+
+/** The ids of the blocks `sharing` shares. */
+function sharedIds({ details }: Pick<Sharing, 'details'>): string[] {
+  return details.filter((block) => block.shared).map(({ id }) => id)
+}
+
+/**
+ * What a save makes stricter (`sharingCut`), or null for nothing. Blocks are
+ * compared weekday by weekday and time by time (cybond-specs#58), as each one's
+ * rows have them, so a variant's own blocks count at its own time of its weekday
+ * alone, also when the save adds or drops them. One switched off in the series'
+ * own list goes off at every time whose list does not still share it: a session
+ * can have been given a block its weekday's list has not. `stored` is the extra
+ * times the series has before the save: one it adds has no rows yet.
+ */
+function seriesCut(
+  before: SharingSource,
+  after: SharingSource,
+  stored: readonly SeriesSlot[],
+): SeriesCut | null {
+  const every = comparedSlots(stored)
+  const cuts = timeCuts(before, after, every)
   const [first] = cuts
   if (first === undefined) return null
   const cutIds = [...new Set(cuts.flatMap(({ blockIds }) => blockIds))]
@@ -1549,11 +1574,7 @@ function seriesCut(
       ...after.slots.filter((entry) => slotRunsOn(entry, weekday)).map(({ slot }) => slot),
     ]
     const shared = new Set(
-      running.flatMap((slot) =>
-        sharingOn(after, { weekday, slot })
-          .details.filter((block) => block.shared)
-          .map(({ id }) => id),
-      ),
+      running.flatMap((slot) => sharedIds(sharingOn(after, { weekday, slot }))),
     )
     const cutHere = cuts.filter((cut) => cut.weekday === weekday && cut.slot !== REMOVED_SLOTS)
     const off = new Set(cutHere.flatMap(({ blockIds }) => blockIds))
@@ -1563,25 +1584,41 @@ function seriesCut(
       blockIds: cutIds.filter((id) => off.has(id) || !shared.has(id)),
     }
   })
+  // The rows of a time the series no longer has follow its own list.
+  const offInOwn = new Set(cuts.find(({ slot }) => slot === REMOVED_SLOTS)?.blockIds)
+  const offByTime = every.flatMap((slot) =>
+    WEEKDAYS.map((weekday) => {
+      const cutHere = cuts.find((cut) => cut.slot === slot && cut.weekday === weekday)
+      const off = new Set(cutHere?.blockIds)
+      const shared = new Set(sharedIds(sharingOn(after, { weekday, slot })))
+      const blockIds = cutIds.filter((id) => off.has(id) || (offInOwn.has(id) && !shared.has(id)))
+      return { weekday, slot, blockIds }
+    }),
+  )
   // The level and the two flags are the series' own: the same at every time.
   const { visibility, locationOff, descriptionOff } = first
   return {
     visibility,
     locationOff,
     descriptionOff,
-    blocks: blocksByIds(cuts, every),
+    blocks: blocksByIds(offByTime, every),
     mergedBlocks: blocksByIds(notShared, [BASE_SLOT]),
   }
 }
 
-/** What a save opens, or null for nothing: a cut the other way round, time by time too. */
+/** What a save opens, or null for nothing: a cut the other way round, at the times it is one alone. */
 function seriesOpening(
   before: SharingSource,
   after: SharingSource,
   stored: readonly SeriesSlot[],
 ): SeriesOpening | null {
-  const from = seriesCut(after, before, stored)
-  return from === null ? null : { from, to: after.visibility }
+  const every = comparedSlots(stored)
+  const cuts = timeCuts(after, before, every)
+  const [first] = cuts
+  if (first === undefined) return null
+  const { visibility, locationOff, descriptionOff } = first
+  const blocks = blocksByIds(cuts, every)
+  return { from: { visibility, locationOff, descriptionOff, blocks }, to: after.visibility }
 }
 
 /** A row standing on a day a rule edit plans, as read before its batch. */
@@ -1898,6 +1935,8 @@ interface MovedSessions {
    * the session of the day it stands on, so that day gets its own again.
    */
   readonly formerStart: Date | null
+  /** The edited session is still that of the day it was moved from: this day gets its own. */
+  readonly editedStays: boolean
 }
 
 const NONE_MOVED: MovedSessions = {
@@ -1906,6 +1945,7 @@ const NONE_MOVED: MovedSessions = {
   movedOff: [],
   keptSlotStarts: [],
   formerStart: null,
+  editedStays: false,
 }
 
 /**
@@ -1964,10 +2004,10 @@ async function movedAcross(
     return owner !== row
   })
   // One that is over, done or checked in stays the session of the day it came from.
-  const former = read.find(
-    ({ id, own, startAt, status, checkedIn }) =>
-      id === edited?.id && !own && startAt! > now && status === 'pending' && checkedIn !== true,
-  )
+  const self = read.find(({ id, movedFromAt }) => id === edited?.id && movedFromAt !== null)
+  const editedStays =
+    self !== undefined &&
+    (self.startAt! <= now || self.status !== 'pending' || self.checkedIn === true)
   return {
     movedIn: new Set([...others.filter(({ own }) => !own), ...unrecorded].map(({ id }) => id)),
     unrecorded: unrecorded.map(({ id }) => id),
@@ -1977,7 +2017,8 @@ async function movedAcross(
         ? []
         : [{ startAt: movedFromAt, slot: seriesSlot }],
     ),
-    formerStart: former?.movedFromAt ?? null,
+    formerStart: self === undefined || self.own || editedStays ? null : self.movedFromAt,
+    editedStays,
   }
 }
 
@@ -2463,10 +2504,13 @@ async function editRule(
     const unlocked = unlockedIn(current)
     const unkept = [...unlocked, noCheckIn()]
     const removable = allOf(upcoming, ...unkept, ...spared)
+    // Read once it has begun too: moved, it may still be the session of another day.
+    const movedEdited =
+      edited === undefined ? [] : [allOf(eq(events.id, edited.id), isNotNull(events.movedFromAt))]
     const later = allOf(
       eq(events.seriesId, seriesId),
       eq(events.userId, userId),
-      or(gt(events.startAt, now), gt(events.movedFromAt, now)),
+      or(gt(events.startAt, now), gt(events.movedFromAt, now), ...movedEdited),
     )
     const moved = oneDay
       ? await movedAcross(current, later, removable, clock, weekday, now, edited)
@@ -2585,9 +2629,10 @@ async function editRule(
     const mark =
       stored === null || reached || plan.generatedThrough < stored ? plan.generatedThrough : stored
     // The edited row stands on its day at its new time: no planned row of its
-    // slot beside it. An edit that names a row changes that row's slot alone.
+    // slot beside it, unless it is still that of the day it was moved from. An
+    // edit that names a row changes that row's slot alone.
     const planned =
-      edited === undefined
+      edited === undefined || moved.editedStays
         ? plan.rows
         : plan.rows.filter(
             (row) =>

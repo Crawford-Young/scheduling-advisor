@@ -850,6 +850,32 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     expect(onMerged!.params.slice(-7)).toEqual([SHARED_N1, ...onOrFrom('Europe/Berlin', 1)])
   })
 
+  it('the series’ own block switched off: every row but those of a weekday whose list still shares it', async () => {
+    const lists = [
+      { weekday: 1, details: [] },
+      { weekday: 2, details: [note(false)] },
+      { weekday: 3, details: [note(true)] },
+    ]
+    proxy.respond = ruleChangeOf({ ...SHARED, timeZone: 'Europe/Berlin', dayVariants: lists })
+
+    await updateSeriesFor(USER, { id: SERIES, details: [note(false)] })
+
+    const [own] = occurrenceUpdates()
+    const everyDayBut = [0, 1, 2, 4, 5, 6].flatMap((day) => onOrFrom('Europe/Berlin', day))
+    expect(own!.params.join()).toContain([SHARED_N1, 0, ...everyDayBut].join())
+  })
+
+  it('the series’ own block switched on: no row of a weekday whose list lacks it', async () => {
+    const stored = { ...SHARED, details: [note(false)], timeZone: 'Europe/Berlin' }
+    proxy.respond = ruleChangeOf({ ...stored, dayVariants: [{ weekday: 1, details: [] }] })
+
+    await updateSeriesFor(USER, { id: SERIES, details: [note(true)], upcomingSharing: 'share' })
+
+    const [opened] = occurrenceUpdates()
+    const everyDayBut = [0, 2, 3, 4, 5, 6].flatMap((day) => [...clockParams('Europe/Berlin'), day])
+    expect(opened!.params.join()).toContain([0, ...everyDayBut].join())
+  })
+
   describe('a series several times a day', () => {
     const evening = { slot: 1, startMinutes: 1080, durationMin: 30 }
     const eveningWith = (shared: boolean) => ({ weekday: 1, slot: 1, details: [note(shared)] })

@@ -10,10 +10,10 @@
 // plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, inArray, isNotNull, lt, or } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
-import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { parseStoredDetails, storedBlockShares } from '@/lib/schemas/detail-blocks'
 import { mergeRoots } from '@/lib/series-merge'
 import { hasCheckIn } from '@/server/check-in-kept'
 import {
@@ -52,6 +52,7 @@ import {
   type StoredSession,
 } from '@/lib/series-match'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
+import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
 import {
   applyChoices,
   type SessionSharingChoice,
@@ -81,6 +82,11 @@ interface WindowRow {
   readonly seriesSlot: number
   /** Where it began before a person first moved it; null when nobody did. */
   readonly movedFromAt?: Date | null
+  readonly visibility: SharedParts['visibility']
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** Its stored blocks, read for a moved row alone. */
+  readonly details: unknown
 }
 
 /** The rows that started before the window, and the window's first local day (#291, #301). */
@@ -88,11 +94,18 @@ interface StartedRows {
   readonly dayStart: Date
   readonly rows: readonly StartedRow[]
 }
-type StartedRow = Omit<WindowRow, 'status' | 'checkedIn'>
+type StartedRow = Omit<WindowRow, 'status' | 'checkedIn' | keyof SharedParts>
 
 /** The columns a window row is read with. */
 function windowColumns() {
   return {
+    visibility: events.visibility,
+    locationVisible: events.locationVisible,
+    descriptionVisible: events.descriptionVisible,
+    details:
+      sql<unknown>`case when ${events.movedFromAt} is not null then ${events.details} end`.mapWith(
+        events.details,
+      ),
     startAt: events.startAt,
     endAt: events.endAt,
     allDay: events.allDay,
@@ -128,6 +141,11 @@ export interface GenerationPlan {
   /** A rebuild's: which stored session each time was paired with (`pairSessions`). */
   readonly pairing?: SessionPairing
   readonly renumbered?: readonly RenumberedSession[]
+  /**
+   * The moved sessions that stay where they stand, for `heldBeside`. The plan's
+   * own rows are held already: a caller that sets their sharing holds them again.
+   */
+  readonly beside?: SharedByStart
 }
 
 export interface GenerationOptions {
@@ -430,6 +448,15 @@ function planFromRows(
   const holdOrigin = (row: StartedRow, origin: Date): void => {
     addSession(row, origin, { deletable: false, holdsTime: true, fixed: false, cameFrom: true })
   }
+  const beside = new Map<number, SharedParts[]>()
+  /** Notes what a moved row that stays shares, for a new session made at its start. */
+  const standsAt = (startAt: Date, row: WindowRow): void => {
+    if (row.id !== undefined && row.id === replacing?.movedId) return
+    const { visibility, locationVisible, descriptionVisible } = row
+    const details = storedBlockShares(row.details)
+    const shares = { visibility, locationVisible, descriptionVisible, details }
+    beside.set(startAt.getTime(), [...(beside.get(startAt.getTime()) ?? []), shares])
+  }
   /** The same where no pairing is made: that day gets no second session of the row's time. */
   const keepOriginSlot = (row: StartedRow, origin: Date): void => {
     keptSlotStarts.push({
@@ -440,10 +467,12 @@ function planFromRows(
   const keptAllDaySpans: KeptSpan[] = [...(options.keptAllDaySpans ?? [])]
   for (const row of existingRows) {
     if (row.startAt === null || (row.id !== undefined && options.leftOut?.has(row.id))) continue
+    const moved = row.movedFromAt != null
     const origin = plannedOrigin(row)
     // Read only for the day it came from: it stands outside the window.
     const elsewhere = row.startAt < window.from || row.startAt >= window.to
     if (elsewhere && origin === undefined) continue
+    const done = row.checkedIn === true || row.status === 'completed'
     if (
       replacing !== undefined &&
       row.startAt > replacing.after &&
@@ -454,13 +483,13 @@ function planFromRows(
       // completion saved in between is kept by the DELETE but not deduplicated
       // here, and one removed in between leaves the slot empty, as a row fixed
       // or un-fixed in that window does.
-      const done = row.checkedIn === true || row.status === 'completed'
       const stays = done || replacing.keptStartAtMs?.has(row.startAt.getTime()) === true
+      if (moved && stays) standsAt(row.startAt, row)
       if (row.allDay) {
-        if (stays) existingStartAtMs.add(row.startAt.getTime())
+        if (stays && !(done && moved)) existingStartAtMs.add(row.startAt.getTime())
         if (done && origin !== undefined) keepOriginSlot(row, origin)
-      } else if (done && origin !== undefined) {
-        holdOrigin(row, origin)
+      } else if (done && moved) {
+        if (origin !== undefined) holdOrigin(row, origin)
       } else if (elsewhere) {
         // The caller's DELETE removes it, so the day it came from is free.
         continue
@@ -471,19 +500,18 @@ function planFromRows(
     }
     // One begun, completed or checked in is no reason to refuse the save.
     const fixed =
-      row.fixed &&
-      replacing?.keepFixed === true &&
-      row.startAt > replacing.after &&
-      row.status === 'pending' &&
-      row.checkedIn !== true
+      row.fixed && replacing?.keepFixed === true && row.startAt > replacing.after && !done
+    if (moved && !fixed) standsAt(row.startAt, row)
     if (rebuilds && !row.allDay) {
       const holdsTime = options.skipFixedDays === true && row.fixed
-      if (!fixed && origin !== undefined) holdOrigin(row, origin)
-      else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
+      if (!fixed && moved) {
+        if (origin !== undefined) holdOrigin(row, origin)
+      } else if (!elsewhere) addSession(row, row.startAt, { deletable: false, holdsTime, fixed })
       continue
     }
     if (!fixed && origin !== undefined) keepOriginSlot(row, origin)
-    if (elsewhere) continue
+    // Moved, it holds the instant it stands on only while it is Fixed and still to come.
+    if (elsewhere || (moved && (done || !row.fixed))) continue
     existingStartAtMs.add(row.startAt.getTime())
     if (options.skipFixedDays !== true || !row.fixed) continue
     if (row.allDay && row.endAt !== null) {
@@ -500,13 +528,14 @@ function planFromRows(
     const { dayStart } = started
     for (const row of started.rows) {
       if (row.startAt === null) continue
-      const origin = row.allDay ? undefined : plannedOrigin(row)
-      if (origin !== undefined) {
+      if (row.movedFromAt != null) {
+        const origin = plannedOrigin(row)
         // One moved from a start in the window is among the rows above.
-        if (origin < window.from || origin >= window.to) holdOrigin(row, origin)
+        if (origin !== undefined && (origin < window.from || origin >= window.to)) {
+          holdOrigin(row, origin)
+        }
         continue
       }
-      if (!row.allDay && row.startAt < dayStart) continue
       if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
         keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
       } else if (row.allDay) {
@@ -633,7 +662,8 @@ function planFromRows(
           : []
       }),
     }),
-    rows: [...held.rows],
+    rows: heldBeside(held.rows, beside),
+    beside,
     ...(held.heldDates.size > 0 && { heldDates: held.heldDates }),
     generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }

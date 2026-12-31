@@ -27,6 +27,10 @@ vi.mock('@/db/schema', () => ({
     allDay: 'events.allDay',
     fixed: 'events.fixed',
     movedFromAt: 'events.movedFromAt',
+    visibility: 'events.visibility',
+    locationVisible: 'events.locationVisible',
+    descriptionVisible: 'events.descriptionVisible',
+    details: 'events.details',
   },
 }))
 
@@ -38,6 +42,7 @@ vi.mock('drizzle-orm', () => ({
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
+  sql: vi.fn(() => ({ mapWith: () => ({ op: 'sql' }) })),
 }))
 // A series' family (cybond-specs#57): its SQL is pinned in its own test.
 vi.mock('@/server/queries/series-family', () => ({
@@ -459,6 +464,10 @@ describe('planSeriesGeneration — rows and mark', () => {
     expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
     expect(starts).toContain('2026-01-19T10:00:00.000Z')
     expect(mockSelect).toHaveBeenCalledWith({
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
+      details: { op: 'sql' },
       startAt: events.startAt,
       movedFromAt: events.movedFromAt,
       endAt: events.endAt,
@@ -1227,6 +1236,10 @@ describe('generateEvents', () => {
       ),
     )
     expect(mockSelect.mock.calls[1]![0]).toEqual({
+      visibility: events.visibility,
+      locationVisible: events.locationVisible,
+      descriptionVisible: events.descriptionVisible,
+      details: { op: 'sql' },
       seriesId: events.seriesId,
       startAt: events.startAt,
       endAt: events.endAt,
@@ -1552,6 +1565,10 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       fixed: false,
       status: 'pending',
       checkedIn: false,
+      visibility: 'public',
+      locationVisible: true,
+      descriptionVisible: true,
+      details: null,
       ...overrides,
     }
   }
@@ -1697,6 +1714,153 @@ describe('planSeriesGeneration: the sessions a rebuild keeps', () => {
       stored([], [session('moved', '10:00', { ...done, startAt: lastWeek })])
       const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
       expect(planned(plan.rows)).toEqual([])
+    })
+
+    const weekLater = new Date('2026-01-12T10:00:00Z')
+
+    describe('standing at a time the rule plans, on a day it did not come from', () => {
+      const tuesday = new Date('2026-01-06T10:00:00.000Z')
+      const both = [
+        ['10:00', 0],
+        ['18:00', 1],
+      ]
+      const origins = [
+        ['a day the rule plans', weekLater],
+        ['a day it no longer plans', tuesday],
+      ] as const
+      const kinds = [
+        ['a pending one', {}],
+        ['a completed one', { status: 'completed' }],
+        ['a checked-in one', { checkedIn: true }],
+        ['a Fixed one', { fixed: true, status: 'completed' }],
+        ['an all-day one', { allDay: true, status: 'completed' }],
+        [
+          'a Fixed all-day one',
+          { allDay: true, fixed: true, status: 'completed', endAt: at('23:00') },
+        ],
+      ] as const
+      const cases = kinds.flatMap(([kind, overrides]) =>
+        origins.map(([from, movedFromAt]) => [kind, from, { ...overrides, movedFromAt }] as const),
+      )
+
+      it.each(cases)('leaves that day its own for %s from %s, when filled', async (_k, _f, row) => {
+        mockSelectWhere.mockResolvedValueOnce([session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(series, monday, day, {})
+        expect(planned(plan.rows)).toEqual(both)
+      })
+
+      it.each(cases)(
+        'leaves that day its own for %s from %s, when rebuilt',
+        async (_k, _f, row) => {
+          stored([session('moved', '10:00', row)])
+          const plan = await planSeriesGeneration(series, monday, day, rebuild)
+          expect(planned(plan.rows)).toEqual(both)
+        },
+      )
+
+      it.each(cases)('leaves today its own for %s from %s, once begun', async (_k, _f, row) => {
+        const now = at('10:30')
+        const later = makeSeriesRow({ startMinutes: 1080 })
+        stored([], [session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
+        expect(planned(plan.rows)).toEqual([['18:00', 0]])
+      })
+
+      it('holds the part of today already begun for an all-day one that came from it', async () => {
+        const now = at('10:30')
+        const later = makeSeriesRow({ startMinutes: 1080 })
+        const friday = new Date('2026-01-02T00:00:00.000Z')
+        const row = { allDay: true, startAt: friday, endAt: at('23:00'), movedFromAt: at('10:00') }
+        stored([], [session('moved', '00:00', row)])
+        const plan = await planSeriesGeneration(later, now, { from: now, to: day.to }, rebuild)
+        expect(planned(plan.rows)).toEqual([])
+      })
+    })
+
+    describe('beside a new session at its very start', () => {
+      const from = new Date('2026-01-12T10:00:00.000Z')
+      const shares = (rows: readonly object[]): unknown[] =>
+        (rows as Record<string, unknown>[]).map((row) => [
+          row.visibility,
+          row.locationVisible,
+          row.descriptionVisible,
+        ])
+      const open = {
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: true,
+      } as const
+      const shared = makeSeriesRow({ ...open, slots: series.slots })
+      const closed = { visibility: 'private', locationVisible: false, descriptionVisible: false }
+      const others = ['public', true, true]
+
+      it.each([
+        ['still to come', {}],
+        ['done', { status: 'completed' }],
+        ['checked in', { checkedIn: true }],
+      ])('gives the new one no more than it shares: %s', async (_name, state) => {
+        const row = { movedFromAt: from, ...closed, ...state }
+        mockSelectWhere.mockResolvedValueOnce([session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(shared, monday, day, {})
+        expect(planned(plan.rows)).toEqual([
+          ['10:00', 0],
+          ['18:00', 1],
+        ])
+        expect(shares(plan.rows)).toEqual([['private', false, false], others])
+      })
+
+      it('leaves out the edited one, which stands at another start once saved', async () => {
+        const row = { movedFromAt: from, ...closed, status: 'completed' }
+        mockSelectWhere.mockResolvedValueOnce([session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(shared, monday, day, {
+          replacing: { after: monday, keepFixed: true, movedId: 'moved' },
+        })
+        expect(planned(plan.rows)).toEqual([
+          ['10:00', 0],
+          ['18:00', 1],
+        ])
+        expect(shares(plan.rows)).toEqual([others, others])
+      })
+
+      it('takes the strictest of two there, part by part', async () => {
+        const row = { movedFromAt: from, ...open }
+        mockSelectWhere.mockResolvedValueOnce([
+          session('one', '10:00', { ...row, visibility: 'friends' }),
+          session('two', '10:00', { ...row, locationVisible: false }),
+        ])
+        const plan = await planSeriesGeneration(shared, monday, day, {})
+        expect(shares(plan.rows)).toEqual([['friends', false, true], others])
+      })
+
+      it('never gives it more than the series does', async () => {
+        const row = { movedFromAt: from, ...open }
+        mockSelectWhere.mockResolvedValueOnce([session('moved', '10:00', row)])
+        const plan = await planSeriesGeneration(
+          makeSeriesRow({ ...closed, visibility: 'private' }),
+          monday,
+          day,
+          {},
+        )
+        expect(shares(plan.rows)).toEqual([['private', false, false]])
+      })
+
+      it.each([
+        ['one a rebuild removes', {}, others],
+        ['one a rebuild keeps', { status: 'completed' }, ['private', false, false]],
+      ])('counts in a rebuild: %s', async (_name, state, level) => {
+        stored([session('moved', '10:00', { movedFromAt: from, ...closed, ...state })])
+        const plan = await planSeriesGeneration(shared, monday, day, rebuild)
+        expect(shares(plan.rows)).toEqual([level, others])
+      })
+    })
+
+    it('holds the instant of a Fixed one still to come when nothing is replaced', async () => {
+      const from = new Date('2026-01-12T10:00:00.000Z')
+      mockSelectWhere.mockResolvedValueOnce([
+        session('moved', '10:00', { fixed: true, movedFromAt: from }),
+      ])
+      const plan = await planSeriesGeneration(series, monday, day, {})
+      expect(planned(plan.rows)).toEqual([['18:00', 1]])
     })
 
     it('takes one moved off a later start today from the window alone', async () => {

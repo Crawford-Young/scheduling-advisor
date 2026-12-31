@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// A session a person moved and then did stands for the day it was planned on, against
-// a real Postgres (docs/agents/series-and-habits.md, "A moved session that was done"): no later fill
-// of its series puts a second one there, whichever write does the filling.
+// A session a person moved stands for the day it was planned on, against a real Postgres
+// (docs/agents/series-and-habits.md, "A moved session holds the day it came from and nothing
+// else"): no later fill of its series puts a second one there, whichever write does the filling.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -11,6 +11,7 @@ vi.mock('@/auth', () => ({ auth: vi.fn() }))
 import { asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, seriesMerges, users } from '@/db/schema'
+import { daySlots } from '@/lib/series-slots'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -27,6 +28,8 @@ const SEEDS = 60
 const STEPS = 7
 const TWICE_SEEDS = 40
 const NEAR_DAYS = 4
+const RULE_SEEDS = 60
+const RULE_STEPS = 6
 const MON_WED_FRI = [1, 3, 5]
 /** A Wednesday: Monday's session is over, today's 18:00 one and Friday's are ahead. */
 const NOW = '2027-03-03T12:00:00Z'
@@ -39,6 +42,7 @@ const NEXT_MON = '2027-03-08'
 const NEXT_FRI = '2027-03-12'
 
 type Row = typeof events.$inferSelect
+type SeriesRow = typeof eventSeries.$inferSelect
 
 function clock(iso: string | number): void {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(iso) })
@@ -53,8 +57,13 @@ function plannedDay({ movedFromAt, startAt }: Row): string {
   return dayOf(movedFromAt ?? startAt)
 }
 
+/** In a settled order, sessions at one start included, so a seed always walks the same way. */
 async function rows(): Promise<Row[]> {
-  return db.select().from(events).where(eq(events.userId, OWNER)).orderBy(asc(events.startAt))
+  return db
+    .select()
+    .from(events)
+    .where(eq(events.userId, OWNER))
+    .orderBy(asc(events.startAt), asc(events.movedFromAt), asc(events.seriesSlot), asc(events.id))
 }
 
 async function standingFor(day: string): Promise<Row[]> {
@@ -75,7 +84,7 @@ async function seed(title = 'Swim', weekdays = MON_WED_FRI, startMinutes = 1080)
 }
 
 /** A daily series at 09:00 and, on the same days, at 18:00. */
-async function seedTwice(visibility?: 'public'): Promise<string> {
+async function seedTwice(visibility?: 'public' | 'private'): Promise<string> {
   const created = await createSeriesFor(OWNER, {
     title: 'Stretch',
     freq: 'daily',
@@ -493,6 +502,270 @@ describe('a Fixed session still to come', () => {
   )
 })
 
+describe('a moved session on a day it was moved onto', () => {
+  /** The first Friday past the first eight weeks, which a later nightly fill reaches. */
+  const NEW_FRI = '2027-04-30'
+  const LATER = '2027-03-10T12:00:00Z'
+
+  /** The starts on a day of the sessions of that day alone, not of those moved onto it. */
+  async function ownStarts(day: string): Promise<string[]> {
+    return (await rows())
+      .filter(({ startAt, movedFromAt }) => movedFromAt === null && dayOf(startAt) === day)
+      .map(({ startAt }) => startAt!.toISOString().slice(11, 16))
+  }
+
+  async function check({ id }: Row): Promise<void> {
+    await db
+      .insert(checkIns)
+      .values({ userId: OWNER, eventId: id, occurredAt: new Date(), results: [] })
+  }
+
+  it.each([
+    ['still to come', async (): Promise<void> => {}],
+    ['done', done],
+  ])(
+    'leaves a day the nightly fill reaches its own session at the same start: %s',
+    async (_state, settle) => {
+      await seed()
+      const friday = await sessionOn(FRI)
+      await move(friday, `${NEW_FRI}T18:00:00Z`)
+      await settle(friday)
+      clock(LATER)
+      await generateEvents(OWNER)
+      expect(await ownStarts(NEW_FRI)).toEqual(['18:00'])
+      expect((await standingFor(FRI)).map((row) => row.id)).toEqual([friday.id])
+      await generateEvents(OWNER)
+      expect(await ownStarts(NEW_FRI)).toEqual(['18:00'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['completed', '10:00', done],
+    ['completed, at the new time already', '19:00', done],
+    ['checked in', '10:00', check],
+  ])(
+    'leaves the weekday its own session when "Every Friday" is saved from it: %s',
+    async (_state, time, settle) => {
+      await seed()
+      const wednesday = await sessionOn(WED)
+      await move(wednesday, `${FRI}T${time}:00Z`)
+      await settle(wednesday)
+      const saved = await updateSeriesDayFor(OWNER, {
+        eventId: wednesday.id,
+        startAt: `${FRI}T19:00:00Z`,
+        endAt: `${FRI}T19:45:00Z`,
+      })
+      expect(saved).toHaveProperty('data')
+      expect(await ownStarts(FRI)).toEqual(['19:00'])
+      expect((await standingFor(WED)).map((row) => row.id)).toEqual([wednesday.id])
+      const next = await sessionOn(NEXT_FRI)
+      const again = await updateSeriesDayFor(OWNER, {
+        eventId: next.id,
+        ...span(next.startAt!.getTime()),
+      })
+      expect(again).toHaveProperty('data')
+      expect(await ownStarts(FRI)).toEqual(['19:00'])
+      expect(await ownStarts(NEXT_FRI)).toEqual(['19:00'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'leaves it there too when the session was never done and its time is over',
+    async () => {
+      await seed()
+      const friday = await sessionOn(FRI)
+      await move(friday, `${WED}T13:00:00Z`)
+      clock(`${WED}T15:00:00Z`)
+      const saved = await updateSeriesDayFor(OWNER, {
+        eventId: friday.id,
+        ...span(at(WED, 19)),
+      })
+      expect(saved).toHaveProperty('data')
+      expect(await ownStarts(WED)).toEqual(['19:00'])
+      expect(await standingFor(FRI)).toHaveLength(1)
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'leaves a weekday the rule takes up its own session at the same start',
+    async () => {
+      const id = await seed()
+      const friday = await sessionOn(FRI)
+      await move(friday, `${SAT}T18:00:00Z`)
+      await done(friday)
+      expect(await updateSeriesFor(OWNER, { id, weekdays: [1, 3, 6] })).toHaveProperty('data')
+      expect(await ownStarts(SAT)).toEqual(['18:00'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it.each([
+    ['at the same start', `${NEXT_MON}T18:00:00.000Z`, true],
+    ['Fixed and over', `${WED}T00:00:00.000Z`, true],
+  ])(
+    'leaves the day its own session beside one made all-day: %s',
+    async (_name, start, fixed) => {
+      const id = await seed()
+      const friday = await sessionOn(FRI)
+      const made = await updateEventFor(OWNER, {
+        id: friday.id,
+        allDay: true,
+        fixed,
+        startAt: start,
+        endAt: new Date(Date.parse(start) + DAY_MS).toISOString(),
+      })
+      expect(made).toHaveProperty('data')
+      await done(friday)
+      expect(await updateSeriesFor(OWNER, { id, durationMin: 45 })).toHaveProperty('data')
+      expect(await ownStarts(start.slice(0, 10))).toEqual(['18:00'])
+      expect((await standingFor(FRI)).map((row) => row.id)).toEqual([friday.id])
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
+describe('a new session at the very start a moved one stands on', () => {
+  const NEW_FRI = '2027-04-30'
+  const LATER = '2027-03-10T12:00:00Z'
+
+  /** The levels of the sessions made for that hour, but for the moved one. */
+  async function levelsBeside(moved: Row, start: number): Promise<string[]> {
+    return (await rows())
+      .filter(({ id, startAt }) => id !== moved.id && startAt!.getTime() === start)
+      .map(({ visibility }) => visibility)
+  }
+
+  async function moveTo(row: Row, start: number): Promise<void> {
+    const saved = await updateEventFor(OWNER, {
+      id: row.id,
+      ...span(start),
+      visibility: 'private',
+    })
+    expect(saved).toHaveProperty('data')
+  }
+
+  let id = ''
+  beforeEach(async () => {
+    id = await seed()
+    await db.update(eventSeries).set({ visibility: 'public' }).where(eq(eventSeries.id, id))
+    await db.update(events).set({ visibility: 'public' }).where(eq(events.userId, OWNER))
+  })
+
+  it.each([
+    ['still to come', async (): Promise<void> => {}],
+    ['done', done],
+  ])(
+    'matches it in the nightly fill, and no other day does: %s',
+    async (_state, settle) => {
+      const friday = await sessionOn(FRI)
+      await moveTo(friday, at(NEW_FRI, 18))
+      await settle(friday)
+      clock(LATER)
+      await generateEvents(OWNER)
+      expect(await levelsBeside(friday, at(NEW_FRI, 18))).toEqual(['private'])
+      expect(await levelsBeside(friday, at('2027-05-03', 18))).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'matches it when "Every Friday" is saved at that time',
+    async () => {
+      const wednesday = await sessionOn('2027-03-10')
+      await moveTo(wednesday, at(NEXT_FRI, 19))
+      await done(wednesday)
+      const saved = await updateSeriesDayFor(OWNER, {
+        eventId: (await sessionOn(FRI)).id,
+        ...span(at(FRI, 19)),
+      })
+      expect(saved).toHaveProperty('data')
+      expect(await levelsBeside(wednesday, at(NEXT_FRI, 19))).toEqual(['private'])
+      expect(await levelsBeside(wednesday, at('2027-03-19', 19))).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'matches it when "Every Friday" is saved from the moved one itself',
+    async () => {
+      const wednesday = await sessionOn('2027-03-10')
+      await moveTo(wednesday, at(NEXT_FRI, 10))
+      await done(wednesday)
+      const saved = await updateSeriesDayFor(OWNER, {
+        eventId: wednesday.id,
+        ...span(at(NEXT_FRI, 19)),
+      })
+      expect(saved).toHaveProperty('data')
+      expect(await levelsBeside(wednesday, at(NEXT_FRI, 19))).toEqual(['private'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'matches it when a merge makes the days one series had not reached',
+    async () => {
+      await db.delete(events).where(eq(events.userId, OWNER))
+      await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+      const start = at('2027-05-03', 18)
+      const target = await seed('Swim', [1])
+      const monday = await sessionOn(NEXT_MON)
+      await moveTo(monday, start)
+      await done(monday)
+      clock(LATER)
+      const source = await seed('Row', [5])
+      await db.update(eventSeries).set({ visibility: 'public' })
+      const merged = await mergeSeriesFor(OWNER, { seriesIds: [target, source], title: 'Both' })
+      expect(merged).toHaveProperty('data')
+      expect(await levelsBeside(monday, start)).toEqual(['private'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'matches it still when the series is saved with a new level and length',
+    async () => {
+      await db.delete(events).where(eq(events.userId, OWNER))
+      await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+      const twice = await seedTwice('private')
+      const evening = (await rows()).find(({ startAt }) => startAt!.getTime() === at(NEXT_FRI, 18))!
+      await moveTo(evening, at(NEW_FRI, 9))
+      await done(evening)
+      clock(LATER)
+      await generateEvents(OWNER)
+      expect(await levelsBeside(evening, at(NEW_FRI, 9))).toEqual(['private'])
+      const saved = await updateSeriesFor(OWNER, {
+        id: twice,
+        visibility: 'public',
+        durationMin: 45,
+      })
+      expect(saved).toHaveProperty('data')
+      expect(await levelsBeside(evening, at(NEW_FRI, 9))).toEqual(['private'])
+      expect(await levelsBeside(evening, at('2027-05-03', 9))).toEqual(['public'])
+    },
+    DB_TIMEOUT_MS,
+  )
+
+  it(
+    'is none beside a Fixed one still to come, in the fill as in a saved rule',
+    async () => {
+      const friday = await sessionOn(FRI)
+      await moveTo(friday, at(NEW_FRI, 18))
+      await db.update(events).set({ fixed: true }).where(eq(events.id, friday.id))
+      clock(LATER)
+      await generateEvents(OWNER)
+      expect(await levelsBeside(friday, at(NEW_FRI, 18))).toEqual([])
+      expect(await updateSeriesFor(OWNER, { id, durationMin: 45 })).toHaveProperty('data')
+      expect(await levelsBeside(friday, at(NEW_FRI, 18))).toEqual([])
+      await generateEvents(OWNER)
+      expect(await levelsBeside(friday, at(NEW_FRI, 18))).toEqual([])
+    },
+    DB_TIMEOUT_MS,
+  )
+})
+
 interface Dice {
   readonly below: (limit: number) => number
   readonly pick: <T>(items: readonly T[]) => T
@@ -511,6 +784,7 @@ function dice(seedNumber: number): Dice {
 
 const ACTS = ['move', 'move', 'move', 'form', 'all', 'day', 'sweep', 'later', 'merge'] as const
 const TWICE_ACTS = ['done', 'done', 'move', 'morning', 'evening', 'sweep', 'later'] as const
+const RULE_ACTS = ['move', 'complete', 'complete', 'check in', 'weekday', 'form', 'fill'] as const
 const UNSAVED_ACTS = ['move', 'sweep', 'later', 'merge'] as const
 
 describe('any order of moves, check-ins and saves', () => {
@@ -667,6 +941,142 @@ describe('any order of moves, check-ins and saves', () => {
       expect(failures.slice(0, 12)).toEqual([])
       expect(finished).toBeGreaterThan(TWICE_SEEDS)
       expect(saves).toBeGreaterThan(TWICE_SEEDS)
+    },
+    RANDOM_TIMEOUT_MS,
+  )
+
+  it(
+    'gives every planned time one session, and a second save changes nothing',
+    async () => {
+      const failures: string[] = []
+      const counts = { moved: 0, saved: 0, swept: 0 }
+      for (let number = 0; number < RULE_SEEDS; number += 1) {
+        const { below, pick } = dice(2000 + number)
+        await db.delete(checkIns).where(eq(checkIns.userId, OWNER))
+        await db.delete(events).where(eq(events.userId, OWNER))
+        await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+        clock(NOW)
+        const twice = number % 2 === 1
+        const id = twice ? await seedTwice() : await seed()
+        const trail: string[] = []
+
+        const read = async (): Promise<{ series: SeriesRow; all: Row[] }> => {
+          const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+          return { series: series!, all: await rows() }
+        }
+        /** The planned times ahead that other than one session holds, by the rule. */
+        const wrong = async (): Promise<string[]> => {
+          const { series, all } = await read()
+          const found: string[] = []
+          const today = Math.floor(Date.now() / DAY_MS) * DAY_MS
+          for (let day = today + DAY_MS; day < series.generatedThrough!.getTime(); day += DAY_MS) {
+            const weekday = new Date(day).getUTCDay()
+            if (series.weekdays?.includes(weekday) === false) continue
+            for (const { slot, startMinutes } of daySlots(series, weekday)) {
+              if (day + startMinutes * 60_000 > series.generatedThrough!.getTime()) continue
+              const held = all.filter(
+                (row) => plannedDay(row) === dayOf(new Date(day)) && row.seriesSlot === slot,
+              )
+              if (held.length !== 1) {
+                found.push(`${dayOf(new Date(day))} time ${slot} has ${held.length}`)
+              }
+            }
+          }
+          return found
+        }
+        const starts = async (): Promise<string[]> =>
+          (await rows())
+            .filter(({ movedFromAt }) => movedFromAt === null)
+            .map((row) => `${row.startAt!.toISOString()} ${row.seriesSlot}`)
+            .sort()
+        const saveForm = async (durationMin: number): Promise<void> => {
+          expect(await updateSeriesFor(OWNER, { id, durationMin })).toHaveProperty('data')
+        }
+
+        for (let step = 0; step < RULE_STEPS; step += 1) {
+          const now = Date.now()
+          const { series, all } = await read()
+          const checked = await db.select({ id: checkIns.eventId }).from(checkIns)
+          const near = all.filter(
+            ({ id: rowId, startAt, status }) =>
+              status === 'pending' &&
+              !checked.some((one) => one.id === rowId) &&
+              startAt!.getTime() > now &&
+              startAt!.getTime() < now + 10 * DAY_MS,
+          )
+          const act = pick(RULE_ACTS)
+          trail.push(act)
+          if (act === 'move' || act === 'complete' || act === 'check in') {
+            if (near.length === 0) continue
+            const row = pick(near)
+            // Onto a planned start, one the fill has yet to reach included, or beside it.
+            const day = Math.floor(now / DAY_MS) * DAY_MS + (1 + below(8) + pick([0, 56])) * DAY_MS
+            const { startMinutes } = pick(daySlots(series, new Date(day).getUTCDay()))
+            const to = day + (startMinutes + pick([0, 0, 90])) * 60_000
+            await move(row, new Date(to).toISOString())
+            if (act === 'complete') await done(row)
+            else if (act === 'check in') {
+              await db
+                .insert(checkIns)
+                .values({ userId: OWNER, eventId: row.id, occurredAt: new Date(), results: [] })
+            }
+            counts.moved += 1
+          } else if (act === 'weekday') {
+            const from = all.filter(
+              ({ startAt, seriesSlot }) =>
+                startAt!.getTime() > now - 2 * DAY_MS &&
+                startAt!.getTime() < now + 10 * DAY_MS &&
+                series.weekdays?.includes(startAt!.getUTCDay()) !== false &&
+                daySlots(series, startAt!.getUTCDay()).some(({ slot }) => slot === seriesSlot),
+            )
+            if (from.length === 0) continue
+            const row = pick([...from.filter(({ movedFromAt }) => movedFromAt !== null), ...from])
+            const day = Math.floor(row.startAt!.getTime() / DAY_MS) * DAY_MS
+            // The first time in the morning, the second in the evening: never the same start.
+            const base = twice && row.seriesSlot === 0 ? 8 : 18
+            const saved = await updateSeriesDayFor(OWNER, {
+              eventId: row.id,
+              ...span(day + (base + below(3)) * HOUR_MS),
+            })
+            expect(saved).toHaveProperty('data')
+            counts.saved += 1
+          } else if (act === 'form') {
+            await saveForm(30 + below(4) * 5)
+            counts.saved += 1
+          } else {
+            clock(now + (1 + below(9)) * DAY_MS)
+            await generateEvents(OWNER)
+            counts.swept += 1
+          }
+          const what = `seed ${number}: ${trail.join(', ')}`
+          failures.push(...(await wrong()).map((one) => `${what}: ${one}`))
+          if (act === 'weekday' || act === 'form') {
+            const before = await starts()
+            // One moved and still to come goes with any rebuild: its day has a new one after.
+            const { all: standing } = await read()
+            const back = standing
+              .filter(({ status, startAt }) => status === 'pending' && startAt! > new Date())
+              .flatMap((row) => (row.movedFromAt === null ? [] : [plannedDay(row)]))
+            const { series: saved } = await read()
+            // A length and back again: the same rule, saved once more.
+            await saveForm(saved.durationMin + 1)
+            await saveForm(saved.durationMin)
+            const after = await starts()
+            const odd = [
+              ...before.filter((one) => !after.includes(one)).map((one) => `lost ${one}`),
+              ...after
+                .filter((one) => !before.includes(one) && !back.includes(one.slice(0, 10)))
+                .map((one) => `new ${one}`),
+            ]
+            failures.push(...odd.map((one) => `${what}, saved again: ${one}`))
+            failures.push(...(await wrong()).map((one) => `${what}, saved again: ${one}`))
+          }
+        }
+      }
+      expect(failures.slice(0, 12)).toEqual([])
+      expect(counts.moved).toBeGreaterThan(RULE_SEEDS)
+      expect(counts.saved).toBeGreaterThan(RULE_SEEDS / 2)
+      expect(counts.swept).toBeGreaterThan(RULE_SEEDS / 2)
     },
     RANDOM_TIMEOUT_MS,
   )

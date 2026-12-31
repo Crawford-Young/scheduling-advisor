@@ -50,9 +50,19 @@ import {
   type MergedSharing,
   type SeriesMergePlan,
 } from '@/lib/series-merge'
-import { holdLateSlots, markEdited, type LateSlot, type MadeSession } from '@/lib/series-merge-late'
+import {
+  holdLateSlots,
+  markEdited,
+  movedBefore,
+  startsBesideMoved,
+  withOnlyMoved,
+  type LateSlot,
+  type MadeSession,
+  type MovedFirst,
+} from '@/lib/series-merge-late'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { nextSlotNumber } from '@/lib/series-slots'
+import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planSeriesGeneration } from '@/server/generation'
 import { googleLinkedSeries } from '@/server/google-import/links'
@@ -369,7 +379,13 @@ async function catchUp(
   const rows: CatchUp['rows'] = []
   const records: MergeEventInsert[] = []
   plans.forEach((plan, index) => {
-    for (const row of plan.rows) {
+    const shared = plan.rows.map((row) => ({
+      ...row,
+      visibility,
+      locationVisible,
+      descriptionVisible,
+    }))
+    for (const row of heldBeside(shared, plan.beside)) {
       const id = randomUUID()
       const source = sources[index]!
       // Non-null: a planned row always has its start and its slot.
@@ -379,15 +395,7 @@ async function catchUp(
         slot: row.seriesSlot!,
         weekday: localWeekday(clock.year, clock.month, clock.day),
       })
-      rows.push({
-        ...row,
-        id,
-        seriesId: targetId,
-        seriesSlot,
-        visibility,
-        locationVisible,
-        descriptionVisible,
-      })
+      rows.push({ ...row, id, seriesId: targetId, seriesSlot })
       records.push({ mergeId, eventId: id, fromSeriesId: source.id, kind: 'inserted' })
     }
   })
@@ -557,10 +565,72 @@ interface LateRow extends Omit<EventInsert, keyof LateSlot | 'seriesId' | 'serie
   readonly seriesSlot: number
 }
 
+/** The sessions Undo hands back to one source. */
+interface HandedBack {
+  /** The starts they hold: a moved one's is that of the day it came from. */
+  readonly taken: ReadonlySet<number>
+  /** What the moved ones share where they stand, for a new session made there. */
+  readonly beside: SharedByStart
+}
+
+/** A session of the merged series Undo keeps, as `handedBack` reads it. */
+interface KeptSession extends Omit<SharedParts, 'details'> {
+  readonly id: string
+  readonly startAt: Date | null
+  readonly movedFromAt: Date | null
+  readonly status: string
+  readonly checkedIn: boolean
+  readonly fixed: boolean
+  readonly details: unknown
+}
+
+/**
+ * What the sessions `ids` of `states` hold on the source they go back to, as a
+ * fill reads them (`planFromRows`): a moved one the day it came from and nothing
+ * else, but for a Fixed one still to come, which holds where it stands too.
+ * One the merge moved shares what it does now or what `sources` recorded,
+ * whichever is less: Undo gives it one or the other (`eventSharingBack`).
+ */
+function handedBack(
+  states: readonly KeptSession[],
+  ids: readonly string[],
+  sources: MergeRow['sources'],
+): HandedBack {
+  const recorded = sources.flatMap(({ sharingBefore }) => sharingBefore ?? [])
+  const taken = new Set<number>()
+  const beside = new Map<number, SharedParts[]>()
+  for (const row of states) {
+    if (row.startAt === null || !ids.includes(row.id)) continue
+    const start = row.startAt.getTime()
+    if (row.movedFromAt === null) {
+      taken.add(start)
+      continue
+    }
+    taken.add(row.movedFromAt.getTime())
+    if (row.fixed && row.status === 'pending' && !row.checkedIn) taken.add(start)
+    const before = recorded.filter(({ eventId }) => eventId === row.id)
+    beside.set(start, [
+      ...(beside.get(start) ?? []),
+      { ...row, details: storedBlockShares(row.details) },
+      ...before.map((sharing) => ({ ...sharing, details: [] })),
+    ])
+  }
+  return { taken, beside }
+}
+
 /** What Undo writes of the late sessions: the rows, and the sources they are all of. */
 interface LateSessions {
   readonly rows: (EventInsert & { readonly id: string })[]
   readonly sourceIds: ReadonlySet<string>
+}
+
+/** What Undo knows of the merged series' sessions beside those it made. */
+interface UndoneSessions {
+  readonly now: Date
+  /** What goes back to each source. */
+  readonly back: ReadonlyMap<string, HandedBack>
+  /** `startsBesideMoved` for all of them, whichever series they came from. */
+  readonly besideMoved: ReadonlyMap<number, MovedFirst>
 }
 
 /**
@@ -570,17 +640,17 @@ interface LateSessions {
  * the merged series' mark here instead, and takes that mark, so nothing makes
  * them a second time. Any other source is left to its own generation. A slot is
  * matched with the sessions of its own time: `plan`, the merge's, says which
- * number that time has on the merged series (cybond-specs#58). `taken` has each
- * source's starts Undo hands back to it, and those a person moved one from. A
- * held row counts as edited (its stamps differ), its sharing changed or not, so
- * an Undo of an earlier merge holds it again.
+ * number that time has on the merged series (cybond-specs#58). `back` has what
+ * Undo hands back to each source (`handedBack`). A held row counts as edited
+ * (its stamps differ), its sharing changed or not, so an Undo of an earlier
+ * merge holds it again.
  */
 async function lateSessionsOf(
   merge: MergeRow,
   target: SeriesRow,
   { restored, plan: merged }: UndoPlan,
   sessions: readonly MadeSession[],
-  { now, taken }: { readonly now: Date; readonly taken: ReadonlyMap<string, ReadonlySet<number>> },
+  { now, back, besideMoved }: UndoneSessions,
 ): Promise<LateSessions> {
   const none: LateSessions = { rows: [], sourceIds: new Set() }
   const through = target.generatedThrough
@@ -612,14 +682,14 @@ async function lateSessionsOf(
     const weekday = localWeekday(year, month, day)
     return mergedSlotFor(merged.slots, { sourceId: seriesId, slot: seriesSlot, weekday })
   }
-  const upcoming = holdLateSlots(slots, made, target.timeZone, mergedNumber).filter(
-    ({ slot }) => slot.startAt > now && !taken.get(slot.seriesId)?.has(slot.startAt.getTime()),
+  const upcoming = holdLateSlots(slots, made, target.timeZone, mergedNumber, besideMoved).filter(
+    ({ slot }) => slot.startAt > now && !back.get(slot.seriesId)?.taken.has(slot.startAt.getTime()),
   )
   const sourceIds = new Set(upcoming.filter(({ held }) => held).map(({ slot }) => slot.seriesId))
   const rows = upcoming
     .filter(({ slot }) => sourceIds.has(slot.seriesId))
     .map(({ slot, held }) => ({
-      ...slot,
+      ...heldBeside([slot], back.get(slot.seriesId)?.beside)[0]!,
       id: randomUUID(),
       ...(held && { createdAt: mergedAt, updatedAt: now }),
     }))
@@ -947,6 +1017,11 @@ export async function undoSeriesMergeFor(
       details: events.details,
       edited: sql<boolean>`${events.updatedAt} <> ${events.createdAt}`,
       fingerprint: undoFingerprint(userId, target.id),
+      fixed: events.fixed,
+      createdAt: events.createdAt,
+      updatedAt: events.updatedAt,
+      endAt: events.endAt,
+      location: events.location,
     })
     .from(events)
     .leftJoin(
@@ -1010,27 +1085,24 @@ export async function undoSeriesMergeFor(
   // The merged series' own events that Undo keeps: every one it moves that the merge did not.
   const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
   const kept = [...moves.values()].flat().filter((id) => !reparented.has(id))
-  const startsOf = new Map(
-    states.map(({ id, startAt, movedFromAt }) => [
-      id,
-      [startAt, movedFromAt].flatMap((start) => (start === null ? [] : [start.getTime()])),
-    ]),
+  const standing = withOnlyMoved(
+    states.map((row) => ({ ...row, details: storedBlockShares(row.details) })),
   )
   const late = await lateSessionsOf(
     merge,
     target,
     undo,
-    states
+    standing
       .filter((row) => !reparented.has(row.id))
-      .map((row) => ({ ...row, details: storedBlockShares(row.details) })),
+      .map((row) => ({
+        ...row,
+        stricter: false,
+        madeBeside: movedBefore(standing, row),
+      })),
     {
       now,
-      taken: new Map(
-        [...moves].map(([sourceId, ids]) => [
-          sourceId,
-          new Set(ids.flatMap((id) => startsOf.get(id) ?? [])),
-        ]),
-      ),
+      back: new Map([...moves].map(([id, ids]) => [id, handedBack(states, ids, merge.sources)])),
+      besideMoved: startsBesideMoved(standing),
     },
   )
   const held = [...kept, ...late.rows.map((row) => row.id)]
