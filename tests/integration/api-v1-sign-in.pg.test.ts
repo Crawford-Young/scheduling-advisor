@@ -54,6 +54,8 @@ import {
 } from '@/app/api/v1/events/[eventId]/route'
 import { GET as getDeletePreview } from '@/app/api/v1/events/[eventId]/series-delete-preview/route'
 import { POST as postEvent } from '@/app/api/v1/events/route'
+import { GET as getChat } from '@/app/api/v1/chats/[chatId]/route'
+import { GET as getChats, POST as postChat } from '@/app/api/v1/chats/route'
 import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
 import { GET as getSchedule } from '@/app/api/v1/schedule/route'
@@ -224,6 +226,13 @@ function apiRequest(path: string, token: string, init: RequestInit = {}): Reques
 }
 
 /** Every route of the contract, each asked something it answers 200 to for its owner. */
+const NEW_CHAT = '6cb00000-0000-4000-8000-0000000c6a70'
+function askNewChat(token: string): Promise<Response> {
+  return postChat(
+    apiRequest('/chats', token, { method: 'POST', body: JSON.stringify({ id: NEW_CHAT }) }),
+  )
+}
+
 const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
   getProfile: (token) => getProfile(apiRequest('/profile', token)),
   getSchedule: (token) => getSchedule(apiRequest('/schedule?from=2027-05-10&to=2027-05-10', token)),
@@ -265,6 +274,15 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
     getDeletePreview(apiRequest(`/events/${eventId}/series-delete-preview`, token), {
       params: Promise.resolve({ eventId }),
     }),
+  getChats: (token) => getChats(apiRequest('/chats', token)),
+  createChat: (token) => askNewChat(token),
+  getChat: async (token) => {
+    // The app's token makes the chat it then reads; any other has none to read.
+    await askNewChat(token)
+    return getChat(apiRequest(`/chats/${NEW_CHAT}`, token), {
+      params: Promise.resolve({ chatId: NEW_CHAT }),
+    })
+  },
   // The chat is one of the event's owner.
   confirmChatCards: async (token, eventId) => {
     const chatId = randomUUID()

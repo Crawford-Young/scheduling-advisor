@@ -22,6 +22,12 @@ const writes = vi.hoisted(() => ({
 const syncAfterRead = vi.hoisted(() => vi.fn())
 const reportError = vi.hoisted(() => vi.fn())
 
+const chatCore = vi.hoisted(() => ({
+  listAppChatsFor: vi.fn(),
+  createAppChatFor: vi.fn(),
+  getAppChatFor: vi.fn(),
+}))
+
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError, reportMessage: vi.fn() }))
 vi.mock('@/db', () => ({ db: {} }))
@@ -45,6 +51,7 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
 vi.mock('@/server/core/app-reads', () => reads)
 vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
 vi.mock('@/server/core/app-calendar-writes', () => writes)
+vi.mock('@/server/core/app-chats', () => chatCore)
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
 
 import type {
@@ -64,8 +71,13 @@ const events = await import('@/app/api/v1/events/route')
 const preview = await import('@/app/api/v1/events/[eventId]/series-delete-preview/route')
 const checkIn = await import('@/app/api/v1/events/[eventId]/check-in/route')
 
+const chats = await import('@/app/api/v1/chats/route')
+const chat = await import('@/app/api/v1/chats/[chatId]/route')
+
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const CHAT_ID = '5b0c8a53-3f0e-4c57-9a55-0d4f6a1c2b3d'
+const CHAT = { id: CHAT_ID, title: null, updatedAt: '2026-01-05T09:30:00.120Z' }
 const WEEK = 'from=2026-01-05&to=2026-01-11'
 const MAX_DURATION_SECONDS = 30
 
@@ -140,6 +152,16 @@ const ROUTES = [
     [{ from: '2026-01-05', to: '2026-01-11' }],
     SCHEDULE,
   ],
+  ['chats', chats, chats.GET, '/chats', chatCore.listAppChatsFor, [], { chats: [CHAT] }],
+  [
+    'chats/[chatId]',
+    chat,
+    (req: Request) => chat.GET(req, { params: Promise.resolve({ chatId: CHAT_ID }) }),
+    `/chats/${CHAT_ID}`,
+    chatCore.getAppChatFor,
+    [CHAT_ID],
+    { ...CHAT, canSend: true, replyPending: false, messages: [] },
+  ],
   [
     'habits',
     habits,
@@ -191,7 +213,7 @@ describe.each(ROUTES)('/api/v1/%s', (_, _route, GET, path, read, args, data) => 
   })
 
   it('answers 500 when its read is off the contract', async () => {
-    read.mockResolvedValue({ data: { ...data, timeZone: 7, title: 7 } })
+    read.mockResolvedValue({ data: { ...data, timeZone: 7, title: 7, chats: 7 } })
     const answer = await GET(get(path))
     expect(answer.status).toBe(500)
     expect(await answer.json()).toMatchObject({ error: { code: 'server_error' } })
@@ -227,6 +249,8 @@ describe('/api/v1: the methods of each route', () => {
     ['events', events, ['POST']],
     ['events/[eventId]', event, ['GET', 'PATCH', 'DELETE']],
     ['events/[eventId]/series-delete-preview', preview, ['GET']],
+    ['chats', chats, ['GET', 'POST']],
+    ['chats/[chatId]', chat, ['GET']],
     ['events/[eventId]/check-in', checkIn, ['PUT']],
   ])('%s exports them, the refused ones and the duration cap only', (_name, route, allowed) => {
     const { maxDuration, ...handlers } = route
@@ -429,5 +453,42 @@ describe('the calendar writes', () => {
     const answer = await getPreview(get(`/events/${EVENT_ID}/series-delete-preview`))
     expect(answer.status).toBe(409)
     expect(await answer.json()).toMatchObject({ error: { code: 'not_in_series' } })
+  })
+})
+
+describe('POST /api/v1/chats', () => {
+  function ask(body: unknown): Request {
+    return new Request('http://localhost/api/v1/chats', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it('makes the chat for the token’s user', async () => {
+    chatCore.createAppChatFor.mockResolvedValue({ data: { chat: CHAT } })
+
+    const answer = await chats.POST(ask({ id: CHAT_ID }))
+
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('cache-control')).toBe('no-store')
+    expect(await answer.json()).toEqual({ chat: CHAT })
+    expect(chatCore.createAppChatFor.mock.calls[0]?.[1]).toEqual({ id: CHAT_ID })
+  })
+
+  it('passes on that the id cannot be used', async () => {
+    chatCore.createAppChatFor.mockResolvedValue({ refusal: 'not_saved' })
+
+    const answer = await chats.POST(ask({ id: CHAT_ID }))
+
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ error: { code: 'not_saved' } })
+  })
+
+  it('refuses a body off the contract before the core runs', async () => {
+    const answer = await chats.POST(ask({ id: CHAT_ID, userId: 'someone' }))
+
+    expect(answer.status).toBe(400)
+    expect(chatCore.createAppChatFor).not.toHaveBeenCalled()
   })
 })
