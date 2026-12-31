@@ -345,8 +345,8 @@ interface SeriesPatternLineProps {
 /**
  * "Every weekday · 9:00 AM · 30m" on one line: the days, the first time and its length, "+N more"
  * for the other times, the zone note, the variant count and the end date. "+N more" is never cut,
- * and a zone note goes to a second line before anything is cut away from it; the tail ends in an
- * ellipsis. A screen reader gets every time in full instead. The words open the series in
+ * and it or a zone note goes to a second line before anything before it is cut; the tail ends in
+ * an ellipsis. A screen reader gets every time in full instead. The words open the series in
  * place, as the row's Edit does (a link to `/events?edit=` would drop the list's search, filters
  * and scroll). The name adds the title, so two rows that repeat alike name different buttons.
  */
@@ -358,7 +358,7 @@ export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): Rea
     <div
       className={cn(
         'flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm',
-        zoneNote !== null && 'flex-wrap',
+        (zoneNote !== null || otherTimes.length > 0) && 'flex-wrap',
       )}
     >
       {/* The name starts with the visible words (label in name). The 44px hit area is the

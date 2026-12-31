@@ -285,6 +285,15 @@ describe('EventCard — a series', () => {
     ])
   })
 
+  // "+N more" drops to a second line before the first time or its length is cut for it.
+  it.each([
+    [[{ slot: 1, startMinutes: 1080, durationMin: 45 }], true],
+    [[], false],
+  ])('lets the line wrap only when something follows the first time (%o)', (slots, wraps) => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ slots }) }))
+    expect(line().firstElementChild!.classList.contains('flex-wrap')).toBe(wraps)
+  })
+
   it('counts no variant or end date as another time', () => {
     renderCard(
       seriesTableRow({
