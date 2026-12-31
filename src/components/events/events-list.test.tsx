@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -20,6 +20,7 @@ import {
   type EventsListProps,
 } from './events-list'
 import { forgetSentView, replaceView } from './sent-view'
+import { updateEvent } from '@/server/actions/events'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
 vi.mock('next/navigation', () => ({
@@ -748,13 +749,14 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
     }
     render(<Page />)
     // Mounted before there is anything to say, so filling it is announced.
+    // The list's own region, then one per series.
     const before = screen.getAllByRole('status')
-    expect(before).toHaveLength(2)
+    expect(before).toHaveLength(3)
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
     expect(announced()).toEqual(['Loading events…'])
-    expect(before[0]).toHaveTextContent('Loading events…')
+    expect(before[1]).toHaveTextContent('Loading events…')
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
@@ -1056,5 +1058,152 @@ describe('EventsList — a group a jump chip focused', () => {
         'focus-visible:ring-ring',
       )
     }
+  })
+})
+
+describe('EventsList — marking an event complete', () => {
+  const row = (id: string, title: string, status?: 'completed'): EventListRowData =>
+    eventTableRow({ event: eventActionsRow({ id, title, ...(status && { status }) }) })
+  const upcoming = (...rows: EventListRowData[]): EventGroupsData['upcoming'] => ({
+    rows,
+    count: rows.length,
+  })
+  const none = { rows: [], count: 0 }
+  const dentist = row('evt-1', 'Dentist')
+  const haircut = row('evt-2', 'Haircut')
+  const done = row('evt-1', 'Dentist', 'completed')
+
+  async function complete(
+    label: string,
+    shown: EventsListProps,
+    press: (button: HTMLElement) => unknown = userEvent.setup().click,
+  ): Promise<typeof rerenderWith> {
+    vi.mocked(updateEvent).mockResolvedValue({ data: { id: 'evt-1' } } as never)
+    const view = render(<EventsList {...shown} />)
+    await press(screen.getByRole('button', { name: label }))
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+    function rerenderWith(next: EventsListProps): void {
+      view.rerender(<EventsList {...next} />)
+    }
+    return rerenderWith
+  }
+
+  it('keeps focus on the button while it saves and ignores a repeat press', async () => {
+    const user = userEvent.setup()
+    let settle: () => void = () => undefined
+    vi.mocked(updateEvent).mockReturnValue(
+      new Promise((resolve) => (settle = () => resolve({ data: { id: 'evt-1' } } as never))),
+    )
+    render(<EventsList {...props()} />)
+    const button = screen.getByRole('button', { name: 'Mark complete: Dentist' })
+
+    await user.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    await user.keyboard('{Enter}')
+
+    expect(button).toHaveFocus()
+    expect(button).toBeEnabled()
+    expect(updateEvent).toHaveBeenCalledTimes(1)
+    settle()
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
+  })
+
+  it('moves focus to the next row and says so when the event leaves', async () => {
+    const rerender = await complete('Mark complete: Dentist', props())
+    expect(announced()).toContain('Marked Dentist complete.')
+
+    rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
+
+    expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+  })
+
+  it('moves focus to the previous row when the last one leaves', async () => {
+    const rerender = await complete('Mark complete: Haircut', props())
+
+    rerender(props({ groups: groups({ upcoming: upcoming(dentist) }) }))
+
+    expect(screen.getByRole('button', { name: 'Mark complete: Dentist' })).toHaveFocus()
+  })
+
+  it('stays in its place in the list when Past shows the event', async () => {
+    const shown = props({}, { past: true })
+    const rerender = await complete('Mark complete: Dentist', shown)
+
+    rerender(
+      props(
+        { groups: groups({ upcoming: upcoming(haircut), past: upcoming(done) }) },
+        { past: true },
+      ),
+    )
+
+    expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+  })
+
+  it('moves no focus after a tap that gave the button none', async () => {
+    const rerender = await complete('Mark complete: Dentist', props(), (button) => {
+      fireEvent.click(button)
+    })
+    expect(announced()).toContain('Marked Dentist complete.')
+
+    rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
+
+    expect(document.body).toHaveFocus()
+  })
+
+  it('moves focus to a group heading when its group empties', async () => {
+    const rerender = await complete(
+      'Mark complete: Dentist',
+      props({ groups: groups({ upcoming: upcoming(dentist), recurring: none }) }),
+    )
+
+    rerender(
+      props({ groups: groups({ upcoming: none, recurring: none, past: { rows: [], count: 5 } }) }),
+    )
+
+    expect(toggle(/^Past, 5$/)).toHaveFocus()
+  })
+
+  it('goes to the next row’s first control when that row has no complete button', async () => {
+    const series = seriesTableRow()
+    const rerender = await complete(
+      'Mark complete: Dentist',
+      props(
+        { groups: groups({ upcoming: none, past: { rows: [dentist, series], count: 2 } }) },
+        { past: true },
+      ),
+    )
+
+    rerender(
+      props(
+        { groups: groups({ upcoming: none, past: { rows: [series], count: 1 } }) },
+        { past: true },
+      ),
+    )
+
+    expect(document.activeElement?.closest('li')).not.toBeNull()
+  })
+
+  it('announces a return to pending and leaves focus the person has moved', async () => {
+    const rerender = await complete(
+      'Mark pending: Dentist',
+      props({ groups: groups({ past: upcoming(done) }) }, { past: true }),
+    )
+    expect(announced()).toContain('Marked Dentist pending.')
+    const elsewhere = toggle(/^Recurring/)
+    act(() => elsewhere.focus())
+
+    rerender(props({ groups: groups({ past: none }) }))
+
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it('takes no focus on a later refresh that no completion asked for', async () => {
+    const rerender = await complete('Mark complete: Dentist', props())
+    rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
+    act(() => (document.activeElement as HTMLElement).blur())
+
+    rerender(props({ groups: groups({ upcoming: upcoming(haircut) }) }))
+
+    expect(document.body).toHaveFocus()
   })
 })

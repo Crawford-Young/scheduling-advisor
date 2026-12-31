@@ -251,9 +251,31 @@ describe('MeasureLogForm', () => {
     await user.click(f.getByRole('button', { name: 'Log' }))
     expect(await f.findByRole('alert')).toHaveTextContent('Could not log the entry. Try again.')
     // The error renders inside the transition; `pending` clears on a later commit.
-    await waitFor(() => expect(f.getByRole('button', { name: 'Log' })).toBeEnabled())
+    await waitFor(() =>
+      expect(f.getByRole('button', { name: 'Log' })).not.toHaveAttribute('aria-disabled'),
+    )
     expect(f.getByLabelText('Value (lb)')).toHaveValue('170')
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps focus on Log while it saves and ignores a repeat press', async () => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    logMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    await user.type(f.getByLabelText('Value (lb)'), '170')
+    const button = f.getByRole('button', { name: 'Log' })
+
+    await user.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    await user.keyboard('{Enter}')
+
+    expect(button).toHaveFocus()
+    expect(button).toBeEnabled()
+    expect(logMock).toHaveBeenCalledTimes(1)
+    settle({ data: { id: 'e1' } })
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'))
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s)', async (theme) => {

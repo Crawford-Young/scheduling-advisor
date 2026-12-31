@@ -16,7 +16,7 @@ interface EditGoalPageProps {
  * The goal builder on a stored goal (cybond-specs#39). Owner-only: `getGoal`
  * binds the session user, so someone else's goal id reads as not found, as
  * does an archived goal, which is restored before it is edited. The page sends
- * no user id anywhere: `updateGoal` takes the caller from `auth()`.
+ * no user id anywhere: `saveGoalChanges` takes the caller from `auth()`.
  */
 export default async function EditGoalPage({
   params,

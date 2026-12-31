@@ -47,6 +47,7 @@ function setup(
   return { client, fetch, onUnauthorized }
 }
 
+type Client = ReturnType<typeof createApiClient>
 const errorBody = (code: string) => ({ error: { code, message: 'for logs' } })
 
 it('points at the production API', () => {
@@ -78,7 +79,6 @@ describe('requests', () => {
       '/habits?timeZone=Etc%2FGMT%2B1',
     ],
   ] as const
-  type Client = ReturnType<typeof createApiClient>
 
   it.each(cases)('%s', async (_, call, method, path) => {
     const { client, fetch } = setup([reply(500, '')])
@@ -108,6 +108,100 @@ describe('requests', () => {
     expect(init.method).toBe('PUT')
     expect(init.headers['Content-Type']).toBe('application/json')
     expect(JSON.parse(init.body!)).toEqual(body)
+  })
+})
+
+const EVENT = {
+  id: 'e1',
+  title: 'Water the plants',
+  startAt: '2027-01-04T15:30:00.000Z',
+  endAt: '2027-01-04T16:15:00.000Z',
+  allDay: false,
+  status: 'pending',
+  fixed: false,
+  tracked: false,
+  seriesId: null,
+  location: null,
+  hasPlan: false,
+  checkIn: null,
+  color: null,
+  colorHex: null,
+  description: null,
+  plan: null,
+}
+const SERIES = '00000000-0000-4000-8000-000000000002'
+
+describe('changing the calendar', () => {
+  const { startAt, endAt } = EVENT
+  const newEvent = {
+    id: '00000000-0000-4000-8000-000000000001',
+    title: 'Water the plants',
+    startAt,
+    endAt,
+  }
+  const edit = {
+    scope: 'event',
+    timeSeen: { startAt, endAt, allDay: false },
+    title: 'Water all plants',
+  } as const
+  const preview = {
+    seriesId: SERIES,
+    title: 'Water the plants',
+    fixed: false,
+    keptSessions: 2,
+    keptAddedEvents: 0,
+  }
+
+  it.each<[string, (c: Client) => Promise<unknown>, string, string, object | undefined, object]>([
+    ['makes', (c) => c.createEvent(newEvent), 'POST', '/events', newEvent, { event: EVENT }],
+    [
+      'edits',
+      (c) => c.editEvent('e/1', edit),
+      'PATCH',
+      '/events/e%2F1',
+      edit,
+      { outcome: 'saved', event: EVENT },
+    ],
+    [
+      'deletes',
+      (c) => c.deleteEvent('e1', { scope: 'event' }),
+      'DELETE',
+      '/events/e1?scope=event',
+      undefined,
+      { outcome: 'deleted' },
+    ],
+    [
+      'deletes all in series of',
+      (c) => c.deleteEvent('e1', { scope: 'series', seriesSeen: SERIES, allowFixed: 'true' }),
+      'DELETE',
+      `/events/e1?scope=series&seriesSeen=${SERIES}&allowFixed=true`,
+      undefined,
+      { outcome: 'deleted' },
+    ],
+    [
+      'asks what deleting the series would leave of',
+      (c) => c.getSeriesDeletePreview('e1'),
+      'GET',
+      '/events/e1/series-delete-preview',
+      undefined,
+      preview,
+    ],
+  ])('%s an event', async (_, call, method, path, body, data) => {
+    const { client, fetch } = setup([reply(200, data)])
+    expect(await call(client)).toEqual({ ok: true, data })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe(`${API_BASE_URL}${path}`)
+    expect(init.method).toBe(method)
+    expect(init.body === undefined ? undefined : JSON.parse(init.body)).toEqual(body)
+    expect('Content-Type' in init.headers).toBe(body !== undefined)
+  })
+
+  it('gives the event as stored now with a refusal that names one', async () => {
+    const { client } = setup([reply(409, { ...errorBody('event_changed'), event: EVENT })])
+    expect(await client.editEvent('e1', edit)).toEqual({
+      ok: false,
+      error: { kind: 'refused', status: 409, code: 'event_changed', event: EVENT },
+    })
   })
 })
 

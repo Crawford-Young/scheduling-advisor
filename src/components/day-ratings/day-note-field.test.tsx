@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_DAY_NOTE_LENGTH, type DayRating } from '@/lib/day-rating'
+import { MAX_DAY_NOTE_LENGTH, NOTE_SAVE_FAILED, type DayRating } from '@/lib/day-rating'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
@@ -24,6 +24,7 @@ import {
   NOTE_COUNT_PAUSE_MS,
   NOTE_DAY_CLEARED,
   NOTE_UNCHANGED,
+  trackDayWrite,
   type DayNoteFieldHandle,
   type DayNoteFieldProps,
 } from './day-note-field'
@@ -237,6 +238,70 @@ describe('DayNoteField', () => {
     expect(textbox()).toHaveValue('New')
   })
 
+  describe('a note stored elsewhere', () => {
+    const type = (value: string): void => {
+      fireEvent.change(textbox(), { target: { value } })
+    }
+
+    it.each([
+      ['never touched', () => undefined],
+      ['typed and put back', () => (type('Mine'), type('Old'))],
+      ['with only a space added', () => type('Old ')],
+    ])('shows in a field %s', (_name, edit) => {
+      const { rerender } = render(field({ note: 'Old' }))
+      edit()
+      rerender(field({ note: 'Theirs' }))
+      expect(textbox()).toHaveValue('Theirs')
+    })
+
+    it.each([
+      ['while typing', {}],
+      ['while the host writes', { busy: true }],
+    ])('never replaces typed text, which stays unsaved: %s', (_name, over) => {
+      const onDirtyChange = vi.fn()
+      const { rerender, unmount } = render(field({ note: 'Old', onDirtyChange, ...over }))
+      type('Mine')
+      rerender(field({ note: 'Theirs', onDirtyChange, ...over }))
+      rerender(field({ note: 'Theirs', onDirtyChange }))
+      expect(textbox()).toHaveValue('Mine')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+      // Nor does it take the newer note's place without a press.
+      unmount()
+      expect(setRatingMock).not.toHaveBeenCalled()
+    })
+
+    it('shows after a save here, and keeps text typed since that save', async () => {
+      const { rerender } = render(field({ note: 'Old' }))
+      type('Mine')
+      await act(async () => fireEvent.click(saveButton()))
+      rerender(field({ note: 'Theirs' }))
+      expect(textbox()).toHaveValue('Theirs')
+      type('Mine')
+      await act(async () => fireEvent.click(saveButton()))
+      type('Mine too')
+      rerender(field({ note: 'Newer' }))
+      expect(textbox()).toHaveValue('Mine too')
+    })
+
+    it('shows when it arrives together with the host’s clear', () => {
+      const { rerender } = render(field({ note: 'Old' }))
+      rerender(field({ note: 'Theirs', cleared: 1 }))
+      expect(textbox()).toHaveValue('Theirs')
+    })
+  })
+
+  it.each([
+    ['lost', new Error('network'), 1],
+    ['never stored (an older build’s page)', new UnrecognizedActionError('gone'), 0],
+  ])('tells the host when a save may be stored: %s', async (_name, error, times) => {
+    const onUnsure = vi.fn()
+    render(field({ onUnsure }))
+    fireEvent.change(textbox(), { target: { value: 'Mine' } })
+    setRatingMock.mockRejectedValueOnce(error)
+    await act(async () => fireEvent.click(saveButton()))
+    expect(onUnsure).toHaveBeenCalledTimes(times)
+  })
+
   it('empties the field when the host says the rating was cleared, and keeps it empty', async () => {
     const user = userEvent.setup()
     const { rerender } = render(field({ note: 'Gone soon' }))
@@ -325,6 +390,7 @@ describe('DayNoteField', () => {
         rating: 2,
         note: 'Unsaved',
         expectedRating: 2,
+        noteFrom: null,
       })
       expect(onSaved).not.toHaveBeenCalled()
     })
@@ -336,6 +402,98 @@ describe('DayNoteField', () => {
       rerender(field({ rating: null }))
       unmount()
       expect(setRatingMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['no clear answer', true, []],
+      [
+        'a refusal',
+        false,
+        [[{ date: DATE, rating: 4, note: 'Typed', expectedRating: 4, noteFrom: null }]],
+      ],
+    ])('after a host’s write in flight that ends with %s', async (_name, unsure, sends) => {
+      const handle = React.createRef<DayNoteFieldHandle>()
+      const unsureRef = { current: false }
+      const [write, land] = held()
+      const { unmount } = render(field({ ref: handle, unsureRef }))
+      act(() => handle.current!.carry(5, write))
+      fireEvent.change(textbox(), { target: { value: 'Typed' } })
+      unmount()
+      unsureRef.current = unsure
+      land('Failed to save rating')
+      await settle()
+      expect(setRatingMock.mock.calls).toEqual(sends)
+      expect(toastErrorMock).toHaveBeenCalledTimes(unsure ? 1 : 0)
+    })
+
+    describe('after its note was changed somewhere else under typed text', () => {
+      const MOVED = /was changed somewhere else/
+
+      function movedUnder(): ReturnType<typeof render> {
+        const view = render(field({ note: 'First' }))
+        fireEvent.change(textbox(), { target: { value: 'Mine' } })
+        expect(screen.queryByText(MOVED)).not.toBeInTheDocument()
+        view.rerender(field({ note: 'Theirs' }))
+        expect(textbox()).toHaveValue('Mine')
+        expect(screen.getByText(MOVED)).toBeInTheDocument()
+        return view
+      }
+
+      it('leaving does not write over it, and says the text was not saved', async () => {
+        const { unmount } = movedUnder()
+        act(() => {
+          window.dispatchEvent(new Event('pagehide'))
+        })
+        unmount()
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        expect(toastErrorMock).toHaveBeenCalledWith(
+          'Your note for Monday, December 7, 2026 was not saved.',
+        )
+      })
+
+      it('“Save note” saves it, and then leaving saves later text again', async () => {
+        const { rerender, unmount } = movedUnder()
+        await act(async () => {
+          fireEvent.click(saveButton())
+        })
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(screen.queryByText(MOVED)).not.toBeInTheDocument()
+        rerender(field({ note: 'Mine' }))
+        fireEvent.change(textbox(), { target: { value: 'Mine, more' } })
+        unmount()
+        await settle()
+        expect(setRatingMock).toHaveBeenLastCalledWith({
+          date: DATE,
+          rating: 4,
+          note: 'Mine, more',
+          expectedRating: 4,
+          noteFrom: 'Mine',
+        })
+        expect(toastErrorMock).not.toHaveBeenCalled()
+      })
+
+      it('forgets it once the day is cleared: the note it stood over is gone', async () => {
+        const { rerender, unmount } = movedUnder()
+        rerender(field({ note: 'Theirs', cleared: 1 }))
+        rerender(field({ note: null, cleared: 1 }))
+        fireEvent.change(textbox(), { target: { value: 'Brand new' } })
+        expect(screen.queryByText(MOVED)).not.toBeInTheDocument()
+        unmount()
+        await settle()
+        expect(setRatingMock.mock.calls).toEqual([
+          [{ date: DATE, rating: 4, note: 'Brand new', expectedRating: 4, noteFrom: null }],
+        ])
+        expect(toastErrorMock).not.toHaveBeenCalled()
+      })
+
+      it('says nothing of it once the text is the note stored now', () => {
+        const { unmount } = movedUnder()
+        fireEvent.change(textbox(), { target: { value: 'Theirs' } })
+        expect(screen.queryByText(MOVED)).not.toBeInTheDocument()
+        unmount()
+        expect(toastErrorMock).not.toHaveBeenCalled()
+      })
     })
 
     it('writes nothing after the host cleared the day', () => {
@@ -409,6 +567,8 @@ describe('DayNoteField', () => {
         rating: 5,
         note: 'abcde',
         expectedRating: 5,
+        noteFrom: 'abc',
+        noteSent: 'abcd',
       })
       await act(async () => land({ data: { date: DATE, rating: 3 } }))
       expect(setRatingMock).toHaveBeenCalledTimes(2)
@@ -442,6 +602,7 @@ describe('DayNoteField', () => {
         rating: 4,
         note: 'Slept well',
         expectedRating: 4,
+        noteFrom: 'Slept',
       })
       expect(onSaving).toHaveBeenCalledTimes(1)
       expect(onSaved).toHaveBeenCalledWith(null)
@@ -462,6 +623,7 @@ describe('DayNoteField', () => {
         rating: 4,
         note: 'Typed',
         expectedRating: 4,
+        noteFrom: null,
       })
     })
 
@@ -516,6 +678,7 @@ describe('DayNoteField', () => {
         rating: 5,
         note: 'Typed',
         expectedRating: 5,
+        noteFrom: null,
       })
     })
 
@@ -848,7 +1011,16 @@ describe('DayNoteField', () => {
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
           [{ date: DATE, rating: PICKED, note: 'Newer', expectedRating: PICKED }],
-          [{ date: DATE, rating: PICKED, note: 'Newer more', expectedRating: PICKED }],
+          [
+            {
+              date: DATE,
+              rating: PICKED,
+              note: 'Newer more',
+              expectedRating: PICKED,
+              noteFrom: null,
+              noteSent: 'Newer',
+            },
+          ],
         ])
       })
 
@@ -867,7 +1039,7 @@ describe('DayNoteField', () => {
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
           [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
-          [{ date: DATE, rating: PICKED, note: 'Newest', expectedRating: PICKED }],
+          [{ date: DATE, rating: PICKED, note: 'Newest', expectedRating: PICKED, noteFrom: null }],
         ])
       })
 
@@ -950,7 +1122,7 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED, noteFrom: null }],
             [{ date: DATE, rating: SAVED, note: 'Newer' }],
           ])
           await expect(flushed).resolves.toBeNull()
@@ -966,13 +1138,14 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED, noteFrom: null }],
             [{ date: DATE, rating: SAVED, note: 'Bad\u0000' }],
           ])
         })
 
-        // P12b: neither the older text nor the tap's rating lands after the save.
-        it('lands last with the stored rating it was asked to save', async () => {
+        // P12b: the older text doesn't land after the save, and the rating the host
+        // shows was not picked there, so the one just saved elsewhere stays.
+        it('lands last, and keeps the rating that landed when it changes none itself', async () => {
           const handle = flushing()
           act(() => {
             void handle.current!.flush(STORED)
@@ -980,10 +1153,62 @@ describe('DayNoteField', () => {
           for (const land of landers) land(null)
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
-            [{ date: DATE, rating: STORED, note: 'Newer' }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED, noteFrom: null }],
+            [{ date: DATE, rating: PICKED, note: 'Newer', expectedRating: PICKED }],
           ])
         })
+
+        it('saves nothing when it changes no rating and the waited write cleared the day', async () => {
+          const [write, land] = held()
+          const handle = React.createRef<DayNoteFieldHandle>()
+          trackDayWrite(
+            DATE,
+            null,
+            STORED,
+            write.then((failure) => failure === null),
+          )
+          render(field({ ref: handle, rating: STORED }))
+          fireEvent.change(textbox(), { target: { value: 'Newer' } })
+          let flushed: Promise<string | null> = Promise.resolve('unset')
+          act(() => {
+            flushed = handle.current!.flush(STORED)
+          })
+          land(null)
+          await settle()
+          expect(setRatingMock).not.toHaveBeenCalled()
+          await expect(flushed).resolves.toBe(NOTE_DAY_CLEARED)
+          expect(textbox()).toHaveValue('Newer')
+        })
+
+        it.each(['flush', 'Save note'])(
+          'a waiting %s sends nothing once the write before it had no clear answer',
+          async (way) => {
+            const [write, land] = held()
+            const handle = React.createRef<DayNoteFieldHandle>()
+            const unsureRef = { current: false }
+            trackDayWrite(
+              DATE,
+              PICKED,
+              STORED,
+              write.then((failure) => failure === null),
+            )
+            render(field({ ref: handle, rating: STORED, unsureRef }))
+            fireEvent.change(textbox(), { target: { value: 'Newer' } })
+            let flushed: Promise<string | null> = Promise.resolve(NOTE_SAVE_FAILED)
+            act(() => {
+              if (way === 'flush') flushed = handle.current!.flush(SAVED)
+              else fireEvent.click(saveButton())
+            })
+            unsureRef.current = true
+            land('Failed to save rating')
+            await settle()
+            expect(setRatingMock).not.toHaveBeenCalled()
+            await expect(flushed).resolves.toBe(NOTE_SAVE_FAILED)
+            if (way === 'Save note') expect(onSaved).toHaveBeenLastCalledWith(NOTE_SAVE_FAILED)
+            expect(textbox()).toHaveValue('Newer')
+            expect(saveButton()).toHaveAttribute('aria-disabled', 'false')
+          },
+        )
 
         // Its rating write is in flight once it goes out: a save waiting behind it
         // goes out once it lands, with its rating.
@@ -1005,9 +1230,9 @@ describe('DayNoteField', () => {
           landSave({ data: { date: DATE, rating: SAVED } })
           await settle()
           expect(setRatingMock.mock.calls).toEqual([
-            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+            [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED, noteFrom: null }],
             [{ date: DATE, rating: SAVED, note: 'Newer' }],
-            [{ date: DATE, rating: SAVED, note: 'Latest', expectedRating: SAVED }],
+            [{ date: DATE, rating: SAVED, note: 'Latest', expectedRating: SAVED, noteFrom: null }],
           ])
         })
       })
@@ -1072,6 +1297,7 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Typed',
           expectedRating: STORED,
+          noteFrom: null,
         })
       })
 
@@ -1098,6 +1324,8 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Abcd',
           expectedRating: PICKED,
+          noteFrom: null,
+          noteSent: 'Abc',
         })
       })
 
@@ -1120,6 +1348,8 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Abcd',
           expectedRating: STORED,
+          noteFrom: null,
+          noteSent: 'Abc',
         })
       })
 
@@ -1168,6 +1398,8 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Abcd',
           expectedRating: STORED,
+          noteFrom: null,
+          noteSent: 'Abc',
         })
       })
 
@@ -1189,6 +1421,7 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Typed in flight',
           expectedRating: PICKED,
+          noteFrom: null,
         })
       })
 
@@ -1208,6 +1441,7 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Typed in flight',
           expectedRating: STORED,
+          noteFrom: null,
         })
       })
 
@@ -1243,6 +1477,7 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Abcd',
           expectedRating: STORED,
+          noteFrom: 'Abc',
         })
       })
 
@@ -1268,6 +1503,7 @@ describe('DayNoteField', () => {
             rating: STORED,
             note: 'Typed in flight',
             expectedRating: STORED,
+            noteFrom: null,
           })
           expect(unhandled).not.toHaveBeenCalled()
         } finally {
@@ -1300,6 +1536,7 @@ describe('DayNoteField', () => {
           rating: LATER,
           note: 'Typed in flight',
           expectedRating: LATER,
+          noteFrom: null,
         })
       })
 
@@ -1321,6 +1558,7 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Typed in flight',
           expectedRating: PICKED,
+          noteFrom: null,
         })
       })
 
@@ -1360,6 +1598,7 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Typed in flight',
           expectedRating: PICKED,
+          noteFrom: null,
         })
       })
 
@@ -1384,6 +1623,8 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Abcd',
           expectedRating: PICKED,
+          noteFrom: null,
+          noteSent: 'Abc',
         })
       })
 
@@ -1415,6 +1656,7 @@ describe('DayNoteField', () => {
           rating: LATER,
           note: 'Typed',
           expectedRating: LATER,
+          noteFrom: null,
         })
       })
 
@@ -1440,6 +1682,7 @@ describe('DayNoteField', () => {
           rating: PICKED,
           note: 'Typed',
           expectedRating: PICKED,
+          noteFrom: null,
         })
       })
 
@@ -1460,7 +1703,7 @@ describe('DayNoteField', () => {
         land(null)
         await settle()
         expect(setRatingMock.mock.calls).toEqual([
-          [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED }],
+          [{ date: DATE, rating: PICKED, note: 'Older', expectedRating: PICKED, noteFrom: null }],
           [{ date: DATE, rating: PICKED, note: 'Newer', expectedRating: PICKED }],
         ])
       })
@@ -1478,6 +1721,7 @@ describe('DayNoteField', () => {
           rating: STORED,
           note: 'Typed',
           expectedRating: STORED,
+          noteFrom: null,
         })
       })
 
@@ -1497,6 +1741,7 @@ describe('DayNoteField', () => {
           rating: LATER,
           note: 'Typed later',
           expectedRating: LATER,
+          noteFrom: null,
         })
       })
     })
@@ -1529,6 +1774,7 @@ describe('DayNoteField', () => {
         rating: 2,
         note: 'Unsaved',
         expectedRating: 2,
+        noteFrom: null,
       })
     })
 
@@ -1544,6 +1790,7 @@ describe('DayNoteField', () => {
         rating: 2,
         note: 'Unsaved',
         expectedRating: 2,
+        noteFrom: null,
       })
     })
 
@@ -1650,5 +1897,204 @@ describe('DayNoteField', () => {
   it('has no axe violations', async () => {
     const { container } = render(field({ note: 'Slept well' }))
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+// A save made on its own (hidden, left) names the note it started from, and the
+// server answers the note it then holds: both texts when they differ.
+describe('DayNoteField: a save made on its own keeps both notes', () => {
+  const MOVED = /This note was changed somewhere else/
+  const NOT_SAVED = 'Your note for Monday, December 7, 2026 was not saved.'
+  const answer = (note: string | null): object => ({ data: { date: DATE, rating: 4, note } })
+  const hide = (): Promise<void> =>
+    act(async () => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+  const type = (value: string): boolean => fireEvent.change(textbox(), { target: { value } })
+  const sent = (index: number): unknown => setRatingMock.mock.calls[index]?.[0]
+
+  it('names the started-from note on hide and shows the note both texts make', async () => {
+    setRatingMock.mockResolvedValue(answer('other\nnew'))
+    render(field({ note: 'old' }))
+    type('new')
+    await hide()
+    expect(sent(0)).toEqual({
+      date: DATE,
+      rating: 4,
+      note: 'new',
+      expectedRating: 4,
+      noteFrom: 'old',
+    })
+    expect(textbox()).toHaveValue('other\nnew')
+    expect(onSaved).toHaveBeenLastCalledWith(null)
+    expect(screen.queryByText(MOVED)).toBeNull()
+    await hide()
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+    type('other\nnew too')
+    await hide()
+    expect(sent(1)).toMatchObject({ note: 'other\nnew too', noteFrom: 'other\nnew' })
+  })
+
+  it('a press sends no started-from note', async () => {
+    render(field({ note: 'old' }))
+    type('new')
+    await act(async () => fireEvent.click(saveButton()))
+    expect(sent(0)).toEqual({ date: DATE, rating: 4, note: 'new', expectedRating: 4 })
+  })
+
+  it('after a lost answer names the text already sent, on hide and on leaving', async () => {
+    setRatingMock.mockRejectedValue(new Error('offline'))
+    const { unmount } = render(field({ note: 'old' }))
+    type('a')
+    await hide()
+    type('ab')
+    await hide()
+    expect(sent(1)).toMatchObject({ note: 'ab', noteFrom: 'old', noteSent: 'a' })
+    type('abc')
+    await act(async () => unmount())
+    expect(sent(2)).toMatchObject({ note: 'abc', noteFrom: 'old', noteSent: 'ab' })
+  })
+
+  it('leaving mid-save names the text on its way beside the note before it', async () => {
+    setRatingMock.mockReturnValueOnce(new Promise(() => {}))
+    const { unmount } = render(field({ note: 'old' }))
+    type('a')
+    fireEvent.click(saveButton())
+    type('ab')
+    await act(async () => unmount())
+    expect(sent(1)).toMatchObject({ note: 'ab', noteFrom: 'old', noteSent: 'a' })
+  })
+
+  it.each([
+    ['a note with no room', 'new'],
+    ['an emptied note', ''],
+  ])('%s: keeps the text on screen and says it was not saved', async (_name, value) => {
+    setRatingMock.mockResolvedValue(answer('other'))
+    const { container } = render(field({ note: 'old' }))
+    type(value)
+    await hide()
+    expect(textbox()).toHaveValue(value)
+    expect(onSaved).toHaveBeenLastCalledWith(NOT_SAVED)
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    await hide()
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('text typed while both were being kept stays, beside the line that the note moved', async () => {
+    let land: (value: object) => void = () => {}
+    setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+    render(field({ note: 'old' }))
+    type('a')
+    await hide()
+    type('ab')
+    await act(async () => land(answer('other\na')))
+    expect(textbox()).toHaveValue('ab')
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    await hide()
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['other\nnew', 0],
+    ['other', 1],
+  ])('leaving, answered %j, says so only when the text was not kept', async (note, toasts) => {
+    setRatingMock.mockResolvedValue(answer(note))
+    const { unmount } = render(field({ note: 'old' }))
+    type('new')
+    await act(async () => unmount())
+    expect(sent(0)).toMatchObject({ note: 'new', noteFrom: 'old', expectedRating: 4 })
+    expect(toastErrorMock).toHaveBeenCalledTimes(toasts)
+    if (toasts > 0) expect(toastErrorMock).toHaveBeenCalledWith(NOT_SAVED)
+  })
+
+  it('typing on from the note stored now starts from it: no line, and it saves on its own', async () => {
+    const { rerender } = render(field({ note: 'old' }))
+    type('new')
+    rerender(field({ note: 'other' }))
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    type('other')
+    type('other, more')
+    expect(screen.queryByText(MOVED)).toBeNull()
+    await hide()
+    expect(sent(0)).toMatchObject({ note: 'other, more', noteFrom: 'other' })
+  })
+
+  it('a note changed and changed back is not said to be another one', async () => {
+    const { rerender } = render(field({ note: 'old' }))
+    type('new')
+    rerender(field({ note: 'other' }))
+    rerender(field({ note: 'a third' }))
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    rerender(field({ note: 'old' }))
+    expect(screen.queryByText(MOVED)).toBeNull()
+    await hide()
+    expect(sent(0)).toMatchObject({ note: 'new', noteFrom: 'old' })
+  })
+
+  // A page read says nothing of when it began: one from before the answer shows
+  // the note the text started from, while the day still holds the other one.
+  it('an older read after the answer leaves the line that the note was changed', async () => {
+    const { rerender } = render(field({ note: 'old' }))
+    type('a')
+    await act(async () => fireEvent.click(saveButton()))
+    type('ab')
+    setRatingMock.mockResolvedValue(answer('other'))
+    await hide()
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    rerender(field({ note: 'a' }))
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    // Not from the older note either, once the text was that one.
+    type('a')
+    type('abc')
+    expect(screen.getByText(MOVED)).toBeInTheDocument()
+    expect(textbox()).toHaveValue('abc')
+    // The note the answer named is under the text: nothing else is.
+    rerender(field({ note: 'other' }))
+    type('other')
+    type('other, more')
+    expect(screen.queryByText(MOVED)).toBeNull()
+  })
+
+  // Named as started from, the newer note would read as unchanged and be replaced.
+  it.each(['old', null])(
+    'leaving with a changed note and a rating on its way names the note the text started from: %s',
+    async (note) => {
+      const ref = React.createRef<DayNoteFieldHandle>()
+      const [write, land] = held()
+      const { rerender, unmount } = render(field({ ref, note }))
+      type('new')
+      rerender(field({ ref, note: 'other' }))
+      act(() => ref.current!.carry(5, write))
+      await act(async () => unmount())
+      expect(setRatingMock).not.toHaveBeenCalled()
+      await act(async () => land(null))
+      await settle()
+      expect(setRatingMock.mock.calls).toEqual([
+        [{ date: DATE, rating: 5, note: 'new', expectedRating: 5, noteFrom: note }],
+      ])
+    },
+  )
+
+  it('leaving while the host writes names the note before one that has just arrived', async () => {
+    const { rerender, unmount } = render(field({ note: 'old' }))
+    type('new')
+    rerender(field({ note: 'other', busy: true }))
+    await act(async () => unmount())
+    expect(sent(0)).toMatchObject({ note: 'new', noteFrom: 'old' })
+  })
+
+  it('text not kept on hide still names the note it started from when left mid-rating', async () => {
+    setRatingMock.mockResolvedValue(answer('other'))
+    const ref = React.createRef<DayNoteFieldHandle>()
+    const [write, land] = held()
+    const { unmount } = render(field({ ref, note: 'old' }))
+    type('new')
+    await hide()
+    act(() => ref.current!.carry(5, write))
+    await act(async () => unmount())
+    await act(async () => land(null))
+    await settle()
+    expect(sent(1)).toMatchObject({ note: 'new', rating: 5, noteFrom: 'old', noteSent: 'new' })
   })
 })

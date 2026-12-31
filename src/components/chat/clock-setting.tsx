@@ -3,8 +3,8 @@ import * as React from 'react'
 import { formatTimeOfDay } from '@/components/ui-shims/time-range-input'
 import { friendlyDay } from '@/lib/friendly-day'
 
-// The person's 24-hour setting, for the proposal cards: the chat draws them
-// from Cy's answers, far from any page that reads the setting.
+// The person's 24-hour setting, for what the app shell draws far from any page
+// that reads it: the chat's cards and calendars, and the reminder card.
 const Use24hContext = React.createContext(false)
 
 interface ClockSettingProviderProps {
@@ -19,6 +19,11 @@ export function ClockSettingProvider({
   return <Use24hContext.Provider value={use24h}>{children}</Use24hContext.Provider>
 }
 
+/** Whether the person reads times on a 24-hour clock. */
+export function useUse24h(): boolean {
+  return React.useContext(Use24hContext)
+}
+
 /** Words the days and the times a proposal carries, as the person reads them. */
 export interface ProposalWhen {
   /** "Mon, Dec 28" for a 'YYYY-MM-DD' date. */
@@ -30,7 +35,7 @@ export interface ProposalWhen {
 }
 
 export function useProposalWhen(): ProposalWhen {
-  const use24h = React.useContext(Use24hContext)
+  const use24h = useUse24h()
   const time = (value: string): string => formatTimeOfDay(value, use24h)
   return {
     day: (date) => friendlyDay(date, new Date()),

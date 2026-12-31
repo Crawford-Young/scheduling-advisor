@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -21,6 +21,14 @@ const refreshMock = vi.fn()
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
+}))
+
+const catchUpMock = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/use-refresh-when-reachable', () => ({
+  useRefreshWhenReachable: (refresh: () => void) => () => {
+    catchUpMock()
+    refresh()
+  },
 }))
 
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
@@ -320,6 +328,21 @@ describe('EventCard — a series', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('an unanswered change says so, goes back, and catches the page up', async () => {
+    catchUpMock.mockReset()
+    vi.mocked(updateSeries).mockRejectedValue(new TypeError('Failed to fetch'))
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything()),
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked(),
+    )
+    expect(catchUpMock).toHaveBeenCalledOnce()
+  })
+
   it('edits and deletes through the shared series actions, with 44px buttons', async () => {
     const user = userEvent.setup()
     renderCard(seriesTableRow())
@@ -432,7 +455,10 @@ describe('EventCard — a one-off event', () => {
     eventActions.isPending = true
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
-    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+    const button = screen.getByRole('button', { name: 'Mark pending: Dentist' })
+    // Not `disabled`, which would drop the focus of whoever pressed it.
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toBeEnabled()
   })
 
   it('holds the delete button while a delete is in flight (#258)', () => {

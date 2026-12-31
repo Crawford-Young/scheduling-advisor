@@ -87,6 +87,8 @@ describe('YesterdayPrompt', () => {
       rating: 4,
       note: 'slept well!',
       expectedRating: 4,
+      noteFrom: 'slept well',
+      noteSent: 'slept well',
     })
   })
 

@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { archiveGoal, deleteGoal } from '@/server/actions/goals'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import {
@@ -21,6 +22,8 @@ import {
   Button,
   toast,
 } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
+import { noteGoalDeleted } from './deleted-goal'
 
 // 44 px: the smallest comfortable touch target (WCAG 2.5.5).
 const TAP_CLASS = 'min-h-11'
@@ -30,7 +33,7 @@ interface ConfirmProps {
   readonly title: string
   readonly description: string
   readonly action: string
-  readonly disabled: boolean
+  readonly busy: boolean
   readonly onConfirm: () => void
 }
 
@@ -39,15 +42,15 @@ function ConfirmButton({
   title,
   description,
   action,
-  disabled,
+  busy,
   onConfirm,
 }: ConfirmProps): React.JSX.Element {
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="outline" className={TAP_CLASS} disabled={disabled}>
+        <HeldButton type="button" variant="outline" className={TAP_CLASS} busy={busy}>
           {trigger}
-        </Button>
+        </HeldButton>
       </AlertDialogTrigger>
       <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
@@ -76,27 +79,37 @@ interface GoalActionsProps {
 export function GoalActions({ goalId, title, archived }: GoalActionsProps): React.JSX.Element {
   const router = useRouter()
   const [pending, startTransition] = React.useTransition()
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
+  const [status, setStatus] = React.useState('')
 
   function setArchived(next: boolean): void {
+    setStatus('')
     startTransition(async () => {
-      const result = await archiveGoal({ id: goalId, archived: next }).catch(noticeOrThrow)
+      const result = await archiveGoal({ id: goalId, archived: next }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        catchUp()
+        return
+      }
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
         return
       }
+      setStatus(next ? 'Goal archived.' : 'Goal restored.')
       React.startTransition(() => router.refresh())
     })
   }
 
   function remove(): void {
     startTransition(async () => {
-      const result = await deleteGoal({ id: goalId }).catch(noticeOrThrow)
-      if (result === NOTICED) return
+      const result = await deleteGoal({ id: goalId }).catch(noticeUnconfirmed)
+      // Nothing to catch up: if the goal is gone, a refresh would lose this page.
+      if (result === NOTICED || result === UNCONFIRMED) return
       if ('error' in result) {
         toast.error(actionErrorText(result.error, 'Could not delete the goal. Try again.'))
         return
       }
+      noteGoalDeleted()
       // A raw push drops under view transitions (TESTING-TRAPS).
       React.startTransition(() => router.push('/goals'))
     })
@@ -104,6 +117,9 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
 
   return (
     <div className="flex flex-wrap gap-2">
+      <p role="status" className="sr-only">
+        {status}
+      </p>
       {!archived && (
         <Button asChild variant="outline" className={TAP_CLASS}>
           <Link href={`/goals/${goalId}/edit`}>
@@ -123,7 +139,7 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
           title={`Restore “${title}”?`}
           description="It returns to your goals list."
           action="Restore"
-          disabled={pending}
+          busy={pending}
           onConfirm={() => setArchived(false)}
         />
       ) : (
@@ -137,7 +153,7 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
           title={`Archive “${title}”?`}
           description="It leaves your goals list. Its targets and entries stay, and you can restore it here."
           action="Archive"
-          disabled={pending}
+          busy={pending}
           onConfirm={() => setArchived(true)}
         />
       )}
@@ -151,7 +167,7 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
         title={`Delete “${title}”?`}
         description="The goal and its targets are deleted. Its measures and their entries stay."
         action="Delete"
-        disabled={pending}
+        busy={pending}
         onConfirm={remove}
       />
     </div>

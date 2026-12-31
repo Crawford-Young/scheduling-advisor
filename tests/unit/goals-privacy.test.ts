@@ -53,13 +53,13 @@ const FRIEND_GOALS_IMPORT =
   "import { getFriendGoalPreview, getFriendGoalProgress } from '@/server/queries/friend-goals'"
 
 // The check-in card of a walk-through (cybond-specs#5) saves through the session
-// page's own `saveCheckIn`, when the PERSON presses Confirm. That action also
+// page's own `saveCheckInChanges`, when the PERSON presses Confirm. That action also
 // writes the measure entries a check-in feeds, so it reaches goal modules; it
-// answers with a saved time or an error, never goal data. That single import,
+// answers with a saved time and the stored results or an error, never goal data. That single import,
 // in that single file, is taken out before the scan.
 const WALK_ACTION = 'src/server/actions/session-walk.ts'
 const WALK_ACTION_PATH = 'src/server/actions/session-walk'
-const WALK_IMPORT = "import { saveCheckIn } from '@/server/actions/check-ins'"
+const WALK_IMPORT = "import { saveCheckInChanges } from '@/server/actions/check-ins'"
 const CHECK_IN_CARD = 'src/components/chat/check-in-proposal-card.tsx'
 // The walk's other card saves the session's plan alone, never a goal's value.
 const PLAN_CHANGE_CARD = 'src/components/chat/plan-change-card.tsx'
@@ -8623,7 +8623,7 @@ describe('goals privacy', () => {
     ).not.toBeNull()
   })
 
-  it("the walk-through action's one way to goals is saveCheckIn, imported once", () => {
+  it("the walk-through action's one way to goals is saveCheckInChanges, imported once", () => {
     const action = readFileSync(path.join(ROOT, WALK_ACTION), 'utf8')
     expect(action.split(WALK_IMPORT)).toHaveLength(2)
     const rest = action.replace(WALK_IMPORT, '')
@@ -8640,9 +8640,13 @@ describe('goals privacy', () => {
     ).not.toBeNull()
     // The same module again: another name, a wider import or a dynamic one.
     expect(
-      scanned(`${action}\nimport { saveCheckIn as again } from '@/server/actions/check-ins'`),
+      scanned(
+        `${action}\nimport { saveCheckInChanges as again } from '@/server/actions/check-ins'`,
+      ),
     ).not.toBeNull()
-    expect(scanned(action.replace('{ saveCheckIn }', '{ saveCheckIn, getCheckIn }'))).not.toBeNull()
+    expect(
+      scanned(action.replace('{ saveCheckInChanges }', '{ saveCheckInChanges, getCheckIn }')),
+    ).not.toBeNull()
     expect(
       scanned(`${action}\nconst m = await import('@/server/actions/check-ins')`),
     ).not.toBeNull()

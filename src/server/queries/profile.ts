@@ -2,6 +2,7 @@ import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
+import { allDaySpanIn, type AllDaySpan } from '@/lib/all-day-span'
 import { dropMarks } from '@/lib/edited-marks'
 import { reportMessage } from '@/lib/report-error'
 import { escapeLikePattern } from '@/lib/sql-like'
@@ -238,16 +239,18 @@ function toSharedBlocks(blocks: readonly DetailBlock[]): SharedDetailBlock[] {
  * point for data about another user's events leaving the server. For a
  * non-owner, a hidden location/description is null and only blocks with
  * `shared === true` are kept (cybond-specs#8); the owner sees every detail.
+ * `span` is an all-day row's days in the viewer's zone, sent in place of its
+ * stored times.
  */
-function toPublicWeekEvent(row: EventRowDb, isOwner: boolean): ProfileWeekEvent {
+function toPublicWeekEvent(row: EventRowDb, isOwner: boolean, span?: AllDaySpan): ProfileWeekEvent {
   const blocks = parseStoredDetails(row.details, 'event')
   return {
     kind: 'public',
     id: row.id,
     title: row.title,
     // Guaranteed non-null by the query's isNotNull(startAt/endAt) predicates.
-    startAt: row.startAt as Date,
-    endAt: row.endAt as Date,
+    startAt: span?.start ?? (row.startAt as Date),
+    endAt: span?.end ?? (row.endAt as Date),
     allDay: row.allDay,
     color: row.color,
     location: isOwner || row.locationVisible ? row.location : null,
@@ -318,11 +321,31 @@ export async function getFriendPreviewWeekEvents(
 /** The viewer's row in the visibility matrix above. */
 type ViewerRelation = 'owner' | 'friend' | 'non-friend'
 
+/** The levels each relation but the owner, who sees every row in full, sees in full. */
+const FULL_LEVELS: Readonly<
+  Record<Exclude<ViewerRelation, 'owner'>, readonly EventRowDb['visibility'][]>
+> = {
+  friend: ['public', 'friends'],
+  'non-friend': ['public'],
+}
+
+/**
+ * How far outside the week an all-day row's stored times may lie while its days
+ * in the viewer's zone still touch it: under a day and a half, clock changes
+ * included. Rows read for nothing are dropped once their days are known.
+ */
+const ALL_DAY_MARGIN_MS = 2 * 24 * 60 * 60_000
+
 /**
  * The one visibility resolver behind both exports above: a week of
  * `profileUserId`'s events as `relation` may see them. `private` rows are
  * excluded in the SQL WHERE for every relation but the owner, and every row
  * is mapped field by field (`toPublicWeekEvent`/`toBusyWeekEvent`).
+ *
+ * A timed event, and any row shown as busy, is in the week its stored start
+ * falls in. An all-day event shown in full is in every week its days in the
+ * viewer's zone fall in (`allDaySpanIn`), so those rows are read from a wider
+ * window. That window is only for levels `relation` sees in full, in SQL.
  */
 async function resolveWeekEvents(
   profileUserId: string,
@@ -339,11 +362,20 @@ async function resolveWeekEvents(
     day: day!,
   })
   const isOwner = relation === 'owner'
+  const fullLevels = isOwner ? null : FULL_LEVELS[relation]
+
+  const allDayNearWeek = [
+    eq(events.allDay, true),
+    lt(events.startAt, new Date(to.getTime() + ALL_DAY_MARGIN_MS)),
+    gte(events.endAt, new Date(from.getTime() - ALL_DAY_MARGIN_MS)),
+  ]
+  if (fullLevels !== null) {
+    allDayNearWeek.push(or(...fullLevels.map((level) => eq(events.visibility, level)))!)
+  }
 
   const conditions = [
     eq(events.userId, profileUserId),
-    gte(events.startAt, from),
-    lt(events.startAt, to),
+    or(and(gte(events.startAt, from), lt(events.startAt, to)), and(...allDayNearWeek)),
     isNotNull(events.startAt),
     isNotNull(events.endAt),
   ]
@@ -354,11 +386,10 @@ async function resolveWeekEvents(
     .from(events)
     .where(and(...conditions))
 
-  return rows.map((row) =>
-    isOwner ||
-    row.visibility === 'public' ||
-    (relation === 'friend' && row.visibility === 'friends')
-      ? toPublicWeekEvent(row, isOwner)
-      : toBusyWeekEvent(row),
-  )
+  return rows.flatMap((row) => {
+    if (fullLevels !== null && !fullLevels.includes(row.visibility)) return [toBusyWeekEvent(row)]
+    if (!row.allDay) return [toPublicWeekEvent(row, isOwner)]
+    const span = allDaySpanIn(timeZone, row.startAt as Date, row.endAt as Date)
+    return span.start < to && span.end >= from ? [toPublicWeekEvent(row, isOwner, span)] : []
+  })
 }

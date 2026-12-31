@@ -104,13 +104,33 @@ const dayRatingSchema = z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING)
 // the rating the sender last saw on the day: with it the write applies only
 // while the day still holds that rating and never creates the day, so a note
 // saved from a stale tab cannot put back a rating changed elsewhere or bring
-// back a cleared day (#268).
-export const setDayRatingSchema = z.strictObject({
-  date: localDateSchema,
-  rating: dayRatingSchema,
-  note: dayNoteSchema.optional(),
-  expectedRating: dayRatingSchema.optional(),
-})
+// back a cleared day (#268). `noteFrom` is the note a save made on its own (the
+// page hidden or left, never a press) started from: when the day holds another
+// note, both are kept (`mergedNote` in src/server/core/day-ratings.ts).
+// `noteSent` is the text that save's page sent before it, which `note` follows.
+export const setDayRatingSchema = z
+  .strictObject({
+    date: localDateSchema,
+    rating: dayRatingSchema,
+    note: dayNoteSchema.optional(),
+    expectedRating: dayRatingSchema.optional(),
+    noteFrom: dayNoteSchema.optional(),
+    noteSent: dayNoteSchema.optional(),
+  })
+  .refine(({ note, expectedRating, noteFrom, noteSent }) =>
+    noteFrom === undefined
+      ? noteSent === undefined
+      : note !== undefined && expectedRating !== undefined,
+  )
+
+/** Between two notes kept on one day. */
+export const DAY_NOTE_BREAK = '\n'
+
+/** Whether a day's stored note holds `text`: alone, or kept after another note. */
+export function holdsDayNote(stored: string | null, text: string | null): boolean {
+  if (stored === null || text === null) return stored === text
+  return `${DAY_NOTE_BREAK}${stored}`.endsWith(`${DAY_NOTE_BREAK}${text}`)
+}
 
 export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })
 
@@ -189,3 +209,8 @@ export function parseBirthYearInput(text: string, now: Date): BirthYearInput {
   if (!(year >= min && year <= max)) return { error: `Enter a year from ${min} to ${max}.` }
   return { birthYear: year }
 }
+
+/** The failed writes of a day's rating, its note and a clear: each may be stored. */
+export const RATING_SAVE_FAILED = 'Failed to save rating'
+export const NOTE_SAVE_FAILED = 'Failed to save note'
+export const RATING_CLEAR_FAILED = 'Failed to clear rating'

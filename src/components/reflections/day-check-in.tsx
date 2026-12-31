@@ -21,9 +21,17 @@ import {
   type DayReflection,
   type DayReflectionEvent,
   DAY_DID_LABEL,
+  CHECK_IN_FIRST_ERROR,
   DAY_DIDNT_LABEL,
 } from '@/lib/day-check-in'
-import type { DayRating } from '@/lib/day-rating'
+import {
+  NOTE_SAVE_FAILED,
+  RATING_CLEAR_FAILED,
+  RATING_SAVE_FAILED,
+  type DayRating,
+} from '@/lib/day-rating'
+import { changedValues } from '@/lib/field-changes'
+import { CHECK_IN_SAVE_FAILED, MEASURES_SAVE_FAILED } from '@/lib/refusals'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 import {
   DayNoteField,
@@ -41,11 +49,14 @@ import {
   type MeasureDrafts,
 } from '@/lib/goals/check-in-measures'
 import type { CheckInMeasureEntryInput } from '@/lib/schemas/goals'
+import { cn } from '@/lib/utils'
 import { useDayEventsOpen } from '@/hooks/use-day-events-open'
-import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
+import { saveDayCheckInChanges, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 import { NOTICED, noticeElse, noticeThen } from '@/lib/action-error-notice'
+import { mayBeStored } from '@/lib/may-be-stored'
+import { UnsureSave } from '@/components/forms/unsure-save'
 
 // The "Today" check-in on /check-in (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
@@ -73,10 +84,22 @@ import { NOTICED, noticeElse, noticeThen } from '@/lib/action-error-notice'
 // wins over this card's pick, saved or not, as DayRatingEditor's does
 // (`useServerRatingMove`); the card's own save coming back revalidated keeps
 // it, and a move seen while a write is in flight is judged once it lands.
+//
+// The answers, notes and goal values are compared with what the page last
+// read, which is also what an untouched one shows. The one thing the card
+// remembers of a save is `Unread`: what an answered save wrote, until the next
+// read. When nothing says whether a save landed, the card stays as it is and
+// sends nothing more until the page is reloaded (`UnsureSave`).
 
-const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
-const RATING_FAILED = 'Failed to save rating'
+/** The server's answers after which something may be stored. */
+const UNSURE_ERRORS: ReadonlySet<unknown> = new Set([
+  CHECK_IN_SAVE_FAILED,
+  MEASURES_SAVE_FAILED,
+  RATING_SAVE_FAILED,
+  NOTE_SAVE_FAILED,
+  RATING_CLEAR_FAILED,
+])
 const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
 const NOTHING_RATED = 'Choose a rating for today.'
 const NOTHING_NEW = 'Nothing new to save.'
@@ -85,6 +108,8 @@ const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 /** A pending button stays focusable (aria-disabled), so it has to look held, too. */
 const PENDING_STYLE = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
+// Large text on a phone: a long label takes a second line instead of the page's width.
+const LONG_LABEL_STYLE = 'max-[20rem]:h-auto max-[20rem]:whitespace-normal max-[20rem]:min-h-12'
 
 const ANSWER_OPTIONS = [
   { value: 'did', label: 'Did' },
@@ -96,7 +121,8 @@ interface Draft {
   readonly note: string
 }
 
-type Drafts = Readonly<Record<string, Draft>>
+/** By event id, only the parts chosen or typed here: the rest shows the server's. */
+type Drafts = Readonly<Record<string, Partial<Draft>>>
 
 interface ShownError {
   readonly id: number
@@ -125,24 +151,121 @@ const NO_FIELDS: readonly CheckInMeasureField[] = []
 const NO_MEASURE_FIELDS: FieldsByEvent = {}
 const NO_DRAFTS: MeasureDrafts = {}
 
-/** One event's value write: what it sends, and the drafts as they were sent. */
+/** One event's value write: what it sends, and those values as typed. */
 interface MeasureWrite {
   readonly eventId: string
+  /** The answer the row shows, which its values hang off. */
+  readonly answer: DayAnswer
+  /** The note the row shows, stored in that same check-in. */
+  readonly note: string
   readonly entries: readonly CheckInMeasureEntryInput[]
   readonly sent: MeasureDrafts
+}
+
+/** How one write ended: its failure message, null when it saved. */
+interface WriteEnd<T> {
+  readonly text: string | null
+  readonly result: T | null
 }
 
 function isAnswer(value: string): value is DayAnswer {
   return value === 'did' || value === 'didnt'
 }
 
-/** The draft for an event: the user's edit, else the event's current server values. */
-function draftFor(drafts: Drafts, event: DayReflectionEvent): Draft {
-  return drafts[event.id] ?? { answer: event.answer, note: event.note }
+/** Per event, what this page stored and has not read back yet. */
+interface Unread {
+  readonly parts: Drafts
+  readonly measures: MeasureDraftsByEvent
 }
 
-function sameDraft(a: Draft, b: Draft): boolean {
-  return a.answer === b.answer && a.note.trim() === b.note.trim()
+const NOTHING_UNREAD: Unread = { parts: {}, measures: {} }
+
+/** `over` on top of `base`, part by part within each event. */
+function overlaid<T extends object>(
+  base: Readonly<Record<string, T>>,
+  over: Readonly<Record<string, T>>,
+): Readonly<Record<string, T>> {
+  const merged = Object.entries(over).map(([eventId, parts]) => [
+    eventId,
+    { ...base[eventId], ...parts },
+  ])
+  return { ...base, ...Object.fromEntries(merged) }
+}
+
+function withUnread(base: Unread, over: Unread): Unread {
+  return {
+    parts: overlaid(base.parts, over.parts),
+    measures: overlaid(base.measures, over.measures),
+  }
+}
+
+/** What the page read. */
+interface PageRead {
+  readonly reflection: DayReflection
+  readonly fields: FieldsByEvent
+}
+
+/** What is stored for each event: the page's last read under what was written since. */
+function storedParts({ reflection }: PageRead, unread: Unread): Drafts {
+  const read = reflection.events.map(({ id, answer, note }) => [id, { answer, note }])
+  return overlaid(Object.fromEntries(read), unread.parts)
+}
+
+function trimmedNote(parts: Partial<Draft>): Partial<Draft> {
+  return parts.note === undefined ? parts : { ...parts, note: parts.note.trim() }
+}
+
+/** The parts of `to` that differ from `from`; a space around a note is no difference. */
+function changedParts(from: Partial<Draft> = {}, to: Partial<Draft> = {}): Partial<Draft> {
+  return changedValues(trimmedNote(from), trimmedNote(to))
+}
+
+/**
+ * The edits a newer read leaves: a part that was no change from what was stored
+ * before (saved here, put back, or a space around it) gives way where the
+ * stored value moved, and every other one stays.
+ */
+function keptParts(drafts: Drafts, before: Drafts, now: Drafts): Drafts {
+  return Object.fromEntries(
+    Object.entries(drafts).map(([eventId, parts]) => {
+      const edited = changedParts(before[eventId], parts)
+      // An event that left the day has nothing stored, so what it had has moved.
+      const same = trimmedNote({ ...now[eventId] })
+      const was = trimmedNote({ ...before[eventId] })
+      const kept = (Object.keys(parts) as (keyof Draft)[]).filter(
+        (part) => part in edited || same[part] === was[part],
+      )
+      return [eventId, Object.fromEntries(kept.map((part) => [part, parts[part]]))]
+    }),
+  )
+}
+
+/** `keptParts` for goal values. */
+function keptMeasures(
+  drafts: MeasureDraftsByEvent,
+  before: PageRead,
+  unread: Unread,
+  now: PageRead,
+): MeasureDraftsByEvent {
+  const kept = (eventId: string, id: string, draft: MeasureDraft): boolean => {
+    const was = before.fields[eventId]?.find((field) => field.id === id)
+    if (was === undefined) return true
+    const saved = { [id]: unread.measures[eventId]?.[id] ?? was.initial }
+    if (measureDraftsDirty([was], { [id]: draft }, saved)) return true
+    const is = now.fields[eventId]?.find((field) => field.id === id)
+    if (is === undefined) return false
+    const read = { [id]: is.initial }
+    // Both ways: a blank value differs from nothing.
+    return !measureDraftsDirty([is], read, saved) && !measureDraftsDirty([is], saved, read)
+  }
+  return Object.fromEntries(
+    Object.entries(drafts).map(([eventId, byMeasure]) => [
+      eventId,
+      Object.fromEntries(
+        Object.entries(byMeasure).filter(([id, draft]) => kept(eventId, id, draft)),
+      ),
+    ]),
+  )
 }
 
 /** A rating the user chose (or cleared) here, for the local date it was chosen on. */
@@ -166,13 +289,6 @@ type ActionResult = ActionOk | ActionFailure
 function failureText(result: ActionResult | null, fallback: string): string | null {
   if (result !== null && !('error' in result)) return null
   return typeof result?.error === 'string' ? result.error : fallback
-}
-
-/** Writes the day's rating (null clears it); null on success, else the message. */
-async function writeRating(date: string, rating: DayRating | null): Promise<string | null> {
-  const action = rating === null ? clearDayRating({ date }) : setDayRating({ date, rating })
-  // A thrown action (network) reads as a failed save, never a crash.
-  return failureText(await action.catch(noticeThen(null)), RATING_FAILED)
 }
 
 interface AnswerChoiceProps {
@@ -325,7 +441,7 @@ function AnswersDisclosure({
     <Button
       type="button"
       variant="ghost"
-      className="-ml-3 min-h-11 gap-2 px-3"
+      className="-ml-3 min-h-11 gap-2 px-3 max-[20rem]:h-auto max-[20rem]:whitespace-normal"
       aria-expanded={open}
       aria-controls={controls}
       onClick={onToggle}
@@ -356,30 +472,49 @@ export interface DayCheckInProps {
 }
 
 export function DayCheckIn({
-  reflection,
+  reflection: readNow,
   canTalkToCy,
   note = null,
-  measureFields = NO_MEASURE_FIELDS,
+  measureFields: fieldsNow = NO_MEASURE_FIELDS,
 }: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
+  // Every read of the page is a new `reflection`.
+  const [lastRead, setLastRead] = React.useState<PageRead>({
+    reflection: readNow,
+    fields: fieldsNow,
+  })
+  // Nothing says whether a save landed. It ends with the page; a read that
+  // comes by itself changes nothing on the card. The ref closes the gap before
+  // the state re-renders.
+  const [unsure, setUnsure] = React.useState(false)
+  const unsureRef = React.useRef(false)
+  const pageRead: PageRead = unsure ? lastRead : { reflection: readNow, fields: fieldsNow }
+  const { reflection, fields: measureFields } = pageRead
   const listId = React.useId()
   const headingId = React.useId()
   const errorId = React.useId()
   const editable = answerableEvents(reflection)
-  // Only the user's own edits and their last-saved snapshot live in state; an
-  // untouched row always reads the current props, so a revalidation shows through
-  // and is never overwritten by a stale mount-time copy.
+  // Only the user's own edits live in state; an untouched row always reads the
+  // current props, so a newer read shows through.
   const [drafts, setDrafts] = React.useState<Drafts>({})
-  const [saved, setSaved] = React.useState<Drafts>({})
+  // Goal values per event, the edited ones only.
+  const [measureDrafts, setMeasureDrafts] = React.useState<MeasureDraftsByEvent>({})
+  const [unread, setUnread] = React.useState<Unread>(NOTHING_UNREAD)
+  if (lastRead.reflection !== reflection) {
+    setLastRead(pageRead)
+    setDrafts(
+      keptParts(drafts, storedParts(lastRead, unread), storedParts(pageRead, NOTHING_UNREAD)),
+    )
+    setMeasureDrafts(keptMeasures(measureDrafts, lastRead, unread, pageRead))
+    setUnread(NOTHING_UNREAD)
+  }
+  const stored = storedParts(pageRead, unread)
   // The rating follows the same rule; an edit for another date (the day turned
   // over under an open page) is ignored rather than saved against today.
   const [ratingDraft, setRatingDraft] = React.useState<RatingEdit | null>(null)
   const [ratingSaved, setRatingSaved] = React.useState<RatingEdit | null>(null)
   // A save landed on this page, so "Saved." holds even after clearing the rating.
   const [savedHere, setSavedHere] = React.useState(false)
-  // Goal values per event: edits and the drafts last saved; an untouched field shows its saved value.
-  const [measureDrafts, setMeasureDrafts] = React.useState<MeasureDraftsByEvent>({})
-  const [savedMeasures, setSavedMeasures] = React.useState<MeasureDraftsByEvent>({})
   const [error, setError] = React.useState<ShownError | null>(null)
   // The list is remembered per browser (collapsed until storage is read after
   // mount); a problem that names a row opens it for now without remembering that.
@@ -407,7 +542,7 @@ export function DayCheckIn({
   const rating = ratingOf(ratingDraft)
   const storedRating = ratingOf(ratingSaved)
   const ratingDirty = rating !== storedRating
-  const waiting = pending || noteSaving
+  const waiting = pending || noteSaving || unsure
   useServerRatingMove(reflection.rating, waiting, (server) => {
     // This card's own save, revalidated: keep it and any pick made since.
     if (ratingSaved?.date === date && ratingSaved.value === server) return
@@ -421,15 +556,26 @@ export function DayCheckIn({
   }
   function measuresDirty(event: DayReflectionEvent): boolean {
     const edited = measureDrafts[event.id] ?? NO_DRAFTS
-    return measureDraftsDirty(fieldsOf(event), edited, savedMeasures[event.id] ?? NO_DRAFTS)
+    return measureDraftsDirty(fieldsOf(event), edited, unread.measures[event.id] ?? NO_DRAFTS)
+  }
+  /** What an event's row shows: its edits over what is stored. */
+  function shownFor({ id, answer, note: text }: DayReflectionEvent): Draft {
+    return { answer, note: text, ...unread.parts[id], ...drafts[id] }
+  }
+  /** All that a save sends of an event's answer and note. */
+  function changesOf(event: DayReflectionEvent): Partial<Draft> {
+    return changedParts(stored[event.id], drafts[event.id])
   }
 
   const dirty =
     ratingDirty ||
     noteDirty ||
-    editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)) || measuresDirty(e))
+    editable.some((e) => Object.keys(changesOf(e)).length > 0 || measuresDirty(e))
+  // Read only when nothing is changed: what is shown is then what is stored.
   const anySaved =
-    savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
+    savedHere || storedRating !== null || editable.some((e) => shownFor(e).answer !== null)
+  // An edit made since is new; an unclear save has its own message in the alert's place.
+  const shownError = unsure || (dirty && error?.text === NOTHING_NEW) ? null : error
 
   function showError(
     text: string,
@@ -462,7 +608,7 @@ export function DayCheckIn({
       const changed = changedMeasureEntries(
         fieldsOf(event),
         sent,
-        savedMeasures[event.id] ?? NO_DRAFTS,
+        unread.measures[event.id] ?? NO_DRAFTS,
       )
       if ('error' in changed) {
         showError(changed.error, { eventId: event.id, measureId: changed.measureId }, true)
@@ -479,21 +625,67 @@ export function DayCheckIn({
         )
         return null
       }
-      writes.push({ eventId: event.id, entries: changed.entries, sent })
+      const ids = changed.entries.map((entry) => entry.measureId)
+      const values = Object.fromEntries(Object.entries(sent).filter(([id]) => ids.includes(id)))
+      writes.push({
+        eventId: event.id,
+        answer: draft.answer,
+        note: draft.note,
+        entries: changed.entries,
+        sent: values,
+      })
     }
     return writes
+  }
+
+  function markUnsure(): void {
+    unsureRef.current = true
+    setUnsure(true)
+  }
+
+  /** One write's failure message, null when it saved. */
+  async function sendWrite<T extends ActionResult>(
+    write: Promise<T>,
+    fallback: string,
+  ): Promise<WriteEnd<T>> {
+    // A thrown action (network) reads as a failed save, never a crash.
+    const result = await write.catch((error: unknown) => {
+      if (mayBeStored(error)) markUnsure()
+      return noticeThen(null)(error)
+    })
+    if (result !== null && 'error' in result && UNSURE_ERRORS.has(result.error)) markUnsure()
+    return { text: failureText(result, fallback), result }
+  }
+
+  /** Holds what an answered save stored until the page is read again. */
+  function noteStored(stored: Partial<Unread>): void {
+    setUnread((prev) => withUnread(prev, { ...NOTHING_UNREAD, ...stored }))
+  }
+
+  /** Writes the day's rating (null clears it); null on success, else the message. */
+  async function writeRating(): Promise<string | null> {
+    const write: Promise<ActionResult> =
+      rating === null ? clearDayRating({ date }) : setDayRating({ date, rating })
+    return (await sendWrite(write, RATING_SAVE_FAILED)).text
   }
 
   /** One write per event, each marked saved on its own; the first failure's message, else null. */
   async function writeMeasures(writes: readonly MeasureWrite[]): Promise<Failure | null> {
     const failures = await Promise.all(
-      writes.map(async ({ eventId, entries, sent }) => {
-        // A thrown action (network) reads as a failed save, never a crash.
-        const result = await logCheckInMeasures({ eventId, entries }).catch(noticeThen(null))
-        const text = failureText(result, MEASURES_FAILED)
+      writes.map(async ({ eventId, answer, note, entries, sent }) => {
+        const { text, result } = await sendWrite(
+          logCheckInMeasures({ eventId, entries }),
+          MEASURES_FAILED,
+        )
         if (text === null) {
-          setSavedMeasures((prev) => ({ ...prev, [eventId]: sent }))
+          noteStored({ measures: { [eventId]: sent } })
           return null
+        }
+        // No check-in is stored any more, so the answer and note shown are
+        // changes to save, unless others were made meanwhile.
+        if (text === CHECK_IN_FIRST_ERROR) {
+          noteStored({ parts: { [eventId]: { answer: null, note: '' } } })
+          setDrafts((prev) => overlaid({ [eventId]: { answer, note } }, prev))
         }
         // A refusal that names a measure marks that field on this event's row alone.
         const measureId = result !== null && 'measureId' in result ? result.measureId : undefined
@@ -508,7 +700,7 @@ export function DayCheckIn({
   }
 
   function update(event: DayReflectionEvent, change: Partial<Draft>): void {
-    setDrafts((prev) => ({ ...prev, [event.id]: { ...draftFor(prev, event), ...change } }))
+    setDrafts((prev) => overlaid(prev, { [event.id]: change }))
   }
 
   /** Why there is nothing to send: the save is unchanged, or nothing is chosen yet. */
@@ -526,7 +718,7 @@ export function DayCheckIn({
       return noteField.current.flush(rating)
     }
     if (!ratingDirty) return null
-    const write = writeRating(date, rating)
+    const write = writeRating()
     // The field is told, so text typed while this is in flight and saved on
     // going away goes with the new rating, not the one being replaced, and
     // with nothing after a clear; a clear that lands also empties the text the
@@ -537,28 +729,31 @@ export function DayCheckIn({
 
   /** Saves the answered drafts, a changed rating and typed note text; true on success, else the error is shown. */
   async function persist(): Promise<boolean> {
-    const current = editable.map((e) => ({ event: e, draft: draftFor(drafts, e) }))
+    const current = editable.map((e) => ({ event: e, draft: shownFor(e) }))
     const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
-    const changed = current.filter(({ event, draft }) => !sameDraft(draft, draftFor(saved, event)))
     if (orphan !== undefined) {
       showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`, null, true)
       return false
     }
     const values = measureWrites(current)
     if (values === null) return false
-    const entries = changed.flatMap(({ event, draft: { answer, note } }) =>
-      answer === null ? [] : [{ eventId: event.id, answer, note }],
+    // An entry names only what changed here, so an answer or note saved on
+    // another device since this page opened is kept.
+    const parts = Object.fromEntries(
+      editable
+        .map((e) => [e.id, changesOf(e)] as const)
+        .filter(([, p]) => Object.keys(p).length > 0),
     )
+    const entries = Object.entries(parts).map(([eventId, changes]) => ({ eventId, ...changes }))
     const row = rowWrite()
     if (entries.length === 0 && values.length === 0 && row === null) {
       const text = nothingToSave(current.some(({ draft }) => draft.answer !== null))
       // Nothing answered points at the rows, so they are shown for the moment.
       showError(text, null, text === NOTHING_ANSWERED)
+      // What is shown may have been changed elsewhere since it was read.
+      if (text === NOTHING_NEW) router.refresh()
       return false
     }
-    const snapshot: Drafts = Object.fromEntries(
-      entries.map(({ eventId, answer, note }) => [eventId, { answer, note }]),
-    )
     // The answers and the rating are independent: each write that lands is
     // marked saved, so a retry resends only what failed. The goal values need
     // the answers' check-in rows, so they go once the answers saved; when only
@@ -568,21 +763,19 @@ export function DayCheckIn({
       const answers =
         entries.length === 0
           ? Promise.resolve(null)
-          : saveDayCheckIn({ entries })
-              // A thrown action (network) reads as a failed save, never a crash.
-              .catch(noticeThen(null))
-              .then((result) => {
-                const text = failureText(result, SAVE_FAILED)
-                if (text === null) setSaved((prev) => ({ ...prev, ...snapshot }))
-                return text === null ? null : plainFailure(text)
-              })
+          : sendWrite(saveDayCheckInChanges({ entries }), CHECK_IN_SAVE_FAILED).then(({ text }) => {
+              if (text !== null) return plainFailure(text)
+              noteStored({ parts })
+              return null
+            })
       writes.push(answers.then((failure) => failure ?? writeMeasures(values)))
     }
     if (row !== null) {
       writes.push(
         row.then((failure) => {
           if (failure !== null) return plainFailure(failure)
-          setRatingSaved({ date, value: rating })
+          // An unchanged rating is not this save's: the server keeps its own.
+          if (ratingDirty) setRatingSaved({ date, value: rating })
           // The note went with its rating's row.
           if (rating === null) setNoteCleared((count) => count + 1)
           return null
@@ -605,7 +798,7 @@ export function DayCheckIn({
   }
 
   function run(task: () => Promise<void>): void {
-    if (busy.current || noteSavingRef.current) return
+    if (busy.current || noteSavingRef.current || unsureRef.current) return
     busy.current = true
     startTransition(async () => {
       try {
@@ -656,7 +849,7 @@ export function DayCheckIn({
 
   const answerCounts = reflection.events.reduce<AnswerCounts>(
     (counts, event) => {
-      const answer = event.sessionCheckIn ? event.answer : draftFor(drafts, event).answer
+      const answer = event.sessionCheckIn ? event.answer : shownFor(event).answer
       return {
         did: counts.did + (answer === 'did' ? 1 : 0),
         didnt: counts.didnt + (answer === 'didnt' ? 1 : 0),
@@ -686,7 +879,7 @@ export function DayCheckIn({
           <ul id={listId} hidden={!listOpen} className="divide-border divide-y border-y">
             {reflection.events.map((event) => {
               if (event.sessionCheckIn) return <SessionRow key={event.id} event={event} />
-              const draft = draftFor(drafts, event)
+              const draft = shownFor(event)
               const fields = fieldsOf(event)
               return (
                 <li key={event.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
@@ -710,7 +903,7 @@ export function DayCheckIn({
                         drafts={measureDrafts[event.id] ?? NO_DRAFTS}
                         idPrefix={`day-goal-${event.id}`}
                         context={event.title}
-                        invalidId={error?.eventId === event.id ? error.measureId : null}
+                        invalidId={shownError?.eventId === event.id ? shownError.measureId : null}
                         describedBy={errorId}
                         onChange={(measureId, measureDraft) =>
                           changeMeasure(event, measureId, measureDraft)
@@ -746,6 +939,9 @@ export function DayCheckIn({
           note={note}
           subject="today"
           busy={pending}
+          unsure={unsure}
+          unsureRef={unsureRef}
+          onUnsure={markUnsure}
           cleared={noteCleared}
           onSaving={noteSaveStarted}
           onSaved={noteSaveLanded}
@@ -773,20 +969,28 @@ export function DayCheckIn({
             size="lg"
             variant="outline"
             aria-disabled={waiting}
-            className={PENDING_STYLE}
+            className={cn(PENDING_STYLE, LONG_LABEL_STYLE)}
             onClick={talkToCy}
           >
             Talk it through with Cy
           </Button>
         )}
         <p aria-live="polite" className="text-sm">
-          <SaveStatus pending={pending} saved={anySaved && !dirty} />
+          {(pending || !unsure) && <SaveStatus pending={pending} saved={anySaved && !dirty} />}
         </p>
         {/* Always mounted so it is a live region before text arrives; keyed so the
             same message twice is a new node, announced again. */}
-        <p id={errorId} role="alert" className="text-destructive-text w-full text-sm empty:hidden">
-          {error !== null && <span key={error.id}>{error.text}</span>}
-        </p>
+        {unsure ? (
+          <UnsureSave />
+        ) : (
+          <p
+            id={errorId}
+            role="alert"
+            className="text-destructive-text w-full text-sm empty:hidden"
+          >
+            {shownError !== null && <span key={shownError.id}>{shownError.text}</span>}
+          </p>
+        )}
       </div>
     </section>
   )

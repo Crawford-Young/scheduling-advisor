@@ -236,6 +236,32 @@ export function ruleEditWindow(
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
 }
 
+/**
+ * Window a create generates over: the sliding window, from the anchor instead of
+ * now when the anchor is earlier on today's local day in the series' zone, so
+ * today's session exists once its time has begun.
+ */
+export function createWindow(
+  now: Date,
+  series: { readonly startsAt: Date | null; readonly timeZone: string | null },
+): GenerationWindow {
+  const window = resolveGenerationWindow(now)
+  const { startsAt, timeZone } = series
+  if (startsAt === null || startsAt >= now) return window
+  const today = localDayStart(timeZone, now).getTime()
+  if (localDayStart(timeZone, startsAt).getTime() !== today) return window
+  return { from: startsAt, to: window.to }
+}
+
+/** `rows`, each one begun by `now` marked as reminded, so no reminder is sent for it. */
+export function stampBegun<
+  Row extends { readonly startAt?: Date | null; readonly reminderSentAt?: Date | null },
+>(rows: readonly Row[], now: Date): Row[] {
+  return rows.map((row) =>
+    row.startAt && row.startAt <= now ? { ...row, reminderSentAt: now } : row,
+  )
+}
+
 /** When a stored row stands. */
 export interface StoredSlot {
   readonly startAt: Date | null

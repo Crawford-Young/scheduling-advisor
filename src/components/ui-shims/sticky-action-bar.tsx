@@ -29,6 +29,7 @@ interface StickyActionBarProps {
  * top-level container. That padding is the Cy fab's clearance and the fab
  * lifts above the bar by its height, so a page that needs the clearance above
  * the bar passes it (Settings: `md:mt-24`); the bar adds no top margin itself.
+ * In a window under 18rem tall (page zoom, large text) it does not stick, and publishes no height.
  */
 export function StickyActionBar({
   label,
@@ -41,12 +42,19 @@ export function StickyActionBar({
     const bar = ref.current!
     const root = document.documentElement
     const publish = (): void => {
+      // Unstuck (a short window), the bar covers nothing: readers get no offset.
+      if (window.getComputedStyle(bar).position === 'static') {
+        root.style.removeProperty(STICKY_ACTION_BAR_HEIGHT_VAR)
+        return
+      }
       root.style.setProperty(
         STICKY_ACTION_BAR_HEIGHT_VAR,
         `${bar.getBoundingClientRect().height}px`,
       )
     }
     publish()
+    // Sticking changes with the window's height, which leaves the bar's size alone.
+    window.addEventListener('resize', publish)
     let observer: ResizeObserver | undefined
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(publish)
@@ -54,6 +62,7 @@ export function StickyActionBar({
     }
     return () => {
       observer?.disconnect()
+      window.removeEventListener('resize', publish)
       root.style.removeProperty(STICKY_ACTION_BAR_HEIGHT_VAR)
     }
   }, [])
@@ -64,7 +73,7 @@ export function StickyActionBar({
       role="group"
       aria-label={label}
       className={cn(
-        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] [@media(height<18rem)]:static',
         STICKY_BAR_BLEED_CLASS,
         className,
       )}

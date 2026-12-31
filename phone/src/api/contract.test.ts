@@ -1,14 +1,21 @@
 import type { z } from 'zod'
 
-import type { EventDetail, Habits, Profile, Schedule } from '@/pure/types'
+import type { EventDetail, Habits, Profile, Schedule, SeriesDeletePreview } from '@/pure/types'
 
 import {
+  createEventResponseSchema,
+  deleteEventResponseSchema,
+  editEventResponseSchema,
   errorSchema,
   eventDetailSchema,
   habitsSchema,
   profileSchema,
   saveCheckInResponseSchema,
   scheduleSchema,
+  seriesDeletePreviewSchema,
+  type CreateEventResponse,
+  type DeleteEventResponse,
+  type EditEventResponse,
   type SaveCheckInResponse,
 } from './contract'
 import schema from './schema.json'
@@ -26,7 +33,11 @@ const readersMatchTheTypes: [
   Reads<typeof eventDetailSchema, EventDetail>,
   Reads<typeof habitsSchema, Habits>,
   Reads<typeof saveCheckInResponseSchema, SaveCheckInResponse>,
-] = [true, true, true, true, true]
+  Reads<typeof createEventResponseSchema, CreateEventResponse>,
+  Reads<typeof editEventResponseSchema, EditEventResponse>,
+  Reads<typeof deleteEventResponseSchema, DeleteEventResponse>,
+  Reads<typeof seriesDeletePreviewSchema, SeriesDeletePreview>,
+] = [true, true, true, true, true, true, true, true, true]
 
 // Node's own names, declared here so its types don't spread into the app.
 declare const __dirname: string
@@ -41,6 +52,10 @@ const READERS: Readonly<Record<string, z.ZodType>> = {
   Event: eventDetailSchema,
   Habits: habitsSchema,
   SaveCheckInResponse: saveCheckInResponseSchema,
+  CreateEventResponse: createEventResponseSchema,
+  EditEventResponse: editEventResponseSchema,
+  DeleteEventResponse: deleteEventResponseSchema,
+  SeriesDeletePreview: seriesDeletePreviewSchema,
   Error: errorSchema,
 }
 
@@ -143,6 +158,8 @@ const EVENT = {
   location: null,
   hasPlan: false,
   checkIn: null,
+  color: null,
+  colorHex: null,
   startAt: '2027-01-04T15:30:00.000Z',
   description: null,
   plan: null,
@@ -160,7 +177,7 @@ it('keeps the copy of the schema byte for byte', () => {
 })
 
 it('has a reader for every answer the schema names', () => {
-  expect(readersMatchTheTypes).toHaveLength(5)
+  expect(readersMatchTheTypes).toHaveLength(9)
   const answered = Object.values(schema.routes).map((route) =>
     route.response.$ref.replace('#/$defs/', ''),
   )
@@ -195,4 +212,27 @@ it('refuses an answer that lacks a required field', () => {
   const { title, ...untitled } = EVENT
   expect(title).toBeDefined()
   expect(eventDetailSchema.safeParse(untitled).success).toBe(false)
+})
+
+it('reads a profile that comes without an id, as an older server answers', () => {
+  const profile = {
+    name: null,
+    timeZone: 'America/Chicago',
+    massUnit: 'kg',
+    distanceUnit: 'km',
+    use24h: false,
+  }
+  expect(profileSchema.parse(profile)).toEqual(profile)
+})
+
+describe('the event on an error', () => {
+  const error = { code: 'event_changed', message: 'for logs' }
+
+  it('comes with the code', () => {
+    expect(errorSchema.parse({ error, event: EVENT })).toEqual({ error, event: EVENT })
+  })
+
+  it('never costs the code when it can not be read', () => {
+    expect(errorSchema.parse({ error, event: { id: 1 } }).error).toEqual(error)
+  })
 })

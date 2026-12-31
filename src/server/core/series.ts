@@ -76,8 +76,9 @@ import {
   localDayKeys,
   localWeekday,
   onStoredSlot,
-  resolveGenerationWindow,
+  createWindow,
   ruleEditWindow,
+  stampBegun,
   skippedDays,
   zonedWallClock,
   type GenerationWindow,
@@ -2177,18 +2178,20 @@ async function createAndGenerate(
   startMark: Date | null,
   window: GenerationWindow,
   now: Date,
+  begunBy?: Date,
 ): Promise<SeriesResult> {
   const planned = await newSeriesRow(userId, data, anchor, startMark)
 
   let series: SeriesRow | undefined
   try {
     const plan = await planSeriesGeneration(planned, now, window, { sharingChoices: [] })
+    const rows = begunBy ? stampBegun(plan.rows, begunBy) : plan.rows
     const [[inserted]] = await db.batch([
       db
         .insert(eventSeries)
         .values({ ...planned, generatedThrough: plan.generatedThrough })
         .returning(),
-      ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
+      ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
     ])
     series = inserted
   } catch (err) {
@@ -2225,7 +2228,8 @@ export async function createSeriesFor(userId: string, input: unknown): Promise<S
     data,
     anchor,
     startMark,
-    resolveGenerationWindow(now),
+    createWindow(now, { startsAt: anchor, timeZone: data.timeZone ?? null }),
+    now,
     now,
   )
   if ('data' in result) logger.info({ userId, seriesId: result.data.id }, 'Series created')

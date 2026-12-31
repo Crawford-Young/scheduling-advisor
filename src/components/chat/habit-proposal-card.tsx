@@ -47,6 +47,7 @@ interface HabitSeriesInput extends SeriesSlotFields {
   readonly weekdays: readonly number[]
   readonly details?: readonly DetailBlock[]
   readonly dayVariants?: readonly HabitDayVariant[]
+  readonly detailsFollowSetting: boolean
   readonly until: Date | null
 }
 
@@ -73,13 +74,14 @@ function dayVariant(
 
 /**
  * The tracked series the habit becomes. No `visibility`: the action falls back
- * to the account default. In one time zone the same proposal and id always give
+ * to the account default, and it does the same for the blocks unless their
+ * sharing was asked for. In one time zone the same proposal and id always give
  * the same input, which is what lets the server answer a repeated Confirm with
  * the stored series. After a move to another zone a repeat is refused instead;
  * it never makes a second habit.
  */
 function habitSeriesInput(proposal: HabitProposal, id: string): HabitSeriesInput {
-  const { title, description, weeks, weeklyTarget, sessions } = proposal
+  const { title, description, weeks, weeklyTarget, sharingAsked, sessions } = proposal
   const base = sessions[0]!
   const variants = sessions
     .map((session) => dayVariant(session, base))
@@ -95,6 +97,7 @@ function habitSeriesInput(proposal: HabitProposal, id: string): HabitSeriesInput
     weekdays: sessions.map(weekdayOf).sort((a, b) => a - b),
     ...(base.details !== undefined && { details: base.details }),
     ...(variants.length > 0 && { dayVariants: variants }),
+    detailsFollowSetting: !sharingAsked,
     ...seriesSlotFields(base.date, base.start, base.minutes),
     until: seriesUntil(base.date, 'weekly', weeks),
   }

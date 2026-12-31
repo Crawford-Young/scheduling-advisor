@@ -8,6 +8,7 @@ import { buildGoalView } from '@/lib/goals/view'
 import { Button, StaggerReveal } from '@/lib/ui'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { GoalList } from '@/components/goals/goal-list'
+import { DeletedGoalNotice } from '@/components/goals/deleted-goal'
 import { UnusedMeasures } from '@/components/goals/unused-measures'
 
 /**
@@ -29,11 +30,12 @@ export default async function GoalsPage(): Promise<React.JSX.Element> {
     <ViewTransition enter="reveal-enter" default="none">
       <StaggerReveal className="mx-auto max-w-5xl space-y-6">
         <section className="space-y-4">
+          <DeletedGoalNotice />
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <h1 className="flex-1 text-lg font-semibold">Goals</h1>
             {/* Never buttonVariants() here: the ui barrel is a client module. */}
             <Button asChild>
-              <Link href="/goals/new">
+              <Link href="/goals/new" data-new-goal="">
                 <Plus aria-hidden="true" />
                 New goal
               </Link>

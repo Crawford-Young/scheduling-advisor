@@ -125,6 +125,7 @@ describe('DayRatingSheet', () => {
         rating: 2,
         note: 'slept well and walked',
         expectedRating: 2,
+        noteFrom: 'slept well',
       })
     },
   )

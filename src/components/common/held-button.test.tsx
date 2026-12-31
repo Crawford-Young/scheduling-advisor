@@ -90,3 +90,62 @@ describe('HeldButton', () => {
     expect(screen.getByRole('button', { name: 'Marked' })).toHaveAttribute('aria-disabled', 'true')
   })
 })
+
+describe('HeldButton while busy', () => {
+  it('keeps its focus, looks unavailable and ignores presses', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    const { rerender } = render(<HeldButton onClick={onClick}>Go</HeldButton>)
+    const button = screen.getByRole('button', { name: 'Go' })
+    button.focus()
+
+    rerender(
+      <HeldButton busy onClick={onClick}>
+        Go
+      </HeldButton>,
+    )
+    await user.keyboard('{Enter}')
+    await user.keyboard(' ')
+
+    expect(onClick).not.toHaveBeenCalled()
+    expect(button).toHaveFocus()
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).not.toHaveAttribute('disabled')
+    expect(button).toHaveClass('pointer-events-none', 'opacity-50')
+  })
+
+  it('does not submit its form', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit}>
+        <input aria-label="Value" />
+        <HeldButton busy type="submit">
+          Save
+        </HeldButton>
+      </form>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.type(screen.getByRole('textbox', { name: 'Value' }), '{Enter}')
+
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('works and looks normal when not busy', async () => {
+    const user = userEvent.setup()
+    const onClick = vi.fn()
+    render(
+      <HeldButton busy={false} onClick={onClick}>
+        Go
+      </HeldButton>,
+    )
+    const button = screen.getByRole('button', { name: 'Go' })
+
+    await user.click(button)
+
+    expect(onClick).toHaveBeenCalledOnce()
+    expect(button).not.toHaveAttribute('aria-disabled')
+    expect(button).not.toHaveClass('opacity-50')
+  })
+})

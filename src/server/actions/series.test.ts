@@ -317,6 +317,24 @@ describe('createSeries', () => {
     mockSelectLimit.mockResolvedValue([])
   })
 
+  it('shares no more than the source of a duplicate, here one that is unknown', async () => {
+    await createSeries({
+      ...VALID_WEEKLY_CREATE,
+      visibility: 'public',
+      locationVisible: true,
+      duplicateOf: 'no-id',
+    })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Standup',
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+      }),
+    )
+  })
+
   it('returns Unauthorized when no session', async () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
@@ -427,6 +445,31 @@ describe('createSeries', () => {
       { from: expect.any(Date), to: expect.any(Date) },
       { sharingChoices: [] },
     )
+  })
+
+  it('generates from an anchor earlier today, its begun session marked as reminded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-09-03T15:00:00.000Z'))
+    const anchor = new Date('2026-09-03T13:00:00.000Z')
+    const later = new Date('2026-09-04T13:00:00.000Z')
+    mockPlanSeriesGeneration.mockResolvedValueOnce({
+      rows: [{ startAt: anchor }, { startAt: later }],
+      generatedThrough: later,
+    })
+
+    await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
+    vi.useRealTimers()
+
+    const [, , window] = mockPlanSeriesGeneration.mock.calls[0]! as [
+      unknown,
+      Date,
+      GenerationWindow,
+    ]
+    expect(window.from).toEqual(anchor)
+    expect(mockInsertValues).toHaveBeenCalledWith([
+      { startAt: anchor, reminderSentAt: new Date('2026-09-03T15:00:00.000Z') },
+      { startAt: later },
+    ])
   })
 
   it('stores anchorStartAt as the series start (#202)', async () => {

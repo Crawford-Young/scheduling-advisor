@@ -149,7 +149,7 @@ export function CheckInPrompt({
       aria-labelledby={headingId}
       className="border-border bg-card flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border py-2 pr-1 pl-4"
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 max-[20rem]:basis-full">
         <h2 id={headingId} className="text-sm font-semibold">
           Check in on today
         </h2>

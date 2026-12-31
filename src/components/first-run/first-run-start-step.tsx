@@ -3,7 +3,8 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { CalendarCheck, CalendarPlus, MessageCircle, Repeat } from 'lucide-react'
 import { unstable_rethrow } from 'next/navigation'
-import { Button, toast } from '@/lib/ui'
+import { toast } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import {
   newHabitDefaults,
@@ -110,6 +111,13 @@ export function FirstRunStartStep({
     })
   }
 
+  // Held, not disabled: a pressed option keeps its focus while the save runs.
+  function held(
+    onClick: () => void,
+  ): Pick<React.ComponentProps<'button'>, 'aria-disabled' | 'onClick'> {
+    return isPending ? { 'aria-disabled': true } : { onClick }
+  }
+
   return (
     <div className="flex flex-col gap-3">
       {signupDeal !== null && (
@@ -120,8 +128,7 @@ export function FirstRunStartStep({
         className={OPTION_CLASS}
         aria-expanded={showSuggestions}
         aria-controls="first-run-habit-suggestions"
-        onClick={() => setShowSuggestions((open) => !open)}
-        disabled={isPending}
+        {...held(() => setShowSuggestions((open) => !open))}
       >
         <Repeat className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
         <span className="flex flex-col">
@@ -137,23 +144,23 @@ export function FirstRunStartStep({
           className="flex flex-wrap gap-2 pl-1"
         >
           {[...HABIT_SUGGESTIONS, null].map((title) => (
-            <Button
+            <HeldButton
               key={title ?? 'other'}
               type="button"
               variant="outline"
               className="min-h-11"
-              disabled={isPending}
+              busy={isPending}
               onClick={() =>
                 setSeed({ kind: 'habit', values: { ...newHabitDefaults(), title: title ?? '' } })
               }
             >
               {title ?? 'Something else'}
-            </Button>
+            </HeldButton>
           ))}
         </div>
       )}
       {!calendarConnected && (
-        <button type="button" className={OPTION_CLASS} onClick={handleConnect} disabled={isPending}>
+        <button type="button" className={OPTION_CLASS} {...held(handleConnect)}>
           <CalendarPlus className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <span className="flex flex-col">
             <span className="text-foreground font-medium">Connect Google Calendar</span>
@@ -164,7 +171,7 @@ export function FirstRunStartStep({
         </button>
       )}
       {hasTokens ? (
-        <button type="button" className={OPTION_CLASS} onClick={handleAskCy} disabled={isPending}>
+        <button type="button" className={OPTION_CLASS} {...held(handleAskCy)}>
           <MessageCircle className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <span className="flex flex-col">
             <span className="text-foreground font-medium">Ask Cy to plan my week</span>
@@ -175,10 +182,9 @@ export function FirstRunStartStep({
         <button
           type="button"
           className={OPTION_CLASS}
-          onClick={() =>
-            setSeed({ kind: 'event', values: { ...nextFullHourRange(), allDay: false } })
-          }
-          disabled={isPending}
+          {...held(() =>
+            setSeed({ kind: 'event', values: { ...nextFullHourRange(), allDay: false } }),
+          )}
         >
           <CalendarCheck className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <span className="flex flex-col">

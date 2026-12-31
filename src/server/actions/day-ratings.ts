@@ -13,26 +13,32 @@ import {
   clearDayRatingSchema,
   dayRatingDateError,
   readDayNoteSchema,
+  RATING_CLEAR_FAILED,
 } from '@/lib/day-rating'
 import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies a date, a
-// rating, an optional note and an optional expectedRating (setDayRating), a
-// date alone (clearDayRating, readDayNote) or a birth year, each parsed by its
-// schema; every read and write binds the session user, and the upsert key and
-// the expectedRating conditional update both include user_id, so a caller can
-// never read, write or clear anyone else's rating or note. expectedRating only
-// narrows the caller's own write (refused unless the caller's own day still
-// holds that rating, and never creating a row). No export takes a userId;
-// setDayRating's write lives in the userId-parameter core
-// (src/server/core/day-ratings.ts, docs/agents/mcp-core.md), which is handed
-// the session user and the viewer's today. "Today" is the server's clock in the
-// viewer's zone (the `tz` cookie), so a client cannot rate a future day or one
-// past the window.
-// readDayNote is the one read here: it returns the caller's own note for one
-// date and nothing else, and no log line carries the date or the note.
+// rating, an optional note, an optional expectedRating and, with both of those,
+// an optional noteFrom and noteSent (setDayRating), a date alone
+// (clearDayRating, readDayNote) or a birth year, each parsed by its schema;
+// every read and write binds the session user, and the upsert key and the
+// expectedRating conditional update both include user_id, so a caller can never
+// read, write or clear anyone else's rating or note. expectedRating only narrows
+// the caller's own write (refused unless the caller's own day still holds that
+// rating, and never creating a row). noteFrom and noteSent, the notes a save
+// made on its own started from and sent before, are only compared with the
+// caller's own stored note, to keep it beside the new text; neither is stored.
+// No export takes a userId; setDayRating's write lives in the userId-parameter
+// core (src/server/core/day-ratings.ts, docs/agents/mcp-core.md), which is
+// handed the session user and the viewer's today. "Today" is the server's clock
+// in the viewer's zone (the `tz` cookie), so a client cannot rate a future day
+// or one past the window.
+// Two exports return a note, each the caller's own for one date: readDayNote,
+// the one read here, and setDayRating, only for a write sent with noteFrom (the
+// note now stored, from the same UPDATE). No log line carries
+// the date or a note.
 
 interface Failure {
   readonly error: unknown
@@ -102,7 +108,7 @@ export async function clearDayRating(input: unknown): Promise<ClearDayRatingResu
       .where(and(eq(dayRatings.userId, caller.userId), eq(dayRatings.date, date)))
   } catch (error) {
     logger.error({ error }, 'clearDayRating failed')
-    return { error: 'Failed to clear rating' }
+    return { error: RATING_CLEAR_FAILED }
   }
   revalidateRatingViews()
   return { data: { date } }

@@ -4,9 +4,9 @@
  */
 import type { CheckIn, EventDetail, Habit, Plan, Profile } from '@/pure/types'
 import { addDays, todayIn } from '@/pure/days'
+import { instantAt } from '@/pure/zone'
 
 import { STRENGTH_PLAN, STRETCH_PLAN } from './demo-plans'
-import { instantAt } from './zone'
 
 const SPAN_DAYS = 7
 const DIGITS_IN_ID = 12
@@ -16,7 +16,10 @@ export interface DemoEvent extends EventDetail {
   readonly startAt: string
 }
 
-export type DemoHabit = Pick<Habit, 'id' | 'title' | 'pattern' | 'weeklyTarget'>
+export interface DemoHabit extends Pick<Habit, 'id' | 'title' | 'pattern' | 'weeklyTarget'> {
+  /** The whole series is fixed, not only some of its sessions. */
+  readonly fixed?: boolean
+}
 
 export interface DemoData {
   readonly profile: Profile
@@ -174,7 +177,14 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
   })
 
   return {
-    profile: { name: null, timeZone, massUnit: 'kg', distanceUnit: 'km', use24h: false },
+    profile: {
+      id: 'demo',
+      name: null,
+      timeZone,
+      massUnit: 'kg',
+      distanceUnit: 'km',
+      use24h: false,
+    },
     habits: SERIES.map(({ id: seriesId, title, pattern, weeklyTarget }) => ({
       id: seriesId,
       title,

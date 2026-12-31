@@ -244,7 +244,11 @@ function perSlot(
 }
 
 /** One row's time as the rule has it: its slot's on `weekday`, else the series' own. */
-function ruleTimeOf(series: SeriesTimes, weekday: number, seriesSlot: number): StartAndLength {
+export function ruleTimeOf(
+  series: SeriesTimes,
+  weekday: number,
+  seriesSlot: number,
+): StartAndLength {
   const extra = series.slots.find(({ slot }) => slot === seriesSlot)
   const own = extra ?? series
   const variant = variantAt(series.dayVariants, weekday, extra?.slot ?? BASE_SLOT)
@@ -539,7 +543,7 @@ function occurrenceFill(
 
 // A length in seconds on the wall clock of `zone` (#393); an end in a repeated
 // hour can read at or before its start, which keeps real time.
-function wallLength(zone: string, start: Date, end: Date): number {
+export function wallLength(zone: string, start: Date, end: Date): number {
   const wall = wallClockShiftSeconds(zone, start, end)
   return wall > 0 ? wall : (end.getTime() - start.getTime()) / MS_PER_SECOND
 }
@@ -1457,13 +1461,13 @@ function withVariant(variants: readonly DayVariant[], variant: DayVariant): DayV
   return mergeSentVariants(variants, [variant])
 }
 
-interface WallClockDay {
+export interface WallClockDay {
   readonly weekday: number
   readonly minutes: number
 }
 
 /** The weekday (0 = Sunday) and minutes after midnight of `instant` on the wall clock of `zone`. */
-function wallClockDay(zone: string, instant: Date): WallClockDay {
+export function wallClockDay(zone: string, instant: Date): WallClockDay {
   const wc = zonedWallClock(zone, instant)
   return {
     weekday: localWeekday(wc.year, wc.month, wc.day),

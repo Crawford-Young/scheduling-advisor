@@ -94,7 +94,10 @@ vi.mock('drizzle-orm', () => ({
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
-  sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
+  // A plain function, so a reset between tests leaves it in place.
+  sql: Object.assign((_strings: TemplateStringsArray, ...values: unknown[]) => ({ values }), {
+    raw: vi.fn((text: string) => ({ op: 'raw', text })),
+  }),
 }))
 
 import { inArray, notExists } from 'drizzle-orm'
@@ -104,11 +107,13 @@ import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
+  DAY_CHECK_IN_GONE_ERROR,
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
   COMPLETED_DIDNT_ERROR,
   FIXED_DIDNT_ERROR,
   GOAL_DONE_CHECK_IN_ERROR,
+  saveDayCheckInChangesFor,
   saveDayCheckInFor,
 } from '@/server/core/check-ins'
 
@@ -1328,5 +1333,85 @@ describe('saveDayCheckInFor with unattended: a goal’s done event', () => {
     }
     expect(mockGoalSubqueryWhere).not.toHaveBeenCalled()
     expect(mockGoalWhere).not.toHaveBeenCalled()
+  })
+})
+
+describe('saveDayCheckInChangesFor with a note alone', () => {
+  const NOTE = { entries: [{ eventId: EVENT_ID, note: 'soup' }] }
+  /** The caller's own route-less whole-event answer on the event, and no other row. */
+  const OWN_ANSWER = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'checkIns.userId', val: USER_B },
+      { op: 'inArray', col: 'checkIns.eventId', val: [EVENT_ID] },
+      { op: 'isNull', col: 'checkIns.routeId' },
+      { values: [undefined, '__event__'] },
+    ],
+  }
+
+  beforeEach(() => {
+    // The session check-in read, then the read for an answer to hold the note.
+    mockCheckInWhere.mockResolvedValueOnce([]).mockResolvedValueOnce([{ eventId: EVENT_ID }])
+    mockUpdateWhere.mockReturnValue({ returning: mockReturning })
+  })
+
+  it('reads and writes the caller’s own whole-event answer alone', async () => {
+    expect(await saveDayCheckInChangesFor(USER_B, NOTE)).toHaveProperty('data')
+    expect(mockCheckInWhere).toHaveBeenLastCalledWith(OWN_ANSWER)
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWN_ANSWER)
+  })
+
+  it('locks the event’s series before it writes the note', async () => {
+    await saveDayCheckInChangesFor(USER_B, NOTE)
+    const [series, ...rest] = mockBatch.mock.calls[0]![0] as unknown[]
+    expect(series).toEqual({ op: 'lockSeriesOfEvents', userId: USER_B, eventIds: [EVENT_ID] })
+    expect(rest).toHaveLength(1)
+  })
+
+  it('refreshes the check-ins’ pages when the answer goes between the read and the write', async () => {
+    mockReturning.mockResolvedValue([])
+    expect(await saveDayCheckInChangesFor(USER_B, NOTE)).toEqual({
+      error: 'Failed to save check-in',
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
+  })
+
+  it('writes the note with unattended, too', async () => {
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+    expect(await saveDayCheckInFor(USER_B, NOTE, { unattended: true }, true)).toHaveProperty('data')
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWN_ANSWER)
+  })
+})
+
+describe('saveDayCheckInChangesFor refused for what happened elsewhere', () => {
+  // The page is read again, so the row shows what is stored and the rest can be saved.
+  it.each([
+    ['a deleted event', 'Event not found', () => mockEventWhere.mockResolvedValue([])],
+    [
+      'an event with no time left',
+      'This event has no time',
+      () => mockEventWhere.mockResolvedValue([{ id: EVENT_ID, startAt: null }]),
+    ],
+    [
+      'a session check-in',
+      SESSION_CHECK_IN_ERROR,
+      () => mockCheckInWhere.mockResolvedValue([{ eventId: EVENT_ID }]),
+    ],
+    [
+      'a note whose answer is gone',
+      DAY_CHECK_IN_GONE_ERROR,
+      () => mockCheckInWhere.mockResolvedValue([]),
+    ],
+  ])('refreshes the check-ins’ pages: %s', async (_name, error, change) => {
+    mockEventWhere.mockResolvedValue([{ id: EVENT_ID, startAt: START, endAt: null }])
+    change()
+    const entries = [{ eventId: EVENT_ID, note: 'soup' }]
+    expect(await saveDayCheckInChangesFor(USER_B, { entries })).toEqual({ error })
+    expect(revalidatePath).toHaveBeenCalledWith('/check-in')
+  })
+
+  it('leaves the pages alone for input that does not parse', async () => {
+    expect(await saveDayCheckInChangesFor(USER_B, { entries: [] })).toHaveProperty('error')
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

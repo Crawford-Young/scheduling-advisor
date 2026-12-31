@@ -8,6 +8,9 @@ const mockEventWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockO
 const mockFrom = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
+const mockUse24h = vi.hoisted(() => vi.fn())
+
+vi.mock('@/server/core/read-rows', () => ({ readsOn24hClock: mockUse24h }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
@@ -81,6 +84,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(NOW)
   signIn()
+  mockUse24h.mockResolvedValue(false)
   vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
   mockFrom.mockImplementation((table: unknown) => {
     if (table === events) return { where: mockEventWhere }
@@ -106,10 +110,15 @@ describe('getDayReflection', () => {
   it('uses the viewer it is handed, with no auth or zone lookup of its own', async () => {
     signIn(null)
     vi.mocked(getViewerTimeZone).mockResolvedValue('UTC')
-    const reflection = await getDayReflection({ userId: USER_ID, timeZone: 'America/New_York' })
+    const reflection = await getDayReflection({
+      userId: USER_ID,
+      timeZone: 'America/New_York',
+      use24h: false,
+    })
     expect(reflection?.date).toBe('2026-12-07')
     expect(auth).not.toHaveBeenCalled()
     expect(getViewerTimeZone).not.toHaveBeenCalled()
+    expect(mockUse24h).not.toHaveBeenCalled()
     expect(mockEventWhere).toHaveBeenCalledWith(
       and(
         eq(events.userId, USER_ID),
@@ -118,6 +127,19 @@ describe('getDayReflection', () => {
         lt(events.startAt, DAY_END),
       ),
     )
+  })
+
+  it('labels times on the session user’s own clock', async () => {
+    mockUse24h.mockResolvedValue(true)
+    const reflection = await getDayReflection()
+    expect(mockUse24h).toHaveBeenCalledWith(USER_ID)
+    expect(reflection?.events[1]?.timeLabel).toBe('14:00')
+  })
+
+  it('labels times on the clock the handed viewer names', async () => {
+    const viewer = { userId: USER_ID, timeZone: 'America/New_York', use24h: true }
+    const reflection = await getDayReflection(viewer)
+    expect(reflection?.events[1]?.timeLabel).toBe('14:00')
   })
 
   it('reads only the session user’s tracked events starting in the viewer’s day, in order, capped', async () => {

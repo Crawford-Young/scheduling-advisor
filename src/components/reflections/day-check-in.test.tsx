@@ -8,6 +8,7 @@ import {
   type DayReflectionEvent,
 } from '@/lib/day-check-in'
 import type { DayRating } from '@/lib/day-rating'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
 import { DayCheckIn, type DayCheckInProps } from './day-check-in'
 import { STALE_DATE_ERROR } from '@/lib/day-rating'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
@@ -18,6 +19,7 @@ import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const pushMock = vi.hoisted(() => vi.fn())
+const refreshMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
 const startMock = vi.hoisted(() => vi.fn())
 const setRatingMock = vi.hoisted(() => vi.fn())
@@ -32,10 +34,10 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, refresh: refreshMock }),
 }))
 vi.mock('@/server/actions/day-reflection', () => ({
-  saveDayCheckIn: (input: unknown) => saveMock(input),
+  saveDayCheckInChanges: (input: unknown) => saveMock(input),
   startReflectionChat: () => startMock(),
 }))
 vi.mock('@/server/actions/day-ratings', () => ({
@@ -240,7 +242,7 @@ describe('DayCheckIn', () => {
     expect(saveMock).toHaveBeenCalledWith({
       entries: [
         { eventId: WALK_ID, answer: 'did', note: 'Around the park' },
-        { eventId: READ_ID, answer: 'didnt', note: '' },
+        { eventId: READ_ID, answer: 'didnt' },
       ],
     })
     expect(status()).toHaveTextContent('Saved.')
@@ -254,7 +256,7 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: READ_ID, answer: 'did' }],
     })
   })
 
@@ -361,7 +363,7 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: READ_ID, answer: 'did' }],
     })
     expect(status()).toHaveTextContent('Saved.')
   })
@@ -408,7 +410,7 @@ describe('DayCheckIn', () => {
     await pressSave()
     expect(saveMock).toHaveBeenCalledTimes(1)
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: READ_ID, answer: 'didnt', note: '' }],
+      entries: [{ eventId: READ_ID, answer: 'didnt' }],
     })
     expect(alertText()).toBe('')
   })
@@ -429,9 +431,125 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: READ_ID, answer: 'did' }],
     })
     expect(status()).toHaveTextContent('Saved.')
+  })
+
+  describe('a part put back to what is stored', () => {
+    const slow: DayReflectionEvent = { ...WALK, answer: 'did', note: 'Slow', checkedIn: true }
+    const day = (row: DayReflectionEvent): React.JSX.Element => (
+      <DayCheckIn reflection={reflection([row])} canTalkToCy={false} />
+    )
+    const noteBox = (): HTMLElement => screen.getByLabelText('Note, Walk')
+    const typeNote = (value: string): void => {
+      fireEvent.change(noteBox(), { target: { value } })
+    }
+
+    it('shows what is stored and is not sent: a note', async () => {
+      const { rerender } = render(day(slow))
+      typeNote('Slow!')
+      typeNote('Slow')
+      rerender(day({ ...slow, note: 'Newer' }))
+      expect(noteBox()).toHaveValue('Newer')
+      await pressSave()
+      expect(saveMock).not.toHaveBeenCalled()
+      expect(alertText()).toBe('Nothing new to save.')
+    })
+
+    it('typed over a newer note is a change from what is stored now, and is sent', async () => {
+      const { rerender } = render(day(slow))
+      typeNote('Slow!')
+      rerender(day({ ...slow, note: 'Newer' }))
+      typeNote('Slow')
+      expect(noteBox()).toHaveValue('Slow')
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, note: 'Slow' }] })
+    })
+
+    it('shows what is stored and is not sent: an answer', async () => {
+      const { rerender } = render(day(slow))
+      fireEvent.click(choice('Walk', "Didn't"))
+      fireEvent.click(choice('Walk', 'Did'))
+      rerender(day({ ...slow, answer: 'didnt' }))
+      expect(choice('Walk', "Didn't")).toBeChecked()
+      await pressSave()
+      expect(saveMock).not.toHaveBeenCalled()
+    })
+
+    it('sends an answer tapped back over one that changed elsewhere meanwhile', async () => {
+      const { rerender } = render(day(slow))
+      fireEvent.click(choice('Walk', "Didn't"))
+      rerender(day({ ...slow, answer: 'didnt' }))
+      fireEvent.click(choice('Walk', 'Did'))
+      expect(choice('Walk', 'Did')).toBeChecked()
+      await pressSave()
+      expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, answer: 'did' }] })
+    })
+
+    it('does not send a note whose only change is a space around it', async () => {
+      const { rerender } = render(day(slow))
+      typeNote('Slow ')
+      rerender(day({ ...slow, note: 'Newer' }))
+      await pressSave()
+      expect(saveMock).not.toHaveBeenCalled()
+    })
+
+    it('begins again from what is shown after being put back', async () => {
+      const { rerender } = render(day(slow))
+      typeNote('Slow!')
+      typeNote('Slow')
+      rerender(day({ ...slow, note: 'Newer' }))
+      typeNote('Newer?')
+      typeNote('Newer')
+      rerender(day({ ...slow, note: 'Newest' }))
+      expect(noteBox()).toHaveValue('Newest')
+      await pressSave()
+      expect(saveMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps a typed trailing space: parts are compared exactly', () => {
+      render(day(slow))
+      typeNote('Slow ')
+      expect(noteBox()).toHaveValue('Slow ')
+    })
+
+    it('is sent when it was saved on this page since, before the props refresh', async () => {
+      render(day(slow))
+      typeNote('Slow!')
+      await pressSave()
+      typeNote('Slow')
+      expect(noteBox()).toHaveValue('Slow')
+      await pressSave()
+      expect(saveMock).toHaveBeenLastCalledWith({ entries: [{ eventId: WALK_ID, note: 'Slow' }] })
+    })
+
+    it('is sent when put back while the save of the edit is in flight', async () => {
+      let resolveSave: (value: unknown) => void = () => {}
+      saveMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
+      render(day(slow))
+      typeNote('Slow!')
+      await pressSave()
+      typeNote('Slow')
+      await act(async () => resolveSave({ data: { savedAt: 'now' } }))
+      expect(noteBox()).toHaveValue('Slow')
+      await pressSave()
+      expect(saveMock).toHaveBeenLastCalledWith({ entries: [{ eventId: WALK_ID, note: 'Slow' }] })
+    })
+
+    it('sends nothing when an answer and then a note were saved before the props refresh', async () => {
+      render(day(slow))
+      fireEvent.click(choice('Walk', "Didn't"))
+      await pressSave()
+      typeNote('Slower')
+      await pressSave()
+      await pressSave()
+      expect(saveMock.mock.calls).toEqual([
+        [{ entries: [{ eventId: WALK_ID, answer: 'didnt' }] }],
+        [{ entries: [{ eventId: WALK_ID, note: 'Slower' }] }],
+      ])
+    })
   })
 
   it('keeps an unsaved edit while another row changes on the server', async () => {
@@ -449,7 +567,7 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: WALK_ID, answer: 'did' }],
     })
   })
 
@@ -462,7 +580,7 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: READ_ID, answer: 'did' }],
     })
   })
 
@@ -486,7 +604,7 @@ describe('DayCheckIn', () => {
     expect(alertText()).toBe('Nothing new to save.')
   })
 
-  it('shows a thrown save as a failure, keeps drafts and allows a retry', async () => {
+  it('shows a thrown save as a failure, keeps drafts and sends nothing more', async () => {
     saveMock.mockRejectedValueOnce(new Error('fetch failed'))
     renderDay()
     fireEvent.click(choice('Walk', 'Did'))
@@ -494,15 +612,12 @@ describe('DayCheckIn', () => {
     await act(async () => {
       fireEvent.click(save)
     })
-    expect(alertText()).toBe('Failed to save check-in')
+    expect(alertText()).toContain(UNSURE_SAVE)
     expect(choice('Walk', 'Did')).toHaveAttribute('aria-checked', 'true')
-    expect(status()).toHaveTextContent('Not saved yet.')
     await act(async () => {
       fireEvent.click(save)
     })
-    expect(saveMock).toHaveBeenCalledTimes(2)
-    expect(alertText()).toBe('')
-    expect(status()).toHaveTextContent('Saved.')
+    expect(saveMock).toHaveBeenCalledTimes(1)
   })
 
   it('shows only the reload notice for a chat start from an older build (cybond-specs#49)', async () => {
@@ -597,7 +712,7 @@ describe('DayCheckIn', () => {
     })
     expect(startMock).not.toHaveBeenCalled()
     expect(pushMock).not.toHaveBeenCalled()
-    expect(alertText()).toBe('Failed to save check-in')
+    expect(alertText()).toContain(UNSURE_SAVE)
   })
 
   it('explains running out of tokens when the chat is refused for it', async () => {
@@ -682,7 +797,7 @@ describe('DayCheckIn', () => {
       rate(4)
       await pressSave()
       expect(saveMock).toHaveBeenCalledWith({
-        entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+        entries: [{ eventId: WALK_ID, answer: 'did' }],
       })
       expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4 })
       expect(clearRatingMock).not.toHaveBeenCalled()
@@ -754,13 +869,12 @@ describe('DayCheckIn', () => {
       expect(status()).toHaveTextContent('Saved.')
     })
 
-    it('reads a thrown rating save as "Failed to save rating"', async () => {
+    it('says a thrown rating save may be stored', async () => {
       setRatingMock.mockRejectedValueOnce(new Error('fetch failed'))
       renderDay([])
       rate(2)
       await pressSave()
-      expect(alertText()).toBe('Failed to save rating')
-      expect(status()).toHaveTextContent('Not saved yet.')
+      expect(alertText()).toContain(UNSURE_SAVE)
     })
 
     it('reads a non-text clear failure as "Failed to save rating"', async () => {
@@ -936,7 +1050,6 @@ describe('DayCheckIn — goal values', () => {
     [{ id: PAGES_ID, name: 'Pages read', dimension: 'count', freeUnit: 'pages', saved: null }],
     DEFAULT_UNIT_PREFS,
   )
-  const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
 
   beforeEach(() => {
     saveMock.mockReset().mockResolvedValue({ data: { savedAt: '2026-12-07T20:00:00.000Z' } })
@@ -1022,7 +1135,7 @@ describe('DayCheckIn — goal values', () => {
     fireEvent.change(distance(), { target: { value: '3' } })
     await pressSave()
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: WALK_ID, answer: 'didnt', note: '' }],
+      entries: [{ eventId: WALK_ID, answer: 'didnt' }],
     })
     expect(logMeasuresMock).toHaveBeenCalledWith({
       eventId: WALK_ID,
@@ -1093,7 +1206,7 @@ describe('DayCheckIn — goal values', () => {
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.change(distance(), { target: { value: '8' } })
     await pressSave()
-    expect(alertText()).toBe('Failed to save check-in')
+    expect(alertText()).toContain(UNSURE_SAVE)
     expect(logMeasuresMock).not.toHaveBeenCalled()
   })
 
@@ -1158,16 +1271,16 @@ describe('DayCheckIn — goal values', () => {
     expect(distance()).not.toHaveAttribute('aria-invalid')
   })
 
-  it('shows a thrown value write as a failure that keeps the answers saved', async () => {
+  it('sends nothing more after a thrown value write', async () => {
     logMeasuresMock.mockRejectedValueOnce(new Error('network'))
     renderGoals([WALK])
     fireEvent.click(choice('Walk', 'Did'))
     fireEvent.change(distance(), { target: { value: '8' } })
     await pressSave()
-    expect(alertText()).toBe(MEASURES_FAILED)
+    expect(alertText()).toContain(UNSURE_SAVE)
     await pressSave()
     expect(saveMock).toHaveBeenCalledTimes(1)
-    expect(logMeasuresMock).toHaveBeenCalledTimes(2)
+    expect(logMeasuresMock).toHaveBeenCalledTimes(1)
   })
 
   it('has no axe violations with goal fields, in either theme', async () => {
@@ -1349,6 +1462,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 3,
         note: NOTE,
         expectedRating: 3,
+        noteFrom: null,
       })
     })
 
@@ -1373,6 +1487,8 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: `${NOTE}!`,
         expectedRating: 5,
+        noteFrom: null,
+        noteSent: NOTE,
       })
     })
 
@@ -1394,6 +1510,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: NOTE,
         expectedRating: 5,
+        noteFrom: null,
       })
     })
 
@@ -1416,6 +1533,8 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: `${NOTE}!`,
         expectedRating: 5,
+        noteFrom: null,
+        noteSent: NOTE,
       })
     })
 
@@ -1435,6 +1554,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: NOTE,
         expectedRating: 5,
+        noteFrom: null,
       })
     })
 
@@ -1549,6 +1669,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 4,
         note: NOTE,
         expectedRating: 4,
+        noteFrom: null,
       })
     })
 
@@ -1689,6 +1810,7 @@ describe('DayCheckIn — goal values', () => {
           rating: 4,
           note: 'abcd',
           expectedRating: 4,
+          noteFrom: 'abc',
         })
       })
 
@@ -1953,7 +2075,7 @@ describe('DayCheckIn collapsible answers list (#800)', () => {
     fireEvent.click(disclosure(/Did 1/))
     await pressSave()
     expect(saveMock).toHaveBeenCalledWith({
-      entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+      entries: [{ eventId: WALK_ID, answer: 'did' }],
     })
   })
 
@@ -2000,5 +2122,54 @@ describe('DayCheckIn collapsible answers list (#800)', () => {
       document.documentElement.className = theme
       expect(await axe(document.body)).toHaveNoViolations()
     }
+  })
+})
+
+describe('DayCheckIn saves name what changed', () => {
+  const answered = (over: Partial<DayReflectionEvent> = {}): DayReflection =>
+    reflection([
+      event({ id: WALK_ID, title: 'Walk', answer: 'did', note: 'Slow', checkedIn: true, ...over }),
+    ])
+
+  function typeNote(text: string): void {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Note, Walk' }), {
+      target: { value: text },
+    })
+  }
+
+  async function pressSave(): Promise<void> {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+  }
+
+  it('sends a changed note without the answer', async () => {
+    render(<DayCheckIn reflection={answered()} canTalkToCy={false} />)
+    typeNote('Faster')
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, note: 'Faster' }] })
+  })
+
+  it('sends a cleared note as an empty one, without the answer', async () => {
+    render(<DayCheckIn reflection={answered()} canTalkToCy={false} />)
+    typeNote(' ')
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, note: '' }] })
+  })
+
+  it('sends a changed answer without the note', async () => {
+    render(<DayCheckIn reflection={answered()} canTalkToCy={false} />)
+    fireEvent.click(choice('Walk', "Didn't"))
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, answer: 'didnt' }] })
+  })
+
+  it('leaves out an answer the server moved while the note was being typed', async () => {
+    const { rerender } = render(<DayCheckIn reflection={answered()} canTalkToCy={false} />)
+    typeNote('Faster')
+    rerender(<DayCheckIn reflection={answered({ answer: 'didnt' })} canTalkToCy={false} />)
+    expect(choice('Walk', "Didn't")).toBeChecked()
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledWith({ entries: [{ eventId: WALK_ID, note: 'Faster' }] })
   })
 })

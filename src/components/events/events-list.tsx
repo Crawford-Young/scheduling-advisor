@@ -27,6 +27,8 @@ import {
 } from '@/lib/events-view'
 import type { EventGroupsData, EventRowGroup, EventsListRowData } from './event-table-rows'
 import { EventCard, type SeriesEventsSlot } from './event-card'
+import type { EntryDisplayProps } from './event-row-parts'
+import { useCompletedFocus } from './use-completed-focus'
 import { latestView, replaceView, useViewLanded } from './sent-view'
 
 export interface EventsListProps {
@@ -174,7 +176,10 @@ function keyOf(row: EventsListRowData): string {
 /** Placeholder rows shown while Past loads. */
 const PAST_SKELETON_ROWS = [1, 2, 3]
 
-interface GroupSectionProps extends Omit<EventsListProps, 'groups' | 'view' | 'openSeries'> {
+interface GroupSectionProps
+  extends
+    Omit<EventsListProps, 'groups' | 'view' | 'openSeries'>,
+    Pick<EntryDisplayProps, 'onCompleteSaved'> {
   readonly group: GroupKey
   readonly data: EventRowGroup
   readonly open: boolean
@@ -197,6 +202,7 @@ function GroupSection({
   use24h,
   shareDetailsByDefault,
   timeZone,
+  onCompleteSaved,
 }: GroupSectionProps): React.JSX.Element {
   const id = React.useId()
   const headingId = `${id}-heading`
@@ -229,6 +235,7 @@ function GroupSection({
         <button
           id={toggleId}
           type="button"
+          data-group-toggle=""
           aria-expanded={open}
           aria-controls={regionId}
           // Spelled out: name computation would otherwise space the parts apart.
@@ -255,7 +262,7 @@ function GroupSection({
             ))}
           </div>
         ) : (
-          <ul ref={listRef} aria-labelledby={toggleId}>
+          <ul ref={listRef} data-group-rows="" aria-labelledby={toggleId}>
             {shown.map((row) => (
               <EventCard
                 key={keyOf(row)}
@@ -264,6 +271,7 @@ function GroupSection({
                 use24h={use24h}
                 shareDetailsByDefault={shareDetailsByDefault}
                 timeZone={timeZone}
+                onCompleteSaved={onCompleteSaved}
               />
             ))}
           </ul>
@@ -387,6 +395,7 @@ export function EventsList({
   const listRef = React.useRef<HTMLDivElement>(null)
 
   useViewLanded(view)
+  const { announcement, completeSaved } = useCompletedFocus(groups, listRef)
 
   React.useEffect(() => {
     if (!scrollToPastRows.current) return
@@ -467,10 +476,19 @@ export function EventsList({
     panel: openSeries?.seriesId === seriesId ? openSeries.panel : null,
     onToggle: () => toggleSeries(seriesId),
   })
-  const display = { use24h, shareDetailsByDefault, timeZone, seriesEventsFor }
+  const display = {
+    use24h,
+    shareDetailsByDefault,
+    timeZone,
+    seriesEventsFor,
+    onCompleteSaved: completeSaved,
+  }
 
   return (
     <div ref={listRef} className="space-y-6">
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       <JumpChips groups={groups} view={view} pastOpen={pastOpen} onJump={jumpTo} />
       {(['recurring', 'upcoming'] as const).map(
         (group) =>

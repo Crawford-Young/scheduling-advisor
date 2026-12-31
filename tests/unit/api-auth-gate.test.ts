@@ -86,11 +86,19 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'A scheduler has no session; the route checks the CRON_SECRET bearer itself',
   },
+  '/api/v1/events': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
   '/api/v1/events/[eventId]': {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
   '/api/v1/events/[eventId]/check-in': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/events/[eventId]/series-delete-preview': {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
