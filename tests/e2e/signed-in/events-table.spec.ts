@@ -78,6 +78,13 @@ const MIN_TITLE_PX = 120
 // The laptop width the uneven two-line rows were reported at (cybond-specs#53).
 const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
+/** One line of an entry: its 44px targets and the divider. */
+const MAX_ENTRY_PX = 48
+/** One line of title text. */
+const MAX_LINE_PX = 24
+const MIN_ROWS_IN_VIEW = 10
+const EXTRA_SERIES = 10
+const DENSE_PHONE = { width: 390, height: 844 } as const
 /** A phone's dot sits right after the chevron's icon. */
 const MAX_DOT_INSET_PX = 28
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
@@ -234,39 +241,46 @@ async function addUpcomingOneOffs(userId: string, titles: readonly string[]): Pr
   )
 }
 
-interface TitleGaps {
-  readonly lines: number
-  /** From what is above (the group heading's label, or the divider over the entry) to the title's text. */
+/** How the entry `title`'s heading sits in its entry, and whether its text is cut. */
+async function titleFit(
+  page: Page,
+  title: string,
+): Promise<{
+  readonly height: number
+  readonly cut: boolean
+  /** From the entry's top to the heading, and from the heading to the entry's divider. */
   readonly above: number
-  /** From the title's text to the entry's divider. */
   readonly below: number
+}> {
+  return entry(page, title).evaluate((item) => {
+    const heading = item.querySelector('h3')!
+    const text = heading.getBoundingClientRect()
+    const outer = item.getBoundingClientRect()
+    return {
+      height: text.height,
+      cut: heading.scrollWidth > heading.clientWidth,
+      above: text.top - outer.top,
+      below: outer.bottom - parseFloat(getComputedStyle(item).borderBottomWidth) - text.bottom,
+    }
+  })
 }
 
-/** How far the entry `title`'s text sits from what is above and below it, by its line boxes. */
-async function titleGaps(page: Page, title: string): Promise<TitleGaps> {
-  return page.evaluate((text) => {
-    const textRects = (node: Node): DOMRect[] => {
-      const range = document.createRange()
-      range.selectNodeContents(node)
-      return [...range.getClientRects()]
-    }
-    const heading = [...document.querySelectorAll('h3')].find((h) => h.textContent === text)!
-    const item = heading.closest('li')!
-    const lines = textRects(heading)
-    const label = [...item.closest('section')!.querySelector('h2 button')!.childNodes].find(
-      (node) => node.nodeType === Node.TEXT_NODE,
-    )!
-    const top = item.previousElementSibling
-      ? item.getBoundingClientRect().top
-      : Math.max(...textRects(label).map((rect) => rect.bottom))
-    const divider =
-      item.getBoundingClientRect().bottom - parseFloat(getComputedStyle(item).borderBottomWidth)
-    return {
-      lines: lines.length,
-      above: lines[0]!.top - top,
-      below: divider - lines.at(-1)!.bottom,
-    }
-  }, title)
+/** Daily series with long names, each with a session tomorrow, beside the seeded three. */
+async function addSeries(userId: string, count: number): Promise<void> {
+  const start = new Date(Date.now() + 24 * HOUR_MS).toISOString()
+  const end = new Date(Date.now() + 25 * HOUR_MS).toISOString()
+  const names = Array.from({ length: count }, (_, index) => `'${index + 1}. ${LONG_TITLE}'`)
+  await executeRaw(
+    `with added as (
+       insert into event_series
+         (user_id, title, time_zone, generated_through, freq, start_minutes, duration_min)
+       select '${userId}', title, 'UTC', now() + interval '70 days', 'daily', 540, 30
+       from unnest(array[${names.join(', ')}]) as title
+       returning id, title
+     )
+     insert into events (user_id, series_id, title, start_at, end_at)
+     select '${userId}', id, title, '${start}', '${end}' from added`,
+  )
 }
 
 /** Asserts `target` lies wholly inside the viewport's width and is at least 44px both ways. */
@@ -465,7 +479,9 @@ test('shows a habit’s week and its streak', async ({ page }) => {
   await openEvents(page)
   const mobility = entry(page, EVENTS_TABLE_TITLES.mobility)
   await expect(mobility.getByText('1 of 3')).toBeVisible()
+  await pressSeriesEvents(page, EVENTS_TABLE_TITLES.mobility, true)
   await expect(mobility.getByText('2-week streak')).toBeVisible()
+  await pressSeriesEvents(page, EVENTS_TABLE_TITLES.reading, true)
   const reading = entry(page, EVENTS_TABLE_TITLES.reading)
   await expect(reading.getByText('No streak yet')).toBeVisible()
 })
@@ -576,7 +592,6 @@ for (const width of PHONE_WIDTHS) {
       }
       const habit = entry(page, EVENTS_TABLE_TITLES.mobility)
       await expect(habit.getByText('1 of 3')).toBeVisible()
-      await expect(habit.getByText('2-week streak')).toBeVisible()
       const habitSwitch = habit.getByRole('switch', {
         name: `Track ${EVENTS_TABLE_TITLES.mobility}`,
       })
@@ -594,6 +609,9 @@ for (const width of PHONE_WIDTHS) {
           oneOff.getByRole('button', { name: `${name}: ${eventsTableOneOffTitle(1)}` }),
         )
       }
+      await pressSeriesEvents(page, EVENTS_TABLE_TITLES.mobility, true)
+      await expect(habit.getByText('2-week streak')).toBeVisible()
+      expect(await fitsWidth(page)).toEqual([true, true])
     })
   })
 }
@@ -653,6 +671,48 @@ for (const viewport of [PHONE, LAPTOP]) {
   })
 }
 
+test('fits ten one-line entries in view at 1512x749', async ({ page, eventsUser }) => {
+  await addSeries(eventsUser.id, EXTRA_SERIES)
+  await page.setViewportSize(LAPTOP)
+  await openEvents(page)
+  await expect(entries(page, 'Recurring')).toHaveCount(RECURRING_TITLES.length + EXTRA_SERIES)
+  const boxes = await page.locator('[data-group-rows] > li').evaluateAll((items) =>
+    items.map((item) => {
+      const box = item.getBoundingClientRect()
+      return { top: box.top, bottom: box.bottom, height: box.height }
+    }),
+  )
+  const inView = boxes.filter((box) => box.top >= 0 && box.bottom <= LAPTOP.height)
+  expect(inView.length).toBeGreaterThanOrEqual(MIN_ROWS_IN_VIEW)
+  expect(Math.max(...boxes.map((box) => box.height))).toBeLessThanOrEqual(MAX_ENTRY_PX)
+})
+
+test('keeps every control at 44px on a 390px phone, no sideways scroll', async ({
+  page,
+  eventsUser,
+}) => {
+  await addSeries(eventsUser.id, EXTRA_SERIES)
+  await page.setViewportSize(DENSE_PHONE)
+  await openEvents(page, '/events?past=1')
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+  expect(await fitsWidth(page)).toEqual([true, true])
+  const small = await page.locator('main').evaluate((main, min) => {
+    const controls = [...main.querySelectorAll('button, input, a[href]')]
+    return controls.flatMap((control) => {
+      // A switch is pressed through its label.
+      const target = control.getAttribute('role') === 'switch' ? control.closest('label')! : control
+      const box = target.getBoundingClientRect()
+      if (box.width <= 1 || control.closest('[aria-hidden="true"]')) return []
+      // The days' words take presses on a taller ::after.
+      const after = parseFloat(getComputedStyle(target, '::after').height) || 0
+      const height = Math.max(box.height, after)
+      if (box.width >= min && height >= min) return []
+      return [`${target.getAttribute('aria-label') ?? target.textContent}: ${box.width}x${height}`]
+    })
+  }, MIN_TAP_PX - LAYOUT_ROUNDING_PX)
+  expect(small).toEqual([])
+})
+
 for (const width of [320, 375, 390] as const) {
   test.describe(`one-off dates on a ${width}px phone`, () => {
     test.use({ viewport: { width, height: PHONE_HEIGHT } })
@@ -709,7 +769,7 @@ test.describe('on a 375px phone', () => {
 test.describe('at a 1512px laptop width', () => {
   test.use({ viewport: LAPTOP, deviceScaleFactor: 2 })
 
-  test('a two-line title sits centred in its entry, emoji-led or not, first or not', async ({
+  test('a long title is cut to one line, centred in its entry and whole on hover', async ({
     page,
     eventsUser,
   }) => {
@@ -718,11 +778,16 @@ test.describe('at a 1512px laptop width', () => {
     // The emoji-led title leads Upcoming, right under the group heading.
     await expect(titlesOf(page, 'Upcoming').first()).toHaveText(LONG_EMOJI_TITLE)
     for (const title of [LONG_EMOJI_TITLE, LONG_TITLE]) {
-      const gaps = await titleGaps(page, title)
-      expect(gaps.lines, title).toBe(2)
+      const fit = await titleFit(page, title)
+      expect(fit.height, title).toBeLessThanOrEqual(MAX_LINE_PX)
+      expect(fit.cut, title).toBe(true)
+      await expect(entry(page, title).getByRole('heading', { level: 3 })).toHaveAttribute(
+        'title',
+        title,
+      )
       expect(
-        Math.abs(gaps.above - gaps.below),
-        `${title}: ${gaps.above}px above, ${gaps.below}px below`,
+        Math.abs(fit.above - fit.below),
+        `${title}: ${fit.above}px above, ${fit.below}px below`,
       ).toBeLessThanOrEqual(CENTRED_TOLERANCE_PX)
     }
   })
@@ -750,11 +815,8 @@ for (const viewport of [TABLET, SMALL_LAPTOP]) {
       await openEvents(page, '/events?past=1')
       const completed = entry(page, EVENTS_TABLE_PAST_TITLES.swap)
       await expect(completed.getByText('completed', { exact: true })).toBeVisible()
-      const gaps = await titleGaps(page, EVENTS_TABLE_PAST_TITLES.swap)
-      const title = await completed.getByRole('heading', { level: 3 }).boundingBox()
-      expect(title).not.toBeNull()
-      // Either on one line, or wrapped with most of the column to itself.
-      expect(gaps.lines === 1 || title!.width > MIN_TITLE_PX).toBe(true)
+      // The badge takes its room from the empty part of the column, not from the words.
+      expect((await titleFit(page, EVENTS_TABLE_PAST_TITLES.swap)).cut).toBe(false)
       expect(await fitsWidth(page)).toEqual([true, true])
     })
   })
@@ -1125,8 +1187,10 @@ for (const theme of THEMES) {
     })
     const row = entry(page, MERGED_NAME)
     await expect(words).toBeVisible()
-    await expect(row.getByRole('listitem').filter({ hasText: '7:00 AM · 30m' })).toHaveCount(1)
-    await expect(row.getByRole('listitem').filter({ hasText: /^2 variants$/ })).toHaveCount(1)
+    await pressSeriesEvents(page, MERGED_NAME, true)
+    const times = row.getByRole('listitem')
+    await expect(times.filter({ hasText: /^7:00 AM · 30m$/ })).toHaveCount(1)
+    await expect(times.filter({ hasText: /^2 variants$/ })).toHaveCount(1)
     expect((await fitsWidth(page)).every(Boolean)).toBe(true)
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,

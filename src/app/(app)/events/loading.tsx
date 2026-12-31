@@ -15,7 +15,7 @@ export default function EventsLoading(): React.JSX.Element {
           <div data-skeleton="header" className="flex min-h-11 items-center gap-4">
             <Skeleton className="mr-auto h-6 w-20" />
             <Skeleton data-skeleton="merge" className="h-11 w-36" />
-            <Skeleton className="h-9 w-28" />
+            <Skeleton className="h-11 w-28" />
           </div>
           {/* Toolbar: search and Sort, then the Type and Tracking filters (their own line on phones). */}
           <div data-skeleton="toolbar" className="flex flex-wrap items-center gap-2">
