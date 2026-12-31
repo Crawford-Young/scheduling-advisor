@@ -13,6 +13,9 @@ The phone app reads a person's week, one session with its plan, their habits and
 | `PATCH /api/v1/events/{eventId}`                     | `saved` or `unchanged`, and the event as stored                 | `editAppEventFor`                                              |
 | `DELETE /api/v1/events/{eventId}?scope`              | `deleted`                                                       | `deleteAppEventFor`                                            |
 | `GET /api/v1/events/{eventId}/series-delete-preview` | what deleting its series would keep                             | `getSeriesDeletePreviewFor`                                    |
+| `GET /api/v1/chats`                                  | the chats with Cy, last used first                              | `listAppChatsFor`                                              |
+| `POST /api/v1/chats`                                 | the chat as stored                                              | `createAppChatFor`                                             |
+| `GET /api/v1/chats/{chatId}`                         | one chat with its messages                                      | `getAppChatFor`                                                |
 
 ## The contract
 
@@ -130,6 +133,36 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 
 **Rules the web app keeps in its forms, held here by the request or the write:** the question before a fixed event or series changes or goes, a title that is not blank, an end after the start, and a location or description trimmed, with an empty one stored as null.
 
+## Chats
+
+The chats with Cy (cybond-specs#82). The app and the website read and write the same `conversations` and `messages`.
+
+| Route                                | What it does                                                       | Answer        |
+| ------------------------------------ | ------------------------------------------------------------------ | ------------- |
+| `GET /chats`                         | the chats to choose from, last used first, at most 50              | JSON          |
+| `POST /chats`                        | starts an empty chat under an id the app made                      | JSON          |
+| `GET /chats/{chatId}`                | one chat with its messages, oldest first                           | JSON          |
+| `POST /chats/{chatId}/messages`      | sends a message (`id`, `text`, `retry`, `timeZone`); Cy answers    | NDJSON stream |
+| `POST /chats/{chatId}/cards/confirm` | does what a card asks; several at once only when all are changes   | JSON          |
+| `POST /chats/{chatId}/cards/decline` | declines a card; with a `reason` Cy answers it, without only `end` | NDJSON stream |
+
+- **The list** is the website's (`listUsedConversations` in `src/server/queries/conversations.ts`): own, not deleted, not expired, and used. A chat with no message is not in it, but opens by its id. An expired chat too: until the sweep removes it, it opens and its cards can be confirmed by its id, as on the website.
+- **A create is safe to repeat.** The insert decides who gets the id, so a repeat, also at the same moment, answers the same chat. An id that is another person's, or an own deleted chat's, answers the same `not_saved`: make a new id. Every new id makes a row; an unused one expires like any chat.
+- **The read shows what the website shows after a reload**, by the same helpers (`shownMessages` in `src/server/core/app-chats.ts`): the hidden line of a confirmed card is left out and its line in Cy's reply reads `Confirmed: `, or its saved words (`Logged …`, `Checked in …`, `Changed the plan of …`; `SAVED_FORMS` in `src/lib/chat/saved-card-lines.ts`). The line of a declined card stays `Proposed: `, and the person's own message under it reads `Declined: ` with the reason, and an empty reply is left out. `cut_off` marks a reply that was cut off; its question can be sent again with its `id` and `retry`.
+- **`replyPending`** is the website's rule (`src/server/chat-reply-pending.ts`): this chat's turn holds the lock and its newest stored turn is the person's. The messages are read after it, so a reply stored in between is in the answer.
+- **`canSend`** is false for the walk-through of a session: it is read here and goes on on the website. A message or a card sent to one answers `website_only`.
+- **Foreign, deleted, missing and malformed** ids answer one same 404.
+- **Ids in either case.** `chatPathIdSchema` and the card ids are read in lower case, as Postgres answers them, so the lock, the record of a card and a repeat never miss one for its letters. Answers carry the lower case.
+- **A confirm saves as the website does now** (`src/server/api-v1/chat-confirm.ts`). A habit's details follow the sharing setting as it is at the confirm (`withSettingNow`), not as it was when Cy proposed it.
+- **A card to add says what it overlaps.** `withOverlapNote` (`src/server/api-v1/chat-overlaps.ts`) puts the website's warning about fixed events in the card's `notes`: the first day of an event, the first week of a habit, one read a card. A read that fails warns of nothing. The read of a chat holds no cards, only their lines, so it says nothing of overlaps.
+- **The stream** is one JSON object per line: `waiting` first and after every 15 seconds of silence, `text` with the next piece of the reply, `card` for something to confirm or decline, and one last `end` whose `how` is `done`, `stopped_early`, `refused`, `cut_off` or `failed`. A stream that stops with no `end` was lost on the way: read the chat again.
+- **Refusals come before the stream**, as the one error shape: `out_of_tokens` (402), `turn_in_flight`, `turn_in_flight_elsewhere`, `already_answered`, `already_stored` and `website_only` (409), `unavailable` (503). One turn runs per person, on the app and the website together.
+- **A turn** (`chat-turns.ts`) is the shared `runChatTurn` with `refuseWalkThrough` and `recordsCardLines`: the line of a card that asks nothing (confirmed, or declined with no reason) is only stored, also after a question with no reply, and a retry finds its question past such lines. The website's turn sets neither. The website's chat limiter runs, failing closed, before the body is read (`serveWrite`'s `limit`).
+- **A retry goes by id:** the text stored under it is what Cy answers, whatever text is sent. A declined card stored as confirmed answers `already_stored`.
+- **The lines** are written by `chat-stream.ts` (the silence is `CHAT_WAITING_SECONDS`), with exactly one `end` also when the turn's stream errors. A line that is only stored answers `end` alone. A tool is told only by its cards (`draw` in `chat-turns.ts`, the one place a card becomes a line).
+- **Not listed by `GET /chats/{chatId}`:** `[CONFIRM] …`, `[CONFIRMED] …` and declines with no reason, which ask nothing and would read as a question with no reply, and a `cut_off` with no listed message to send again. The website shows a bubble for the last kind; a decline with a reason reads `Declined: …` in both.
+- Tests: `src/server/api-v1/chat-turns.test.ts`, `chat-stream.test.ts`, `src/server/chat-turn-answer.test.ts`, `tests/integration/api-v1-chat-turns.pg.test.ts`.
+
 ## Friends
 
 The person's friends, the requests on either side, and one friend's week. Sending a request, taking one back and the goals a friend shares have no route.
@@ -172,3 +205,5 @@ Tests: `src/server/core/app-friends.test.ts`, `src/server/api-v1/friend-week.tes
 ## Tests
 
 `src/server/api-v1/endpoint.test.ts` (order, limits, headers), `tests/unit/app/api/v1/routes.test.ts` (each route), `src/server/core/app-{reads,check-in,calendar-writes}.test.ts`, and on a real Postgres `tests/integration/api-v1-reads.pg.test.ts`, `api-v1-check-in.pg.test.ts` (every route with no token and with an unknown, expired, revoked or other person's one, and with every kind that is not the app's; the check-in races), `api-v1-calendar-writes.pg.test.ts` (each write, both scopes and every refusal with the rows read back, the same tokens, equal creates at once, a move racing a move, a clock change) and `api-v1-sign-in.pg.test.ts` (the whole sign-in without a plan, refresh, replay, disconnect, and each client's token at the others' doors). `tests/integration/support/app-token.ts` makes their tokens: a new route's test runs through its `NOT_THE_APPS` too.
+
+- **Chats:** `src/server/core/app-chats.test.ts` holds the shapes and the read order, `tests/integration/api-v1-chats.pg.test.ts` whose chats each route answers and what a repeated or used id does.

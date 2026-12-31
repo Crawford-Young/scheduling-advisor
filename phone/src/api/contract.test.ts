@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 
+import type { CardResults, Chat, ChatListItem, StreamLine } from '@/pure/chat-types'
 import type {
   EventDetail,
   Friends,
@@ -34,6 +35,13 @@ import {
   type EditEventResponse,
   type SaveCheckInResponse,
 } from './contract'
+import {
+  chatSchema,
+  chatsSchema,
+  chatStreamLineSchema,
+  confirmCardsResponseSchema,
+  createChatResponseSchema,
+} from './chat-contract'
 import schema from './schema.json'
 import { schemaErrors } from './testing'
 
@@ -58,7 +66,32 @@ const readersMatchTheTypes: [
   Reads<typeof acceptFriendResponseSchema, AcceptFriendResponse>,
   Reads<typeof declineFriendResponseSchema, DeclineFriendResponse>,
   Reads<typeof removeFriendResponseSchema, RemoveFriendResponse>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+  Reads<typeof chatsSchema, { chats: ChatListItem[] }>,
+  Reads<typeof createChatResponseSchema, { chat: ChatListItem }>,
+  Reads<typeof chatSchema, Chat>,
+  Reads<typeof chatStreamLineSchema, StreamLine>,
+  Reads<typeof confirmCardsResponseSchema, CardResults>,
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+]
 
 // Node's own names, declared here so its types don't spread into the app.
 declare const __dirname: string
@@ -82,6 +115,11 @@ const READERS: Readonly<Record<string, z.ZodType>> = {
   AcceptFriendResponse: acceptFriendResponseSchema,
   DeclineFriendResponse: declineFriendResponseSchema,
   RemoveFriendResponse: removeFriendResponseSchema,
+  Chats: chatsSchema,
+  CreateChatResponse: createChatResponseSchema,
+  Chat: chatSchema,
+  ChatStreamLine: chatStreamLineSchema,
+  ConfirmChatCardsResponse: confirmCardsResponseSchema,
   Error: errorSchema,
 }
 
@@ -166,9 +204,13 @@ function samples(node: Node): unknown[] {
  * extras go into objects only.
  */
 function withExtras(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withExtras)
+  if (Array.isArray(value)) return (value as unknown[]).map(withExtras)
   if (value === null || typeof value !== 'object') return value
-  const entries = Object.entries(value).map(([key, child]) => [key, withExtras(child)])
+  // What a card proposes is the server's own: it goes back whole, whatever is in it.
+  const entries = Object.entries(value).map(([key, child]: [string, unknown]) => [
+    key,
+    key === 'proposal' ? child : withExtras(child),
+  ])
   return { ...Object.fromEntries(entries), addedLater: { any: [1] } }
 }
 
@@ -203,11 +245,11 @@ it('keeps the copy of the schema byte for byte', () => {
 })
 
 it('has a reader for every answer the schema names', () => {
-  expect(readersMatchTheTypes).toHaveLength(14)
+  expect(readersMatchTheTypes).toHaveLength(19)
   const answered = Object.values(schema.routes).map((route) =>
     route.response.$ref.replace('#/$defs/', ''),
   )
-  expect(Object.keys(READERS).sort()).toEqual([...answered, 'Error'].sort())
+  expect(Object.keys(READERS).sort()).toEqual([...new Set(answered), 'Error'].sort())
 })
 
 describe.each(Object.entries(READERS))('%s', (name, reader) => {

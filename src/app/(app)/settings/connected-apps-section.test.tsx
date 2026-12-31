@@ -269,7 +269,7 @@ describe('ConnectedAppsSection', () => {
     expect(row.queryByText('No activity yet.')).not.toBeInTheDocument()
     await userEvent.setup().click(row.getByRole('button', { name: 'Disconnect Cybond phone app' }))
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'It can no longer see or change your calendar, check-ins or friends, on any phone you signed in on.',
+      'It can no longer see or change your calendar, check-ins or friends, or talk with Cy, on any phone you signed in on.',
     )
   })
 

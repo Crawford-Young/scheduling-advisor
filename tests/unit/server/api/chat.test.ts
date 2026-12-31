@@ -127,16 +127,14 @@ vi.mock('@/lib/chat/system-prompt', () => ({
 // tools.ts backs its mutation tools with these server modules (auth-scoped
 // actions, the userId-parameter chat writes); mock them so the route test
 // never loads the real action/core graph.
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn().mockResolvedValue({}),
-}))
+vi.mock('@/server/core/events', () => ({ createEventFor: vi.fn() }))
+vi.mock('@/server/core/create-events', () => ({ createEventsFor: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn().mockResolvedValue({}),
   deleteChatEvent: vi.fn().mockResolvedValue({}),
 }))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn().mockResolvedValue({}) }))
 // tools.ts reads goals through this session-bound module; keep its graph out of the route test.
 vi.mock('@/server/queries/cy-goals', () => ({
   getCyGoals: vi.fn().mockResolvedValue(null),
@@ -519,7 +517,7 @@ describe('POST /api/chat', () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
-    expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo', expect.any(Object))
+    expect(buildContextBlock).toHaveBeenCalledWith('u1', 'Asia/Tokyo', expect.any(Object))
     expect(buildChatTools).toHaveBeenCalledWith(
       'u1',
       'Asia/Tokyo',
@@ -639,7 +637,7 @@ describe('POST /api/chat', () => {
     await POST(makeRequest(body))
     mockAuthed()
     await POST(makeRequest(body))
-    const contextRefs = vi.mocked(buildContextBlock).mock.calls.map((call) => call[1])
+    const contextRefs = vi.mocked(buildContextBlock).mock.calls.map((call) => call[2])
     const toolRefs = vi.mocked(buildChatTools).mock.calls.map((call) => call[3])
     expect(contextRefs).toHaveLength(2)
     expect(toolRefs).toHaveLength(2)

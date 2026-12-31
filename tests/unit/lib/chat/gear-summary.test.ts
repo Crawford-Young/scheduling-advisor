@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/server/queries/gear', () => ({ getMyGear: vi.fn() }))
+vi.mock('@/server/queries/gear', () => ({ getMyGearFor: vi.fn() }))
 
-import { getMyGear } from '@/server/queries/gear'
+import { getMyGearFor } from '@/server/queries/gear'
 import { getGearSummary } from '@/lib/chat/gear-summary'
 
-type MyGear = Awaited<ReturnType<typeof getMyGear>>
+type MyGear = Awaited<ReturnType<typeof getMyGearFor>>
 
 const SERIES_ID = '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f'
 const ITEM_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -19,13 +19,13 @@ function section(title: string, ...names: string[]): MyGear['sections'][number] 
 }
 
 async function summaryOf(gear: MyGear): Promise<string | null> {
-  vi.mocked(getMyGear).mockResolvedValueOnce(gear)
-  return getGearSummary()
+  vi.mocked(getMyGearFor).mockResolvedValueOnce(gear)
+  return getGearSummary('owner')
 }
 
 describe('getGearSummary', () => {
   beforeEach(() => {
-    vi.mocked(getMyGear).mockReset()
+    vi.mocked(getMyGearFor).mockReset()
   })
 
   it('is one line per group: the quoted title, then the quoted item names', async () => {
@@ -62,14 +62,14 @@ describe('getGearSummary', () => {
 
   it('reads through the session-bound query, handing it nothing', async () => {
     await summaryOf({ sections: [], other: [] })
-    expect(getMyGear).toHaveBeenCalledTimes(1)
-    expect(getMyGear).toHaveBeenCalledWith()
-    expect(getGearSummary).toHaveLength(0)
+    expect(getMyGearFor).toHaveBeenCalledTimes(1)
+    expect(getMyGearFor).toHaveBeenCalledWith('owner')
+    expect(getGearSummary).toHaveLength(1)
   })
 
   it('lets a failed read throw: the route decides what a failure means', async () => {
-    vi.mocked(getMyGear).mockRejectedValueOnce(new Error('down'))
-    await expect(getGearSummary()).rejects.toThrow('down')
+    vi.mocked(getMyGearFor).mockRejectedValueOnce(new Error('down'))
+    await expect(getGearSummary('owner')).rejects.toThrow('down')
   })
 
   // Rows can predate today's input rules, and a title was never under them.

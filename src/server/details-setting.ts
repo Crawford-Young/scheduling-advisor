@@ -1,7 +1,8 @@
 // Plain module — deliberately NO 'use server' directive: it takes a
 // caller-supplied `userId`, so it must never be a client-callable endpoint.
-// Its callers, the `createSeries` action and the confirm behind Cy's action
-// card (chat-action-writes.ts), get the id from `auth()`.
+// Its callers, the `createSeries` action and the confirms behind Cy's cards
+// (chat-action-writes.ts, api-v1/chat-confirm.ts), get the id from `auth()` or
+// from the app's token.
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { createSeriesSchema } from '@/lib/schemas/series'
 import { getSharingDefaults, resolveSharing } from '@/server/sharing-defaults'

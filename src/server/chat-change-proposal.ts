@@ -20,8 +20,8 @@ import {
 import type { TurnRefs } from '@/lib/chat/turn-refs'
 
 // cybond-specs#60: what Cy's proposeChanges tool runs. A PLAIN module, never
-// a server action and never client-reachable: `userId` is the chat route's
-// session id. It writes nothing. Each ref resolves through this turn's table
+// a server action and never client-reachable: `userId` is the chat turn's
+// own person. It writes nothing. Each ref resolves through this turn's table
 // to the caller's own row, read once for the whole call, and each change it
 // can make becomes a proposeAction card (the same shape, words and version),
 // confirmed the same way (chat-action-writes.ts checks it all again). What is

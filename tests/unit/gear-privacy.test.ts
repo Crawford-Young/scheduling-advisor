@@ -49,8 +49,8 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
     imports: ['src/components/me/my-gear.tsx', 'src/server/queries/gear.ts'],
     namesTable: false,
   },
-  // The chat turn: reads the signed-in person's summary and nothing else of gear.
-  'src/app/api/chat/route.ts': {
+  // The shared chat turn: reads its person's summary and nothing else of gear.
+  'src/server/chat-turn-inputs.ts': {
     imports: ['src/lib/chat/gear-summary.ts'],
     namesTable: false,
   },
@@ -87,7 +87,7 @@ const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
   'src/lib/event-templates.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
   // Matches a habit's needs against gear keys it is handed: the pure lib only.
   'src/lib/goals/compose.ts': { imports: ['src/lib/gear.ts'], namesTable: false },
-  // Cy's one reader: the session-bound query in, a summary string out.
+  // Cy's one reader: the query bound to the turn's person in, a summary string out.
   'src/lib/chat/gear-summary.ts': { imports: ['src/server/queries/gear.ts'], namesTable: false },
   // Defines the table; its CHECKs are built from the lib's constants.
   'src/db/schema.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
@@ -268,12 +268,24 @@ function isPlainInput(parameter: ts.ParameterDeclaration): boolean {
   )
 }
 
-/** A gear function takes nothing, or one `input: unknown` that a strict schema parses. */
+/**
+ * The two functions that take a user id, and nothing else, so a turn of Cy can
+ * run for a caller with no session. "the gear of a turn's person" below holds
+ * who may reach them: the one chain from the shared chat turn.
+ */
+const TURN_READS: ReadonlySet<string> = new Set([
+  'getGearSummary(userId: string)',
+  'getMyGearFor(userId: string)',
+])
+
+/** Every other gear function takes nothing, or one `input: unknown` that a strict schema parses. */
 function parameterViolations(name: string, fn: FunctionNode): string[] {
   const parameters = fn.parameters
   if (parameters.length === 0) return []
   if (parameters.length === 1 && parameters.every(isPlainInput)) return []
-  return [`${name} takes (${parameters.map((parameter) => parameter.getText()).join(', ')})`]
+  const shape = parameters.map((parameter) => parameter.getText()).join(', ')
+  if (TURN_READS.has(`${name}(${shape})`)) return []
+  return [`${name} takes (${shape})`]
 }
 
 /** Why one top-level statement exports something other than such a function. */
@@ -306,7 +318,7 @@ function exportViolations(statement: ts.Statement): string[] {
 /**
  * Why a gear server module could be handed someone's id; empty when it cannot.
  * No parameter name is trusted to mean "not a user id", so the only shapes
- * allowed are `()` and `(input: unknown)`.
+ * allowed are `()` and `(input: unknown)`, and those of `TURN_READS`.
  */
 function signatureViolations(file: string, source: string): string[] {
   return parse(file, source).statements.flatMap(exportViolations)
@@ -453,6 +465,8 @@ describe('gear privacy: an importer that is not listed is refused', () => {
     ['the chat tools', 'src/lib/chat/tools.ts'],
     ['the context builder', 'src/lib/chat/context-builder.ts'],
     ['another file beside the chat route', 'src/app/api/chat/fixture.ts'],
+    ['the chat route itself', 'src/app/api/chat/route.ts'],
+    ['another module of the chat turn', 'src/server/chat-turn-run.ts'],
     ['an MCP file', MCP_FIXTURE],
     ['a core file', 'src/server/core/fixture.ts'],
     ['a friends file', 'src/components/friends/fixture.tsx'],
@@ -465,7 +479,7 @@ describe('gear privacy: an importer that is not listed is refused', () => {
   })
 
   it.each([
-    ['the query itself', 'src/app/api/chat/route.ts', '@/server/queries/gear'],
+    ['the query itself', 'src/server/chat-turn-inputs.ts', '@/server/queries/gear'],
     ['the actions', 'src/lib/chat/gear-summary.ts', '@/server/actions/gear'],
   ])('%s, past the reach of a listed chat file', (_label, file, specifier) => {
     expect(gearViolations(file, `import { x } from '${specifier}'`)).not.toEqual([])
@@ -473,7 +487,7 @@ describe('gear privacy: an importer that is not listed is refused', () => {
 
   // A listed importer that exports what it imported would be an unlisted gear module.
   describe('a listed importer that hands gear on', () => {
-    const ROUTE = 'src/app/api/chat/route.ts'
+    const ROUTE = 'src/server/chat-turn-inputs.ts'
     const IMPORT = "import { getGearSummary } from '@/lib/chat/gear-summary'"
     it.each([
       ['an export list', `${IMPORT}; export { getGearSummary }`],
@@ -495,9 +509,11 @@ describe('gear privacy: an importer that is not listed is refused', () => {
       ).toEqual([])
     })
 
-    // A wrapper is no alias, so the route's exports are pinned by name as well.
-    it('the chat route exports its handler and its duration, nothing else', () => {
-      expect(exportedNames(ROUTE, read(ROUTE))).toEqual(['maxDuration', 'POST'])
+    // A wrapper is no alias, so the importer's exports are pinned by name as well.
+    it('the inputs of a turn export their one reader and two shapes, nothing else', () => {
+      expect(exportedNames(ROUTE, read(ROUTE))).toEqual(['*', '*', 'readTurnInputs'])
+      // The two that are no function are shapes, gone at run time.
+      expect(read(ROUTE).match(/^export interface /gm)).toHaveLength(2)
     })
 
     it.each([
@@ -585,13 +601,35 @@ describe('gear privacy: a page that needs names reads names', () => {
   )
 })
 
-describe('gear privacy: no gear server module takes a user id', () => {
-  it('each exports exactly its known functions, every one of them `()` or `(input: unknown)`', () => {
+describe("gear privacy: the gear of a turn's person", () => {
+  const filesWith = (word: string): string[] =>
+    scanned.filter((file) => !/\.test\.tsx?$/.test(file) && read(file).includes(word))
+
+  it.each([
+    ['getMyGearFor', ['src/lib/chat/gear-summary.ts', 'src/server/queries/gear.ts']],
+    ['readTurnInputs', ['src/server/chat-turn-inputs.ts', 'src/server/chat-turn.ts']],
+    // A route that runs a turn for the person it authenticated is added here on purpose.
+    [
+      'runChatTurn',
+      [
+        'src/app/api/chat/route.ts',
+        // The phone app's turn routes: the person its access token names (`serveWrite`).
+        'src/server/api-v1/chat-turns.ts',
+        'src/server/chat-turn.ts',
+      ],
+    ],
+  ])('%s is named only by its module and its known callers', (word, files) => {
+    expect(filesWith(word)).toEqual(files)
+  })
+})
+
+describe('gear privacy: no gear server module takes a user id outside a turn', () => {
+  it('each exports exactly its known functions, in the shapes they may have', () => {
     const exported = GEAR_SERVER_MODULES.map((file) => exportedFunctionNames(file, read(file)))
     expect(exported).toEqual([
       ['getGearSummary'],
       ['addGear', 'removeGear'],
-      ['getMyGear', 'getMyGearNames'],
+      ['getMyGear', 'getMyGearFor', 'getMyGearNames'],
     ])
     expect(GEAR_SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
   })
@@ -616,6 +654,8 @@ describe('gear privacy: no gear server module takes a user id', () => {
     ['a userId', 'export async function gearOf(userId: string) {}'],
     ['an id under another name', 'export async function gearOf(ownerId: string) {}'],
     ['a bare id', 'export async function gearOf(id: string) {}'],
+    ['a turn read under another name', 'export async function gearFor(userId: string) {}'],
+    ['a turn read with more', 'export async function getMyGearFor(userId: string, x: string) {}'],
     ['a second parameter', 'export async function addGear(input: unknown, who: string) {}'],
     ['a typed input', 'export async function addGear(input: { userId: string }) {}'],
     ['an input of another type', 'export async function addGear(input: string) {}'],
