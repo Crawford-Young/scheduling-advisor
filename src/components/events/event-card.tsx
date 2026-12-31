@@ -97,8 +97,10 @@ function CardShell({
       <div
         data-part="title"
         className={cn(
-          'row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-span-1 xl:col-start-2',
+          'row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-start-2',
           expander ? 'col-span-2 col-start-2' : 'col-span-3 col-start-1',
+          // A one-off has no days to print, so its name runs on up to the date (9.5rem, a gap).
+          wrapTitle ? 'xl:col-span-2 xl:pr-40' : 'xl:col-span-1',
         )}
       >
         <ColorDot color={color} />
@@ -349,9 +351,9 @@ function OneOffCard({
       }
       meta={
         <>
-          {/* Below `xl` the date needs the room; the group and the words still name it. */}
-          <p className="text-muted-foreground text-sm max-xl:sr-only">{ONE_OFF_TYPE_LABEL}</p>
-          <p className={NEXT_CLASS} title={entry.when}>
+          {/* The name and the date need the room, and a lone date already says "once". */}
+          <p className="sr-only">{ONE_OFF_TYPE_LABEL}</p>
+          <p className={cn(NEXT_CLASS, 'xl:col-start-2')} title={entry.when}>
             {entry.shortWhen}
           </p>
         </>
