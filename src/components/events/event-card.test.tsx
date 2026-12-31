@@ -455,7 +455,10 @@ describe('EventCard — a one-off event', () => {
     eventActions.isPending = true
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
-    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+    const button = screen.getByRole('button', { name: 'Mark pending: Dentist' })
+    // Not `disabled`, which would drop the focus of whoever pressed it.
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toBeEnabled()
   })
 
   it('holds the delete button while a delete is in flight (#258)', () => {

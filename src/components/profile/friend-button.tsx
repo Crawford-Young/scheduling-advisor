@@ -1,13 +1,7 @@
 'use client'
 import * as React from 'react'
 import { ChevronDown } from 'lucide-react'
-import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/lib/ui'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/lib/ui'
 import {
   sendFriendRequest,
   acceptFriendRequest,
@@ -18,7 +12,12 @@ import {
 import {
   FRIEND_ACTION_ERROR_MESSAGE,
   useFriendRequestAction,
+  type FriendActionResult,
 } from '@/components/friends/use-friend-action'
+import { RemoveFriendDialog } from '@/components/friends/remove-friend-dialog'
+import { HeldButton } from '@/components/common/held-button'
+import { useAnnouncement } from '@/components/common/use-announcement'
+import { focusFell } from '@/components/events/focus-fell'
 import type { FriendshipView } from '@/lib/friendship-view'
 
 // Phones: 44px touch targets sharing the full row; from sm, the library's
@@ -39,92 +38,133 @@ export function FriendButton({
   friendshipId,
 }: FriendButtonProps): React.JSX.Element {
   const { isPending, hasError, run } = useFriendRequestAction()
+  const { announcement, announce } = useAnnouncement()
+  const [menuOpen, setMenuOpen] = React.useState(false)
+  const [confirming, setConfirming] = React.useState(false)
+  const controlsRef = React.useRef<HTMLDivElement>(null)
+  // The view a successful press was made on: its control is about to be replaced.
+  const pressedViewRef = React.useRef<FriendshipView | null>(null)
+
+  function focusControl(): void {
+    controlsRef.current?.querySelector('button')?.focus()
+  }
+
+  React.useEffect(() => {
+    if (pressedViewRef.current === null || pressedViewRef.current === view) return
+    pressedViewRef.current = null
+    if (focusFell()) focusControl()
+  })
+
+  function perform(action: () => Promise<FriendActionResult>, message: string): void {
+    run(action, () => {
+      pressedViewRef.current = view
+      announce(message)
+    })
+  }
 
   function handleAdd(): void {
-    run(() => sendFriendRequest({ addresseeId: profileUserId }))
+    perform(() => sendFriendRequest({ addresseeId: profileUserId }), 'Friend request sent.')
   }
 
   function handleCancel(): void {
-    if (friendshipId !== null) run(() => cancelFriendRequest({ friendshipId }))
+    if (friendshipId !== null)
+      perform(() => cancelFriendRequest({ friendshipId }), 'Friend request canceled.')
   }
 
   function handleAccept(): void {
-    if (friendshipId !== null) run(() => acceptFriendRequest({ friendshipId }))
+    if (friendshipId !== null)
+      perform(() => acceptFriendRequest({ friendshipId }), 'Friend request accepted.')
   }
 
   function handleDecline(): void {
-    if (friendshipId !== null) run(() => declineFriendRequest({ friendshipId }))
+    if (friendshipId !== null)
+      perform(() => declineFriendRequest({ friendshipId }), 'Friend request declined.')
   }
 
   function handleRemove(): void {
-    if (friendshipId !== null) run(() => removeFriend({ friendshipId }))
+    if (friendshipId !== null)
+      perform(() => removeFriend({ friendshipId }), 'Removed from your friends.')
+  }
+
+  function handleMenuOpenChange(open: boolean): void {
+    setMenuOpen(open && !isPending)
   }
 
   return (
-    <div className="flex flex-col gap-1 sm:items-end">
-      <div className="flex w-full gap-2 sm:w-auto">
+    <div className="relative flex flex-col gap-1 sm:items-end">
+      <div ref={controlsRef} className="flex w-full gap-2 sm:w-auto">
         {view === 'none' && (
-          <Button type="button" className={CONTROL_CLASS} onClick={handleAdd} disabled={isPending}>
+          <HeldButton type="button" className={CONTROL_CLASS} onClick={handleAdd} busy={isPending}>
             Add friend
-          </Button>
+          </HeldButton>
         )}
         {view === 'outgoing' && (
-          <Button
+          <HeldButton
             type="button"
             variant="outline"
             className={CONTROL_CLASS}
             onClick={handleCancel}
-            disabled={isPending}
+            busy={isPending}
           >
-            Requested
-          </Button>
+            Cancel request
+          </HeldButton>
         )}
         {view === 'incoming' && (
           <>
-            <Button
+            <HeldButton
               type="button"
               className={CONTROL_CLASS}
               onClick={handleAccept}
-              disabled={isPending}
+              busy={isPending}
             >
               Accept
-            </Button>
-            <Button
+            </HeldButton>
+            <HeldButton
               type="button"
               variant="outline"
               className={CONTROL_CLASS}
               onClick={handleDecline}
-              disabled={isPending}
+              busy={isPending}
             >
               Decline
-            </Button>
+            </HeldButton>
           </>
         )}
         {view === 'friends' && (
-          <DropdownMenu>
+          <DropdownMenu open={menuOpen} onOpenChange={handleMenuOpenChange}>
             <DropdownMenuTrigger asChild>
-              <Button
+              <HeldButton
                 type="button"
                 variant="outline"
                 className={CONTROL_CLASS}
-                disabled={isPending}
+                busy={isPending}
               >
                 Friends
                 {/* The label alone states the relationship and reads as an inert
                     status pill — the caret is what says actions live behind it. */}
                 <ChevronDown className="h-4 w-4" />
-              </Button>
+              </HeldButton>
             </DropdownMenuTrigger>
             {/* min-w-0 drops the library's min-w-[8rem]: with one short item the
                 slack all lands on the right and reads as uncentered text. */}
             <DropdownMenuContent align="end" className="min-w-0">
-              <DropdownMenuItem onSelect={handleRemove} disabled={isPending}>
+              <DropdownMenuItem onSelect={() => setConfirming(true)}>
                 Remove friend
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
       </div>
+      <RemoveFriendDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Remove this friend?"
+        onConfirm={handleRemove}
+        onReturnFocus={focusControl}
+      />
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       {hasError && (
         <p role="alert" className="text-destructive-text text-sm">
           {FRIEND_ACTION_ERROR_MESSAGE}

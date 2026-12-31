@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Button, StaggerReveal, toast } from '@/lib/ui'
+import { StaggerReveal, toast } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
+import { focusFell } from '@/components/events/focus-fell'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { saveCalendarPrefs } from '@/server/actions/calendar-prefs'
 import { setUsername, saveProfile } from '@/server/actions/profile'
@@ -33,6 +35,8 @@ const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
 const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
 const USERNAME_ERROR_ID = 'username-error'
 const BIRTH_YEAR_ERROR_ID = 'birth-year-error'
+/** Two presses closer together than this count as one double press. */
+const DOUBLE_PRESS_MS = 500
 
 interface SettingsDraft {
   readonly profile: ProfileDraft
@@ -122,7 +126,12 @@ export function SettingsForm({
   // Keys the alert lines, so an identical repeated failure is announced again.
   const [attempt, setAttempt] = useState(0)
   const formRef = useRef<HTMLDivElement>(null)
+  const returnedAt = useRef(0)
   const wasDirty = useRef(false)
+  const focusedRef = useRef<HTMLElement | null>(null)
+  const editedRef = useRef<HTMLElement | null>(null)
+  // Where focus goes once the bar leaves: the field last changed, after a key press.
+  const returnRef = useRef<HTMLElement | null>(null)
   const [isSaving, startSaving] = useTransition()
 
   const profileChanges = changedValues(
@@ -138,10 +147,12 @@ export function SettingsForm({
   const dirty = profileDirty || usernameDirty || birthYearDirty || calendarDirty || timeZoneDirty
 
   // The bar holds the focused Save/Discard; when it unmounts focus would fall
-  // to <body>, so hand it to the form container instead.
+  // to <body>, so hand it on: to `returnRef`, else the form container.
   useEffect(() => {
-    if (wasDirty.current && !dirty && document.activeElement === document.body) {
-      formRef.current!.focus()
+    if (wasDirty.current && !dirty && focusFell()) {
+      returnRef.current?.focus()
+      returnedAt.current = Date.now()
+      if (focusFell()) formRef.current!.focus()
     }
     wasDirty.current = dirty
   }, [dirty])
@@ -152,7 +163,27 @@ export function SettingsForm({
     if (key === 'Tab') (target as HTMLElement).scrollIntoView({ block: 'nearest' })
   }
 
+  // Portals (a select's list) bubble focus here too, and their nodes do not last.
+  function trackFocus({ target, currentTarget }: React.FocusEvent<HTMLElement>): void {
+    if (!currentTarget.contains(target)) return
+    focusedRef.current = target
+  }
+
+  // A double or held Enter on Save would go on to flip the switch that focus came back to.
+  function holdRepeat(event: React.KeyboardEvent<HTMLElement>): void {
+    const target = event.target as HTMLElement
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    if (target !== returnRef.current || target.matches('input, textarea')) return
+    if (event.repeat || Date.now() - returnedAt.current < DOUBLE_PRESS_MS) event.preventDefault()
+  }
+
+  // A pointer press (`detail` above 0) would be scrolled away from where it was.
+  function rememberReturn({ detail }: React.MouseEvent): void {
+    returnRef.current = detail === 0 ? editedRef.current : null
+  }
+
   function edit(next: Partial<SettingsDraft>): void {
+    editedRef.current = focusedRef.current
     setDraft((prev) => ({ ...prev, ...next }))
     setErrors({})
   }
@@ -283,6 +314,8 @@ export function SettingsForm({
       aria-label="Settings"
       data-settings-form
       className="outline-none"
+      onFocus={trackFocus}
+      onKeyDownCapture={holdRepeat}
       onKeyUp={keepInView}
     >
       {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
@@ -327,12 +360,27 @@ export function SettingsForm({
             </p>
           ))}
           <div className="flex flex-wrap items-center gap-3">
-            <Button size="lg" onClick={save} disabled={isSaving}>
+            <HeldButton
+              size="lg"
+              busy={isSaving}
+              onClick={(event) => {
+                rememberReturn(event)
+                save()
+              }}
+            >
               {isSaving ? 'Saving…' : 'Save'}
-            </Button>
-            <Button size="lg" variant="ghost" onClick={discard} disabled={isSaving}>
+            </HeldButton>
+            <HeldButton
+              size="lg"
+              variant="ghost"
+              busy={isSaving}
+              onClick={(event) => {
+                rememberReturn(event)
+                discard()
+              }}
+            >
               Discard
-            </Button>
+            </HeldButton>
           </div>
         </StickyActionBar>
       )}
