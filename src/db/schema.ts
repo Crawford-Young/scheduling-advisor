@@ -325,6 +325,17 @@ export const deletedAccountGrants = pgTable(
 // held on both tables that store one.
 const WEEKLY_TARGET_RANGE = sql.raw(`BETWEEN ${MIN_WEEKLY_TARGET} AND ${MAX_WEEKLY_TARGET}`)
 
+/** One Google series that a time of a Cybond series stands for (`event_series.import_from`). */
+export interface ImportSource {
+  /** Its Google id, the same for every part "this and following" made; null for the person's own. */
+  readonly key: string | null
+  // A merged series only: which of its times this is, on which weekdays, and
+  // how many days later than Google's day it stands.
+  readonly slot?: number
+  readonly weekdays?: readonly number[]
+  readonly shift?: number
+}
+
 export const eventSeries = pgTable(
   'event_series',
   {
@@ -409,6 +420,12 @@ export const eventSeries = pgTable(
     // from it still carry the number (`events.series_slot`). Migration 0063;
     // nothing writes a slot yet, so every row holds [].
     slots: jsonb('slots').$type<readonly SeriesSlot[]>().notNull().default([]),
+    // Which Google series each time of this series stands for, kept once its link
+    // is gone (cybond-specs#90). Null = not from an import; [] = from one, with
+    // nothing known to stand for. Migration 0072.
+    importFrom: jsonb('import_from').$type<readonly ImportSource[]>(),
+    // The imported days the person deleted, each '<YYYY-MM-DD> <key>'. Migration 0072.
+    importSkips: text('import_skips').array(),
   },
   (t) => [
     check('event_series_day_variants_array', sql`jsonb_typeof(${t.dayVariants}) = 'array'`),
@@ -477,6 +494,13 @@ export const events = pgTable(
     // Whether its series made it at a start where a moved session stood; null = not
     // known, read as made there while a moved one stands beside it. Migration 0071.
     madeBesideMoved: boolean('made_beside_moved'),
+    // The Google series, or one-off event, this session stands for
+    // (cybond-specs#90). Null = not from an import; {} = it may hold Google's
+    // text and stands for no known Google event. Never for another person, a
+    // tool's answer or a log. Migration 0072.
+    importKeys: text('import_keys').array(),
+    // The Google day it stands for, never the one it was moved to; null = not known.
+    importDay: date('import_day', { mode: 'string' }),
   },
   // (user_id, start_at) serves the per-user start reads (#373). (user_id, series_id,
   // start_at) serves the series slot reads in generation, series edits and the

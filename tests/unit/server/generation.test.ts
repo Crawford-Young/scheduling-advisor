@@ -126,6 +126,8 @@ interface SeriesRow {
   generatedThrough: Date | null
   importOffsetMin: number
   wasImported: boolean
+  importFrom: null
+  importSkips: null
   dayVariants: readonly DayVariant[]
   mergedIntoId: string | null
   slots: readonly SeriesSlot[]
@@ -164,6 +166,8 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     generatedThrough: null,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     dayVariants: [],
     mergedIntoId: null,
     slots: [],

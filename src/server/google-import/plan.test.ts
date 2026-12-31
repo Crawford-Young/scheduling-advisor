@@ -140,6 +140,8 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     generatedThrough: null,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     dayVariants: [],
     mergedIntoId: null,
     slots: [],

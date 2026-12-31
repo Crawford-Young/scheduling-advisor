@@ -2000,6 +2000,8 @@ export function planSync(input: SyncState): SyncPlan {
       mergedIntoId: null,
       slots: [],
       wasImported: true,
+      importFrom: null,
+      importSkips: null,
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)

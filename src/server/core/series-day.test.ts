@@ -256,7 +256,7 @@ function storedAs({ event = {}, series = {}, seriesWritten = true, upcoming = []
     }
     if (sql.startsWith('update "event_series"')) {
       if (!seriesWritten) return []
-      return sql.includes('returning "id"') ? [[SERIES]] : seriesAnswer(series ?? {})
+      return sql.endsWith('returning "id"') ? [[SERIES]] : seriesAnswer(series ?? {})
     }
     if (sql.startsWith('update "events"')) return [[EVENT]]
     return []

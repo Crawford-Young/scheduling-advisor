@@ -154,6 +154,8 @@ describe('the shapes built from a whole row', () => {
     descriptionVisible: true,
     sharingByHand: true,
     madeBesideMoved: true,
+    importKeys: ['google-series-1'],
+    importDay: '2027-01-04',
     movedFromAt: null,
     tracked: false,
     weeklyTarget: null,
@@ -163,16 +165,18 @@ describe('the shapes built from a whole row', () => {
     createdAt: AT,
     updatedAt: AT,
   }
+  // Where the session came from (migration 0072) is as private as the two marks.
+  const PRIVATE_NAMES = new RegExp(`${MARK_NAMES.source}|importKeys|importDay|google-series-1`, 'g')
   const marksIn = (value: unknown): readonly string[] =>
-    JSON.stringify(value).match(new RegExp(MARK_NAMES.source, 'g')) ?? []
+    JSON.stringify(value).match(PRIVATE_NAMES) ?? []
 
   beforeEach(() => {
     const where = vi.fn().mockResolvedValue([MARKED, { ...MARKED, visibility: 'busy' }])
     vi.mocked(db.select).mockReturnValue({ from: () => ({ where }) } as never)
   })
 
-  it('reads both from the row itself, so the check below sees a leak', () => {
-    expect(marksIn(MARKED)).toHaveLength(2)
+  it('reads them from the row itself, so the check below sees a leak', () => {
+    expect(marksIn(MARKED)).toHaveLength(5)
   })
 
   it.each([

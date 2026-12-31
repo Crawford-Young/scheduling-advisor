@@ -737,6 +737,8 @@ describe('a series create is safe to retry after a lost reply (#646)', () => {
     usesGear: false,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     mergedIntoId: null,
     slots: [],
     generatedThrough: new Date('2026-05-01T00:00:00.000Z'),
