@@ -81,11 +81,10 @@ describe('ConsentScreen copy (§5)', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
       'Connect “Claude” to Cybond?',
     )
-    expect(
-      screen.getByText(
-        /Claude will be able to use your Cybond account while you're signed in to it there\./,
-      ),
-    ).toBeInTheDocument()
+    const access = screen.getByText(/will be able to use your Cybond account/)
+    expect(access.textContent).toMatch(
+      /^“Claude” will be able to use your Cybond account while you're signed in to it there\./,
+    )
     expect(screen.getByText('claude.ai')).toBeInTheDocument()
   })
 
@@ -122,6 +121,9 @@ describe('ConsentScreen copy (§5)', () => {
     const heading = screen.getByRole('heading', { level: 1 })
     expect(heading.textContent).toBe(`Connect “${clientName}” to Cybond?`)
     expect(heading.querySelector('bdi')?.textContent).toBe(clientName)
+    const access = screen.getByText(/will be able to use your Cybond account/)
+    expect(access.textContent).toContain(`“${clientName}” will be able to`)
+    expect(access.querySelector('bdi')?.textContent).toBe(clientName)
   })
 
   it('lists the three permissions with read ticked and locked', () => {

@@ -140,8 +140,9 @@ export function ConsentScreen({
         ) : (
           <>
             <p className="text-foreground text-sm leading-relaxed">
-              {clientName} will be able to use your Cybond account while you&apos;re signed in to it
-              there. It sends you back to <strong className="font-semibold">{redirectHost}</strong>.
+              “<bdi>{clientName}</bdi>” will be able to use your Cybond account while you&apos;re
+              signed in to it there. It sends you back to{' '}
+              <strong className="font-semibold">{redirectHost}</strong>.
             </p>
             <p className="text-foreground border-border rounded-md border p-3 text-sm leading-relaxed">
               Cybond hasn&apos;t checked who made this app. Only continue if you started this from
