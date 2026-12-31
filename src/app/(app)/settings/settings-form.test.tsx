@@ -1,6 +1,6 @@
-import { render, screen, act, within } from '@testing-library/react'
+import { fireEvent, render, screen, act, within } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsForm } from './settings-form'
@@ -358,6 +358,56 @@ describe('the save bar', () => {
       expect(screen.getByLabelText('Name')).toHaveFocus()
     },
   )
+
+  describe('after a key press returned focus to a switch', () => {
+    async function discardByKey(keys: string): Promise<{ user: UserEvent; toggle: HTMLElement }> {
+      const user = userEvent.setup()
+      renderForm()
+      const toggle = screen.getByRole('switch', { name: '24-hour time' })
+      const before = toggle.getAttribute('aria-checked')
+      act(() => toggle.focus())
+      await user.keyboard(' ')
+      expect(toggle).not.toHaveAttribute('aria-checked', before)
+      act(() => screen.getByRole('button', { name: 'Discard' }).focus())
+      await user.keyboard(keys)
+      expect(toggle).toHaveAttribute('aria-checked', before)
+      expect(toggle).toHaveFocus()
+      expect(bar()).toBeNull()
+      return { user, toggle }
+    }
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['Enter', '{Enter}{Enter}'],
+      ['Space', '  '],
+      ['a held Enter', '{Enter>5/}'],
+    ])('ignores the rest of a double press: %s', async (_name, keys) => {
+      await discardByKey(keys)
+    })
+
+    it('ignores a held key after that moment, and takes a new press', async () => {
+      const { user, toggle } = await discardByKey('{Enter}')
+      const before = toggle.getAttribute('aria-checked')
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 })
+      // False: the press was prevented, so the browser makes no click of it.
+      expect(fireEvent.keyDown(toggle, { key: 'Enter', repeat: true })).toBe(false)
+      await user.keyboard('{Enter}')
+      expect(toggle).not.toHaveAttribute('aria-checked', before)
+    })
+  })
+
+  it('still types into a text field at once', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const name = screen.getByLabelText('Name')
+    await user.type(name, '!')
+    act(() => screen.getByRole('button', { name: 'Discard' }).focus())
+    await user.keyboard('{Enter} b')
+    expect((name as HTMLInputElement).value.endsWith(' b')).toBe(true)
+  })
 
   it('does not take focus on first render', () => {
     renderForm()

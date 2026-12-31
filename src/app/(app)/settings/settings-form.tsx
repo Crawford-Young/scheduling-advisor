@@ -35,6 +35,8 @@ const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
 const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
 const USERNAME_ERROR_ID = 'username-error'
 const BIRTH_YEAR_ERROR_ID = 'birth-year-error'
+/** Two presses closer together than this count as one double press. */
+const DOUBLE_PRESS_MS = 500
 
 interface SettingsDraft {
   readonly profile: ProfileDraft
@@ -124,6 +126,7 @@ export function SettingsForm({
   // Keys the alert lines, so an identical repeated failure is announced again.
   const [attempt, setAttempt] = useState(0)
   const formRef = useRef<HTMLDivElement>(null)
+  const returnedAt = useRef(0)
   const wasDirty = useRef(false)
   const focusedRef = useRef<HTMLElement | null>(null)
   const editedRef = useRef<HTMLElement | null>(null)
@@ -148,6 +151,7 @@ export function SettingsForm({
   useEffect(() => {
     if (wasDirty.current && !dirty && focusFell()) {
       returnRef.current?.focus()
+      returnedAt.current = Date.now()
       if (focusFell()) formRef.current!.focus()
     }
     wasDirty.current = dirty
@@ -163,6 +167,14 @@ export function SettingsForm({
   function trackFocus({ target, currentTarget }: React.FocusEvent<HTMLElement>): void {
     if (!currentTarget.contains(target)) return
     focusedRef.current = target
+  }
+
+  // A double or held Enter on Save would go on to flip the switch that focus came back to.
+  function holdRepeat(event: React.KeyboardEvent<HTMLElement>): void {
+    const target = event.target as HTMLElement
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    if (target !== returnRef.current || target.matches('input, textarea')) return
+    if (event.repeat || Date.now() - returnedAt.current < DOUBLE_PRESS_MS) event.preventDefault()
   }
 
   // A pointer press (`detail` above 0) would be scrolled away from where it was.
@@ -303,6 +315,7 @@ export function SettingsForm({
       data-settings-form
       className="outline-none"
       onFocus={trackFocus}
+      onKeyDownCapture={holdRepeat}
       onKeyUp={keepInView}
     >
       {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
