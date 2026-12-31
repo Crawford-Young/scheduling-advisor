@@ -15,7 +15,10 @@ import { confirmedLine, denyLine, measureCardSummary } from '@/lib/chat/card-sig
 import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { formatLocalDate } from '@/lib/goals/view'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
+import { UnsureLog } from '@/components/goals/unsure-log'
+import { mayBeStored } from '@/lib/may-be-stored'
+import { NOTHING_SAVED } from '@/lib/refusals'
+import { ENTRY_SAVE_FAILED, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
 import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
@@ -30,19 +33,18 @@ export interface MeasureProposalCardProps {
   readonly append?: (message: ChatAppendMessage) => void
 }
 
-type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
+type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error' | 'unsure'
 
-const GENERIC_ERROR = "Couldn't log the entry. Try again."
 const INVALID_ERROR = "This entry can't be logged as Cy wrote it."
 const NO_RETRY_LINE = "Trying again won't help. Ask Cy again."
 
 // The action's answers that another press can change. FUTURE_ENTRY_ERROR is
 // one: the day arrives. Anything else it names is wrong with the proposal.
 const PASSING_ERRORS: readonly unknown[] = [
-  'Failed to save entry',
   'Too many requests',
   'Unauthorized',
   FUTURE_ENTRY_ERROR,
+  NOTHING_SAVED,
 ]
 
 /** The action's own sentence when it gave one; a plain line for a field-error map. */
@@ -75,14 +77,18 @@ export function MeasureProposalCard({
     } catch (error) {
       // Signed out or an older build (cybond-specs#49): the shared notice says
       // what to do and the proposal stays open, since a retry here fails again.
-      if (noticeActionError(error)) return
-      setError(GENERIC_ERROR)
-      setState('error')
+      // After any other, no answer came: a second log could store it twice.
+      noticeActionError(error)
+      if (mayBeStored(error)) setState('unsure')
       return
     } finally {
       setSubmitting(false)
     }
     if ('error' in result) {
+      if (result.error === ENTRY_SAVE_FAILED) {
+        setState('unsure')
+        return
+      }
       const forGood = !PASSING_ERRORS.includes(result.error)
       setRefused(forGood)
       const text = errorText(result.error)
@@ -155,7 +161,7 @@ export function MeasureProposalCard({
             <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
               Declined
             </Badge>
-          ) : refused ? null : (
+          ) : refused || state === 'unsure' ? null : (
             <Button
               variant="outline"
               size="sm"
@@ -173,6 +179,12 @@ export function MeasureProposalCard({
           <p role="alert" className="text-destructive-text mt-2 text-sm">
             {error}
           </p>
+        )}
+
+        {state === 'unsure' && (
+          <div className="mt-2">
+            <UnsureLog />
+          </div>
         )}
 
         {state === 'denying' && (

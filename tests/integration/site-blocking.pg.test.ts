@@ -210,8 +210,12 @@ describe('the rules a person keeps', () => {
       { id: expect.any(String), domain: 'news.example', titles: [] },
       { id: video.id, domain: 'video.example', titles: ['Lunch'] },
     ])
+    const CHANGES = {
+      site: 'clips.example',
+      titles: { added: ['Gym', 'Walk'], removed: ['Lunch'] },
+    }
     const changed = { id: video.id, domain: 'clips.example', titles: ['Gym', 'Walk'] }
-    expect(await changeSiteRule(OWNER, video.id, 'clips.example', ['Gym', 'Walk'])).toEqual(changed)
+    expect(await changeSiteRule(OWNER, video.id, CHANGES)).toEqual(changed)
     expect(await listSiteRules(OWNER)).toContainEqual(changed)
     await deleteSiteRule(OWNER, video.id)
     expect(await listSiteRules(OWNER)).toHaveLength(1)
@@ -221,10 +225,8 @@ describe('the rules a person keeps', () => {
     const news = await added(OWNER, 'news.example')
     const video = await added(OWNER, 'video.example')
     expect(await insertSiteRule(OWNER, 'news.example', [])).toBe('duplicate')
-    expect(await changeSiteRule(OWNER, video.id, 'news.example', [])).toBe('duplicate')
-    expect(await changeSiteRule(OWNER, news.id, 'news.example', ['Gym'])).toMatchObject({
-      titles: ['Gym'],
-    })
+    expect(await changeSiteRule(OWNER, video.id, { site: 'news.example' })).toBe('duplicate')
+    expect(await changeSiteRule(OWNER, news.id, { site: 'news.example' })).toEqual(news)
     await added(OTHER, 'news.example')
   })
 
@@ -241,7 +243,7 @@ describe('the rules a person keeps', () => {
 
   it('are out of reach of another person', async () => {
     const rule = await added(OWNER, 'news.example', ['Lunch'])
-    expect(await changeSiteRule(OTHER, rule.id, 'taken.example', [])).toBe('not_found')
+    expect(await changeSiteRule(OTHER, rule.id, { site: 'taken.example' })).toBe('not_found')
     await deleteSiteRule(OTHER, rule.id)
     expect(await listSiteRules(OTHER)).toEqual([])
     expect(await listSiteRules(OWNER)).toEqual([rule])
