@@ -406,16 +406,29 @@ export const logMeasureEntrySchema = z.strictObject({
 export type LogMeasureEntryInput = z.infer<typeof logMeasureEntrySchema>
 
 /**
- * Replaces an entry's value, day and note. `measureId`, when sent, must be the
- * entry's own measure (an entry never moves between measures); the source is
- * kept as it was.
+ * What an edit changes in an entry: a field it does not name keeps what is
+ * stored, and a null (or blank) note takes the note off. A whole entry, as an
+ * older page sends, is refused.
  */
-export const updateMeasureEntrySchema = z.strictObject({
+export const measureEntryChangesSchema = z.strictObject({
   id: z.guid(),
-  measureId: z.guid().optional(),
-  ...entryFields,
+  value: z.strictObject({ amount: measureValue, unit: z.enum(ENTRY_UNITS).optional() }).optional(),
+  date: localDate.optional(),
+  note: z
+    .string()
+    .trim()
+    .max(MAX_ENTRY_NOTE)
+    .nullable()
+    .transform((note) => note || null)
+    .optional(),
 })
-export type UpdateMeasureEntryInput = z.infer<typeof updateMeasureEntrySchema>
+export type MeasureEntryChanges = z.infer<typeof measureEntryChangesSchema>
+/** What a write of an entry that failed answers: it may be stored. */
+export const ENTRY_SAVE_FAILED = 'Failed to save entry'
+/** What an edit or delete of an entry that is no longer there answers. */
+export const ENTRY_GONE = 'Entry not found'
+/** What a delete of an entry that failed answers: it may be gone. */
+export const ENTRY_DELETE_FAILED = 'Failed to delete entry'
 
 /** Null when `date` is in [today - MAX_BACKFILL_DAYS, today], else the refusal. */
 export function entryDateError(date: string, today: string): string | null {

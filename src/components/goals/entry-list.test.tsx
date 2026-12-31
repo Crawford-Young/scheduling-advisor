@@ -6,6 +6,9 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import type { EntryView } from '@/lib/goals/view'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
+import { NOTHING_SAVED } from '@/lib/refusals'
+import { ENTRY_DELETE_FAILED, ENTRY_GONE } from '@/lib/schemas/goals'
 import { EntryList } from './entry-list'
 
 const refreshMock = vi.hoisted(() => vi.fn())
@@ -19,11 +22,11 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/measures', () => ({
   deleteMeasureEntry: (input: unknown) => deleteMock(input),
-  updateMeasureEntry: (input: unknown) => updateMock(input),
+  saveMeasureEntryChanges: (input: unknown) => updateMock(input),
 }))
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  toast: { error: (message: string) => toastErrorMock(message) },
+  toast: { error: (...shown: unknown[]) => toastErrorMock(...shown) },
 }))
 
 const MEASURE_ID = '33333333-3333-4333-8333-333333333333'
@@ -109,29 +112,103 @@ describe('EntryList', () => {
     expect(deleteMock).toHaveBeenCalledWith({ id: 'e1' })
   })
 
-  it('keeps the entry and says so when the delete fails', async () => {
+  it.each(['Too many requests', NOTHING_SAVED])(
+    'keeps the entry usable and says the delete failed on "%s"',
+    async (error) => {
+      const user = userEvent.setup()
+      deleteMock.mockResolvedValue({ error })
+      render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+      const remove = screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' })
+      await user.click(remove)
+      await user.click(await screen.findByRole('button', { name: 'Delete' }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the entry. Try again.'),
+      )
+      expect(refreshMock).not.toHaveBeenCalled()
+      expect(remove).not.toHaveAttribute('aria-disabled', 'true')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    },
+  )
+
+  it('reads the page again, calling nothing a failure, when the entry is already gone', async () => {
     const user = userEvent.setup()
-    deleteMock.mockResolvedValue({ error: 'Entry not found' })
+    deleteMock.mockResolvedValue({ error: ENTRY_GONE })
     render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
     await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the entry. Try again.'),
-    )
-    expect(refreshMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('shows the error and leaves no rejection when the delete call throws', async () => {
+  it.each([
+    ['no answer came', () => deleteMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))],
+    [
+      'the delete answered that it failed',
+      () => deleteMock.mockResolvedValueOnce({ error: ENTRY_DELETE_FAILED }),
+    ],
+  ])('says in the row that it cannot tell, until a reload, when %s', async (_name, answer) => {
     const user = userEvent.setup()
-    deleteMock.mockRejectedValue(new Error('network'))
-    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
-    await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete' }))
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the entry. Try again.'),
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => undefined)
+    answer()
+    const { container, rerender } = render(
+      <EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />,
     )
+    const remove = screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' })
+    const edit = screen.getByRole('button', { name: 'Edit 6.21 mi on Feb 16, 2027' })
+    await user.click(remove)
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    const row = remove.closest('li')!
+    const alert = await within(row).findByRole('alert')
+    expect(alert).toHaveTextContent("We couldn't tell if this was deleted. Reload to see.")
+    await user.click(within(alert).getByRole('button', { name: 'Reload' }))
+    expect(reload).toHaveBeenCalledOnce()
+    expect(toastErrorMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
+
+    // A newer read of the page leaves it standing, and the row sends nothing more.
+    rerender(<EntryList measure={MEASURE} today={TODAY} entries={[...ENTRIES]} totalEntries={2} />)
+    expect(within(row).getByRole('alert')).toBeInTheDocument()
+    for (const button of [remove, edit]) {
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      await user.click(button)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
+    expect(deleteMock).toHaveBeenCalledOnce()
+    expect(await axe(container)).toHaveNoViolations()
+
+    // Another row stays usable.
+    deleteMock.mockResolvedValueOnce({ data: { id: 'e1' } })
+    const other = screen.getByRole('button', { name: 'Delete 11.18 mi on Feb 14, 2027' })
+    expect(other).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(other)
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(deleteMock).toHaveBeenLastCalledWith({ id: 'e1' })
   })
+
+  it.each([
+    ['edit dialog', 'Edit 6.21 mi on Feb 16, 2027', 'dialog'],
+    ['second confirmation', 'Delete 6.21 mi on Feb 16, 2027', 'alertdialog'],
+  ] as const)(
+    'closes an %s of the row when its delete gets no clear answer',
+    async (_name, opener, role) => {
+      const user = userEvent.setup()
+      let fail: (error: Error) => void = () => undefined
+      deleteMock.mockReturnValue(new Promise((_resolve, reject) => (fail = reject)))
+      render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+      await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
+      await user.click(await screen.findByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      await user.click(screen.getByRole('button', { name: opener }))
+      await screen.findByRole(role)
+      await act(async () => fail(new TypeError('Failed to fetch')))
+      await waitFor(() => expect(screen.queryByRole(role)).not.toBeInTheDocument())
+      expect(deleteMock).toHaveBeenCalledOnce()
+      expect(updateMock).not.toHaveBeenCalled()
+    },
+  )
 
   it('says the app was updated instead of "Try again" when the tab runs an older build (cybond-specs#49)', async () => {
     const user = userEvent.setup()
@@ -139,7 +216,9 @@ describe('EntryList', () => {
     render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
     await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(STALE_BUILD_NOTICE, expect.anything()),
+    )
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
     expect(refreshMock).not.toHaveBeenCalled()
   })
@@ -153,7 +232,7 @@ describe('EntryList', () => {
     expect(deleteMock).not.toHaveBeenCalled()
   })
 
-  it('edits an entry in a dialog through updateMeasureEntry, then closes and refreshes', async () => {
+  it('edits an entry in a dialog through saveMeasureEntryChanges, then closes and refreshes', async () => {
     const user = userEvent.setup()
     updateMock.mockResolvedValue({ data: { id: 'e1' } })
     render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
@@ -166,14 +245,7 @@ describe('EntryList', () => {
     await user.type(within(form).getByLabelText('Note (optional)'), 'Long run')
     await user.click(within(form).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(updateMock).toHaveBeenCalledWith({
-      id: 'e1',
-      measureId: MEASURE_ID,
-      value: 18,
-      unit: 'km',
-      date: '2027-02-14',
-      note: 'Long run',
-    })
+    expect(updateMock).toHaveBeenCalledWith({ id: 'e1', note: 'Long run' })
     expect(refreshMock).toHaveBeenCalled()
     expect(deleteMock).not.toHaveBeenCalled()
   })
@@ -190,6 +262,35 @@ describe('EntryList', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(updateMock).toHaveBeenCalledTimes(1)
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps an entry from being saved again after a lost answer, and leaves the others be', async () => {
+    const user = userEvent.setup()
+    updateMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const open = async (name: string): Promise<ReturnType<typeof within>> => {
+      await user.click(screen.getByRole('button', { name }))
+      return within(await screen.findByRole('dialog', { name: 'Edit entry' }))
+    }
+    let dialog = await open('Edit 6.21 mi on Feb 16, 2027')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    dialog = await open('Edit 6.21 mi on Feb 16, 2027')
+    expect(dialog.getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    expect(updateMock).toHaveBeenCalledOnce()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    dialog = await open('Edit 11.18 mi on Feb 14, 2027')
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: 'Save' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
   })
 
   it('returns focus to the row Edit button when the edit dialog closes on Escape', async () => {
@@ -240,25 +341,88 @@ describe('EntryList', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(remove).toHaveFocus()
-    settle({ error: 'Entry not found' })
+    settle({ error: 'Too many requests' })
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
     expect(remove).toHaveFocus()
   })
 
-  it('sends one delete when a second is confirmed while the first is pending', async () => {
+  it('sends a delete of another entry confirmed while the first is out', async () => {
     const user = userEvent.setup()
-    let settle: (result: unknown) => void = () => undefined
-    deleteMock.mockReturnValue(new Promise((resolve) => (settle = resolve)))
+    const settle: ((result: unknown) => void)[] = []
+    deleteMock.mockImplementation(() => new Promise((resolve) => settle.push(resolve)))
     render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
     for (const name of ['Delete 11.18 mi on Feb 14, 2027', 'Delete 6.21 mi on Feb 16, 2027']) {
       await user.click(screen.getByRole('button', { name }))
       await user.click(await screen.findByRole('button', { name: 'Delete' }))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     }
-    expect(deleteMock).toHaveBeenCalledTimes(1)
-    expect(deleteMock).toHaveBeenCalledWith({ id: 'e1' })
-    settle({ data: { id: 'e1' } })
-    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(deleteMock.mock.calls).toEqual([[{ id: 'e1' }], [{ id: 'e2' }]])
+    await act(async () => settle[0]!({ data: { id: 'e1' } }))
+    await act(async () => settle[1]!({ error: 'Too many requests' }))
+    expect(refreshMock).toHaveBeenCalledOnce()
+    expect(toastErrorMock).toHaveBeenCalledOnce()
+  })
+
+  it('sends one delete of an entry confirmed twice, and another once the first was refused', async () => {
+    const user = userEvent.setup()
+    let settle: (result: unknown) => void = () => undefined
+    deleteMock.mockImplementation(() => new Promise((resolve) => (settle = resolve)))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const confirm = async (): Promise<void> => {
+      await user.click(screen.getByRole('button', { name: 'Delete 11.18 mi on Feb 14, 2027' }))
+      await user.click(await screen.findByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    }
+    await confirm()
+    await confirm()
+    expect(deleteMock).toHaveBeenCalledOnce()
+    await act(async () => settle({ error: 'Too many requests' }))
+    await confirm()
+    expect(deleteMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a save answered after its dialog closed leaves the next entry’s dialog and text be', async () => {
+    const user = userEvent.setup()
+    let failDelete: (error: Error) => void = () => undefined
+    const settle: ((result: unknown) => void)[] = []
+    deleteMock.mockReturnValue(new Promise((_resolve, reject) => (failDelete = reject)))
+    updateMock.mockImplementation(() => new Promise((resolve) => settle.push(resolve)))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Edit 6.21 mi on Feb 16, 2027' }))
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    // The one way out during a save: the entry's own delete got no clear answer.
+    await act(async () => failDelete(new TypeError('Failed to fetch')))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Edit 11.18 mi on Feb 14, 2027' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit entry' }))
+    await user.type(dialog.getByLabelText('Note (optional)'), 'Long run')
+    await user.click(dialog.getByRole('button', { name: 'Save' }))
+    await act(async () => settle[0]!({ data: { id: 'e2' } }))
+    expect(dialog.getByLabelText('Note (optional)')).toHaveValue('Long run')
+    // Its own save is still out, so it is still held open.
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: 'Edit entry' })).toBeInTheDocument()
+    await act(async () => settle[1]!({ data: { id: 'e1' } }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('a delete with no clear answer leaves another entry’s dialog and text be', async () => {
+    const user = userEvent.setup()
+    let failDelete: (error: Error) => void = () => undefined
+    deleteMock.mockReturnValue(new Promise((_resolve, reject) => (failDelete = reject)))
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    await user.click(screen.getByRole('button', { name: 'Delete 6.21 mi on Feb 16, 2027' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Edit 11.18 mi on Feb 14, 2027' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit entry' }))
+    await user.type(dialog.getByLabelText('Note (optional)'), 'Long run')
+    await act(async () => failDelete(new TypeError('Failed to fetch')))
+    expect(dialog.getByLabelText('Note (optional)')).toHaveValue('Long run')
   })
 
   it('holds the edit dialog open while a save is pending, so a late refusal is shown', async () => {

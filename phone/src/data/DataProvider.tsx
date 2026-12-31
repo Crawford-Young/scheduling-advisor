@@ -3,7 +3,9 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -17,6 +19,7 @@ import { createWeekCache, type CacheMode, type KeptAnswers } from '@/storage/wee
 import { createCheckInSync, type CheckInSync } from './check-in-sync'
 import { readClock, useClock, type Clock } from './clock'
 import { keepLoaded } from './keep-loaded'
+import { removeOldRuns } from './old-runs'
 import { createQueryClient, habitsKey, profileKey, weekKey } from './queries'
 import type { CybondSource } from './source'
 
@@ -96,12 +99,23 @@ export function DataProvider({
   }
   const { source } = made
 
+  // What the source before this one is still loading. Noted before the effects of the screens,
+  // which may start a load of the new day at once.
+  const outdated = useRef<readonly Query[]>([])
+  useLayoutEffect(() => {
+    outdated.current = client.getQueryCache().findAll({ fetchStatus: 'fetching' })
+  }, [client, made])
+
   useEffect(() => {
     // Finds nothing on the first run, before anything is loaded.
     const ofThisMode = { predicate: ({ queryKey }: Query) => queryKey[1] === mode }
     // Invalidating alone would leave a first load running. `silent` hands it to the new one.
-    void client.cancelQueries(ofThisMode, { silent: true })
-    void client.invalidateQueries(ofThisMode)
+    void client.cancelQueries(
+      { predicate: (query) => outdated.current.includes(query) },
+      { silent: true },
+    )
+    // What the screens just started is of the new source already.
+    void client.invalidateQueries(ofThisMode, { cancelRefetch: false })
   }, [client, mode, made])
 
   useEffect(() => {
@@ -115,6 +129,8 @@ export function DataProvider({
   }, [client, mode, store])
 
   useEffect(() => checkIns?.start(), [checkIns])
+
+  useEffect(() => removeOldRuns(store, mode, queue), [store, mode, queue])
 
   const data = useMemo<Data>(
     () => ({ mode, source, nowMs, timeZone, today, store, ready, checkIns }),

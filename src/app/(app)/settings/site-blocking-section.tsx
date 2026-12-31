@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
 import { Plus } from 'lucide-react'
+import { useRouter } from 'next/navigation'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,11 +14,18 @@ import {
   AlertDialogTrigger,
   Button,
 } from '@/lib/ui'
+import { UnsureNotice } from '@/components/forms/unsure-save'
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
-import type { SaveSiteRuleResult, SiteRule, SiteRuleFields } from '@/lib/site-blocking'
-import { addSiteRule, removeSiteRule, updateSiteRule } from '@/server/actions/site-blocking'
+import { mayBeStored } from '@/lib/may-be-stored'
+import {
+  changedSiteRule,
+  type SaveSiteRuleResult,
+  type SiteRule,
+  type SiteRuleFields,
+} from '@/lib/site-blocking'
+import { addSiteRule, removeSiteRule, saveSiteRuleChanges } from '@/server/actions/site-blocking'
 import { SettingsSection } from './settings-section'
 import { SiteRuleDialog } from './site-rule-dialog'
 
@@ -27,6 +35,9 @@ import { SiteRuleDialog } from './site-rule-dialog'
 
 const EMPTY_KEY = 'empty'
 const REMOVE_FAILURE = 'Could not remove. Try again.'
+const UNSURE_REMOVE = "We couldn't tell if this was removed. Reload to see."
+/** A site's buttons once its removal may or may not be done: reachable and named, sending nothing. */
+const UNSURE_ROW_CLASS = 'h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
 
 interface SiteBlockingSectionProps {
   /** The session user's own rules, by domain. */
@@ -50,9 +61,14 @@ export function SiteBlockingSection({
   rules,
   seriesTitles,
 }: SiteBlockingSectionProps): React.JSX.Element {
+  const router = useRouter()
   const [list, setList] = React.useState(rules)
   const [read, setRead] = React.useState(rules)
   const [dialog, setDialog] = React.useState<DialogState>({ open: false, rule: null, key: 0 })
+  /** Rules whose last save may or may not be stored say so until a reload; a new one, by its dialog. */
+  const [unsure, setUnsure] = React.useState<readonly (string | number)[]>([])
+  /** Rules whose removal may or may not be done: their rows say so until a reload. */
+  const [unsureRemoves, setUnsureRemoves] = React.useState<readonly string[]>([])
   const [status, setStatus] = React.useState('')
   const [alert, setAlert] = React.useState('')
   const rootRef = React.useRef<HTMLDivElement>(null)
@@ -73,15 +89,22 @@ export function SiteBlockingSection({
     focusTarget.current = null
   })
 
+  const edited = dialog.rule?.id ?? dialog.key
+
   function openDialog(rule: SiteRule | null): void {
     setStatus('')
     setAlert('')
     setDialog((current) => ({ open: true, rule, key: current.key + 1 }))
   }
 
-  function saveFields(fields: SiteRuleFields): Promise<SaveSiteRuleResult> {
+  async function saveFields(fields: SiteRuleFields): Promise<SaveSiteRuleResult> {
     const editing = dialog.rule
-    return editing === null ? addSiteRule(fields) : updateSiteRule({ id: editing.id, ...fields })
+    const result = await (editing === null
+      ? addSiteRule(fields)
+      : saveSiteRuleChanges({ id: editing.id, ...changedSiteRule(fields, editing) }))
+    // "Already on your list" may be of a site this list lacks: an add with no clear answer.
+    if ('code' in result && result.code === 'duplicate') router.refresh()
+    return result
   }
 
   /** Lists the saved rule, and closes the dialog it came from (`session`), never a later one. */
@@ -91,17 +114,27 @@ export function SiteBlockingSection({
     setDialog((current) => (current.key === session.key ? { ...current, open: false } : current))
   }
 
+  /** Marks the row, and closes a dialog of it opened while the removal was out. */
+  function markUnsureRemove(id: string): void {
+    setUnsureRemoves((ids) => [...ids, id])
+    setDialog((current) => (current.rule?.id === id ? { ...current, open: false } : current))
+  }
+
   async function remove(rule: SiteRule): Promise<void> {
+    // A confirmation opened while an earlier removal was out: the row says what it can.
+    if (unsureRemoves.includes(rule.id)) return
     setStatus('')
     setAlert('')
     try {
       const result = await removeSiteRule({ id: rule.id })
       if ('error' in result) {
-        setAlert(REMOVE_FAILURE)
+        if (result.code === 'failed') markUnsureRemove(rule.id)
+        else setAlert(REMOVE_FAILURE)
         return
       }
     } catch (error) {
-      if (!noticeActionError(error)) setAlert(REMOVE_FAILURE)
+      noticeActionError(error)
+      if (mayBeStored(error)) markUnsureRemove(rule.id)
       return
     }
     const index = list.findIndex(({ id }) => id === rule.id)
@@ -123,9 +156,15 @@ export function SiteBlockingSection({
               <li key={rule.id}>
                 <SiteRow
                   rule={rule}
+                  unsure={unsureRemoves.includes(rule.id)}
                   onEdit={() => openDialog(rule)}
                   onRemove={() => void remove(rule)}
                 />
+                {unsureRemoves.includes(rule.id) && (
+                  <div className="pb-4">
+                    <UnsureNotice text={UNSURE_REMOVE} />
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -166,6 +205,8 @@ export function SiteBlockingSection({
         rule={dialog.rule}
         seriesTitles={seriesTitles}
         onSave={saveFields}
+        unsure={unsure.includes(edited)}
+        onUnsure={() => setUnsure((ids) => [...ids, edited])}
         onSaved={(rule) => saved(rule, dialog)}
       />
     </SettingsSection>
@@ -174,11 +215,13 @@ export function SiteBlockingSection({
 
 interface SiteRowProps {
   readonly rule: SiteRule
+  /** Its removal may or may not be done: neither button sends anything until a reload. */
+  readonly unsure: boolean
   readonly onEdit: () => void
   readonly onRemove: () => void
 }
 
-function SiteRow({ rule, onEdit, onRemove }: SiteRowProps): React.JSX.Element {
+function SiteRow({ rule, unsure, onEdit, onRemove }: SiteRowProps): React.JSX.Element {
   const { id, domain, titles } = rule
   return (
     <Row
@@ -194,10 +237,13 @@ function SiteRow({ rule, onEdit, onRemove }: SiteRowProps): React.JSX.Element {
           <Button
             type="button"
             variant="outline"
-            className="h-11"
+            className={UNSURE_ROW_CLASS}
             data-focus-key={id}
             aria-label={`Edit ${domain}`}
-            onClick={onEdit}
+            aria-disabled={unsure}
+            onClick={() => {
+              if (!unsure) onEdit()
+            }}
           >
             Edit
           </Button>
@@ -206,8 +252,12 @@ function SiteRow({ rule, onEdit, onRemove }: SiteRowProps): React.JSX.Element {
               <Button
                 type="button"
                 variant="outline"
-                className="h-11"
+                className={UNSURE_ROW_CLASS}
                 aria-label={`Remove ${domain}`}
+                aria-disabled={unsure}
+                onClick={(event) => {
+                  if (unsure) event.preventDefault()
+                }}
               >
                 Remove
               </Button>

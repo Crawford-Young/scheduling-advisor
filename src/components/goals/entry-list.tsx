@@ -28,8 +28,13 @@ import {
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { MeasureLogForm, type LoggedMeasure } from './measure-log-form'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { mayBeStored } from '@/lib/may-be-stored'
+import { ENTRY_DELETE_FAILED, ENTRY_GONE } from '@/lib/schemas/goals'
+import { UnsureDelete } from './unsure-log'
 
 const DELETE_ERROR = 'Could not delete the entry. Try again.'
+/** An entry's buttons once its delete may or may not be done: reachable and named, sending nothing. */
+const UNSURE_ROW_CLASS = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
 
 interface EntryListProps {
   readonly measure: LoggedMeasure
@@ -46,7 +51,7 @@ function describeEntry(entry: EntryView): string {
 
 /**
  * A measure's logged values, newest first, each editable in a dialog
- * (`updateMeasureEntry`) and deletable after a confirmation.
+ * (`saveMeasureEntryChanges`) and deletable after a confirmation.
  */
 export function EntryList({
   measure,
@@ -56,45 +61,58 @@ export function EntryList({
 }: EntryListProps): React.JSX.Element {
   const router = useRouter()
   const [editing, setEditing] = React.useState<EntryView | null>(null)
+  /** Entries whose last save may or may not be stored: they say so until a reload. */
+  const [unsure, setUnsure] = React.useState<readonly string[]>([])
+  /** Entries whose delete may or may not be done: their rows say so until a reload. */
+  const [unsureDeletes, setUnsureDeletes] = React.useState<readonly string[]>([])
   const [saving, setSaving] = React.useState(false)
   const [pendingDelete, setPendingDelete] = React.useState<EntryView | null>(null)
-  const [deleting, startTransition] = React.useTransition()
+  /** Entries whose delete is out. */
+  const deleting = React.useRef(new Set<string>())
   // Neither dialog has a Trigger, so each hands focus back to its row's button itself.
   const returnFocus = useReturnFocus()
 
   function openEdit(entry: EntryView): void {
+    if (unsureDeletes.includes(entry.id)) return
     returnFocus.remember()
     setEditing(entry)
   }
 
-  function closeEdit(): void {
-    setSaving(false)
-    setEditing(null)
+  /** Closes the dialog of this entry, never one opened since. */
+  function closeEdit(id: string): void {
+    setEditing((current) => (current?.id === id ? null : current))
   }
 
   function openDelete(entry: EntryView): void {
+    if (unsureDeletes.includes(entry.id)) return
     returnFocus.remember()
     setPendingDelete(entry)
   }
 
-  function handleConfirm(): void {
-    // The trash buttons stay enabled while a delete runs, so focus can return to
-    // them; a second confirm in that window is dropped here instead.
-    if (deleting) return
-    const entry = pendingDelete as EntryView
-    startTransition(async () => {
-      try {
-        const result = await deleteMeasureEntry({ id: entry.id })
-        if ('error' in result) {
-          toast.error(DELETE_ERROR)
-          return
-        }
-      } catch (error) {
-        if (!noticeActionError(error)) toast.error(DELETE_ERROR)
-        return
-      }
-      router.refresh()
-    })
+  /** Marks the row, and closes a dialog of it opened while the delete was out. */
+  function markUnsureDelete(id: string): void {
+    setUnsureDeletes((ids) => [...ids, id])
+    setPendingDelete((current) => (current?.id === id ? null : current))
+    closeEdit(id)
+  }
+
+  async function handleConfirm(): Promise<void> {
+    const { id } = pendingDelete as EntryView
+    // The trash buttons stay enabled while a delete is out, so focus can return to
+    // them. The same entry confirmed again is already on its way; another is sent.
+    if (deleting.current.has(id)) return
+    deleting.current.add(id)
+    try {
+      const result = await deleteMeasureEntry({ id })
+      // Gone already is what was asked: the read below takes the row off.
+      if (!('error' in result) || result.error === ENTRY_GONE) router.refresh()
+      else if (result.error === ENTRY_DELETE_FAILED) markUnsureDelete(id)
+      else toast.error(DELETE_ERROR)
+    } catch (error) {
+      noticeActionError(error)
+      if (mayBeStored(error)) markUnsureDelete(id)
+    }
+    deleting.current.delete(id)
   }
 
   if (entries.length === 0) {
@@ -105,7 +123,10 @@ export function EntryList({
     <div className="space-y-2">
       <ul aria-label={`${measure.name} entries`} className="divide-y rounded-lg border">
         {entries.map((entry) => (
-          <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm tabular-nums">
+          <li
+            key={entry.id}
+            className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm tabular-nums"
+          >
             <div className="min-w-0 flex-1">
               <p className="font-mono">
                 <span className="font-medium">{entry.amount}</span>
@@ -121,6 +142,8 @@ export function EntryList({
                 variant="ghost"
                 size="icon"
                 aria-label={`Edit ${describeEntry(entry)}`}
+                aria-disabled={unsureDeletes.includes(entry.id)}
+                className={UNSURE_ROW_CLASS}
                 onClick={() => openEdit(entry)}
               >
                 <Pencil aria-hidden="true" />
@@ -132,11 +155,14 @@ export function EntryList({
                 variant="ghost"
                 size="icon"
                 aria-label={`Delete ${describeEntry(entry)}`}
+                aria-disabled={unsureDeletes.includes(entry.id)}
+                className={UNSURE_ROW_CLASS}
                 onClick={() => openDelete(entry)}
               >
                 <Trash2 aria-hidden="true" />
               </Button>
             </IconTooltip>
+            {unsureDeletes.includes(entry.id) && <UnsureDelete />}
           </li>
         ))}
       </ul>
@@ -150,7 +176,7 @@ export function EntryList({
         // No trigger: the edit buttons open it, so any change is a close. A save in
         // flight holds it open, so a late refusal still has a form to show in.
         onOpenChange={() => {
-          if (!saving) closeEdit()
+          if (!saving) setEditing(null)
         }}
       >
         <DialogContent
@@ -169,7 +195,9 @@ export function EntryList({
               measure={measure}
               today={today}
               entry={editing}
-              onSaved={closeEdit}
+              onSaved={() => closeEdit(editing.id)}
+              unsure={unsure.includes(editing.id)}
+              onUnsure={() => setUnsure((ids) => [...ids, editing.id])}
               onPendingChange={setSaving}
             />
           )}
@@ -193,7 +221,7 @@ export function EntryList({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleConfirm}>Delete</AlertDialogAction>
+            <AlertDialogAction onClick={() => void handleConfirm()}>Delete</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

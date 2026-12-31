@@ -8,6 +8,13 @@ describe('globalSearchSchema', () => {
     if (parsed.success) expect(parsed.data.query).toBe('dinner')
   })
 
+  it('counts as the search boxes do, so one emoji is long enough', () => {
+    expect(globalSearchSchema.safeParse({ query: ' 🏃 ' })).toMatchObject({
+      success: true,
+      data: { query: '🏃' },
+    })
+  })
+
   it('rejects a query shorter than the minimum after trimming', () => {
     expect(globalSearchSchema.safeParse({ query: ' a ' }).success).toBe(false)
     expect(SEARCH_QUERY_MIN_LENGTH).toBe(2)

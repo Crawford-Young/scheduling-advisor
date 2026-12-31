@@ -449,7 +449,11 @@ describe('EventsPage', () => {
             },
             {
               kind: 'series',
-              series: seriesRowDb({ id: 'ser-2', title: 'Gym pull' }),
+              series: seriesRowDb({
+                id: 'ser-2',
+                title: 'Gym pull',
+                timeZone: 'America/Los_Angeles',
+              }),
               nextStart: null,
             },
           ],
@@ -459,10 +463,10 @@ describe('EventsPage', () => {
     )
     await renderPage()
     const button = screen.getByRole('button', { name: 'Merge series' })
-    expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
+    expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toMatchObject({
       series: [
-        { id: 'ser-1', title: 'Gym push' },
-        { id: 'ser-2', title: 'Gym pull' },
+        { series: { id: 'ser-1', title: 'Gym push', startMinutes: 420 }, zoneNote: null },
+        { series: { id: 'ser-2', title: 'Gym pull' }, zoneNote: 'Los Angeles time' },
       ],
       use24h: true,
     })

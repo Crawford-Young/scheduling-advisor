@@ -90,7 +90,7 @@ const NOW = new Date('2027-02-18T10:00:00Z')
 const WAS = new Date('2027-02-16T17:00:00Z')
 // Mon Feb 15 2027, 06:30 UTC: still Sunday Feb 14 in Los Angeles.
 const MOVED_TO = new Date('2027-02-15T06:30:00Z')
-// The owner moved this one by hand on the goal page: updateMeasureEntry restamped it.
+// The owner moved this one by hand on the goal page: saveMeasureEntryChanges restamped it.
 const HAND_EDITED = new Date('2027-02-13T12:00:00Z')
 
 function entry(id: string, occurredAt: Date, checkInId = 'check-in-1'): Entry {

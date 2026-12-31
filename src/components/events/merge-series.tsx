@@ -37,17 +37,20 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
-import { formatSeriesDayLine } from '@/lib/series-pattern-words'
+import { formatSeriesTiming } from '@/lib/pattern-label'
+import {
+  describeSeriesPattern,
+  formatSeriesDayLine,
+  seriesRowWords,
+} from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
+import type { SeriesListRowData } from './event-table-rows'
 import { focusFell } from './focus-fell'
 
 /** A series the person can pick to merge. */
-export interface MergeCandidate {
-  readonly id: string
-  readonly title: string
-}
+export type MergeCandidate = Pick<SeriesListRowData, 'series' | 'zoneNote'>
 
 export interface MergeSeriesButtonProps {
   /** The series on the list, in its order: the merge sends its picks in this order. */
@@ -195,31 +198,46 @@ export function UndoMergeButton({
   )
 }
 
+/** When a series runs, in the words of its row on the list, on one line. */
+function whenLine({ series, zoneNote }: MergeCandidate, use24h: boolean): string {
+  const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
+  const words = seriesRowWords(dated, use24h)
+  return [
+    words?.days ?? describeSeriesPattern(series),
+    ...(words?.pieces ?? [formatSeriesTiming(dated, use24h)]),
+    ...(zoneNote === null ? [] : [zoneNote]),
+  ].join(' · ')
+}
+
 interface PickStepProps {
+  readonly use24h: boolean
   readonly series: readonly MergeCandidate[]
   readonly picked: ReadonlySet<string>
   readonly onPick: (id: string, checked: boolean) => void
 }
 
-function PickStep({ series, picked, onPick }: PickStepProps): React.JSX.Element {
+function PickStep({ series, picked, onPick, use24h }: PickStepProps): React.JSX.Element {
   const id = React.useId()
   const full = picked.size >= MAX_MERGE_SOURCES
   return (
     <fieldset className="space-y-1">
       <legend className="mb-1 text-sm font-medium">Series to merge</legend>
       {series.map((row) => (
-        <div key={row.id} className="flex items-center gap-3">
+        <div key={row.series.id} className="flex items-center gap-3">
           <Checkbox
-            id={`${id}-${row.id}`}
-            checked={picked.has(row.id)}
-            disabled={full && !picked.has(row.id)}
-            onCheckedChange={(next) => onPick(row.id, next === true)}
+            id={`${id}-${row.series.id}`}
+            checked={picked.has(row.series.id)}
+            disabled={full && !picked.has(row.series.id)}
+            onCheckedChange={(next) => onPick(row.series.id, next === true)}
           />
           <Label
-            htmlFor={`${id}-${row.id}`}
-            className={`${TARGET_CLASS} flex flex-1 items-center wrap-anywhere`}
+            htmlFor={`${id}-${row.series.id}`}
+            className={`${TARGET_CLASS} flex flex-1 flex-col justify-center gap-1 wrap-anywhere`}
           >
-            {row.title}
+            <span>{row.series.title}</span>{' '}
+            <span className="text-muted-foreground text-xs font-normal">
+              {whenLine(row, use24h)}
+            </span>
           </Label>
         </div>
       ))}
@@ -307,7 +325,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
   const [name, setName] = React.useState('')
   const [error, setError] = React.useState<string | null>(null)
   const [pending, startTransition] = React.useTransition()
-  const seriesIds = series.filter((row) => picked.has(row.id)).map((row) => row.id)
+  const seriesIds = series.map((row) => row.series.id).filter((id) => picked.has(id))
   const title = name.trim()
   const headingRef = React.useRef<HTMLHeadingElement>(null)
   const step = preview === null ? 'pick' : 'preview'
@@ -376,7 +394,7 @@ function MergeFlow({ series, use24h, onDone, onMerged }: MergeFlowProps): React.
         </DialogDescription>
       </DialogHeader>
       {preview === null ? (
-        <PickStep series={series} picked={picked} onPick={onPick} />
+        <PickStep series={series} picked={picked} onPick={onPick} use24h={use24h} />
       ) : (
         <PreviewStep preview={preview} name={name} onName={setName} use24h={use24h} />
       )}

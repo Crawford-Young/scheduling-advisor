@@ -1,20 +1,24 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { measureEntries, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
+import { NOTHING_SAVED } from '@/lib/refusals'
 import { localDateKey } from '@/lib/check-in-prompt'
 import {
+  ENTRY_DELETE_FAILED,
+  ENTRY_GONE,
+  ENTRY_SAVE_FAILED,
   canonicalEntryValue,
   deleteMeasureEntrySchema,
   deleteMeasureSchema,
   entryDateError,
   logMeasureEntrySchema,
-  updateMeasureEntrySchema,
+  measureEntryChangesSchema,
 } from '@/lib/schemas/goals'
 import type { MeasureDimension } from '@/lib/units'
 import { wallClockToUtc } from '@/lib/series-generation'
@@ -43,8 +47,11 @@ type EntryResult = EntrySaved | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
-const SAVE_FAILED = { error: 'Failed to save entry' } as const
-const DELETE_FAILED = { error: 'Failed to delete entry' } as const
+const SAVE_FAILED = { error: ENTRY_SAVE_FAILED } as const
+const DELETE_FAILED = { error: ENTRY_DELETE_FAILED } as const
+/** A failure before any write, so never one the page has to doubt. */
+const NOT_WRITTEN = { error: NOTHING_SAVED } as const
+const NOT_THERE = { error: ENTRY_GONE } as const
 const DELETE_MEASURE_FAILED = { error: 'Failed to delete measure' } as const
 const NOON_HOUR = 12
 
@@ -71,7 +78,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     caller = await signedInUser()
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry sign-in check failed')
-    return SAVE_FAILED
+    return NOT_WRITTEN
   }
   if ('error' in caller) return caller
   const parsed = logMeasureEntrySchema.safeParse(input)
@@ -82,7 +89,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     zone = await getViewerTimeZone()
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry viewer zone failed')
-    return SAVE_FAILED
+    return NOT_WRITTEN
   }
   const now = new Date()
   const today = localDateKey(now, zone)
@@ -98,7 +105,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
       .limit(1)
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry measure read failed')
-    return SAVE_FAILED
+    return NOT_WRITTEN
   }
   if (!measure) return { error: 'Measure not found' }
   const canonical = canonicalEntryValue(measure.dimension, value, unit)
@@ -135,39 +142,40 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
 }
 
 /**
- * Edits one of the caller's entries: value (in `unit`), day and note. A moved
- * entry's new day must be in the backfill window; one kept on its day is saved
- * there however old (#228).
+ * Saves what the caller changed in one of their entries: value (in its unit),
+ * day and note, each kept as stored when not named. A moved entry's new day must
+ * be in the backfill window; one kept on its day is saved there however old
+ * (#228). A new meaning of the input takes a new exported name, so a page loaded
+ * before it is told to reload.
  */
-export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
+export async function saveMeasureEntryChanges(input: unknown): Promise<EntryResult> {
   let caller: SignedIn | Failure
   try {
     caller = await signedInUser()
   } catch (error) {
-    logger.error({ error }, 'updateMeasureEntry sign-in check failed')
-    return SAVE_FAILED
+    logger.error({ error }, 'saveMeasureEntryChanges sign-in check failed')
+    return NOT_WRITTEN
   }
   if ('error' in caller) return caller
-  const parsed = updateMeasureEntrySchema.safeParse(input)
+  const parsed = measureEntryChangesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { id, measureId, value, unit, date, note } = parsed.data
+  const { id, value, date, note } = parsed.data
   let zone: string
   try {
     zone = await getViewerTimeZone()
   } catch (error) {
-    logger.error({ error }, 'updateMeasureEntry viewer zone failed')
-    return SAVE_FAILED
+    logger.error({ error }, 'saveMeasureEntryChanges viewer zone failed')
+    return NOT_WRITTEN
   }
   const now = new Date()
   const today = localDateKey(now, zone)
 
   const owned = and(eq(measureEntries.id, id), eq(measureEntries.userId, caller.userId))
   // The composite (measure_id, user_id) FK makes the measure the caller's too.
-  let entry: { measureId: string; localDate: string; dimension: MeasureDimension } | undefined
+  let entry: { localDate: string; dimension: MeasureDimension } | undefined
   try {
     ;[entry] = await db
       .select({
-        measureId: measureEntries.measureId,
         localDate: measureEntries.localDate,
         dimension: measures.dimension,
       })
@@ -176,42 +184,51 @@ export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
       .where(owned)
       .limit(1)
   } catch (error) {
-    logger.error({ error }, 'updateMeasureEntry entry read failed')
-    return SAVE_FAILED
+    logger.error({ error }, 'saveMeasureEntryChanges entry read failed')
+    return NOT_WRITTEN
   }
-  if (!entry || (measureId !== undefined && measureId !== entry.measureId)) {
-    return { error: 'Entry not found' }
-  }
+  if (!entry) return NOT_THERE
   // The window bounds a day the caller picks: an entry kept on its own day stays editable (#228).
-  const dateError = date === entry.localDate ? null : entryDateError(date, today)
-  if (dateError !== null) return { error: dateError }
-  const canonical = canonicalEntryValue(entry.dimension, value, unit)
+  const dateError = date === undefined ? null : entryDateError(date, today)
+  if (dateError !== null && date !== entry.localDate) return { error: dateError }
+  const canonical =
+    value === undefined ? {} : canonicalEntryValue(entry.dimension, value.amount, value.unit)
   if ('error' in canonical) return { error: canonical.error }
+  if (value === undefined && date === undefined && note === undefined) return { data: { id } }
 
-  // A moved entry is restamped; one kept on its day keeps its order within it.
-  const moved = date === entry.localDate ? {} : { occurredAt: occurredAt(date, today, zone, now) }
+  // Judged by the row as it is written, since another save may land after the
+  // read: an entry already on `date` keeps its order within that day, and a day
+  // past the window is taken only by an entry still on it.
+  const day =
+    date === undefined
+      ? {}
+      : {
+          localDate: date,
+          occurredAt: sql`case when ${measureEntries.localDate} = ${date} then ${measureEntries.occurredAt} else ${occurredAt(date, today, zone, now).toISOString()}::timestamptz end`,
+        }
+  const stillThere =
+    date === undefined || dateError === null ? undefined : eq(measureEntries.localDate, date)
   try {
     const rows = await db
       .update(measureEntries)
       .set({
-        value: canonical.value,
-        localDate: date,
-        ...moved,
-        note: note ?? null,
+        ...canonical,
+        ...day,
+        note,
         updatedAt: now,
       })
-      .where(owned)
+      .where(and(owned, stillThere))
       .returning({ id: measureEntries.id })
-    if (rows.length === 0) return { error: 'Entry not found' }
+    if (rows.length === 0) return { error: dateError ?? ENTRY_GONE }
   } catch (error) {
-    logger.error({ error }, 'updateMeasureEntry failed')
-    return { error: 'Failed to save entry' }
+    logger.error({ error }, 'saveMeasureEntryChanges failed')
+    return SAVE_FAILED
   }
   // The write is committed: a cache failure must not answer as a thrown action.
   try {
     revalidatePath('/goals', 'layout')
   } catch (error) {
-    logger.error({ error }, 'updateMeasureEntry revalidate failed')
+    logger.error({ error }, 'saveMeasureEntryChanges revalidate failed')
   }
   return { data: { id } }
 }
@@ -223,7 +240,7 @@ export async function deleteMeasureEntry(input: unknown): Promise<EntryResult> {
     caller = await signedInUser()
   } catch (error) {
     logger.error({ error }, 'deleteMeasureEntry sign-in check failed')
-    return DELETE_FAILED
+    return NOT_WRITTEN
   }
   if ('error' in caller) return caller
   const parsed = deleteMeasureEntrySchema.safeParse(input)
@@ -235,10 +252,10 @@ export async function deleteMeasureEntry(input: unknown): Promise<EntryResult> {
       .delete(measureEntries)
       .where(and(eq(measureEntries.id, id), eq(measureEntries.userId, caller.userId)))
       .returning({ id: measureEntries.id })
-    if (rows.length === 0) return { error: 'Entry not found' }
+    if (rows.length === 0) return NOT_THERE
   } catch (error) {
     logger.error({ error }, 'deleteMeasureEntry failed')
-    return { error: 'Failed to delete entry' }
+    return DELETE_FAILED
   }
   // The row is gone: a cache failure must not answer as a thrown action.
   try {

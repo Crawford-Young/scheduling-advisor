@@ -23,6 +23,9 @@ export const SITE_DUPLICATE_ERROR = 'This site is already on your list'
 export const SITE_CAP_ERROR = `You can block up to ${MAX_SITE_RULES} sites`
 export const RULE_TITLE_EMPTY_ERROR = 'Enter an event title'
 export const RULE_TITLE_TOO_LONG_ERROR = `Keep each title to ${MAX_TITLE_LENGTH} characters or fewer`
+/** The titles stored now, with the change made, are more than a site may have. */
+export const SITE_RULE_FULL_ERROR =
+  'This site has changed, and your titles no longer fit in it. Nothing was saved. Reload the page.'
 export const RULE_TITLES_CAP_ERROR = `List up to ${MAX_RULE_TITLES} event titles`
 
 /** One blocked site as its owner's settings see it. */
@@ -34,7 +37,16 @@ export interface SiteRule {
 }
 
 export type SiteRuleErrorCode =
-  'unauthorized' | 'rate_limited' | 'invalid' | 'not_found' | 'duplicate' | 'cap' | 'failed'
+  | 'unauthorized'
+  | 'rate_limited'
+  | 'invalid'
+  | 'not_found'
+  | 'duplicate'
+  | 'cap'
+  /** Failed before any write. */
+  | 'unsaved'
+  /** A write failed: it may be stored. */
+  | 'failed'
 
 export interface SiteRuleFailure {
   readonly error: string
@@ -48,7 +60,7 @@ interface SiteRuleRemoved {
   readonly data: { readonly id: string }
 }
 
-/** What `addSiteRule` and `updateSiteRule` answer. */
+/** What `addSiteRule` and `saveSiteRuleChanges` answer. */
 export type SaveSiteRuleResult = SiteRuleSaved | SiteRuleFailure
 /** What `removeSiteRule` answers. */
 export type RemoveSiteRuleResult = SiteRuleRemoved | SiteRuleFailure
@@ -168,8 +180,46 @@ export interface SiteRuleFields {
 }
 
 export const addSiteRuleSchema = z.strictObject(ruleShape)
-export const updateSiteRuleSchema = z.strictObject({ id: z.uuid(), ...ruleShape })
+/** What an edit changes; a whole rule, as an older page sends, is refused. */
+export const siteRuleChangesSchema = z.strictObject({
+  id: z.uuid(),
+  site: siteDomainSchema.optional(),
+  titles: z.strictObject({ added: ruleTitlesSchema, removed: ruleTitlesSchema }).optional(),
+})
 export const removeSiteRuleSchema = z.strictObject({ id: z.uuid() })
+
+/** Titles put on and taken off a rule. */
+export interface RuleTitleChanges {
+  readonly added: readonly string[]
+  readonly removed: readonly string[]
+}
+
+/** What an edit changes in a rule: what it does not name keeps what is stored. */
+export interface SiteRuleChanges {
+  readonly site?: string
+  readonly titles?: RuleTitleChanges
+}
+
+/** What was changed in the dialog since it opened on `opened`. */
+export function changedSiteRule(typed: SiteRuleFields, opened: SiteRule): SiteRuleChanges {
+  // By spelling, so a title typed again in other capitals is shown as typed.
+  const added = typed.titles.filter((title) => !opened.titles.includes(title))
+  const removed = opened.titles.filter((title) => !typed.titles.includes(title))
+  return {
+    ...(siteDomainSchema.safeParse(typed.site).data === opened.domain ? {} : { site: typed.site }),
+    ...(added.length + removed.length === 0 ? {} : { titles: { added, removed } }),
+  }
+}
+
+/** The titles stored now with the change made, or null when they are too many. */
+export function mergeRuleTitles(
+  { added, removed }: RuleTitleChanges,
+  stored: readonly string[],
+): readonly string[] | null {
+  const off = new Set(removed.map(titleKey))
+  const merged = distinctTitles([...stored.filter((title) => !off.has(titleKey(title))), ...added])
+  return merged.length > MAX_RULE_TITLES ? null : merged
+}
 
 interface TitlesAdded {
   readonly titles: readonly string[]

@@ -96,14 +96,16 @@ describe('SessionDone', () => {
   })
 
   it('says aloud on an iPhone, too, that a waiting check-in was sent', async () => {
-    const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    const announce = jest
+      .spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions')
+      .mockClear()
     announce.mockImplementation(() => undefined)
     await show({ delivery: 'waiting' })
-    expect(announce).toHaveBeenLastCalledWith(WAITING)
+    expect(announce).toHaveBeenLastCalledWith(WAITING, { queue: true })
 
     await screen.rerender(done({ delivery: 'sent' }))
 
-    expect(announce).toHaveBeenLastCalledWith('Your check-in is saved.')
+    expect(announce).toHaveBeenLastCalledWith('Your check-in is saved.', { queue: true })
     expect(announce).toHaveBeenCalledTimes(2)
   })
 

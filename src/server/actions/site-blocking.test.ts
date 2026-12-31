@@ -16,19 +16,23 @@ import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { NOTHING_SAVED } from '@/lib/refusals'
 import {
   SITE_CAP_ERROR,
   SITE_DUPLICATE_ERROR,
   SITE_INVALID_ERROR,
   SITE_OWN_ERROR,
+  SITE_RULE_FULL_ERROR,
 } from '@/lib/site-blocking'
 import { changeSiteRule, deleteSiteRule, insertSiteRule } from '@/server/site-blocking/store'
-import { addSiteRule, removeSiteRule, updateSiteRule } from './site-blocking'
+import { addSiteRule, removeSiteRule, saveSiteRuleChanges } from './site-blocking'
 
 const USER = 'user-1'
 const ID = '3b0f1f0e-1d56-4c6e-9d4c-2f8f8f6f0a11'
 const RULE = { id: ID, domain: 'example.com', titles: ['Gym'] }
 const TYPED = { site: 'https://www.Example.com/watch', titles: [' Gym '] }
+
+const CHANGES = { site: 'https://www.Example.com/watch', titles: { added: [' Gym '], removed: [] } }
 
 const store = {
   insert: vi.mocked(insertSiteRule),
@@ -49,7 +53,7 @@ beforeEach(() => {
 
 const ACTIONS = [
   ['addSiteRule', () => addSiteRule(TYPED)],
-  ['updateSiteRule', () => updateSiteRule({ id: ID, ...TYPED })],
+  ['saveSiteRuleChanges', () => saveSiteRuleChanges({ id: ID, ...CHANGES })],
   ['removeSiteRule', () => removeSiteRule({ id: ID })],
 ] as const
 
@@ -69,6 +73,13 @@ describe.each(ACTIONS)('%s', (_name, run) => {
     vi.mocked(checkRateLimit).mockResolvedValue('limited')
     expect(await run()).toEqual({ error: 'Too many requests', code: 'rate_limited' })
     expect(checkRateLimit).toHaveBeenCalledWith(USER)
+    expectNothingSaved()
+  })
+
+  it('says nothing was saved when the sign-in check fails', async () => {
+    vi.mocked(auth).mockRejectedValue(new Error('auth down') as never)
+    expect(await run()).toEqual({ error: NOTHING_SAVED, code: 'unsaved' })
+    expect(logger.error).toHaveBeenCalled()
     expectNothingSaved()
   })
 
@@ -122,33 +133,50 @@ describe('addSiteRule', () => {
   )
 })
 
-describe('updateSiteRule', () => {
+describe('saveSiteRuleChanges', () => {
   it('changes the session user’s rule', async () => {
     store.change.mockResolvedValue(RULE)
-    expect(await updateSiteRule({ id: ID, ...TYPED })).toEqual({ data: RULE })
-    expect(store.change).toHaveBeenCalledWith(USER, ID, 'example.com', ['Gym'])
+    expect(await saveSiteRuleChanges({ id: ID, ...CHANGES })).toEqual({ data: RULE })
+    expect(store.change).toHaveBeenCalledWith(USER, ID, {
+      site: 'example.com',
+      titles: { added: ['Gym'], removed: [] },
+    })
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
   })
 
   it('says duplicate when another of their rules has the site', async () => {
     store.change.mockResolvedValue('duplicate')
-    expect(await updateSiteRule({ id: ID, ...TYPED })).toEqual({
+    expect(await saveSiteRuleChanges({ id: ID, ...CHANGES })).toEqual({
       error: SITE_DUPLICATE_ERROR,
       code: 'duplicate',
     })
   })
 
+  it('says when the titles no longer fit beside those stored', async () => {
+    store.change.mockResolvedValue('full')
+    expect(await saveSiteRuleChanges({ id: ID, ...CHANGES })).toEqual({
+      error: SITE_RULE_FULL_ERROR,
+      code: 'invalid',
+    })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses the whole rule an older page sends', async () => {
+    expect(await saveSiteRuleChanges({ id: ID, ...TYPED })).toMatchObject({ code: 'invalid' })
+    expectNothingSaved()
+  })
+
   it('says not_found for a rule that is not theirs, or gone', async () => {
     store.change.mockResolvedValue('not_found')
-    expect(await updateSiteRule({ id: ID, ...TYPED })).toEqual({
+    expect(await saveSiteRuleChanges({ id: ID, ...CHANGES })).toEqual({
       error: 'This site is no longer on your list',
       code: 'not_found',
     })
   })
 
   it('refuses an id that is no uuid, and an extra key', async () => {
-    expect(await updateSiteRule({ id: 'x', ...TYPED })).toMatchObject({ code: 'invalid' })
-    expect(await updateSiteRule({ id: ID, ...TYPED, userId: 'x' })).toMatchObject({
+    expect(await saveSiteRuleChanges({ id: 'x', ...CHANGES })).toMatchObject({ code: 'invalid' })
+    expect(await saveSiteRuleChanges({ id: ID, ...CHANGES, userId: 'x' })).toMatchObject({
       code: 'invalid',
     })
     expectNothingSaved()
@@ -174,4 +202,19 @@ it('exports only async functions, none taking a user id', () => {
   const exported = source.match(/^export .*$/gm) ?? []
   expect(exported).toHaveLength(3)
   for (const line of exported) expect(line).toMatch(/^export async function \w+\(input: unknown\)/)
+})
+
+describe('a failure before any write', () => {
+  it.each([
+    ['addSiteRule', () => store.insert.mockResolvedValue('unsaved'), () => addSiteRule(TYPED)],
+    [
+      'saveSiteRuleChanges',
+      () => store.change.mockResolvedValue('unsaved'),
+      () => saveSiteRuleChanges({ id: ID, ...CHANGES }),
+    ],
+  ])('%s says nothing was saved', async (_name, arrange, run) => {
+    arrange()
+    expect(await run()).toEqual({ error: NOTHING_SAVED, code: 'unsaved' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
 })

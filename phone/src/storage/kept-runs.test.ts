@@ -1,5 +1,5 @@
 import { createMemoryStore, type KeyValueStore } from './key-value'
-import { clearRun, clearRuns, keepRun, runKeyOf } from './kept-runs'
+import { clearOldRuns, clearRun, clearRuns, keepRun, runKeyOf } from './kept-runs'
 
 const broken = (): Promise<never> => Promise.reject(new Error('locked'))
 
@@ -72,6 +72,88 @@ describe('clearRun', () => {
     await keepRun(store, 'a', 'a run')
     await clearRun(store, 'a')
     expect([...keys]).toEqual([])
+  })
+})
+
+describe('clearOldRuns', () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const NOW = Date.parse('2027-01-05T12:00:00.000Z')
+  const key = runKeyOf('live', 'event-1', null)
+  const savedAtOf = (text: string): number | null => (text === '?' ? null : Number(text))
+
+  function clear(store: KeyValueStore, nowMs = NOW, needed: readonly string[] = []) {
+    const isNeeded = (other: string): boolean => needed.includes(other)
+    return clearOldRuns(store, 'live', { nowMs, savedAtOf, isNeeded })
+  }
+
+  it('removes a run last written over 30 days ago, and leaves the others', async () => {
+    const { store, keys } = watched()
+    const newer = runKeyOf('live', 'event-2', null)
+    const demo = runKeyOf('demo', 'event-1', '2026-11-01')
+    await keepRun(store, key, String(NOW - 30 * DAY - 1))
+    await keepRun(store, newer, String(NOW - 30 * DAY))
+    await keepRun(store, demo, String(NOW - 90 * DAY))
+
+    await clear(store)
+    expect([...keys].sort()).toEqual([newer, demo, 'cybond.runs'].sort())
+    await clearRuns(store, 'demo')
+    await clearRuns(store, 'live')
+    expect([...keys]).toEqual([])
+  })
+
+  it('leaves one that is still needed, however old', async () => {
+    const { store } = watched()
+    await keepRun(store, key, String(NOW - 90 * DAY))
+    await clear(store, NOW, [key])
+    expect(await store.getItem(key)).not.toBeNull()
+  })
+
+  it.each([
+    ['cannot be read', '?'],
+    ['is still to come', String(NOW + 365 * DAY)],
+  ])('counts from now when the time of a run %s', async (_, text) => {
+    const { store, keys } = watched()
+    await keepRun(store, key, text)
+    await clear(store)
+    // Counted from the first time, not anew each time.
+    await clear(store, NOW + 20 * DAY)
+    await clear(store, NOW + 30 * DAY)
+    expect(await store.getItem(key)).toBe(text)
+    await clear(store, NOW + 30 * DAY + 1)
+    expect([...keys]).toEqual([])
+  })
+
+  it('keeps and clears a run it has counted from now as any other', async () => {
+    const { store, keys } = watched()
+    await keepRun(store, key, '?')
+    await clear(store)
+    await keepRun(store, key, String(NOW + DAY))
+    await clear(store, NOW + 31 * DAY)
+    expect(await store.getItem(key)).not.toBeNull()
+    await clearRun(store, key)
+    expect([...keys]).toEqual([])
+  })
+
+  it('takes a run that is gone off the list, and leaves one it cannot read or remove', async () => {
+    const { store, keys } = watched()
+    await keepRun(store, key, String(NOW - 90 * DAY))
+    const isRun = (other: string): boolean => other === key
+    await clear({ ...store, getItem: (k) => (isRun(k) ? broken() : store.getItem(k)) })
+    await clear({ ...store, removeItem: (k) => (isRun(k) ? broken() : store.removeItem(k)) })
+    expect(await store.getItem(key)).not.toBeNull()
+    await clear({ ...store, getItem: broken })
+
+    await store.removeItem(key)
+    await clear(store)
+    expect([...keys]).toEqual([])
+  })
+
+  it('writes nothing when there is nothing to change', async () => {
+    const { store } = watched()
+    await keepRun(store, key, String(NOW))
+    const setItem = jest.fn(store.setItem)
+    await clear({ ...store, setItem, removeItem: broken })
+    expect(setItem).not.toHaveBeenCalled()
   })
 })
 

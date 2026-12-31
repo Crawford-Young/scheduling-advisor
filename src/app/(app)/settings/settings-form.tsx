@@ -19,6 +19,7 @@ import {
   buildCalendarDraft,
   CalendarSection,
   changedCalendarPrefs,
+  hoursProblem,
   settleCalendarDraft,
   type CalendarDraft,
   type CalendarInitial,
@@ -30,6 +31,7 @@ import { ProfileSection, type ProfileDraft } from './profile-section'
 import { noticeActionError } from '@/lib/action-error-notice'
 
 const PROFILE_ERROR = 'Could not save profile — try again.'
+const BLANK_NAME = 'Your name can’t be blank. Your name, bio and units aren’t saved yet.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
 const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
 const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
@@ -209,7 +211,9 @@ export function SettingsForm({
         if (explained) noticed = true
         else failed[part] = message
       }
-      if (profileDirty) {
+      if (profileChanges.name?.trim() === '') {
+        failed.profile = BLANK_NAME
+      } else if (profileDirty) {
         try {
           const { name, bio, massUnit, distanceUnit } = await saveProfile(profileChanges)
           storedProfile = { name: name ?? '', bio: bio ?? '', massUnit, distanceUnit }
@@ -250,7 +254,10 @@ export function SettingsForm({
           }
         }
       }
-      if (calendarDirty) {
+      const wrongHours = calendarDirty ? hoursProblem(sent.calendar) : null
+      if (wrongHours !== null) {
+        failed.calendar = wrongHours
+      } else if (calendarDirty) {
         try {
           const result = await saveCalendarPrefs(calendarChanges)
           if ('data' in result) {

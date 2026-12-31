@@ -15,10 +15,13 @@ export function NotHereYet({ title, line, children }: NotHereYetProps): ReactEle
   return (
     <ScrollView
       className="flex-1 bg-background"
-      contentContainerClassName="grow px-6 pb-4"
+      contentContainerClassName="grow px-4 pb-4"
       contentContainerStyle={{ paddingTop: insets.top }}
     >
-      <Text accessibilityRole="header" className="pt-4 font-sans-bold text-3xl text-foreground">
+      <Text
+        accessibilityRole="header"
+        className="pt-3 font-sans-bold text-[22px] leading-[30px] tracking-[-0.44px] text-foreground"
+      >
         {title}
       </Text>
       <View className="flex-1 items-center justify-center gap-2">
