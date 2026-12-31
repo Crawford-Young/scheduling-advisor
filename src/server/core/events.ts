@@ -38,8 +38,10 @@ import {
 } from '@/server/core/shared-blocks'
 import { changesBlockShares } from '@/server/core/sharing-by-hand'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
+import { DELETED_COLUMNS, noteDeleted } from '@/server/delete-sessions'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { everyRowWritable } from '@/server/event-moves'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 
 // The single-event core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable: every function takes
@@ -49,7 +51,6 @@ import { everyRowWritable } from '@/server/event-moves'
 // merge-then-validate step and revalidation live here, so every caller shares
 // one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
 
-export type EventRow = (typeof events)['$inferSelect']
 interface EventSaved {
   readonly data: EventRow
 }
@@ -230,7 +231,11 @@ async function undeletedReason(userId: string, id: string, options: WriteOptions
 }
 
 async function ownEvent(userId: string, id: string): Promise<EventRow | undefined> {
-  const [row] = await db.select().from(events).where(ownedEvent(userId, id)).limit(1)
+  const [row] = await db
+    .select(EVENT_ROW_COLUMNS)
+    .from(events)
+    .where(ownedEvent(userId, id))
+    .limit(1)
   return row
 }
 
@@ -275,7 +280,7 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
       remindMinutesBefore: data.remindMinutesBefore ?? null,
     })
     .onConflictDoNothing({ target: events.id })
-    .returning()
+    .returning(EVENT_ROW_COLUMNS)
 
   // Nothing inserted: the id is taken, by this same create when its answer was lost.
   const event = inserted ?? (data.id === undefined ? undefined : await ownEvent(userId, data.id))
@@ -313,7 +318,11 @@ export async function updateEventFor(
 
   const { id, timeSeen, ...fields } = parsed.data
 
-  const [current] = await db.select().from(events).where(ownedEvent(userId, id)).limit(1)
+  const [current] = await db
+    .select(EVENT_ROW_COLUMNS)
+    .from(events)
+    .where(ownedEvent(userId, id))
+    .limit(1)
 
   if (!current) return { error: NOT_FOUND }
 
@@ -476,9 +485,10 @@ export async function deleteEventFor(
   const deleted = await db
     .delete(events)
     .where(deletableEvent(userId, id, options))
-    .returning({ id: events.id })
+    .returning(DELETED_COLUMNS)
 
   if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }
+  await noteDeleted(userId, deleted)
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event deleted')

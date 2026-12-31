@@ -356,8 +356,11 @@ describe('delete_event does not delete a goal’s done event', () => {
     'delete from "events" where ((("events"."id" = ? and "events"."user_id" = ?)',
     ' and "events"."fixed" = ?)',
     ' and NOT EXISTS (SELECT 1 FROM "goals" WHERE "goals"."done_event_id" = "events"."id"',
-    ' AND "goals"."user_id" = ? AND "goals"."archived_at" IS NULL)) returning "id"',
+    ' AND "goals"."user_id" = ? AND "goals"."archived_at" IS NULL)) returning "id", "import_keys", "import_day"',
   ].join('')
+
+  /** The row the DELETE answers: the person's own, so no day is noted. */
+  const DELETED = [NAMED, null, null]
 
   /** What the tool reads first: a one-off of the actor's that is not fixed. It reads no goal. */
   function toolRead({ sql }: Call): unknown[][] | undefined {
@@ -373,7 +376,7 @@ describe('delete_event does not delete a goal’s done event', () => {
   }
 
   it('the DELETE carries the rule itself, bound to the actor, and no goal is read', async () => {
-    proxy.respond = (call) => toolRead(call) ?? (call.sql.startsWith('delete') ? [[NAMED]] : [])
+    proxy.respond = (call) => toolRead(call) ?? (call.sql.startsWith('delete') ? [DELETED] : [])
 
     const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
 
@@ -409,7 +412,7 @@ describe('delete_event does not delete a goal’s done event', () => {
         linked = true
         return read
       }
-      if (call.sql.startsWith('delete')) return linked ? [] : [[NAMED]]
+      if (call.sql.startsWith('delete')) return linked ? [] : [DELETED]
       return call.sql.startsWith('select "fixed" from "events"') ? [[false]] : []
     }
 
@@ -433,13 +436,13 @@ describe('delete_event does not delete a goal’s done event', () => {
   })
 
   it('the app’s own delete is what it was: the owner and the id, and no goal condition', async () => {
-    proxy.respond = (call) => (call.sql.startsWith('delete') ? [[NAMED]] : [])
+    proxy.respond = (call) => (call.sql.startsWith('delete') ? [DELETED] : [])
 
     const result = await deleteEventFor(USER, { id: NAMED })
 
     expect(result).toEqual({ data: { success: true } })
     expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
-      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?) returning "id"',
+      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?) returning "id", "import_keys", "import_day"',
     ])
   })
 })

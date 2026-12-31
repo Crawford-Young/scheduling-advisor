@@ -47,6 +47,7 @@ vi.mock('@/server/event-moves', () => ({
 }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
   goals: {
     table: 'goals',
@@ -57,6 +58,7 @@ vi.mock('@/db/schema', () => ({
 }))
 
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   // A tagged template, read back as its fixed text with a mark per value.

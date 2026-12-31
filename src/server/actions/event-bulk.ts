@@ -21,7 +21,9 @@ import {
   type SeriesEditResult,
 } from '@/server/core/series-edit'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
+import { deleteSessions } from '@/server/delete-sessions'
 import { everyRowWritable, moveEventRows } from '@/server/event-moves'
+import type { EventRow } from '@/server/row-columns'
 import { sessionUserId } from '@/server/session-user'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -32,7 +34,6 @@ import { sessionUserId } from '@/server/session-user'
 // "Every <Weekday>" are thin wrappers over the shared core
 // (src/server/core/series-edit.ts, cybond-specs#37 and #46).
 
-type EventRow = (typeof events)['$inferSelect']
 interface Ok<T> {
   readonly data: T
 }
@@ -178,10 +179,7 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
   const rows = await ownedRows(userId, ids, allowFixed)
   if ('error' in rows) return rows
 
-  const deleted = await db
-    .delete(events)
-    .where(writableRows(userId, ids, allowFixed))
-    .returning({ id: events.id })
+  const deleted = await deleteSessions(userId, writableRows(userId, ids, allowFixed))
   if (deleted.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()
