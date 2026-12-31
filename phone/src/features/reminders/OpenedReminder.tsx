@@ -21,6 +21,8 @@ import { getPhoneNotifications } from './phone-notifications'
 
 const CALENDAR = '/calendar'
 const SESSIONS = '/session/'
+/** The addresses of the tabs: at any other one, something lies over them. */
+const TABS: readonly string[] = ['/', CALENDAR, '/habits', '/cy', '/me']
 
 /** Asked before a session is left, because what is typed in its check-in goes with it. */
 function askToLeave(onStay: () => void, onLeave: () => void): void {
@@ -46,7 +48,8 @@ interface OpeningProps {
 function Opening({ eventId, onDone }: OpeningProps): ReactElement | null {
   const { mode, timeZone } = useData()
   const client = useQueryClient()
-  const inSession = usePathname().startsWith(SESSIONS)
+  const path = usePathname()
+  const inSession = path.startsWith(SESSIONS)
   const signingOut = useSession((session) => session.signingOut)
   const covered = useScreenModalOpen()
   const isFetching = useIsFetching({ queryKey: eventKey(mode, eventId) }) > 0
@@ -86,7 +89,9 @@ function Opening({ eventId, onDone }: OpeningProps): ReactElement | null {
     }
     if (!inSession) {
       show()
-      router.navigate(CALENDAR)
+      // To navigate from over the tabs would put a second set of them on top.
+      if (TABS.includes(path)) router.navigate(CALENDAR)
+      else router.dismissTo(CALENDAR)
       return
     }
     setStep('asking')

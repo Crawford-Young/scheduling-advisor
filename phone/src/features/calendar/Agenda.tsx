@@ -8,6 +8,7 @@ import {
   type RefreshControlProps,
 } from 'react-native'
 import { Pin } from 'lucide-react-native'
+import { DayTitle } from '@/components/DayTitle'
 import {
   agendaOpening,
   agendaSections,
@@ -15,7 +16,6 @@ import {
   type AgendaSection,
 } from '@/pure/calendar-agenda'
 import type { DayParts } from '@/pure/calendar-parts'
-import { formatDayLabel } from '@/pure/days'
 import type { Habits, ScheduleEvent } from '@/pure/types'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
@@ -85,30 +85,6 @@ function Row({ row, onOpenEvent }: RowProps): ReactElement {
   )
 }
 
-interface SectionTitleProps {
-  readonly section: AgendaSection
-  /** A line sets a day apart from the one above. */
-  readonly divided: boolean
-}
-
-function SectionTitle({ section, divided }: SectionTitleProps): ReactElement {
-  const { date, title, subtitle } = section
-  const day = formatDayLabel(date)
-
-  return (
-    <View
-      accessible
-      accessibilityRole="header"
-      accessibilityLabel={day.startsWith(title) ? day : `${title}, ${day}`}
-      className="flex-row flex-wrap items-baseline gap-x-2 border-border bg-background px-4 pb-1 pt-3"
-      style={divided ? { borderTopWidth: 1 } : undefined}
-    >
-      <Text className="font-sans-bold text-[17px] leading-6 text-foreground">{title}</Text>
-      <Text className="font-sans text-sm text-muted-foreground">{subtitle}</Text>
-    </View>
-  )
-}
-
 export interface AgendaProps {
   readonly days: readonly DayParts[]
   readonly today: string
@@ -156,7 +132,12 @@ export function Agenda(props: AgendaProps): ReactElement {
       stickySectionHeadersEnabled
       refreshControl={refreshControl}
       renderSectionHeader={({ section }) => (
-        <SectionTitle section={section} divided={section.date !== sections[0]!.date} />
+        <DayTitle
+          date={section.date}
+          title={section.title}
+          subtitle={section.subtitle}
+          divided={section.date !== sections[0]!.date}
+        />
       )}
       renderItem={({ item }) => <Row row={item} onOpenEvent={onOpenEvent} />}
       onContentSizeChange={open}

@@ -1,4 +1,4 @@
-import { mayMissEarlier, type HeldWeek, type LoadedSchedule } from './queries'
+import { createQueryClient, mayMissEarlier, type HeldWeek, type LoadedSchedule } from './queries'
 
 const ASKED = Date.parse('2027-01-10T12:00:00.000Z')
 const MINUTE = 60_000
@@ -38,5 +38,19 @@ describe('mayMissEarlier', () => {
     ['was cut short', held('2027-01-03', ASKED, { truncated: true })],
   ])('does not when the first one %s', (_, first) => {
     expect(mayMissEarlier([first, cut])).toBe(true)
+  })
+})
+
+describe('createQueryClient', () => {
+  afterEach(() => jest.useRealTimers())
+
+  // A row of a request must still be busy, or say what failed, on coming back to the screen.
+  it('holds what was sent to a request for good, though no screen reads it', () => {
+    jest.useFakeTimers()
+    const client = createQueryClient()
+    client.setQueryData(['friend-sends', 'live'], {})
+    jest.advanceTimersByTime(24 * 60 * MINUTE)
+    expect(client.getQueryData(['friend-sends', 'live'])).toEqual({})
+    client.clear()
   })
 })
