@@ -275,7 +275,7 @@ const eventFields = {
     .min(0)
     .nullable()
     .describe(
-      'How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it.',
+      'How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it.',
     ),
   hasPlan: z.boolean().describe('Whether `GET /events/{eventId}` answers a plan'),
   checkIn: checkInSchema.nullable(),
@@ -556,6 +556,143 @@ export const habitsSchema = z.object({
 })
 export type ApiHabits = z.infer<typeof habitsSchema>
 
+// ── Friends ───────────────────────────────────────────────────────────────────
+
+const friendshipIdSchema = idSchema.describe(
+  'The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.',
+)
+
+export const friendSchema = z.object({
+  friendshipId: friendshipIdSchema,
+  username: z
+    .string()
+    .nullable()
+    .describe(
+      'Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`',
+    ),
+  name: z.string().nullable().describe("The person's own text, as they typed it"),
+  image: z.string().nullable().describe('The address of their picture'),
+})
+export type ApiFriend = z.infer<typeof friendSchema>
+
+export const friendRequestSchema = friendSchema.extend({
+  requestedAt: instantSchema.describe('When the request was sent'),
+})
+export type ApiFriendRequest = z.infer<typeof friendRequestSchema>
+
+export const friendsSchema = z.object({
+  friends: z
+    .array(friendSchema)
+    .describe(
+      'By name, or by username for a person without one, letter case ignored; one with neither comes first, equal ones by `friendshipId`',
+    ),
+  incoming: z
+    .array(friendRequestSchema)
+    .describe('Requests sent to the person: newest first, equal ones by `friendshipId`'),
+  outgoing: z
+    .array(friendRequestSchema)
+    .describe('Requests the person sent, not answered yet, in the same order'),
+})
+export type ApiFriends = z.infer<typeof friendsSchema>
+
+export const acceptFriendResponseSchema = z.object({
+  outcome: z
+    .enum(['accepted', 'unchanged'])
+    .describe(
+      '`accepted`: the two are friends now. `unchanged`: this request to the person was accepted before; nothing was written. Both mean the request is done.',
+    ),
+})
+export type AcceptFriendResponse = z.infer<typeof acceptFriendResponseSchema>
+
+export const declineFriendResponseSchema = z.object({
+  outcome: z
+    .literal('declined')
+    .describe('The request is gone. Sent again it answers `not_found`: take that as done too.'),
+})
+export type DeclineFriendResponse = z.infer<typeof declineFriendResponseSchema>
+
+export const removeFriendResponseSchema = z.object({
+  outcome: z
+    .literal('removed')
+    .describe('The friendship is gone. Sent again it answers `not_found`: take that as done too.'),
+})
+export type RemoveFriendResponse = z.infer<typeof removeFriendResponseSchema>
+
+const sharedBlockIdSchema = z.string().describe('Stable inside one event')
+
+/** The detail blocks a friend shares, without the marks and ids only the owner reads. */
+export const sharedDetailSchema = z.discriminatedUnion('kind', [
+  z.object({ id: sharedBlockIdSchema, kind: z.literal('note'), text: z.string() }),
+  z.object({
+    id: sharedBlockIdSchema,
+    kind: z.literal('checklist'),
+    label: z.string(),
+    items: z.array(z.object({ text: z.string(), done: z.boolean() })),
+  }),
+  z.object({
+    id: sharedBlockIdSchema,
+    kind: z.literal('link'),
+    label: z.string(),
+    url: z.string().describe('An https address the friend typed: open it only on a tap'),
+  }),
+  z.object({ id: sharedBlockIdSchema, kind: z.literal('exercise'), plan: planSchema }),
+])
+export type ApiSharedDetail = z.infer<typeof sharedDetailSchema>
+
+export const friendPublicEventSchema = z.object({
+  kind: z.literal('public'),
+  id: idSchema.describe('Tells the events of this answer apart. No other route takes it.'),
+  title: z.string().describe("The friend's own text, as they typed it"),
+  startAt: instantSchema,
+  endAt: instantSchema,
+  allDay: z
+    .boolean()
+    .describe(
+      'When true, `startAt` is 00:00 of its first day and `endAt` 23:59 of its last, both in the `timeZone` of the answer',
+    ),
+  color: z
+    .string()
+    .nullable()
+    .describe(
+      `Its colour by name (${STORED_EVENT_COLORS.join(', ')}); when null, or a name the client does not know, draw the default colour`,
+    ),
+  location: z.string().nullable().describe('Null when there is none, or none is shared'),
+  description: z.string().nullable().describe('Null when there is none, or none is shared'),
+  completed: z.boolean(),
+  details: z.array(sharedDetailSchema).describe('The shared detail blocks, in display order'),
+})
+
+export const friendBusyEventSchema = z
+  .object({ kind: z.literal('busy'), startAt: instantSchema, endAt: instantSchema })
+  .describe('Time that is taken, and nothing more. It has no id: key it by its place in the list.')
+
+export const friendEventSchema = z.discriminatedUnion('kind', [
+  friendPublicEventSchema,
+  friendBusyEventSchema,
+])
+export type ApiFriendEvent = z.infer<typeof friendEventSchema>
+
+export const friendWeekQuerySchema = z.strictObject({
+  week: localDateSchema.describe(
+    'Any local date of the week, YYYY-MM-DD: the answer covers the Sunday to Saturday that holds it',
+  ),
+  timeZone: askedZoneSchema,
+})
+export type FriendWeekQuery = z.infer<typeof friendWeekQuerySchema>
+
+export const friendWeekSchema = z.object({
+  friend: friendSchema,
+  timeZone: answeredZoneSchema,
+  weekStart: answeredDateSchema.describe('The Sunday this week starts on'),
+  weekEnd: answeredDateSchema.describe('The Saturday this week ends on'),
+  events: z
+    .array(friendEventSchema)
+    .describe(
+      'What the friend shares of that week, in start order. Any event, a `busy` one too, may begin before the week or end after it. An empty list says nothing about what else is on it.',
+    ),
+})
+export type ApiFriendWeek = z.infer<typeof friendWeekSchema>
+
 // ── Routes ────────────────────────────────────────────────────────────────────
 
 export interface ApiRoute {
@@ -673,5 +810,37 @@ export const API_ROUTES = {
     query: habitsQuerySchema,
     response: habitsSchema,
     errors: ['invalid_request'],
+  },
+  // Friends.
+  getFriends: {
+    method: 'GET',
+    path: '/friends',
+    response: friendsSchema,
+    errors: ['invalid_request'],
+  },
+  acceptFriendRequest: {
+    method: 'POST',
+    path: '/friends/{friendshipId}/accept',
+    response: acceptFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  declineFriendRequest: {
+    method: 'POST',
+    path: '/friends/{friendshipId}/decline',
+    response: declineFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  removeFriend: {
+    method: 'DELETE',
+    path: '/friends/{friendshipId}',
+    response: removeFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  getFriendWeek: {
+    method: 'GET',
+    path: '/friends/{friendshipId}/week',
+    query: friendWeekQuerySchema,
+    response: friendWeekSchema,
+    errors: ['invalid_request', 'not_found'],
   },
 } as const satisfies Readonly<Record<string, ApiRoute>>

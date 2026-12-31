@@ -1,4 +1,5 @@
 import { focusManager, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { friendsNotAsked } from '@/data/testing'
 import { act, render, screen, userEvent } from '@testing-library/react-native'
 import { router, usePathname } from 'expo-router'
 import { useEffect } from 'react'
@@ -58,6 +59,7 @@ const source: CybondSource = {
   createEvent: jest.fn(),
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
+  ...friendsNotAsked,
   getSeriesDeletePreview: jest.fn(),
 }
 
