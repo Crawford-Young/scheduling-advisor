@@ -400,6 +400,21 @@ describe('FriendButton keyboard and announcements', () => {
     expect(screen.getByRole('link', { name: 'Elsewhere' })).toHaveFocus()
   })
 
+  it('focuses what replaced the button, and claims nothing, when the request was already gone', async () => {
+    vi.mocked(acceptFriendRequest).mockResolvedValue({ error: 'Request not found' })
+    const user = userEvent.setup()
+    const { rerender } = render(button('incoming'))
+    screen.getByRole('button', { name: 'Accept' }).focus()
+
+    await user.keyboard('{Enter}')
+    await screen.findByRole('alert')
+    rerender(button('none'))
+
+    expect(screen.getByRole('button', { name: 'Add friend' })).toHaveFocus()
+    expect(screen.getByRole('alert')).toHaveTextContent('This changed since the page loaded.')
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+  })
+
   it('takes no focus when the view changes without a press', () => {
     const { rerender } = render(button('none'))
     rerender(button('incoming'))

@@ -86,6 +86,7 @@ const PROFILE: ApiProfile = {
   massUnit: 'kg',
   distanceUnit: 'km',
   use24h: true,
+  remindersEnabled: false,
 }
 const SCHEDULE: ApiSchedule = {
   timeZone: 'Europe/Paris',
@@ -113,6 +114,7 @@ const EVENT: ApiEvent = {
   location: null,
   color: null,
   colorHex: null,
+  remindMinutesBefore: null,
   description: null,
   checkIn: null,
   hasPlan: false,

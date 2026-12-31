@@ -29,6 +29,7 @@ import type { ToolOutcome } from '@/server/mcp/tool'
 import type { Connection, ConnectionActivity } from '@/server/oauth/store'
 import { SettingsSection } from './settings-section'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { NOT_FOUND } from '@/lib/refusals'
 
 // Settings → Connected apps (cybond-specs#37, design note §7): one row per
 // live grant. Disconnect is its own action, outside the sticky Save. Every
@@ -191,14 +192,15 @@ function DisconnectButton({ connection }: DisconnectButtonProps): React.JSX.Elem
     startTransition(async () => {
       try {
         const result = await revokeConnection(connection.grantId)
-        if ('error' in result) toast.error(failure)
+        // Not found: it was disconnected elsewhere, which is what was asked for.
+        if ('error' in result && result.error !== NOT_FOUND) toast.error(failure)
       } catch (error) {
         // The notice alone, no refresh: nothing ran, and from an older build's
         // tab a refresh reloads the page, dropping the notice and any draft.
         if (noticeActionError(error)) return
         toast.error(failure)
       }
-      // Refresh either way: a refusal can mean the grant was already gone.
+      // Refresh either way, so an app that was already disconnected leaves the list.
       router.refresh()
     })
   }

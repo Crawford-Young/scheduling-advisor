@@ -5,6 +5,11 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { friendships } from '@/db/schema'
 import { and, eq, or } from 'drizzle-orm'
+import {
+  ALREADY_CONNECTED,
+  FRIENDSHIP_NOT_FOUND,
+  REQUEST_NOT_FOUND,
+} from '@/lib/friendship-refusals'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { sendFriendRequestSchema, friendshipTargetSchema } from '@/lib/schemas/friends'
@@ -43,7 +48,7 @@ export async function sendFriendRequest(input: unknown): Promise<FriendActionRes
   if (addresseeId === userId) return { error: 'Cannot friend yourself' }
 
   const existing = await getFriendshipBetween(userId, addresseeId)
-  if (existing !== null) return { error: 'A request or friendship already exists' }
+  if (existing !== null) return { error: ALREADY_CONNECTED }
 
   try {
     const [row] = await db
@@ -78,7 +83,7 @@ export async function acceptFriendRequest(input: unknown): Promise<FriendActionR
       ),
     )
     .returning()
-  if (row === undefined) return { error: 'Request not found' }
+  if (row === undefined) return { error: REQUEST_NOT_FOUND }
   revalidatePath(FRIENDS_PATH)
   return { data: row }
 }
@@ -102,7 +107,7 @@ export async function declineFriendRequest(input: unknown): Promise<FriendDelete
       ),
     )
     .returning()
-  if (row === undefined) return { error: 'Request not found' }
+  if (row === undefined) return { error: REQUEST_NOT_FOUND }
   revalidatePath(FRIENDS_PATH)
   return { data: { success: true } }
 }
@@ -126,7 +131,7 @@ export async function cancelFriendRequest(input: unknown): Promise<FriendDeleteR
       ),
     )
     .returning()
-  if (row === undefined) return { error: 'Request not found' }
+  if (row === undefined) return { error: REQUEST_NOT_FOUND }
   revalidatePath(FRIENDS_PATH)
   return { data: { success: true } }
 }
@@ -153,7 +158,7 @@ export async function removeFriend(input: unknown): Promise<FriendDeleteResult> 
       ),
     )
     .returning()
-  if (row === undefined) return { error: 'Friendship not found' }
+  if (row === undefined) return { error: FRIENDSHIP_NOT_FOUND }
   revalidatePath(FRIENDS_PATH)
   return { data: { success: true } }
 }

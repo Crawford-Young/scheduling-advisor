@@ -399,6 +399,29 @@ it('leaves alone what the person opened after leaving a form that was still savi
   expect(arrived.map(({ eventId }) => eventId)).toEqual(['Run'])
 })
 
+it('closes the one refused late, and not the session a reminder opened above it', async () => {
+  await press('Check in, Swim')
+  await press('Back')
+  await press('Check in, Run')
+  await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))
+  answers = [reply(404, { error: { code: 'not_found', message: 'No' } })]
+  const release = phone.holdApi()
+  await userEvent.press(screen.getByRole('button', { name: 'Save' }))
+  await wait(100)
+  await act(async () => router.push('/session/Swim'))
+  await userEvent.press(screen.getByRole('radio', { name: "Didn't" }))
+
+  release()
+  await settle()
+  await press('OK')
+  expect(screen).toHavePathname('/session/Swim')
+  expect(screen.getByRole('radio', { name: "Didn't" })).toBeChecked()
+  await userEvent.press(screen.getByRole('radio', { name: "Didn't" }))
+  await press('Save')
+  await press('Back to Today')
+  expect(screen).toHavePathname('/')
+})
+
 describe('a sign-out that sends what waits', () => {
   const ASKED = 'Some check-ins are only on this phone'
   const refusal = reply(404, { error: { code: 'not_found', message: 'No' } })

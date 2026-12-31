@@ -1,8 +1,19 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from 'react'
 import { AccessibilityInfo, Alert, BackHandler, Platform } from 'react-native'
 import { isCovered } from '@/components/Overlay'
 
 const FAILED = "This phone couldn't save it. What you entered is still here. Try again."
+
+/** Whether the session is the screen in front, and not under another one. */
+export const InFront = createContext(true)
 
 /** Says a problem aloud: it may be off the screen when it comes up. */
 export function announce(text: string): void {
@@ -95,15 +106,16 @@ export function useGuardedBack({ hasEntries, saving, onBack }: GuardedBackOption
   }, [goBack, onBack, saving])
 
   // Listens once: the last one that listens is asked first, and an overlay may have come since.
-  const onAndroidBack = useEffectEvent(goBack)
+  const isInFront = useContext(InFront)
+  const onAndroidBack = useEffectEvent((): boolean => {
+    // This form opened under an overlay or a second session, which is asked next.
+    if (isCovered() || !isInFront) return false
+    goBack()
+    return true
+  })
   useEffect(() => {
     if (Platform.OS !== 'android') return undefined
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      // This form opened under an overlay, which is asked next.
-      if (isCovered()) return false
-      onAndroidBack()
-      return true
-    })
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => onAndroidBack())
     return () => subscription.remove()
   }, [])
 

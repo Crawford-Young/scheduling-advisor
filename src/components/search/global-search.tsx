@@ -12,6 +12,7 @@ import {
   Kbd,
 } from '@/lib/ui'
 import { globalSearch, searchUsersGlobal } from '@/server/actions/search'
+import { noticeThen } from '@/lib/action-error-notice'
 import { filterPages, PAGE_INDEX } from '@/lib/search-pages'
 import {
   SEARCH_QUERY_MIN_LENGTH,
@@ -24,6 +25,8 @@ import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { requestEventFocus } from '@/components/search/event-focus-request'
 
 const SEARCH_DEBOUNCE_MS = 300
+/** True whether one lookup failed or both: what did arrive is still listed. */
+export const SEARCH_FAILED_MESSAGE = 'Could not search everything. Try again in a moment.'
 // The two parallel server lookups per query (globalSearch + searchUsersGlobal);
 // each decrements pendingCount by 1 in its .finally.
 const SEARCH_ACTION_COUNT = 2
@@ -50,16 +53,20 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   >(null)
   const [userResults, setUserResults] = React.useState<readonly UserSearchResult[] | null>(null)
   const [pendingCount, setPendingCount] = React.useState(0)
+  const [hasFailed, setHasFailed] = React.useState(false)
   const requestIdRef = React.useRef(0)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const openRef = React.useRef(open)
 
   const clearResults = React.useCallback((): void => {
+    // An answer still on its way belongs to a query that is gone.
+    requestIdRef.current += 1
     setEventResults(null)
     setHabitResults(null)
     setReflectionResults(null)
     setUserResults(null)
+    setHasFailed(false)
   }, [])
 
   function closeSearch(): void {
@@ -124,7 +131,6 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   // and the request id (stale-cache-on-reopen rule).
   React.useEffect(() => {
     if (!open) {
-      requestIdRef.current += 1
       // Resetting query/results on close is a prop(open)->state sync, not a value
       // derivable during render — the stale-cache-on-reopen rule requires it fire
       // regardless of which path closed it.
@@ -148,18 +154,25 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
     const timer = setTimeout(() => {
       const requestId = ++requestIdRef.current
       setPendingCount((count) => count + SEARCH_ACTION_COUNT)
+      setHasFailed(false)
       void globalSearch({ query: trimmed })
+        .catch(noticeThen(null))
         .then((result) => {
-          if (requestIdRef.current !== requestId || !('data' in result)) return
-          setEventResults(result.data.events)
-          setHabitResults(result.data.habits)
-          setReflectionResults(result.data.reflections)
+          if (requestIdRef.current !== requestId) return
+          const found = result !== null && 'data' in result ? result.data : null
+          if (found === null) setHasFailed(true)
+          setEventResults(found?.events ?? null)
+          setHabitResults(found?.habits ?? null)
+          setReflectionResults(found?.reflections ?? null)
         })
         .finally(() => setPendingCount((count) => count - 1))
       void searchUsersGlobal({ query: trimmed })
+        .catch(noticeThen(null))
         .then((result) => {
-          if (requestIdRef.current !== requestId || !('data' in result)) return
-          setUserResults(result.data)
+          if (requestIdRef.current !== requestId) return
+          const found = result !== null && 'data' in result ? result.data : null
+          if (found === null) setHasFailed(true)
+          setUserResults(found)
         })
         .finally(() => setPendingCount((count) => count - 1))
     }, SEARCH_DEBOUNCE_MS)
@@ -239,7 +252,11 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
           <CommandList>
             {open ? (
               <>
-                <CommandEmpty>{pendingCount > 0 ? 'Searching…' : 'No results found.'}</CommandEmpty>
+                {pendingCount > 0 || !hasFailed ? (
+                  <CommandEmpty>
+                    {pendingCount > 0 ? 'Searching…' : 'No results found.'}
+                  </CommandEmpty>
+                ) : null}
                 {pages.length > 0 ? (
                   <CommandGroup heading="Pages">
                     {pages.map((page) => (
@@ -320,6 +337,12 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
               </>
             ) : null}
           </CommandList>
+          {/* Outside the list: a listbox may hold only its options. */}
+          {hasFailed && pendingCount === 0 ? (
+            <p role="alert" className="text-destructive-text px-4 py-3 text-sm">
+              {SEARCH_FAILED_MESSAGE}
+            </p>
+          ) : null}
         </div>
       </Command>
     </div>

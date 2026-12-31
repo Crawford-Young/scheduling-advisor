@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { GlobalSearch } from '@/components/search/global-search'
+import { GlobalSearch, SEARCH_FAILED_MESSAGE } from '@/components/search/global-search'
 
 const pushMock = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
 
 const requestFocusMock = vi.fn()
 vi.mock('@/components/search/event-focus-request', () => ({
@@ -202,6 +205,22 @@ describe('GlobalSearch', () => {
     expect(screen.queryByText('STALE EVENT')).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['fails', null],
+    ['finds something', { data: SEARCH_DATA }],
+  ])('drops an answer that %s after the query was cut short', async (_name, answer) => {
+    const late = deferred<{ data: typeof SEARCH_DATA } | null>()
+    globalSearchMock.mockReturnValueOnce(late.promise)
+    searchUsersGlobalMock.mockReturnValueOnce(late.promise.then(() => null))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    await typeQuery('d')
+    await act(async () => late.resolve(answer))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+  })
+
   it('navigates to the event day (?date=) and closes the dropdown on event select', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -317,12 +336,37 @@ describe('GlobalSearch', () => {
     expect(screen.getByText('No results found.')).toBeInTheDocument()
   })
 
+  it('says a search failed instead of "No results found.", then clears it on the next one', async () => {
+    globalSearchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    searchUsersGlobalMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('zzzz')
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+    expect(screen.queryByText('No results found.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Searching…')).not.toBeInTheDocument()
+
+    await typeQuery('dinner')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Team dinner')).toBeInTheDocument()
+  })
+
+  it('still lists what one lookup found when the other failed', async () => {
+    globalSearchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('sam')
+    expect(screen.getByText('Sam Lee')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+  })
+
   it('keeps results absent when an action returns an error shape', async () => {
     globalSearchMock.mockResolvedValue({ error: 'Too many requests' })
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
   })
 
   it('has no axe violations with the dropdown open in dark and light themes', async () => {
@@ -397,6 +441,7 @@ describe('GlobalSearch', () => {
     await openViaFocus()
     await typeQuery('dinner')
     expect(screen.queryByText('Sam Lee')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
   })
 
   it('renders an event result without a location suffix when location is null', async () => {

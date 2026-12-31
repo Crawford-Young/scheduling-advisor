@@ -166,6 +166,18 @@ pre-commit tasks; `just phone` checks them.
 - `setDone`, `markDone`, `skip` and `startOver` say what they were tapped on, and the run ignores one that comes too late. `useSessionRun` also takes two such taps within 400 ms for one (`src/pure/double-tap.ts`), because another button can take the first one's place. A test leaves time between its presses.
 - `gestureEnabled` is off from the check-in on, because the iPhone's swipe can't ask before it leaves. A new way out of a form goes through `useGuardedBack`.
 
+## Reminders
+
+- The phone sets them itself, from the lead time of each event (`remindMinutesBefore`). No push, no push token, nothing for the server to send. The switch is on Me and counts for this phone only; the one for browsers is `remindersEnabled`, and with both on a reminder can come twice.
+- `features/reminders/phone-notifications.ts` is the only file that imports `expo-notifications`. Its `.web.ts` twin answers null, and then Me has no row.
+- `plan.ts` says which reminders to set and which to remove, from the loaded weeks (this one and the next). At most `MOST_AT_ONCE`, the soonest first, because an iPhone keeps 64. A lead time of null means none. A missing one means that the server doesn't say, so a reminder already set stays. No `remindersEnabled` in the profile means a server without reminders: no row.
+- **The text is the title and the time, nothing else:** it shows on a locked phone.
+- `reminder-keeper.ts` holds the choice and does one job at a time. Signing out goes through its `clear()`, which also removes the reminders in the tray. The demo has its own keeper (`demo-reminders.ts`), so its reminders and those of a sign-in never mix.
+- `ReminderSync` tells the keeper what is loaded. `OpenedReminder` goes to the event of a tapped reminder: a session through `way-in.ts`, anything else to the calendar with its details open. Both are mounted once in each `DataProvider`.
+- `event-to-open.ts` hands that event to the calendar, which takes it when its tab is in front. Over a session, a tap that leads to the calendar asks first, and leaves with `dismissTo`: `navigate` would put a second set of tabs on top.
+- A reminder can open a session while another one is open. `openSession` brings one that is already in the stack to the front (`dangerouslySingular`), so there is never a second screen over one kept run. A session under another keeps what was typed: it closes only itself, leaves Android's back button alone (`InFront`), and the done screen above it goes back to it.
+- A form or a question that is open in the calendar stays. The event of the reminder is shown after it.
+
 ## Changing events
 
 - `data/event-writes.ts` (`useEventWrites`) sends a create, an edit, a delete and the preview of a series delete. They need a connection and nothing is queued. `data/event-changes.ts` puts the answer into every loaded week before the caller hears of it. The demo does the same in memory.

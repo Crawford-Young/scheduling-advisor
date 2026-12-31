@@ -31,7 +31,7 @@ import {
 } from '@/lib/ui'
 import type { FixedConfirmContext } from '@/components/calendar/fixed-confirm'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
-import { localDayDiff, shiftLocalDays } from '@/lib/calendar-shift'
+import { localDayDiff, shiftEventDays } from '@/lib/calendar-shift'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import type { SharedEventPatch } from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -212,17 +212,15 @@ export function SelectionToolbar({
     if (days === 0) return
     const gate = await fixedGate('move')
     if (gate === null) return
-    const moves = selected.map((e) => ({
-      id: e.id,
-      startAt: shiftLocalDays(e.start, days),
-      endAt: shiftLocalDays(e.end, days),
+    const moves = selected.map((e) => {
       // The time its chip shows, which the write holds the row to.
-      opening: {
+      const opening = {
         startAt: new Date(e.start).toISOString(),
         endAt: new Date(e.end).toISOString(),
         allDay: e.allDay === true,
-      },
-    }))
+      }
+      return { id: e.id, ...shiftEventDays(opening, days), opening }
+    })
     const send = (sent: readonly SentMove[]): Promise<BulkResult> =>
       moveEvents({ moves: sent, ...gate })
     await run(

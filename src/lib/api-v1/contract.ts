@@ -142,6 +142,11 @@ export const profileSchema = z.object({
   massUnit: z.enum(['kg', 'lb']),
   distanceUnit: z.enum(['km', 'mi']),
   use24h: z.boolean().describe('Whether times are shown on a 24-hour clock'),
+  remindersEnabled: z
+    .boolean()
+    .describe(
+      'Whether the person has reminders turned on; false until they turn them on. Only answered: no request changes it.',
+    ),
 })
 export type ApiProfile = z.infer<typeof profileSchema>
 
@@ -263,6 +268,14 @@ const eventFields = {
     .nullable()
     .describe(
       'The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour',
+    ),
+  remindMinutesBefore: z
+    .number()
+    .int()
+    .min(0)
+    .nullable()
+    .describe(
+      'How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it.',
     ),
   hasPlan: z.boolean().describe('Whether `GET /events/{eventId}` answers a plan'),
   checkIn: checkInSchema.nullable(),

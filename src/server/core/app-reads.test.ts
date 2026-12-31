@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const rows = vi.hoisted(() => ({
   personRow: vi.fn(),
   readsOn24hClock: vi.fn(),
+  profilePrefs: vi.fn(),
   storedTimeZone: vi.fn(),
   scheduleRows: vi.fn(),
   eventRow: vi.fn(),
@@ -90,6 +91,7 @@ function event(over: Partial<EventRow> = {}): EventRow {
     seriesId: SERIES,
     location: 'Gym',
     color: 'teal',
+    remindMinutesBefore: 15,
     description: 'Bring shoes',
     details: [{ id: 'x1', kind: 'exercise', plan: PLAN, shared: true }],
     ...over,
@@ -107,6 +109,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   rows.storedTimeZone.mockResolvedValue('America/Chicago')
   rows.readsOn24hClock.mockResolvedValue(false)
+  rows.profilePrefs.mockResolvedValue({ use24h: false, remindersEnabled: false })
   rows.scheduleRows.mockResolvedValue([])
   rows.checkInRows.mockResolvedValue([])
   rows.trackedSeries.mockResolvedValue([])
@@ -124,7 +127,7 @@ describe('getAppProfileFor', () => {
       massUnit: 'kg',
       distanceUnit: 'km',
     })
-    rows.readsOn24hClock.mockResolvedValue(true)
+    rows.profilePrefs.mockResolvedValue({ use24h: true, remindersEnabled: true })
     const data = {
       id: appAccountId(USER),
       name: null,
@@ -132,11 +135,12 @@ describe('getAppProfileFor', () => {
       massUnit: 'kg',
       distanceUnit: 'km',
       use24h: true,
+      remindersEnabled: true,
     }
     await expect(getAppProfileFor(USER)).resolves.toEqual({ data })
     expect(profileSchema.parse(data)).toEqual(data)
     expect(rows.personRow).toHaveBeenCalledExactlyOnceWith(USER)
-    expect(rows.readsOn24hClock).toHaveBeenCalledExactlyOnceWith(USER)
+    expect(rows.profilePrefs).toHaveBeenCalledExactlyOnceWith(USER)
   })
 
   it('fails for a person deleted since', async () => {
@@ -156,6 +160,7 @@ describe('getAppScheduleFor', () => {
         details: undefined,
         location: null,
         color: null,
+        remindMinutesBefore: null,
       }),
     ])
     rows.checkInRows.mockResolvedValue([{ ...checkIn, eventId: EVENT }])
@@ -182,6 +187,7 @@ describe('getAppScheduleFor', () => {
           location: 'Gym',
           color: 'teal',
           colorHex: null,
+          remindMinutesBefore: 15,
           hasPlan: true,
           checkIn: { kind: 'day', answer: 'did', note: 'ok', checkedInAt: CHECKED.toISOString() },
         },
@@ -193,6 +199,7 @@ describe('getAppScheduleFor', () => {
           location: null,
           color: null,
           colorHex: null,
+          remindMinutesBefore: null,
           hasPlan: false,
           checkIn: null,
         },
@@ -265,6 +272,27 @@ describe('getAppEventFor', () => {
     await expect(getAppEventFor(USER, "1' or '1'='1")).resolves.toEqual({ error: NOT_FOUND })
     expect(rows.eventRow).toHaveBeenCalledOnce()
     expect(rows.checkInRow).not.toHaveBeenCalled()
+  })
+})
+
+describe('the reminder lead time', () => {
+  it.each([
+    ['none', null, false],
+    ['at the start', 0, false],
+    ['ahead', 15, false],
+    ['on an all-day event', 30, true],
+  ])('is answered as stored: %s', async (_, remindMinutesBefore, allDay) => {
+    const stored = event({ remindMinutesBefore, allDay })
+    rows.scheduleRows.mockResolvedValue([stored])
+    rows.eventRow.mockResolvedValue(stored)
+    await expect(getAppScheduleFor(USER, WEEK)).resolves.toMatchObject({
+      data: { events: [{ remindMinutesBefore, allDay }] },
+    })
+    const one = await getAppEventFor(USER, EVENT)
+    expect(one).toMatchObject({ data: { remindMinutesBefore, allDay } })
+    expect(eventSchema.parse((one as { data: unknown }).data)).toMatchObject({
+      remindMinutesBefore,
+    })
   })
 })
 

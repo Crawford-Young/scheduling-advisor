@@ -14,6 +14,7 @@ import {
 import { createTokenStore } from '@/auth/token-store'
 import { createTokens } from '@/auth/tokens'
 import { API_BASE_URL } from '@/config'
+import { createFakeNotifications, type FakeNotifications } from '@/features/reminders/testing'
 import { localDateOf } from '@/pure/days'
 import type { EventDetail, Profile, ScheduleEvent } from '@/pure/types'
 import type { KeyValueStore } from '@/storage/key-value'
@@ -116,6 +117,7 @@ export interface FakePhone {
   readonly secure: BreakableStore
   /** The phone's plain storage. */
   readonly store: BreakableStore
+  readonly notifications: FakeNotifications
   /** What the API answers to a token that works, by path. The query goes to the function. */
   readonly answers: Map<string, (query: URLSearchParams) => FetchResponse>
   /**
@@ -152,6 +154,7 @@ export function createFakePhone(): FakePhone {
   const server = createFakeTokenServer()
   const secure = createBreakableStore()
   const store = createBreakableStore()
+  const notifications = createFakeNotifications()
   const answers: FakePhone['answers'] = new Map([['/profile', () => reply(200, PROFILE)]])
   const pages: URL[] = []
   let gate: Promise<void> = Promise.resolve()
@@ -217,6 +220,7 @@ export function createFakePhone(): FakePhone {
     server,
     secure,
     store,
+    notifications,
     answers,
     browser,
     pages,
@@ -238,7 +242,7 @@ export function createFakePhone(): FakePhone {
       }
       const browserTakesAnyLink = false
       const session = createSession({ tokens, attempts, oauth, openBrowser, browserTakesAnyLink })
-      return createSignedIn({ auth: { session, tokens }, store, fetch: api })
+      return createSignedIn({ auth: { session, tokens }, store, fetch: api, notifications })
     },
   }
   return phone

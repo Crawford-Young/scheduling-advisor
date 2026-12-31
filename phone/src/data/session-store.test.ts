@@ -115,8 +115,9 @@ describe('on a phone', () => {
   function open(phone: FakePhone, change: (app: SignedIn) => SignedIn = (app) => app) {
     const app = change(phone.start())
     const getSignedIn = jest.fn(() => app)
-    const store = createSessionStore(phone.store, getSignedIn)
-    return { app, getSignedIn, session: () => store.getState() }
+    const forgetReminders = jest.fn(() => Promise.resolve())
+    const store = createSessionStore(phone.store, getSignedIn, forgetReminders)
+    return { app, getSignedIn, forgetReminders, session: () => store.getState() }
   }
 
   async function signedIn() {
@@ -221,6 +222,75 @@ describe('on a phone', () => {
 
     expect(second.session().mode).toBe('signed-out')
     expect(phone.store.entries.size).toBe(0)
+  })
+
+  describe('the reminders', () => {
+    const SET = 'cybond.reminders.live'
+
+    it('of a person go when the sign-in ends by itself', async () => {
+      const { phone, app, session } = await signedIn()
+      await app.openData().reminders!.turnOn()
+      phone.notifications.tray.add('live.a')
+      const ended = JSON.stringify({ error: 'invalid_grant' })
+      phone.server.next({ status: 400, headers: { get: () => null }, text: async () => ended })
+      jest.spyOn(phone.server, 'accepts').mockReturnValue(false)
+      await app.openData().source.getProfile()
+      await nextTick()
+      expect(session().mode).toBe('signed-out')
+      expect(phone.notifications.tray.size).toBe(0)
+      expect(phone.store.entries.has(SET)).toBe(false)
+    })
+
+    it.each(['signed out', 'demo'])('left by a person go at a start that is %s', async (how) => {
+      const phone = createFakePhone()
+      if (how === 'demo') await phone.store.setItem('cybond.session', 'demo')
+      await phone.store.setItem(SET, 'on')
+      phone.notifications.tray.add('live.a')
+      const { session, forgetReminders } = open(phone)
+      await session().restore()
+      await nextTick()
+      expect(session().mode).toBe(how === 'demo' ? 'demo' : 'signed-out')
+      expect(phone.notifications.tray.size).toBe(0)
+      expect(phone.store.entries.has(SET)).toBe(false)
+      expect(forgetReminders).toHaveBeenCalledTimes(how === 'demo' ? 0 : 1)
+    })
+
+    it('of a person stay while the keychain is locked, until they start over', async () => {
+      const phone = createFakePhone()
+      phone.secure.locked = true
+      phone.notifications.tray.add('live.a')
+      await phone.store.setItem(WEEK, 'made-up')
+      const { session } = open(phone)
+      await session().restore()
+      await nextTick()
+      expect(phone.notifications.tray.size).toBe(1)
+      session().startOver()
+      await nextTick()
+      expect(phone.notifications.tray.size).toBe(0)
+      // The next start can find that sign-in again.
+      expect(phone.store.entries.has(WEEK)).toBe(true)
+    })
+
+    it('of the demo go at the moment it is left, before it can be entered again', async () => {
+      const { session, forgetReminders } = open(createFakePhone())
+      await session().restore()
+      await session().startDemo()
+      forgetReminders.mockClear()
+      const leaving = session().leaveDemo()
+      expect(forgetReminders).toHaveBeenCalledTimes(1)
+      await leaving
+    })
+
+    it('of the demo go when a sign-in finishes in it, and at a start after that', async () => {
+      const { phone, session, forgetReminders } = await signedIn()
+      expect(forgetReminders).toHaveBeenCalled()
+      expect(session().mode).toBe('signed-in')
+      const second = open(phone)
+      second.forgetReminders.mockRejectedValue(new Error('made-up'))
+      await second.session().restore()
+      expect(second.session().mode).toBe('signed-in')
+      expect(second.forgetReminders).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('counts reads at the same time as one try', async () => {

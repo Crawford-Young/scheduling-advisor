@@ -10,7 +10,6 @@ import {
   removeFriend,
 } from '@/server/actions/friends'
 import {
-  FRIEND_ACTION_ERROR_MESSAGE,
   useFriendRequestAction,
   type FriendActionResult,
 } from '@/components/friends/use-friend-action'
@@ -37,12 +36,12 @@ export function FriendButton({
   view,
   friendshipId,
 }: FriendButtonProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+  const { isPending, error, run } = useFriendRequestAction()
   const { announcement, announce } = useAnnouncement()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
   const controlsRef = React.useRef<HTMLDivElement>(null)
-  // The view a successful press was made on: its control is about to be replaced.
+  // The view an answered press was made on: its control is about to be replaced.
   const pressedViewRef = React.useRef<FriendshipView | null>(null)
 
   function focusControl(): void {
@@ -56,9 +55,16 @@ export function FriendButton({
   })
 
   function perform(action: () => Promise<FriendActionResult>, message: string): void {
-    run(action, () => {
+    const controlLeaving = (): void => {
       pressedViewRef.current = view
-      announce(message)
+    }
+    run(action, {
+      onDone: () => {
+        controlLeaving()
+        announce(message)
+      },
+      // The alert below stays and says why.
+      onOutOfDate: controlLeaving,
     })
   }
 
@@ -165,9 +171,9 @@ export function FriendButton({
       <p role="status" className="sr-only">
         {announcement}
       </p>
-      {hasError && (
+      {error !== null && (
         <p role="alert" className="text-destructive-text text-sm">
-          {FRIEND_ACTION_ERROR_MESSAGE}
+          {error}
         </p>
       )}
     </div>

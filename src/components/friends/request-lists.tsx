@@ -11,7 +11,7 @@ import {
 import { FriendRow, friendDisplayName } from './friend-row'
 import {
   FRIEND_ACTION_ERROR_CLASS,
-  FRIEND_ACTION_ERROR_MESSAGE as ERROR_MESSAGE,
+  FRIEND_ACTION_OUT_OF_DATE_MESSAGE,
   useFriendRequestAction,
 } from './use-friend-action'
 import { useRowFocus } from './use-row-focus'
@@ -21,26 +21,26 @@ const NO_MATCHES = 'No matches.'
 
 interface RequestRowProps {
   readonly request: FriendRequestEntry
-  /** The request is answered: announce this and take the row's place. */
-  readonly onDone: (announcement: string) => void
+  /** The row is about to go: announce this and take its place. */
+  readonly onLeaving: (announcement: string) => void
 }
 
-function IncomingRequestRow({ request, onDone }: RequestRowProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+  const { isPending, error, run } = useFriendRequestAction()
   const name = friendDisplayName(request)
 
   function handleAccept(): void {
-    run(
-      () => acceptFriendRequest({ friendshipId: request.friendshipId }),
-      () => onDone(`You and ${name} are now friends.`),
-    )
+    run(() => acceptFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`You and ${name} are now friends.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   function handleDecline(): void {
-    run(
-      () => declineFriendRequest({ friendshipId: request.friendshipId }),
-      () => onDone(`Declined ${name}'s friend request.`),
-    )
+    run(() => declineFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`Declined ${name}'s friend request.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   return (
@@ -66,9 +66,9 @@ function IncomingRequestRow({ request, onDone }: RequestRowProps): React.JSX.Ele
             Decline
           </HeldButton>
         </div>
-        {hasError && (
+        {error !== null && (
           <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
-            {ERROR_MESSAGE}
+            {error}
           </p>
         )}
       </div>
@@ -76,14 +76,14 @@ function IncomingRequestRow({ request, onDone }: RequestRowProps): React.JSX.Ele
   )
 }
 
-function OutgoingRequestRow({ request, onDone }: RequestRowProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+function OutgoingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+  const { isPending, error, run } = useFriendRequestAction()
 
   function handleCancel(): void {
-    run(
-      () => cancelFriendRequest({ friendshipId: request.friendshipId }),
-      () => onDone(`Canceled your request to ${friendDisplayName(request)}.`),
-    )
+    run(() => cancelFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`Canceled your request to ${friendDisplayName(request)}.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   return (
@@ -100,9 +100,9 @@ function OutgoingRequestRow({ request, onDone }: RequestRowProps): React.JSX.Ele
         >
           Cancel
         </HeldButton>
-        {hasError && (
+        {error !== null && (
           <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
-            {ERROR_MESSAGE}
+            {error}
           </p>
         )}
       </div>
@@ -138,7 +138,7 @@ function RequestRows({ requests, onEmptied, Row, empty }: RequestRowsProps): Rea
             <Row
               key={request.friendshipId}
               request={request}
-              onDone={(message) => leaving(request.friendshipId, message)}
+              onLeaving={(message) => leaving(request.friendshipId, message)}
             />
           ))}
         </div>

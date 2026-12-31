@@ -93,6 +93,7 @@ import {
 } from '@/components/forms/save-on-current-time'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
+import { dropKeepingClock, type MovedTime } from '@/lib/calendar-shift'
 import { moveEvents, updateSeriesDay, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
@@ -432,6 +433,13 @@ function endFollowsStart(e: LibraryCalendarEvent, opening: AppCalendarEvent): bo
 function movedEnd(start: string, opening: AppCalendarEvent): string {
   const length = Date.parse(opening.end) - Date.parse(opening.start)
   return new Date(Date.parse(start) + length).toISOString()
+}
+
+/** Whether a drop leaves the event at the times its chip showed. */
+function isAt(row: Pick<AppCalendarEvent, 'start' | 'end'>, to: MovedTime): boolean {
+  return (
+    Date.parse(row.start) === Date.parse(to.startAt) && Date.parse(row.end) === Date.parse(to.endAt)
+  )
 }
 
 function sameTime(a: AppCalendarEvent, b: AppCalendarEvent): boolean {
@@ -1464,18 +1472,34 @@ export function CalendarClient({
     // rows have arrived since. A drop with no press reads the grid as it is.
     const grabbed = drawnRows.takeGrabbed()
     const drags = latest.map((e) => {
-      const startAt = new Date(e.start).toISOString()
-      const endAt = new Date(e.end).toISOString()
+      const dropped = {
+        startAt: new Date(e.start).toISOString(),
+        endAt: new Date(e.end).toISOString(),
+      }
       const row = events.find(({ id }) => id === e.id)
       const before = grabbed.get(e.id) ?? (row && drawnRows.shown(row))
-      if (before) drawnRows.drew({ ...before, start: startAt, end: endAt })
-      return { id: e.id, startAt, endAt, before }
+      if (before === undefined) return { id: e.id, ...dropped, before, isBack: false }
+      // The grid draws the drop as it reported it, until the save re-seeds it.
+      drawnRows.drew({ ...before, start: dropped.startAt, end: dropped.endAt })
+      const kept = dropKeepingClock(
+        { startAt: before.start, endAt: before.end, allDay: before.allDay },
+        dropped,
+      )
+      return { id: e.id, ...kept, before, isBack: kept !== dropped && isAt(before, kept) }
     })
+    // Let go in the row and day it was in, off its quarter hour: nothing to save
+    // or ask, only the chip to put back.
+    if (drags.every(({ isBack }) => isBack)) {
+      resyncNow()
+      return
+    }
     const [only] = drags
     const persisted = drags.length === 1 ? events.find((e) => e.id === only!.id) : undefined
     const saveMoves = (): void => {
-      const moves = drags.map(({ before, ...move }) => ({
-        ...move,
+      const moves = drags.map(({ before, id, startAt, endAt }) => ({
+        id,
+        startAt,
+        endAt,
         ...(before === undefined ? {} : { opening: timeOf(before) }),
       }))
       let written: readonly EventTime[] = []

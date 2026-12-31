@@ -15,7 +15,7 @@ interface RowFocus {
   readonly listRef: React.RefObject<HTMLDivElement | null>
   /** For the list's live region, which must be mounted before this has text. */
   readonly announcement: React.JSX.Element | null
-  /** Call when a row's action has succeeded, so the row is about to go. */
+  /** Call when a row's action was answered such that the refresh takes the row away. */
   readonly leaving: (id: string, announcement: string) => void
 }
 
