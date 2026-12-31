@@ -93,12 +93,13 @@ export function createReminderHome({ mode, phone, store }: ReminderHomeOptions):
         ...remove.map((eventId) => () => notifications.remove(mode, eventId)),
         ...set.map((reminder) => () => notifications.set(mode, reminder)),
       ]
+      let isAllDone = true
       for (const write of writes) {
         // It can be over, or turned off, since the last one.
         if (!maySet()) return
-        await tried(write())
+        if (!(await tried(write()))) isAllDone = false
       }
-      isSetSinceStart = true
+      if (isAllDone) isSetSinceStart = true
     }
 
     /** Several that wait become one, with what is loaded when its turn comes. */

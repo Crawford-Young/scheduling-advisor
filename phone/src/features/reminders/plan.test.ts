@@ -105,6 +105,13 @@ describe('what changes', () => {
     })
   })
 
+  it('leaves one alone that is right and comes in a moment, also then', () => {
+    const { fireAtMs } = reminder()
+    const again = { again: true, nowMs: fireAtMs - 5000 }
+    expect(changesFor(input([event()], again), [reminder()])).toEqual(NOTHING)
+    expect(changesFor(input([event({ title: 'Other' })], again), [reminder()]).set).toHaveLength(1)
+  })
+
   it('is the one whose text changed with the clock', () => {
     expect(changes([event()], [reminder()], { use24h: true }).set).toEqual([
       reminder({ body: 'Starts at 17:30' }),

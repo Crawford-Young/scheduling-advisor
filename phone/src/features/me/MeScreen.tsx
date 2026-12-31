@@ -66,7 +66,7 @@ export function MeScreen(): ReactElement {
   const signedIn = useSession((session) => session.mode === 'signed-in')
 
   return (
-    <NotHereYet title="Me" line="Your account and settings will show here.">
+    <NotHereYet title="Me" line="Your profile and most settings will show here.">
       <RemindersRow />
       {signedIn ? <Account /> : <Demo />}
       {version ? (

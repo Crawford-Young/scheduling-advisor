@@ -391,10 +391,13 @@ describe('an event', () => {
 
     await press(label)
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: event.id },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: event.id },
+      },
+      { dangerouslySingular: true },
+    )
     expect(screen.queryByRole('header', { name: title })).toBeNull()
   })
 })

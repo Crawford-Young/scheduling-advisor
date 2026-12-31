@@ -149,22 +149,24 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     [close],
   )
 
+  const deleting = useChangeQuestions({ onDeleted: close })
   const isFocused = useIsFocused()
-  // Of a tapped reminder. Only the calendar in front takes it, on its first drawing too.
+  // Of a tapped reminder. Only the calendar in front takes it, on its first drawing too. An open
+  // form or question comes first: what follows on it would take the place of this one.
+  const isAsking = editor !== null || deleting.stage !== null
   const toOpen = useEventToOpen(({ event }) => event)
   useEffect(() => {
-    if (toOpen === null || !isFocused) return
+    if (toOpen === null || !isFocused || isAsking) return
     setEventToOpen(null)
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPicking(false)
     onDateChange(toOpen.localDate)
     open(toOpen)
-  }, [toOpen, isFocused, onDateChange, open])
+  }, [toOpen, isFocused, isAsking, onDateChange, open])
 
   const move = useMove(loaded)
   const { placed, isLocked, sign, unsure } = move
   const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
-  const deleting = useChangeQuestions({ onDeleted: close })
   const clock = { timeZone, use24h }
 
   function add(): void {

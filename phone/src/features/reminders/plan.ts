@@ -11,6 +11,9 @@ export const MOST_AT_ONCE = 60
 
 const MS_PER_MINUTE = 60_000
 
+/** One that comes this soon is left alone when it is right: setting it again could lose it. */
+const TOO_SOON_TO_TOUCH_MS = 5_000
+
 export type LoadedWeek = Pick<LoadedSchedule, 'events' | 'timeZone' | 'to' | 'truncated'>
 
 /** What the phone knows of the calendar. */
@@ -109,7 +112,8 @@ export function changesFor(input: ReminderInput, current: readonly SetReminder[]
   return {
     set: wanted.filter((reminder) => {
       const set = held.get(reminder.eventId)
-      return again || set === undefined || !isSame(reminder, set)
+      if (set === undefined || !isSame(reminder, set)) return true
+      return again && reminder.fireAtMs - nowMs > TOO_SOON_TO_TOUCH_MS
     }),
     remove: current.map(({ eventId }) => eventId).filter((id) => !staying.has(id)),
   }

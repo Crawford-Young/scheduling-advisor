@@ -221,6 +221,20 @@ describe('a sync', () => {
     expect(phone.calls).toEqual(['list', 'set live.a', 'list'])
   })
 
+  it('sets them again until all of them could be', async () => {
+    const { phone, home, keeper } = await turnedOn()
+    await show(keeper, event('a'))
+    const next = home.open(() => true)!
+    await next.start()
+    phone.broken.add('set live.a')
+    await show(next, event('a'))
+    phone.broken.clear()
+    phone.calls.length = 0
+    await show(next, event('a'))
+    await show(next, event('a'))
+    expect(phone.calls).toEqual(['list', 'set live.a', 'list'])
+  })
+
   it('takes only the newest of those that wait', async () => {
     const { phone, keeper, names } = await turnedOn()
     keeper.follow(loaded(event('a')))

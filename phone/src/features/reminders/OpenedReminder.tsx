@@ -114,7 +114,7 @@ function Opening({ eventId, onDone }: OpeningProps): ReactElement | null {
   if (state.status === 'ready' || (!isGone && found !== undefined)) return null
   return (
     <Overlay onBack={onDone}>
-      <EventNotShown state={state} onBack={onDone} />
+      <EventNotShown title="Event" state={state} onBack={onDone} />
     </Overlay>
   )
 }

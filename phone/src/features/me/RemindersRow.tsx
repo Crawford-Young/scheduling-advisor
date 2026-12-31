@@ -18,7 +18,9 @@ function Line({ children }: { readonly children: string }): ReactElement {
 export function RemindersRow(): ReactElement | null {
   const { available, on, allowed, turnOn, turnOff } = useReminders()
   const alsoOnTheWeb = useProfile().data?.remindersEnabled === true
-  const { color } = useTheme()
+  const { color, scheme } = useTheme()
+  // White when off, in both themes: a dark one can't be seen on a dark page.
+  const offThumb = scheme === 'dark' ? 'foreground' : 'background'
   if (!available) return null
 
   const about = (): ReactNode => {
@@ -67,7 +69,7 @@ export function RemindersRow(): ReactElement | null {
           <Switch
             value={on}
             trackColor={{ false: color('input'), true: color('accent') }}
-            thumbColor={color(on ? 'accent-foreground' : 'background')}
+            thumbColor={color(on ? 'accent-foreground' : offThumb)}
           />
         </View>
       </Pressable>

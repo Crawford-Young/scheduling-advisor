@@ -101,10 +101,10 @@ async function open(): Promise<void> {
   await pass()
 }
 
-const toSession = (eventId: string): object => ({
-  pathname: '/session/[eventId]',
-  params: { eventId },
-})
+const toSession = (eventId: string): object[] => [
+  { pathname: '/session/[eventId]', params: { eventId } },
+  { dangerouslySingular: true },
+]
 
 beforeEach(() => {
   jest.useFakeTimers({ now: Date.parse(at('12:00')) })
@@ -141,7 +141,7 @@ describe('an event the phone knows', () => {
     await open()
     await tap(event.id)
 
-    expect(jest.mocked(router.navigate).mock.calls).toEqual([[toSession(event.id)]])
+    expect(jest.mocked(router.navigate).mock.calls).toEqual([toSession(event.id)])
     expect(useEventToOpen.getState().event).toBeNull()
     expect(screen.toJSON()).toBeNull()
   })
@@ -215,12 +215,12 @@ describe('an event the phone does not know', () => {
     getEvent.mockReturnValue(new Promise((resolve) => (answer = resolve)))
     await open()
     await tap(SWIM.id)
-    expect(screen.getByRole('header', { name: 'Session' })).toBeOnTheScreen()
+    expect(screen.getByRole('header', { name: 'Event' })).toBeOnTheScreen()
     expect(router.navigate).not.toHaveBeenCalled()
 
     await act(async () => answer(good(detailOf(SWIM))))
     await pass()
-    expect(jest.mocked(router.navigate).mock.calls).toEqual([[toSession('Swim')]])
+    expect(jest.mocked(router.navigate).mock.calls).toEqual([toSession('Swim')])
     expect(screen.toJSON()).toBeNull()
   })
 
@@ -286,7 +286,7 @@ describe('when the app is not there yet', () => {
     expect(screen.toJSON()).toBeNull()
 
     await pass(10_000)
-    expect(jest.mocked(router.navigate).mock.calls).toEqual([[toSession('Swim')]])
+    expect(jest.mocked(router.navigate).mock.calls).toEqual([toSession('Swim')])
   })
 
   it('opens the newest of two', async () => {
@@ -298,7 +298,7 @@ describe('when the app is not there yet', () => {
       }
     })
     await pass()
-    expect(jest.mocked(router.navigate).mock.calls).toEqual([[toSession('Swim')]])
+    expect(jest.mocked(router.navigate).mock.calls).toEqual([toSession('Swim')])
   })
 })
 
@@ -344,10 +344,10 @@ describe('over a session that is open', () => {
     await open()
   })
 
-  it('opens another session at once: the one below keeps what was typed', async () => {
+  it('opens another session at once', async () => {
     await tap(SWIM.id)
     expect(alert).not.toHaveBeenCalled()
-    expect(router.navigate).toHaveBeenCalledWith(toSession('Swim'))
+    expect(router.navigate).toHaveBeenCalledWith(...toSession('Swim'))
   })
 
   it('asks before it leaves for the calendar, once', async () => {

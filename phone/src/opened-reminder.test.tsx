@@ -1,7 +1,7 @@
 import 'react-native-gesture-handler/jestSetup'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { act, screen, userEvent } from '@testing-library/react-native'
-import { Alert } from 'react-native'
+import { Alert, BackHandler, Platform } from 'react-native'
 import { renderRouter } from 'expo-router/testing-library'
 
 import { useSession } from '@/data/session-store'
@@ -40,12 +40,13 @@ const RANGE = { from: '2027-01-03', to: '2027-01-09' }
 let first: OpenedNotification | null
 const listeners = new Set<(opened: OpenedNotification) => void>()
 
+const NOTE = 'Note (optional)'
 const wait = (ms = 200): Promise<void> => act(() => jest.advanceTimersByTimeAsync(ms))
 
-async function reminderOf(title: string): Promise<OpenedNotification> {
+async function reminderOf(title: string, nth = 0): Promise<OpenedNotification> {
   const week = await createDemoSource().getSchedule(RANGE)
   if (!week.ok) throw new Error('No week')
-  const event = week.data.events.find((one) => one.title === title && one.checkIn === null)
+  const event = week.data.events.filter((one) => one.title === title && one.checkIn === null)[nth]
   return { mode: 'demo', eventId: event!.id }
 }
 
@@ -56,8 +57,8 @@ async function openApp(): Promise<ReturnType<typeof renderRouter>> {
   return app
 }
 
-async function tap(title: string): Promise<void> {
-  const opened = await reminderOf(title)
+async function tap(title: string, nth = 0): Promise<void> {
+  const opened = await reminderOf(title, nth)
   await act(async () => listeners.forEach((listener) => listener(opened)))
   await wait()
 }
@@ -140,6 +141,70 @@ it('keeps a form that is open in the calendar, and shows the event after it', as
   expect(screen.queryByRole('header', { name: 'Call a friend' })).toBeNull()
 
   await press('Close')
+  await wait(1000)
+  expect(screen.getByRole('header', { name: 'Call a friend' })).toBeOnTheScreen()
+})
+
+it('comes back to a session that is under another, as it was left', async () => {
+  await openApp()
+  await tap('Read a chapter')
+  await userEvent.type(screen.getByLabelText(NOTE), 'Two pages')
+  await tap('Strength at home')
+  expect(screen.getByRole('header', { name: 'Strength at home' })).toBeOnTheScreen()
+
+  await tap('Read a chapter')
+  expect(screen.getByLabelText(NOTE)).toHaveDisplayValue('Two pages')
+  await userEvent.clear(screen.getByLabelText(NOTE))
+  await press('Back')
+  expect(screen.getByRole('header', { name: 'Strength at home' })).toBeOnTheScreen()
+  await press('Back')
+  expect(screen).toHavePathname('/')
+})
+
+it("asks only the session in front on Android's back", async () => {
+  jest.replaceProperty(Platform, 'OS', 'android')
+  const handlers: Parameters<typeof BackHandler.addEventListener>[1][] = []
+  jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
+    handlers.push(handler)
+    return { remove: () => void handlers.splice(handlers.indexOf(handler), 1) }
+  })
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined)
+  const goBack = async (): Promise<void> => {
+    await act(async () => void handlers.toReversed().some((handler) => handler({} as never)))
+    await wait()
+  }
+  await openApp()
+  await tap('Read a chapter')
+  await userEvent.type(screen.getByLabelText(NOTE), 'Two pages')
+  await tap('Strength at home')
+  await goBack()
+  expect(alert).not.toHaveBeenCalled()
+  expect(screen.getByLabelText(NOTE)).toHaveDisplayValue('Two pages')
+
+  await goBack()
+  expect(alert).toHaveBeenCalledWith('Leave without saving?', expect.anything(), expect.anything())
+})
+
+it('goes back to the session under the one that was checked in', async () => {
+  await openApp()
+  await tap('Read a chapter')
+  await userEvent.type(screen.getByLabelText(NOTE), 'Two pages')
+  await tap('Read a chapter', 1)
+  await userEvent.press(screen.getByRole('radio', { name: 'Did it' }))
+  await press('Save')
+  expect(screen.queryByRole('button', { name: 'Back to Today' })).toBeNull()
+  await press('Back to the other session')
+  expect(screen.getByLabelText(NOTE)).toHaveDisplayValue('Two pages')
+})
+
+it('shows the event after the one whose form was open and is saved', async () => {
+  await openApp()
+  await tap('Dentist')
+  await press('Edit')
+  await userEvent.type(screen.getByLabelText('Title'), ' visit')
+  await tap('Call a friend')
+  await press('Save')
+  await press('Change it')
   await wait(1000)
   expect(screen.getByRole('header', { name: 'Call a friend' })).toBeOnTheScreen()
 })

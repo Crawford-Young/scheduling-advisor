@@ -1,8 +1,9 @@
 import { render, screen, userEvent } from '@testing-library/react-native'
-import { Linking } from 'react-native'
+import * as ReactNative from 'react-native'
 
 import { useProfile } from '@/data/useProfile'
 import { useReminders, type Reminders } from '@/features/reminders/useReminders'
+import { colors, rgb } from '@/theme/tokens'
 
 import { RemindersRow } from './RemindersRow'
 
@@ -77,7 +78,7 @@ it('says that one can come twice when they are on in Cybond on the web, too', as
 })
 
 it('leads to the phone’s settings when only those can allow it, and says nothing else', async () => {
-  const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue()
+  const openSettings = jest.spyOn(ReactNative.Linking, 'openSettings').mockResolvedValue()
   await show({ on: true, allowed: 'no' }, true)
   expect(theSwitch()).toBeChecked()
   expect(screen.getByText(REFUSED)).toBeOnTheScreen()
@@ -88,7 +89,7 @@ it('leads to the phone’s settings when only those can allow it, and says nothi
 })
 
 it('stays quiet when the phone’s settings do not open', async () => {
-  jest.spyOn(Linking, 'openSettings').mockRejectedValue(new Error('none'))
+  jest.spyOn(ReactNative.Linking, 'openSettings').mockRejectedValue(new Error('none'))
   await show({ on: true, allowed: 'no' })
   await userEvent.press(screen.getByRole('button', { name: 'Open settings' }))
   expect(screen.getByText(REFUSED)).toBeOnTheScreen()
@@ -104,4 +105,15 @@ it('is one target of 44 points, and lets its words wrap instead of cutting them'
   }
   // The drawn switch is a picture: the row takes the press and is read out.
   expect(screen.getAllByRole('switch')).toHaveLength(1)
+})
+
+it.each([
+  ['dark', 'foreground'],
+  ['light', 'background'],
+] as const)('draws a light knob while it is off (%s)', async (scheme, token) => {
+  jest.spyOn(ReactNative, 'useColorScheme').mockReturnValue(scheme)
+  await show({})
+  expect(JSON.stringify(screen.toJSON())).toContain(
+    `"thumbTintColor":"${rgb(colors[scheme][token])}"`,
+  )
 })

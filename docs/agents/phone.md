@@ -175,6 +175,8 @@ pre-commit tasks; `just phone` checks them.
 - `reminder-keeper.ts` holds the choice and does one job at a time. Signing out goes through its `clear()`, which also removes the reminders in the tray. The demo has its own keeper (`demo-reminders.ts`), so its reminders and those of a sign-in never mix.
 - `ReminderSync` tells the keeper what is loaded. `OpenedReminder` goes to the event of a tapped reminder: a session through `way-in.ts`, anything else to the calendar with its details open. Both are mounted once in each `DataProvider`.
 - `event-to-open.ts` hands that event to the calendar, which takes it when its tab is in front. Over a session, a tap that leads to the calendar asks first, and leaves with `dismissTo`: `navigate` would put a second set of tabs on top.
+- A reminder can open a session while another one is open. `openSession` brings one that is already in the stack to the front (`dangerouslySingular`), so there is never a second screen over one kept run. A session under another keeps what was typed: it closes only itself, leaves Android's back button alone (`InFront`), and the done screen above it goes back to it.
+- A form or a question that is open in the calendar stays. The event of the reminder is shown after it.
 
 ## Changing events
 
