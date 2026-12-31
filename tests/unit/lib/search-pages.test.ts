@@ -6,7 +6,7 @@ describe('PAGE_INDEX', () => {
     expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
-      ['Cy', '/reflections'],
+      ['Chat', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
       ['Templates', '/templates'],
@@ -84,7 +84,12 @@ describe('filterPages', () => {
   })
 
   it('matches on keywords', () => {
-    expect(filterPages('conversations', PAGE_INDEX).map((p) => p.label)).toContain('Cy')
+    expect(filterPages('conversations', PAGE_INDEX).map((p) => p.label)).toContain('Chat')
+  })
+
+  it("finds Chat by its label and by the assistant's name", () => {
+    expect(filterPages('chat', PAGE_INDEX).map((p) => p.route)).toEqual(['/reflections'])
+    expect(filterPages('cy', PAGE_INDEX).map((p) => p.route)).toEqual(['/reflections'])
   })
 
   it('returns empty when nothing matches', () => {

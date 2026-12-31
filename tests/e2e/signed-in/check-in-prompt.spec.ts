@@ -244,7 +244,7 @@ test.describe('at 375px', () => {
     expect(cardBox.left).toBeGreaterThanOrEqual(0)
     expect(cardBox.right).toBeLessThanOrEqual(PHONE.width)
     expect(overlaps(cardBox, await box(page.locator(TAB_BAR)))).toBe(false)
-    // On phones the Cy tab replaces the fab, so nothing floats over the card.
+    // On phones the Chat tab replaces the fab, so nothing floats over the card.
     await expect(page.locator(FAB)).toBeHidden()
   })
 

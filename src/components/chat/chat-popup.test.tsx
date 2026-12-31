@@ -1771,7 +1771,7 @@ describe('ChatPopup', () => {
     })
   })
 
-  describe('phone width (the Cy tab replaces the fab)', () => {
+  describe('phone width (the Chat tab replaces the fab)', () => {
     const PHONE_QUERY = '(width < 48rem)'
     const originalMatchMedia = window.matchMedia
 

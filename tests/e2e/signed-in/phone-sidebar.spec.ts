@@ -16,7 +16,7 @@ const MIN_TAP_TARGET_PX = 44
 // Layout rounds to fractions of a pixel (a 44px box can measure 43.99998).
 const SUBPIXEL_PX = 0.5
 const TAB_COUNT = 5
-const TAB_LABELS = ['Calendar', 'Events', 'Cy', 'Friends', 'Me']
+const TAB_LABELS = ['Calendar', 'Events', 'Chat', 'Friends', 'Me']
 // A client navigation can wait on a cold dev compile of the next route while
 // other workers load the server: wait for the URL by state, with room.
 const NAVIGATION_TIMEOUT_MS = 30_000
@@ -108,18 +108,18 @@ test('five tabs, each at least 44px square', async ({ page }) => {
   }
 })
 
-test('a phone has no floating Cy button, and the Cy tab opens Reflections', async ({ page }) => {
+test('a phone has no floating Cy button, and the Chat tab opens Reflections', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)
   await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()
-  await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+  await page.locator(TAB_BAR).getByRole('link', { name: 'Chat' }).click()
   await expect(page).toHaveURL(/\/reflections$/, { timeout: NAVIGATION_TIMEOUT_MS })
 })
 
-test('the Cy tab opens Reflections and stays lit there and in a chat', async ({ page }) => {
+test('the Chat tab opens Reflections and stays lit there and in a chat', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)
-  const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
+  const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Chat' })
   await cyTab.click()
   // Reflections, never a chat (owner ruling): see cy-tab.spec.ts.
   await expect(page).toHaveURL(/\/reflections$/, { timeout: NAVIGATION_TIMEOUT_MS })

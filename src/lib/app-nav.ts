@@ -15,7 +15,7 @@ import {
  * The app's five primary destinations, the one list behind the sidebar, the
  * phone tab bar and the first entries of global search (company-ops#31
  * track 1b). Profile and Tokens live under Me, and phones reach Settings,
- * Templates and the daily check-in there too; Cy lands on Reflections (the conversation
+ * Templates and the daily check-in there too; Chat lands on Reflections (the conversation
  * list, owner ruling) and stays current in every chat; finding people under
  * Friends.
  */
@@ -45,10 +45,10 @@ export const APP_NAV: readonly AppNavItem[] = [
     keywords: ['habits', 'series', 'tracking', 'streaks', 'sessions', 'activities'],
   },
   {
-    label: 'Cy',
+    label: 'Chat',
     href: '/reflections',
     icon: MessageSquare,
-    keywords: ['reflections', 'chat', 'conversations', 'history'],
+    keywords: ['cy', 'reflections', 'conversations', 'history'],
   },
   {
     label: 'Friends',

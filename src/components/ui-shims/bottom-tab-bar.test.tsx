@@ -12,7 +12,7 @@ vi.mock('@/components/layout/nav-progress', () => ({
 const TABS: readonly BottomTab[] = [
   { label: 'Calendar', href: '/calendar', icon: <svg />, activePrefixes: ['/calendar'] },
   { label: 'Events', href: '/events', icon: <svg />, activePrefixes: ['/events'] },
-  { label: 'Cy', href: '/reflections', icon: <svg />, activePrefixes: ['/reflections', '/chat'] },
+  { label: 'Chat', href: '/reflections', icon: <svg />, activePrefixes: ['/reflections', '/chat'] },
   { label: 'Friends', href: '/friends', icon: <svg />, activePrefixes: ['/friends'] },
   { label: 'Me', href: '/me', icon: <svg />, activePrefixes: ['/me', '/tokens', '/settings'] },
 ]
@@ -46,8 +46,8 @@ describe('BottomTabBar', () => {
     (path) => {
       pathname = path
       render(<BottomTabBar tabs={TABS} />)
-      expect(screen.getByRole('link', { name: 'Cy' })).toHaveAttribute('aria-current', 'page')
-      const others = screen.getAllByRole('link').filter((link) => link.textContent !== 'Cy')
+      expect(screen.getByRole('link', { name: 'Chat' })).toHaveAttribute('aria-current', 'page')
+      const others = screen.getAllByRole('link').filter((link) => link.textContent !== 'Chat')
       for (const link of others) expect(link).not.toHaveAttribute('aria-current')
     },
   )
