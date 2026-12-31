@@ -160,20 +160,31 @@ const DAY_LINES: ReadonlySet<string> = new Set(
 const NEW_DAY = "It's a new day."
 const NEW_DAY_UNSAVED = `${NEW_DAY} Save this one first, then today opens.`
 
+const SHOW_TODAY = 'Show today'
+/** Beside the unsaved line, once a save of the held day was refused. */
+const SHOW_TODAY_ANYWAY = 'Show today anyway'
+/** On the day that opened after the one before it was saved. */
+const EARLIER_SAVED = 'Saved. This is the new day.'
+
 interface NewDayProps {
-  readonly unsaved: boolean
-  readonly onShowToday: () => void
+  readonly text: string | null
+  /** The button's label, or null for no button. */
+  readonly action: string | null
+  readonly onAction: () => void
 }
 
-/** Under the heading of a day that is over. */
-function NewDay({ unsaved, onShowToday }: NewDayProps): React.JSX.Element {
-  if (unsaved) return <p className="text-sm">{NEW_DAY_UNSAVED}</p>
+/** Under the heading. The line is always there, so what it comes to say is announced. */
+function NewDay({ text, action, onAction }: NewDayProps): React.JSX.Element {
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <p className="text-sm">{NEW_DAY}</p>
-      <Button type="button" variant="outline" className="min-h-11" onClick={onShowToday}>
-        Show today
-      </Button>
+    <div className={cn(text === null ? 'sr-only' : 'flex flex-wrap items-center gap-x-3 gap-y-2')}>
+      <p data-new-day aria-live="polite" className="text-sm">
+        {text}
+      </p>
+      {action !== null && (
+        <Button type="button" variant="outline" className="min-h-11" onClick={onAction}>
+          {action}
+        </Button>
+      )}
     </div>
   )
 }
@@ -554,7 +565,9 @@ export function DayCheckIn({
   const unsureRef = React.useRef(false)
   // Something here is unsaved, or being saved: a read of the next day waits.
   const [unsaved, setUnsaved] = React.useState(false)
-  const held = unsure || (unsaved && readNow.date !== lastRead.reflection.date)
+  // "Show today anyway" was pressed: the next read opens over what is unsaved.
+  const [leaving, setLeaving] = React.useState(false)
+  const held = unsure || (unsaved && !leaving && readNow.date !== lastRead.reflection.date)
   const pageRead: PageRead = held
     ? lastRead
     : { reflection: readNow, fields: fieldsNow, note: noteNow }
@@ -571,11 +584,15 @@ export function DayCheckIn({
   const [unread, setUnread] = React.useState<Unread>(NOTHING_UNREAD)
   const dayOpened = lastRead.reflection.date !== reflection.date
   if (lastRead.reflection !== reflection) {
+    const dropped = leaving && dayOpened
     setLastRead(pageRead)
+    setLeaving(false)
     setDrafts(
-      keptParts(drafts, storedParts(lastRead, unread), storedParts(pageRead, NOTHING_UNREAD)),
+      dropped
+        ? {}
+        : keptParts(drafts, storedParts(lastRead, unread), storedParts(pageRead, NOTHING_UNREAD)),
     )
-    setMeasureDrafts(keptMeasures(measureDrafts, lastRead, unread, pageRead))
+    setMeasureDrafts(dropped ? {} : keptMeasures(measureDrafts, lastRead, unread, pageRead))
     setUnread(NOTHING_UNREAD)
   }
   const stored = storedParts(pageRead, unread)
@@ -605,6 +622,11 @@ export function DayCheckIn({
   const [noteDirty, setNoteDirty] = React.useState(false)
   const noteField = React.useRef<DayNoteFieldHandle>(null)
 
+  // The date of a day saved here once it was over: the day that opens next says so.
+  const [savedPast, setSavedPast] = React.useState<string | null>(null)
+  // The last save sent from a day that is over failed: it may never be taken.
+  const [refusedPast, setRefusedPast] = React.useState(false)
+
   // A new day starts with nothing saved, raised or opened here.
   if (dayOpened) {
     setSavedHere(false)
@@ -614,24 +636,45 @@ export function DayCheckIn({
   }
 
   const { date } = reflection
-  const localToday = useLocalToday(date)
-  // The browser counts midnights; a read that came and is held names a day too.
-  const age = Math.max(daysBefore(date, localToday), daysBefore(date, readNow.date))
+  // The browser counts midnights since the last read, held or shown.
+  const age = daysBefore(date, useLocalToday(readNow.date, readNow))
   const words = WORDS_BY_AGE[Math.min(age, WORDS_BY_AGE.length - 1)]!
   const isPast = age > 0
   const headingRef = React.useRef<HTMLHeadingElement>(null)
-  // "Show today" goes with the day it opens, so focus goes on to the heading.
-  const showTodayPressed = React.useRef(false)
+  // The button that opened today, or saved the day before it, can go with that
+  // day, so focus goes on to the heading.
+  const pressedOnPast = React.useRef(false)
   React.useEffect(() => {
-    if (isPast || !showTodayPressed.current) return
-    showTodayPressed.current = false
+    if (isPast || !pressedOnPast.current) return
+    pressedOnPast.current = false
     if (focusFell()) headingRef.current!.focus()
   }, [isPast])
 
-  function showToday(): void {
-    showTodayPressed.current = true
+  function readAgain(): void {
     React.startTransition(() => router.refresh())
   }
+
+  function showToday(): void {
+    pressedOnPast.current = true
+    readAgain()
+  }
+
+  /** Opens today over what is unsaved here, which was refused. */
+  function showTodayAnyway(): void {
+    pressedOnPast.current = true
+    setLeaving(true)
+    setSavedPast(null)
+    if (!held) readAgain()
+  }
+
+  /** A save landed on a day that is over: today opens with the next read. */
+  function pastSaved(): void {
+    if (!isPast) return
+    pressedOnPast.current = true
+    setSavedPast(date)
+    setRefusedPast(false)
+  }
+
   function ratingOf(edit: RatingEdit | null): DayRating | null {
     return edit !== null && edit.date === date ? edit.value : reflection.rating
   }
@@ -669,6 +712,10 @@ export function DayCheckIn({
     editable.some((e) => Object.keys(changesOf(e)).length > 0 || measuresDirty(e))
   const unsavedNow = dirty || pending || noteSaving
   if (unsavedNow !== unsaved) setUnsaved(unsavedNow)
+  if (refusedPast && !isPast) setRefusedPast(false)
+  const earlierSaved = savedPast !== null && savedPast !== date
+  // Said once: the first change on the new day ends it.
+  if (earlierSaved && !dayOpened && (dirty || savedHere)) setSavedPast(null)
   // Read only when nothing is changed: what is shown is then what is stored.
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => shownFor(e).answer !== null)
@@ -678,6 +725,16 @@ export function DayCheckIn({
     DAY_LINES.has(error.text) &&
     error.text !== words.nothingAnswered &&
     error.text !== words.nothingRated
+  const newDayText = ((): string | null => {
+    if (unsure) return null
+    if (isPast) return dirty ? NEW_DAY_UNSAVED : NEW_DAY
+    return earlierSaved ? EARLIER_SAVED : null
+  })()
+  const newDayAction = ((): string | null => {
+    if (!isPast || unsure) return null
+    if (!dirty) return SHOW_TODAY
+    return refusedPast && !pending && !noteSaving ? SHOW_TODAY_ANYWAY : null
+  })()
   const shownError = unsure || staleLine || (dirty && error?.text === NOTHING_NEW) ? null : error
 
   function showError(
@@ -893,12 +950,14 @@ export function DayCheckIn({
           ? null
           : { eventId: failure.eventId, measureId: failure.measureId },
       )
+      setRefusedPast(isPast)
       return false
     }
     setSavedHere(true)
     setError(null)
     // Not every write reads the page again, and today opens once this is saved.
-    if (isPast) React.startTransition(() => router.refresh())
+    pastSaved()
+    if (isPast) readAgain()
     return true
   }
 
@@ -947,9 +1006,14 @@ export function DayCheckIn({
   function noteSaveLanded(failure: string | null): void {
     noteSavingRef.current = false
     setNoteSaving(false)
-    if (failure !== null) return showError(failure)
+    if (failure !== null) {
+      showError(failure)
+      setRefusedPast(isPast)
+      return
+    }
     setNoteStatus(NOTE_SAVED)
     setError(null)
+    pastSaved()
   }
 
   const answerCounts = reflection.events.reduce<AnswerCounts>(
@@ -969,7 +1033,11 @@ export function DayCheckIn({
         {words.headingPrefix}
         {reflection.dayLabel}
       </h2>
-      {isPast && !unsure && <NewDay unsaved={dirty} onShowToday={showToday} />}
+      <NewDay
+        text={newDayText}
+        action={newDayAction}
+        onAction={dirty ? showTodayAnyway : showToday}
+      />
       {reflection.events.length === 0 ? (
         <p className="text-muted-foreground text-sm">{words.noEvents}</p>
       ) : (

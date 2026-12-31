@@ -527,8 +527,10 @@ describe('the save bar', () => {
     await user.type(screen.getByLabelText('Username'), 'x')
     await save(user)
 
-    // One line for the whole press, not the other call's refusal as well.
-    expect(within(bar()!).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    // The other call was answered, so its refusal is shown as well.
+    const [unsure, refused] = within(bar()!).getAllByRole('alert')
+    expect(unsure).toHaveTextContent(UNSURE_SAVE)
+    expect(refused).toHaveTextContent("That username isn't available.")
     expect(screen.getByLabelText('Name')).toHaveValue('Ada Lovelace!')
     await save(user)
     screen.getByRole('button', { name: 'Save' }).focus()

@@ -311,9 +311,9 @@ export function SettingsForm({
           ? settleCalendarDraft(prev.calendar, sent.calendar, storedCalendar)
           : prev.calendar,
       }))
-      // One unclear call makes the whole save unclear, so its notice stands alone.
+      // One unclear call makes the whole save unclear; a part that was refused still says so.
       setUnsure(unclear)
-      setErrors(unclear ? {} : failed)
+      setErrors(failed)
       if (!noticed && !unclear && Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the
       // saved values. A refresh is a programmatic navigation, so it runs in a

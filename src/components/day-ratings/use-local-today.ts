@@ -22,19 +22,22 @@ function browserDate(): string {
 interface Start {
   readonly today: string
   readonly browser: string
+  readonly read: unknown
 }
 
 /**
  * `today` (the server's local date) moved on by the local midnights passed
  * since it arrived: checked at each midnight and whenever the tab shows again,
- * as a sleeping device runs no timers. It never goes back.
+ * as a sleeping device runs no timers. It never goes back, except to a new
+ * `read` of the page (any value that differs per read): the server has then said
+ * again which day it is.
  */
-export function useLocalToday(today: string): string {
-  const [start, setStart] = React.useState<Start>(() => ({ today, browser: browserDate() }))
+export function useLocalToday(today: string, read?: unknown): string {
+  const [start, setStart] = React.useState<Start>(() => ({ today, browser: browserDate(), read }))
   const [browser, setBrowser] = React.useState(start.browser)
   let from = start
-  if (from.today !== today) {
-    from = { today, browser: browserDate() }
+  if (from.today !== today || from.read !== read) {
+    from = { today, browser: browserDate(), read }
     setStart(from)
     setBrowser(from.browser)
   }

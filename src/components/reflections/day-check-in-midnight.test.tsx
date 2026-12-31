@@ -6,6 +6,7 @@ import { DayCheckIn } from './day-check-in'
 
 const refreshMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
+const rateMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
@@ -15,7 +16,10 @@ vi.mock('@/server/actions/day-reflection', () => ({
   saveDayCheckInChanges: (input: unknown) => saveMock(input),
   startReflectionChat: vi.fn(),
 }))
-vi.mock('@/server/actions/day-ratings', () => ({ setDayRating: vi.fn(), clearDayRating: vi.fn() }))
+vi.mock('@/server/actions/day-ratings', () => ({
+  setDayRating: (input: unknown) => rateMock(input),
+  clearDayRating: vi.fn(),
+}))
 vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const WALK: DayReflectionEvent = {
@@ -73,6 +77,7 @@ describe('DayCheckIn left open past midnight', () => {
     vi.setSystemTime(new Date(2026, 11, 30, 23, 0))
     refreshMock.mockReset()
     saveMock.mockReset().mockResolvedValue({ data: { savedAt: '2026-12-31T00:00:00.000Z' } })
+    rateMock.mockReset().mockResolvedValue({ data: { rating: 4 } })
     window.localStorage.setItem(DAY_EVENTS_OPEN_STORAGE_KEY, '1')
   })
 
@@ -173,5 +178,189 @@ describe('DayCheckIn left open past midnight', () => {
     await press('Save check-in')
     expect(heading()).toHaveTextContent('Yesterday · Wednesday, December 30')
     expect(screen.getByRole('alert')).toHaveTextContent('Too many requests')
+  })
+
+  it('says the earlier day is saved once today opens after a save, until something new is chosen', async () => {
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    rerender(card(THURSDAY))
+    await press('Save check-in')
+
+    const line = screen.getByText('Saved. This is the new day.')
+    expect(line).toHaveAttribute('aria-live', 'polite')
+    fireEvent.click(screen.getByRole('radio', { name: 'Rate today 4 of 5' }))
+    expect(screen.queryByText('Saved. This is the new day.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Clear/ }))
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    expect(screen.queryByText('Saved. This is the new day.')).toBeNull()
+  })
+
+  it('moves focus to the heading when the button that saved the note goes with its day', async () => {
+    const rated = { ...WEDNESDAY, rating: 4 as const }
+    const { rerender } = render(card(rated))
+    midnights(1)
+    fireEvent.change(screen.getByLabelText('Note for yesterday (optional)'), {
+      target: { value: 'Long walk' },
+    })
+    rerender(card(THURSDAY))
+    const button = screen.getByRole('button', { name: 'Save note' })
+    button.focus()
+    await press('Save note')
+
+    expect(rateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ date: '2026-12-30', note: 'Long walk' }),
+    )
+    expect(heading()).toHaveTextContent('Today · Thursday, December 31')
+    expect(heading()).toHaveFocus()
+    expect(screen.getByText('Saved. This is the new day.')).toBeInTheDocument()
+  })
+
+  it('offers today anyway when the held day cannot be saved, and drops what was chosen', async () => {
+    saveMock.mockResolvedValue({ error: 'Event not found' })
+    const both = { ...THURSDAY, events: [WALK] }
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    expect(screen.queryByRole('button', { name: 'Show today anyway' })).toBeNull()
+    rerender(card(both))
+    expect(screen.queryByRole('button', { name: 'Show today anyway' })).toBeNull()
+    await press('Save check-in')
+    expect(screen.getByRole('alert')).toHaveTextContent('Event not found')
+
+    screen.getByRole('button', { name: 'Show today anyway' }).focus()
+    await press('Show today anyway')
+
+    expect(heading()).toHaveTextContent('Today · Thursday, December 31')
+    expect(heading()).toHaveFocus()
+    expect(screen.getByRole('radio', { name: 'Did' })).not.toBeChecked()
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(screen.queryByText('Saved. This is the new day.')).toBeNull()
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+  })
+
+  it('reads the page for today anyway only on a press, and keeps the choice until it comes', async () => {
+    saveMock.mockResolvedValue({ error: 'Too many requests' })
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    await press('Save check-in')
+    // A read by itself could leave the page, and what was chosen with it.
+    expect(refreshMock).not.toHaveBeenCalled()
+    await press('Show today anyway')
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('radio', { name: 'Did' })).toBeChecked()
+
+    rerender(card({ ...THURSDAY, events: [WALK] }))
+    expect(heading()).toHaveTextContent('Today · Thursday, December 31')
+    expect(screen.getByRole('radio', { name: 'Did' })).not.toBeChecked()
+  })
+
+  it('keeps the choice when today anyway finds it is still the same day', async () => {
+    saveMock.mockResolvedValue({ error: 'Too many requests' })
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    await press('Save check-in')
+    await press('Show today anyway')
+    rerender(card({ ...WEDNESDAY }))
+    expect(heading()).toHaveTextContent('Today · Wednesday, December 30')
+    expect(screen.getByRole('radio', { name: 'Did' })).toBeChecked()
+
+    // The press is spent: the next day waits again.
+    midnights(1)
+    rerender(card(THURSDAY))
+    expect(heading()).toHaveTextContent('Yesterday · Wednesday, December 30')
+  })
+
+  it('opens today by itself when a later try lands', async () => {
+    saveMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    await press('Save check-in')
+    rerender(card(THURSDAY))
+    await press('Save check-in')
+    expect(heading()).toHaveTextContent('Today · Thursday, December 31')
+    expect(screen.queryByRole('button', { name: /Show today/ })).toBeNull()
+  })
+
+  it('does not offer today anyway for a line raised before midnight, or one with nothing sent', async () => {
+    const { rerender } = render(card())
+    await press('Save check-in')
+    answer()
+    midnights(1)
+    rerender(card(THURSDAY))
+    expect(screen.queryByRole('button', { name: /Show today/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Did' }))
+    expect(screen.queryByRole('button', { name: 'Show today anyway' })).toBeNull()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('offers today anyway after a refused note, but not while the note is being saved', async () => {
+    rateMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const { rerender } = render(card({ ...WEDNESDAY, rating: 4 }))
+    midnights(1)
+    fireEvent.change(screen.getByLabelText('Note for yesterday (optional)'), {
+      target: { value: 'Long walk' },
+    })
+    await press('Save note')
+    rerender(card(THURSDAY))
+    expect(screen.getByRole('button', { name: 'Show today anyway' })).toBeInTheDocument()
+
+    let land: (result: unknown) => void = () => undefined
+    rateMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+    await press('Save note')
+    expect(screen.queryByRole('button', { name: 'Show today anyway' })).toBeNull()
+    await act(async () => land({ data: { rating: 4 } }))
+    expect(heading()).toHaveTextContent('Today · Thursday, December 31')
+  })
+
+  it('forgets a refusal once the page says it is still the same day', async () => {
+    saveMock.mockResolvedValue({ error: 'Too many requests' })
+    const { rerender } = render(card())
+    answer()
+    midnights(1)
+    await press('Save check-in')
+    rerender(card({ ...WEDNESDAY }))
+    expect(heading()).toHaveTextContent('Today · Wednesday, December 30')
+    midnights(1)
+    rerender(card(THURSDAY))
+    expect(screen.queryByRole('button', { name: /Show today/ })).toBeNull()
+  })
+
+  it('goes back to today when the page is read again and it is still the same day', async () => {
+    const { rerender } = render(card())
+    midnights(1)
+    await press('Show today')
+    rerender(card({ ...WEDNESDAY }))
+
+    expect(heading()).toHaveTextContent('Today · Wednesday, December 30')
+    expect(screen.queryByText("It's a new day.")).toBeNull()
+    midnights(1)
+    expect(heading()).toHaveTextContent('Yesterday · Wednesday, December 30')
+  })
+
+  it('says nothing of a new day when a note is saved and it is still the same day', async () => {
+    const rated = { ...WEDNESDAY, rating: 4 as const }
+    const { rerender } = render(card(rated))
+    midnights(1)
+    fireEvent.change(screen.getByLabelText('Note for yesterday (optional)'), {
+      target: { value: 'Long walk' },
+    })
+    await press('Save note')
+    rerender(card({ ...rated }))
+    expect(heading()).toHaveTextContent('Today · Wednesday, December 30')
+    expect(screen.queryByText('Saved. This is the new day.')).toBeNull()
+  })
+
+  it('announces the new day from a line that was there before midnight', () => {
+    render(card())
+    const line = document.querySelector('[data-new-day]')!
+    expect(line).toBeEmptyDOMElement()
+    midnights(1)
+    expect(line).toHaveTextContent("It's a new day.")
+    expect(line).toHaveAttribute('aria-live', 'polite')
   })
 })
