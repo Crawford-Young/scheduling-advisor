@@ -135,7 +135,8 @@ describe('the shapes built from a whole row', () => {
   const OWNER = 'owner-1'
   const VIEWER = 'viewer-1'
   const AT = new Date('2027-01-06T12:00:00Z')
-  const MARKED: EventRowDb = {
+  // Cast: the type refuses the import's marks, which only a read of the bare table has.
+  const MARKED = {
     id: 'e1',
     userId: OWNER,
     seriesId: 's1',
@@ -164,7 +165,7 @@ describe('the shapes built from a whole row', () => {
     reminderSentAt: null,
     createdAt: AT,
     updatedAt: AT,
-  }
+  } as unknown as EventRowDb
   // Where the session came from (migration 0072) is as private as the two marks.
   const PRIVATE_NAMES = new RegExp(`${MARK_NAMES.source}|importKeys|importDay|google-series-1`, 'g')
   const marksIn = (value: unknown): readonly string[] =>

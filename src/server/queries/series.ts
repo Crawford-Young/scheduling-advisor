@@ -1,8 +1,9 @@
 import { db } from '@/db'
 import { eventSeries } from '@/db/schema'
+import { SERIES_ROW_COLUMNS, type SeriesRow } from '@/server/row-columns'
 import { and, eq } from 'drizzle-orm'
 
-export type SeriesRowDb = (typeof eventSeries)['$inferSelect']
+export type SeriesRowDb = SeriesRow
 
 /**
  * All `event_series` rows owned by `userId` — tracked (habits) and untracked.
@@ -12,7 +13,7 @@ export type SeriesRowDb = (typeof eventSeries)['$inferSelect']
  * the chat context).
  */
 export async function getSeriesForUser(userId: string): Promise<SeriesRowDb[]> {
-  return db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+  return db.select(SERIES_ROW_COLUMNS).from(eventSeries).where(eq(eventSeries.userId, userId))
 }
 
 /**
@@ -26,7 +27,7 @@ export async function getSeriesByIdForUser(
   id: string,
 ): Promise<SeriesRowDb | null> {
   const [row] = await db
-    .select()
+    .select(SERIES_ROW_COLUMNS)
     .from(eventSeries)
     .where(and(eq(eventSeries.userId, userId), eq(eventSeries.id, id)))
     .limit(1)

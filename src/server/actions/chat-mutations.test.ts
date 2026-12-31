@@ -18,6 +18,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { insert: mockInsert, select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: { id: 'events.id', userId: 'events.userId' },
   calendarPrefs: {
     userId: 'calendarPrefs.userId',
@@ -26,6 +27,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
 

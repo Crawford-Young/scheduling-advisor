@@ -21,6 +21,7 @@ import {
 import { isStricter, LOOSEST_FIRST } from '@/lib/sharing-strictness'
 import { markedByHand } from '@/server/core/sharing-by-hand'
 import { RDATE_ETAG } from '@/server/google-import/plan'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The sharing a person chooses for one session of a series Google Calendar
@@ -32,7 +33,6 @@ import { SERIES_STAMP } from '@/server/series-stamp'
 // statement alone. Every read is before the save's first write.
 
 type SeriesRow = typeof eventSeries.$inferSelect
-type EventRow = typeof events.$inferSelect
 
 /** The sharing fields a save sends for the sessions it names. */
 export interface SentSharing {
@@ -581,7 +581,9 @@ export function withChoices(
   where: SQL | undefined,
   writes: ChoiceWrites,
 ) {
-  const saved = db.$with(SAVED).as(db.update(events).set(set).where(where).returning())
+  const saved = db
+    .$with(SAVED)
+    .as(db.update(events).set(set).where(where).returning(EVENT_ROW_COLUMNS))
   return db
     .with(saved, ...choiceStatements(writes))
     .select()
@@ -610,7 +612,7 @@ export async function saveSessionsFor(
 ): Promise<EventRow[]> {
   const set = { ...save.set, ...markedByHand(save.set, blocksChanged) }
   const writes = sent && (await chosenSharing(userId, ids, sent, now))
-  if (writes === null) return db.update(events).set(set).where(where).returning()
+  if (writes === null) return db.update(events).set(set).where(where).returning(EVENT_ROW_COLUMNS)
   const [, rows] = await db.batch([stampChosenSeries(writes), withChoices(set, where, writes)])
   return rows
 }

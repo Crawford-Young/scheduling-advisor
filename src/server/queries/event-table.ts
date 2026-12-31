@@ -12,6 +12,7 @@ import {
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
+import { EVENT_ROW_COLUMNS, SERIES_ROW_COLUMNS } from '@/server/row-columns'
 import {
   outerSeriesFamily,
   seriesFamilyOf,
@@ -285,7 +286,7 @@ export async function getEventTable(
       .where(eventWhere)
   const upcomingRows = (): Promise<EventRowDb[]> =>
     db
-      .select()
+      .select(EVENT_ROW_COLUMNS)
       .from(events)
       .where(and(eventWhere, upcoming))
       .orderBy(
@@ -296,7 +297,7 @@ export async function getEventTable(
   const recurringRows = (): Promise<Omit<SeriesTableEntry, 'kind'>[]> =>
     db
       .select({
-        series: eventSeries,
+        series: SERIES_ROW_COLUMNS,
         nextStart: nextStart.mapWith(events.startAt).as('next_start'),
         nextAllDayEnd: nextAllDayEnd.mapWith(events.endAt).as('next_all_day_end'),
       })
@@ -363,13 +364,13 @@ export async function getEventTable(
     pastSeriesIds.length === 0
       ? []
       : db
-          .select()
+          .select(SERIES_ROW_COLUMNS)
           .from(eventSeries)
           .where(and(eq(eventSeries.userId, userId), inArray(eventSeries.id, pastSeriesIds))),
     pastEventIds.length === 0
       ? []
       : db
-          .select()
+          .select(EVENT_ROW_COLUMNS)
           .from(events)
           .where(and(eq(events.userId, userId), inArray(events.id, pastEventIds))),
     readWeekCounts(userId, shownSeriesIds, timeZone),

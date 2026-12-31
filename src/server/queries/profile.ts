@@ -1,6 +1,7 @@
 import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 import { and, eq, gt, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
 import { allDaySpanIn, type AllDaySpan } from '@/lib/all-day-span'
 import { dropMarks } from '@/lib/edited-marks'
@@ -125,7 +126,7 @@ export async function searchUsers(
   }))
 }
 
-type EventRowDb = typeof events.$inferSelect
+type EventRowDb = EventRow
 
 /** A checklist item as another viewer sees it: no item id. */
 export interface SharedChecklistItem {
@@ -388,7 +389,7 @@ async function resolveWeekEvents(
   if (!isOwner) conditions.push(ne(events.visibility, 'private'))
 
   const rows = await db
-    .select()
+    .select(EVENT_ROW_COLUMNS)
     .from(events)
     .where(and(...conditions))
 

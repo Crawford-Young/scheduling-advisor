@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getTableColumns, sql as sqlTag } from 'drizzle-orm'
-import { PgDialect, type PgTable } from 'drizzle-orm/pg-core'
-import { events, eventSeries } from '@/db/schema'
+import { sql as sqlTag } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { DEFAULT_EVENTS_VIEW, EVENTS_GROUP_LIMIT, type EventsView } from '@/lib/events-view'
+import { EVENT_ROW_COLUMNS, SERIES_ROW_COLUMNS } from '@/server/row-columns'
 import { zoneClock } from '@/server/zone-clock'
 
 // The query runs through a real drizzle query builder over the pg-proxy
@@ -48,9 +48,12 @@ const FAMILY = String.raw`\(with recursive "family"\("id"\) as \(select "event_s
 /** Each series of a family probed on its own, so each read takes one index row (#208). */
 const MEMBER = String.raw`from "events" as "e" where "e"."user_id" = \$\d+ and "e"."series_id" = "f"."id"`
 
-/** A row as the driver returns it: values in the table's column order. */
-function driverRow(table: PgTable, values: Record<string, unknown>): unknown[] {
-  return Object.keys(getTableColumns(table)).map((key) => values[key] ?? null)
+/** A row as the driver returns it: values in the order the query selects the columns. */
+function driverRow(
+  columns: typeof EVENT_ROW_COLUMNS | typeof SERIES_ROW_COLUMNS,
+  values: Record<string, unknown>,
+): unknown[] {
+  return Object.keys(columns).map((key) => values[key] ?? null)
 }
 
 function seriesRow(id: string, title: string): Record<string, unknown> {
@@ -136,7 +139,7 @@ function serve(data: FakeData): void {
     }
     if (sql.includes('"next_start"')) {
       return (data.recurring ?? []).map(([row, next, allDayEnd]) => [
-        ...driverRow(eventSeries, row),
+        ...driverRow(SERIES_ROW_COLUMNS, row),
         next?.toISOString() ?? null,
         allDayEnd?.toISOString() ?? null,
       ])
@@ -159,13 +162,13 @@ function serve(data: FakeData): void {
       ])
     }
     if (sql.includes('from "event_series"')) {
-      return (data.pastSeries ?? []).map((row) => driverRow(eventSeries, row))
+      return (data.pastSeries ?? []).map((row) => driverRow(SERIES_ROW_COLUMNS, row))
     }
     if (isUpcomingRows({ sql, params, method: 'all' })) {
-      return (data.upcoming ?? []).map((row) => driverRow(events, row))
+      return (data.upcoming ?? []).map((row) => driverRow(EVENT_ROW_COLUMNS, row))
     }
     if (sql.includes('from "events"')) {
-      return (data.pastEvents ?? []).map((row) => driverRow(events, row))
+      return (data.pastEvents ?? []).map((row) => driverRow(EVENT_ROW_COLUMNS, row))
     }
     throw new Error(`unexpected query: ${sql}`)
   }

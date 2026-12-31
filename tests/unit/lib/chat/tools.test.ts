@@ -27,6 +27,7 @@ vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 // The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
 vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -43,6 +44,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),

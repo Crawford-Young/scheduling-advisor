@@ -13,6 +13,7 @@ type Predicate = (row: Row) => boolean
 const { table } = vi.hoisted(() => ({ table: { rows: [] as Row[], read: [] as Row[] } }))
 
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   users: {},
   events: {
     userId: 'userId',
@@ -23,6 +24,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq:
     (col: string, val: unknown): Predicate =>
     (row) =>

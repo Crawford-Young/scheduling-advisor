@@ -66,6 +66,7 @@ vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
 }))
 
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),

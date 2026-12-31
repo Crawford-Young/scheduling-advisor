@@ -31,15 +31,10 @@ import { DEFAULT_TIME_ZONE } from '@/lib/series-generation'
 import { TIME_CHANGED_ELSEWHERE, type EventTime } from '@/lib/time-changed'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { getAppEventFor } from '@/server/core/app-reads'
-import {
-  createEventFor,
-  deleteEventFor,
-  INSERT_FAILED,
-  updateEventFor,
-  type EventRow,
-} from '@/server/core/events'
+import { createEventFor, deleteEventFor, INSERT_FAILED, updateEventFor } from '@/server/core/events'
 import { SINGLE_ROW_LIMIT } from '@/server/core/read-rows'
 import { countKeptFixedOccurrencesFor, deleteSeriesFor } from '@/server/core/series'
+import type { EventRow } from '@/server/row-columns'
 import { addedAtDeleteFor } from '@/server/core/series-added-delete'
 import {
   NOT_IN_SERIES,

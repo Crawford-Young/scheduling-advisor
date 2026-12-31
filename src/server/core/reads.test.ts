@@ -206,6 +206,11 @@ vi.mock('@/db/schema', () => ({
   dayRatings: fake.table('dayRatings'),
   eventSeries: fake.table('eventSeries'),
 }))
+// No list: the fake then answers a stored row whole.
+vi.mock('@/server/row-columns', () => ({
+  EVENT_ROW_COLUMNS: undefined,
+  SERIES_ROW_COLUMNS: undefined,
+}))
 vi.mock('drizzle-orm', () => {
   const compare = (op: string) => (col: Column, val: unknown) => ({ op, col, val })
   const group =

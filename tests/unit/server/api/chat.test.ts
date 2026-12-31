@@ -46,6 +46,7 @@ vi.mock('@/db', () => ({
 vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/server/chat-series-changes', () => ({ listWeekSeries: async () => [] }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   users: {},
   messages: {},
   conversations: { model: {} },
@@ -143,6 +144,7 @@ vi.mock('@/server/queries/cy-goals', () => ({
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq: vi.fn(),
   ne: vi.fn(),
   desc: vi.fn(),
