@@ -796,3 +796,33 @@ describe('what a Retry reads as changed since the question', () => {
     expect((await savedRule(alone))?.id).toBe(alone)
   })
 })
+
+describe('which later part goes by a merge', () => {
+  /** Whether the series `id` is on the calendar after a sync that lists it. */
+  const comesIn = async (id: string, iCalUID: string): Promise<boolean> => {
+    await sync([walk, item({ ...DAILY, id, iCalUID, summary: 'Later' }, at(1, 30))])
+    return (await standing()).series.some(({ title }) => title === 'Later')
+  }
+
+  it('is told by the id Google gives it, never by its iCalUID', async () => {
+    await merge(google, own)
+    expect(await comesIn('other0001', `${MASTER}_R20990101@google.com`)).toBe(true)
+  })
+
+  it('is no other series whose iCalUID looks like a part of the merged one', async () => {
+    await sync([item({ ...DAILY, id: 'class0001', iCalUID: 'class_R10000001@vendor.example' })])
+    const classId = (
+      await db
+        .select({ id: googleEventLinks.seriesId })
+        .from(googleEventLinks)
+        .where(eq(googleEventLinks.googleEventId, 'class0001'))
+    )[0]!.id!
+    await merge(classId, own)
+    expect(await comesIn('class0002', 'class_R10000002@vendor.example')).toBe(true)
+  })
+
+  it('still is the one with the id of the merged series', async () => {
+    await merge(google, own)
+    expect(await comesIn(`${MASTER}_R20990101`, 'any@vendor.example')).toBe(false)
+  })
+})

@@ -104,24 +104,30 @@ describe('withoutMergedParts', () => {
     expect(proxy.params).toEqual(['untouched'])
   })
 
+  it('reads no part from an iCalUID', async () => {
+    proxy.params = ['untouched']
+    const items = [later('class', { iCalUID: 'walk_R20990105T060000@google.com' })]
+    expect(await withoutMergedParts(USER, items)).toBe(items)
+    expect(proxy.params).toEqual(['untouched'])
+  })
+
   it.each([
-    ['merged', [['walk', 'walk@google.com', MERGED_ETAG]], []],
-    ['merged, known by its id alone', [['walk', null, MERGED_ETAG]], []],
-    ['followed', [['walk', 'walk@google.com', '"1"']], [first, next]],
+    ['merged', [['walk', MERGED_ETAG]], []],
+    ['followed', [['walk', '"1"']], [first, next]],
     ['unknown', [], [first, next]],
     [
       'merged, with a followed part after it',
       [
-        ['walk', null, MERGED_ETAG],
-        ['walk_R20990105T060000', null, '"1"'],
+        ['walk', MERGED_ETAG],
+        ['walk_R20990105T060000', '"1"'],
       ],
       [first, next],
     ],
     [
       'followed, with a merged part after it',
       [
-        ['walk_R20990107T060000', null, MERGED_ETAG],
-        ['walk', null, '"1"'],
+        ['walk_R20990107T060000', MERGED_ETAG],
+        ['walk', '"1"'],
       ],
       [first],
     ],

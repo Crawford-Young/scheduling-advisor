@@ -320,13 +320,14 @@ export function mergedImportRows(userId: string): SQL {
 }
 
 // "This and following" in Google ends a series and gives its later part a new
-// id and iCalUID: the first ones with `_R<date or instant>` added, and a cut of
-// a later part may add another. The database strips the same suffixes.
-const LATER_PART = '(_R[0-9]{8}(T[0-9]{6}Z?)?)+'
-const LATER_PART_AT = new RegExp(`${LATER_PART}(?=@|$)`)
+// id: the first one with `_R<date or instant>` added, and a cut of a later part
+// may add another. Only Google writes an event's id. An iCalUID comes from
+// whoever sent the event and may end the same way, so it names no part.
+const LATER_PART = '(_R[0-9]{8}(T[0-9]{6}Z?)?)+$'
+const LATER_PART_AT = new RegExp(LATER_PART)
 
 interface SeriesPart {
-  /** The id or iCalUID the parts of one series in Google share. */
+  /** The id the parts of one series in Google share. */
   readonly base: string
   /** When this part begins, as Google writes it; empty for the first part. */
   readonly from: string
@@ -337,11 +338,8 @@ function partOf(id: string): SeriesPart {
   return { base: id.replace(LATER_PART_AT, ''), from: suffix.slice(suffix.lastIndexOf('R') + 1) }
 }
 
-/** The names of a later part `item` is, or is an instance of: its own id names only the first part. */
-const laterPartIds = (item: GoogleEvent): string[] =>
-  [item.recurringEventId ?? item.id, item.iCalUID].filter(
-    (id): id is string => typeof id === 'string' && LATER_PART_AT.test(id),
-  )
+/** The id of the series `item` is, or is an instance of. */
+const seriesIdOf = (item: GoogleEvent): string => item.recurringEventId ?? item.id
 
 /**
  * `items` without the later parts of a series a merge took in, and their
@@ -354,40 +352,27 @@ export async function withoutMergedParts(
   userId: string,
   items: readonly GoogleEvent[],
 ): Promise<readonly GoogleEvent[]> {
-  const bases = [...new Set(items.flatMap(laterPartIds).map((id) => partOf(id).base))]
+  const later = items.map(seriesIdOf).filter((id) => LATER_PART_AT.test(id))
+  const bases = [...new Set(later.map((id) => partOf(id).base))]
   if (bases.length === 0) return items
-  const baseOf = (
-    column: typeof googleEventLinks.googleEventId | typeof googleEventLinks.icalUid,
-  ) => sql`regexp_replace(${column}, ${`${LATER_PART}(?=@|$)`}, '')`
   const links = await db
-    .select({
-      id: googleEventLinks.googleEventId,
-      uid: googleEventLinks.icalUid,
-      etag: googleEventLinks.etag,
-    })
+    .select({ id: googleEventLinks.googleEventId, etag: googleEventLinks.etag })
     .from(googleEventLinks)
     .where(
       and(
         eq(googleEventLinks.userId, userId),
         isNull(googleEventLinks.recurringEventId),
-        or(
-          inArray(baseOf(googleEventLinks.googleEventId), bases),
-          inArray(baseOf(googleEventLinks.icalUid), bases),
-        ),
+        inArray(sql`regexp_replace(${googleEventLinks.googleEventId}, ${LATER_PART}, '')`, bases),
       ),
     )
-  const parts = links.flatMap(({ id, uid, etag }) =>
-    [id, uid ?? id].map((name) => ({ name, ...partOf(name), merged: etag === MERGED_ETAG })),
-  )
+  const parts = links.map(({ id, etag }) => ({ id, ...partOf(id), merged: etag === MERGED_ETAG }))
   const isHeld = (item: GoogleEvent): boolean => {
-    const ids = laterPartIds(item)
-    if (parts.some(({ name }) => ids.includes(name))) return false
-    return ids.some((id) => {
-      const { base, from } = partOf(id)
-      const earlier = parts.filter((part) => part.base === base && part.from < from)
-      const last = earlier.reduce((latest, part) => (part.from > latest ? part.from : latest), '')
-      return earlier.some((part) => part.merged && part.from === last)
-    })
+    const id = seriesIdOf(item)
+    if (!LATER_PART_AT.test(id) || parts.some((part) => part.id === id)) return false
+    const { base, from } = partOf(id)
+    const earlier = parts.filter((part) => part.base === base && part.from < from)
+    const last = earlier.reduce((latest, part) => (part.from > latest ? part.from : latest), '')
+    return earlier.some((part) => part.merged && part.from === last)
   }
   return items.filter((item) => !isHeld(item))
 }
