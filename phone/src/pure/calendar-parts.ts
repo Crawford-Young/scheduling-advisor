@@ -16,8 +16,11 @@ const LEAD_MINUTES = 60
 /** Where a calendar opens when nothing says better: 7 in the morning. */
 const MORNING_MINUTE = 420
 
-export interface DayPart {
-  readonly event: ScheduleEvent
+/** All that places an event: any event with these can be laid out. */
+export type PlacedEvent = Pick<ScheduleEvent, 'startAt' | 'endAt' | 'allDay'>
+
+export interface DayPart<E extends PlacedEvent = ScheduleEvent> {
+  readonly event: E
   readonly date: string
   /** Minutes since midnight on the wall, 0 to 1440; the end is never before the start. */
   readonly startMinute: number
@@ -29,14 +32,14 @@ export interface DayPart {
 }
 
 /** The parts on one day, in reading order. */
-export interface DayParts {
+export interface DayParts<E extends PlacedEvent = ScheduleEvent> {
   readonly date: string
-  readonly allDay: readonly DayPart[]
-  readonly timed: readonly DayPart[]
+  readonly allDay: readonly DayPart<E>[]
+  readonly timed: readonly DayPart<E>[]
 }
 
-interface Span {
-  readonly event: ScheduleEvent
+interface Span<E> {
+  readonly event: E
   readonly firstDate: string
   readonly lastDate: string
   readonly startMinute: number
@@ -49,7 +52,7 @@ function minuteOfDay(instant: number, timeZone: string): number {
 }
 
 /** Reading the zone is slow on a phone, so each event is read once, whatever the days shown. */
-function spanOf(event: ScheduleEvent, timeZone: string): Span {
+function spanOf<E extends PlacedEvent>(event: E, timeZone: string): Span<E> {
   const startMs = Date.parse(event.startAt)
   const endMs = event.endAt === null ? startMs : Math.max(startMs, Date.parse(event.endAt))
   if (event.allDay) {
@@ -68,7 +71,7 @@ function spanOf(event: ScheduleEvent, timeZone: string): Span {
   }
 }
 
-function partOn(span: Span, date: string): DayPart {
+function partOn<E extends PlacedEvent>(span: Span<E>, date: string): DayPart<E> {
   const fromBefore = span.firstDate < date
   const toAfter = span.lastDate > date
   const startMinute = fromBefore ? 0 : span.startMinute
@@ -83,7 +86,7 @@ function partOn(span: Span, date: string): DayPart {
   }
 }
 
-function inReadingOrder(a: DayPart, b: DayPart): number {
+function inReadingOrder(a: DayPart<PlacedEvent>, b: DayPart<PlacedEvent>): number {
   return (
     Number(b.fromBefore) - Number(a.fromBefore) ||
     a.startMinute - b.startMinute ||
@@ -91,11 +94,11 @@ function inReadingOrder(a: DayPart, b: DayPart): number {
   )
 }
 
-export function partsByDay(
-  events: readonly ScheduleEvent[],
+export function partsByDay<E extends PlacedEvent>(
+  events: readonly E[],
   dates: readonly string[],
   timeZone: string,
-): DayParts[] {
+): DayParts<E>[] {
   const spans = events.map((event) => spanOf(event, timeZone))
   return dates.map((date) => {
     const parts = spans
@@ -110,12 +113,12 @@ export function partsByDay(
   })
 }
 
-function lastsDays(event: ScheduleEvent): boolean {
+function lastsDays(event: PlacedEvent): boolean {
   return event.endAt !== null && Date.parse(event.endAt) - Date.parse(event.startAt) >= MS_PER_DAY
 }
 
 /** "5:30 to 6:30 PM", "until 1:00 AM", "from 5:00 PM" or "all day". */
-export function partTime(part: DayPart, timeZone: string, use24h: boolean): string {
+export function partTime(part: DayPart<PlacedEvent>, timeZone: string, use24h: boolean): string {
   const { event, fromBefore, toAfter } = part
   if (event.allDay || (fromBefore && toAfter)) return ALL_DAY
   // What began before the day has an end, or it would not be on this one.
@@ -135,7 +138,7 @@ export function partLabel(part: DayPart, timeZone: string, use24h: boolean): str
 
 /** The day and the time of a whole event, a line each. */
 export function whenLines(
-  event: ScheduleEvent,
+  event: PlacedEvent,
   today: string,
   timeZone: string,
   use24h: boolean,
