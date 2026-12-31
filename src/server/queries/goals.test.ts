@@ -83,7 +83,16 @@ vi.mock('@/db/schema', () => {
     users: table('users', ['id', 'massUnit', 'distanceUnit']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
     eventSeries: table('eventSeries', ['id', 'userId', 'title', 'mergedIntoId']),
-    events: table('events', ['id', 'userId', 'seriesId', 'title', 'startAt', 'status']),
+    events: table('events', [
+      'id',
+      'userId',
+      'seriesId',
+      'title',
+      'startAt',
+      'endAt',
+      'allDay',
+      'status',
+    ]),
   }
 })
 vi.mock('drizzle-orm', () => ({
@@ -276,7 +285,14 @@ describe('getGoals', () => {
     const other = { ...MILESTONE, id: 'g-2', doneEventId: 'e-other' }
     queue('goals', [MILESTONE, other, GOAL])
     queue('events', [
-      { id: EVENT_ID, title: 'Marathon', startAt: RACE_AT, status: 'completed' },
+      {
+        id: EVENT_ID,
+        title: 'Marathon',
+        startAt: RACE_AT,
+        endAt: null,
+        allDay: true,
+        status: 'completed',
+      },
       { id: 'e-other', title: '10K', startAt: null, status: 'pending' },
     ])
     const result = await getGoals()
@@ -284,7 +300,14 @@ describe('getGoals', () => {
       [
         'milestone',
         '2027-04-04',
-        { id: EVENT_ID, title: 'Marathon', startAt: RACE_AT, completed: true },
+        {
+          id: EVENT_ID,
+          title: 'Marathon',
+          startAt: RACE_AT,
+          endAt: null,
+          allDay: true,
+          completed: true,
+        },
       ],
       ['milestone', '2027-04-04', { id: 'e-other', title: '10K', startAt: null, completed: false }],
       ['ongoing', null, null],

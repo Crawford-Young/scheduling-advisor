@@ -4,6 +4,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsForm } from './settings-form'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
 import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
@@ -80,7 +81,6 @@ type StoredProfile = Awaited<ReturnType<typeof profileActions.saveProfile>>
 let storedCalendar: StoredCalendar
 let storedProfile: StoredProfile
 
-const PROFILE_ERROR = 'Could not save profile — try again.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
 const WEEKDAYS = [
   'Sunday',
@@ -416,22 +416,22 @@ describe('the save bar', () => {
 
   it('clears the old error while a retry runs and re-announces a repeated failure', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
     renderForm()
-    await user.type(screen.getByLabelText('Name'), '!')
+    await user.type(screen.getByLabelText('Username'), 'x')
     await save(user)
     const first = within(bar()!).getByRole('alert')
-    let fail: (e: Error) => void = () => undefined
-    vi.mocked(profileActions.saveProfile).mockReturnValueOnce(
-      new Promise<never>((_, reject) => {
-        fail = reject
+    let answer: (value: { error: string }) => void = () => undefined
+    vi.mocked(profileActions.setUsername).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve
       }),
     )
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(screen.queryByRole('alert')).toBeNull()
-    await act(async () => fail(new Error('down')))
+    await act(async () => answer({ error: 'Username unavailable' }))
     const second = within(bar()!).getByRole('alert')
-    expect(second).toHaveTextContent(PROFILE_ERROR)
+    expect(second).toHaveTextContent("That username isn't available.")
     expect(second).not.toBe(first)
   })
 
@@ -456,28 +456,94 @@ describe('the save bar', () => {
     expect(bar()).toBeNull()
   })
 
-  it('shows a profile failure in the bar and keeps the change', async () => {
+  it('clears the errors on the next edit', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
     renderForm()
-    await user.type(screen.getByLabelText('Name'), '!')
+    await user.type(screen.getByLabelText('Username'), 'x')
     await save(user)
-    const alert = within(bar()!).getByRole('alert')
-    expect(alert).toHaveTextContent(PROFILE_ERROR)
-    expect(alert).toHaveClass('text-destructive-text')
-    expect(screen.getByLabelText('Name')).toHaveValue('Ada Lovelace!')
-    expect(mockRefresh).not.toHaveBeenCalled()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  const unanswered = (): Promise<never> => Promise.reject(new Error('Failed to fetch'))
+  const nameEdit = async (user: UserEvent): Promise<void> => {
+    await user.type(screen.getByLabelText('Name'), '!')
+  }
+
+  it.each<[string, () => void, (user: UserEvent) => Promise<void>]>([
+    [
+      'the profile call got no answer',
+      () => vi.mocked(profileActions.saveProfile).mockImplementationOnce(unanswered),
+      nameEdit,
+    ],
+    [
+      'the username call got no answer',
+      () => vi.mocked(profileActions.setUsername).mockImplementationOnce(unanswered),
+      async (user) => user.type(screen.getByLabelText('Username'), 'x'),
+    ],
+    [
+      'the birth year call got no answer',
+      () => vi.mocked(dayRatingActions.setBirthYear).mockImplementationOnce(unanswered),
+      async (user) => user.type(screen.getByLabelText('Birth year'), '1990'),
+    ],
+    [
+      'the birth year write failed',
+      () =>
+        vi
+          .mocked(dayRatingActions.setBirthYear)
+          .mockResolvedValueOnce({ error: 'Failed to save birth year' }),
+      async (user) => user.type(screen.getByLabelText('Birth year'), '1990'),
+    ],
+    [
+      'the calendar call got no answer',
+      () => vi.mocked(calendarActions.saveCalendarPrefs).mockImplementationOnce(unanswered),
+      async (user) => user.click(screen.getByLabelText('24-hour time')),
+    ],
+    [
+      'the time zone call got no answer',
+      () => vi.mocked(timeZoneActions.setTimeZone).mockImplementationOnce(unanswered),
+      async (user) => selectOption(user, 'Time zone', 'Asia/Kolkata'),
+    ],
+  ])('asks for a reload when %s', async (_case, fail, change) => {
+    const user = userEvent.setup()
+    fail()
+    renderForm()
+    await change(user)
+    await save(user)
+
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(within(bar()!).getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true')
     expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 
-  it('clears the errors on the next edit', async () => {
+  it('keeps what was typed and sends nothing more until a reload', async () => {
     const user = userEvent.setup()
-    vi.mocked(profileActions.saveProfile).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(profileActions.saveProfile).mockImplementationOnce(unanswered)
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
     renderForm()
-    await user.type(screen.getByLabelText('Name'), '!')
+    await nameEdit(user)
+    await user.type(screen.getByLabelText('Username'), 'x')
     await save(user)
-    await user.type(screen.getByLabelText('Name'), '!')
-    expect(screen.queryByRole('alert')).toBeNull()
+
+    // One line for the whole press, not the other call's refusal as well.
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(screen.getByLabelText('Name')).toHaveValue('Ada Lovelace!')
+    await save(user)
+    screen.getByRole('button', { name: 'Save' }).focus()
+    await user.keyboard('{Enter}')
+
+    // Neither a further edit nor Discard brings Save back.
+    await nameEdit(user)
+    await save(user)
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    await nameEdit(user)
+    await save(user)
+
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(profileActions.saveProfile).toHaveBeenCalledTimes(1)
+    expect(profileActions.setUsername).toHaveBeenCalledTimes(1)
   })
 
   it('keeps what saved when another part fails, and retries only the failed part', async () => {
@@ -515,17 +581,6 @@ describe('the save bar', () => {
     expect(within(bar()!).getByRole('alert')).toHaveTextContent(copy)
   })
 
-  it('shows the fallback copy when setUsername throws', async () => {
-    const user = userEvent.setup()
-    vi.mocked(profileActions.setUsername).mockRejectedValueOnce(new Error('down'))
-    renderForm()
-    await user.type(screen.getByLabelText('Username'), 'x')
-    await save(user)
-    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
-      'Could not save username — try again.',
-    )
-  })
-
   it('marks the username field invalid and points it at its error', async () => {
     const user = userEvent.setup()
     vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
@@ -550,16 +605,11 @@ describe('the save bar', () => {
     expect(profileActions.setUsername).toHaveBeenCalledWith('a')
   })
 
-  it.each([
-    [{ error: 'invalid' }, 'a refused'],
-    [new Error('down'), 'a thrown'],
-  ])('shows the calendar failure for %s save', async (outcome, kind) => {
+  it('shows the calendar failure for a refused save', async () => {
     const user = userEvent.setup()
-    if (kind === 'a thrown') {
-      vi.mocked(calendarActions.saveCalendarPrefs).mockRejectedValueOnce(outcome)
-    } else {
-      vi.mocked(calendarActions.saveCalendarPrefs).mockResolvedValueOnce(outcome as never)
-    }
+    vi.mocked(calendarActions.saveCalendarPrefs).mockResolvedValueOnce({
+      error: 'invalid',
+    } as never)
     renderForm()
     await user.click(screen.getByLabelText('24-hour time'))
     await save(user)
@@ -803,12 +853,9 @@ describe('Birth year', () => {
     expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['refused', () => Promise.resolve({ error: 'Too many requests' })],
-    ['thrown', () => Promise.reject(new Error('down'))],
-  ])('shows a %s save in the bar and keeps the year', async (_kind, outcome) => {
+  it('shows a refused save in the bar and keeps the year', async () => {
     const user = userEvent.setup()
-    vi.mocked(dayRatingActions.setBirthYear).mockImplementationOnce(outcome as never)
+    vi.mocked(dayRatingActions.setBirthYear).mockResolvedValueOnce({ error: 'Too many requests' })
     renderForm()
     await user.type(screen.getByLabelText('Birth year'), '1990')
     await save(user)
@@ -939,6 +986,63 @@ describe('Calendar fields', () => {
       workingHoursStart: 540,
       workingHoursEnd: 1320,
     })
+  })
+
+  it('asks for a name when it was cleared, and sends no profile until there is one', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, '   ')
+    await save(user)
+    expect(profileActions.saveProfile).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Your name can’t be blank. Your name, bio and units aren’t saved yet.',
+    )
+
+    await user.type(name, 'Ada')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('saves another field for someone who has no name yet', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialName: '' })
+    await user.type(screen.getByLabelText('Bio'), 'Runner')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('sends no calendar setting while default Sleep is before Wake; the rest still saves', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await user.type(screen.getByLabelText('Name'), ' B')
+    await openRange(user, /^Default hours,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Default hours: pick a Sleep time after Wake, midnight at the latest. Your calendar settings aren’t saved yet.',
+    )
+
+    await openRange(user, /^Default hours,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '22{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
+      workingHoursEnd: 1320,
+    })
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
   })
 
   it('describes the default hours as the ones days without an override use', () => {
@@ -1123,6 +1227,30 @@ describe('Day overrides section', () => {
     const options = within(await screen.findByRole('listbox')).getAllByRole('option')
     expect(options.map((o) => o.textContent)).not.toContain('Monday')
     expect(options).toHaveLength(WEEKDAYS.length - 1)
+  })
+
+  it('sends no calendar setting while an override has Sleep before Wake, and names its day', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await addDay(user, 'Monday')
+    await openRange(user, /^Monday,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      /^Monday: pick a Sleep time after Wake/,
+    )
+
+    await openRange(user, /^Monday,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '18{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledOnce()
   })
 
   it('saves only the added day, with its edited hours', async () => {
@@ -1313,15 +1441,6 @@ describe('time zone', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(TIME_ZONE_ERROR)
     expect(mockToastSuccess).not.toHaveBeenCalled()
     expect(bar()).not.toBeNull()
-  })
-
-  it('names the failure when the action throws', async () => {
-    const user = userEvent.setup()
-    vi.mocked(timeZoneActions.setTimeZone).mockRejectedValueOnce(new Error('network'))
-    renderForm()
-    await selectOption(user, 'Time zone', 'Asia/Kolkata')
-    await save(user)
-    expect(screen.getByRole('alert')).toHaveTextContent(TIME_ZONE_ERROR)
   })
 
   // The unset default and a chosen UTC both read as UTC; only a choice is saved

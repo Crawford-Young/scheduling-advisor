@@ -891,15 +891,20 @@ describe('DayCheckIn: the day’s note against the last read', () => {
     },
   )
 
-  it('another day’s card shows that day’s own note', () => {
+  it('another day’s card shows that day’s own note, once this one is saved', async () => {
     const { rerender } = render(rated(3, 'Old'))
     type(dayNote(), 'Mine')
     const next = rated(4, 'Next day')
     const reflection = { ...next.props.reflection, date: '2026-12-08' }
     rerender(React.cloneElement(next, { reflection }))
+    const held = screen.getByRole('textbox', { name: /note for yesterday/i })
+    expect(held).toHaveValue('Mine')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
     expect(dayNote()).toHaveValue('Next day')
     expect(rateMock.mock.calls).toEqual([
-      [{ date: DATE, rating: 3, note: 'Mine', expectedRating: 3, noteFrom: 'Old' }],
+      [{ date: DATE, rating: 3, note: 'Mine', expectedRating: 3 }],
     ])
   })
 

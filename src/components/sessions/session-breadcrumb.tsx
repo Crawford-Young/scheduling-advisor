@@ -10,9 +10,9 @@ import {
   BreadcrumbSeparator,
 } from '@/lib/ui'
 import { useIsClient } from '@/hooks/use-is-client'
-import { weekParamFromDate } from '@/lib/calendar-week-param'
+import { sessionDayParam, type SessionTime } from './session-start'
 
-interface SessionBreadcrumbProps {
+interface SessionBreadcrumbProps extends Omit<SessionTime, 'startAt'> {
   /** ISO instant, or null for an unscheduled event. */
   readonly startAt: string | null
   readonly title: string
@@ -23,11 +23,15 @@ interface SessionBreadcrumbProps {
  * which only the browser knows — the server render links to the plain
  * calendar and the browser adds `?date=` after hydration.
  */
-export function SessionBreadcrumb({ startAt, title }: SessionBreadcrumbProps): React.JSX.Element {
+export function SessionBreadcrumb({
+  startAt,
+  title,
+  ...time
+}: SessionBreadcrumbProps): React.JSX.Element {
   const isClient = useIsClient()
   const href =
     isClient && startAt !== null
-      ? `/calendar?date=${weekParamFromDate(new Date(startAt))}`
+      ? `/calendar?date=${sessionDayParam({ ...time, startAt })}`
       : '/calendar'
   return (
     <Breadcrumb aria-label="Breadcrumb">

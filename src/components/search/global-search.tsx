@@ -15,12 +15,16 @@ import { globalSearch, searchUsersGlobal } from '@/server/actions/search'
 import { noticeThen } from '@/lib/action-error-notice'
 import { filterPages, PAGE_INDEX } from '@/lib/search-pages'
 import {
+  GROUP_RESULT_LIMIT,
   SEARCH_QUERY_MIN_LENGTH,
   type HabitSearchResult,
   type EventSearchResult,
   type ReflectionSearchResult,
 } from '@/lib/schemas/search'
 import type { UserSearchResult } from '@/server/queries/profile'
+import { startShownIn } from '@/lib/all-day-span'
+import { browserTimeZone } from '@/lib/profile-hour-window'
+import { DEFAULT_EVENTS_VIEW, eventsViewHref } from '@/lib/events-view'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { requestEventFocus } from '@/components/search/event-focus-request'
 
@@ -30,6 +34,11 @@ export const SEARCH_FAILED_MESSAGE = 'Could not search everything. Try again in 
 // The two parallel server lookups per query (globalSearch + searchUsersGlobal);
 // each decrements pendingCount by 1 in its .finally.
 const SEARCH_ACTION_COUNT = 2
+
+/** The moment a found event is dated by here; an all-day one keeps its own day. */
+function shownStart({ startAt, endAt, allDay }: EventSearchResult): Date | null {
+  return startAt === null ? null : startShownIn(browserTimeZone(), { startAt, endAt, allDay })
+}
 
 interface GlobalSearchProps {
   readonly username: string | null
@@ -198,10 +207,10 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
     React.startTransition(() => router.push(route))
   }
 
-  function openEvent({ title, startAt }: EventSearchResult): void {
-    if (!startAt) return navigate('/calendar')
-    const date = weekParamFromDate(startAt)
-    requestEventFocus({ title, start: startAt, date })
+  function openEvent(title: string, start: Date | null): void {
+    if (!start) return navigate('/calendar')
+    const date = weekParamFromDate(start)
+    requestEventFocus({ title, start, date })
     navigate(`/calendar?date=${date}`)
   }
 
@@ -272,24 +281,43 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                 ) : null}
                 {eventResults !== null && eventResults.length > 0 ? (
                   <CommandGroup heading="Events">
-                    {eventResults.map((event) => (
+                    {eventResults.map((event) => {
+                      const start = shownStart(event)
+                      return (
+                        <CommandItem
+                          key={event.id}
+                          value={`event:${event.id}`}
+                          onSelect={() => openEvent(event.title, start)}
+                        >
+                          <span>{event.title}</span>
+                          <span className="text-muted-foreground ml-auto text-xs">
+                            {start
+                              ? start.toLocaleDateString(undefined, {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year:
+                                    start.getFullYear() === new Date().getFullYear()
+                                      ? undefined
+                                      : 'numeric',
+                                })
+                              : null}
+                            {event.location ? ` · ${event.location}` : null}
+                          </span>
+                        </CommandItem>
+                      )
+                    })}
+                    {eventResults.length >= GROUP_RESULT_LIMIT ? (
                       <CommandItem
-                        key={event.id}
-                        value={`event:${event.id}`}
-                        onSelect={() => openEvent(event)}
+                        value="events:all"
+                        onSelect={() =>
+                          navigate(
+                            eventsViewHref({ ...DEFAULT_EVENTS_VIEW, q: query.trim(), past: true }),
+                          )
+                        }
                       >
-                        <span>{event.title}</span>
-                        <span className="text-muted-foreground ml-auto text-xs">
-                          {event.startAt
-                            ? event.startAt.toLocaleDateString(undefined, {
-                                month: 'short',
-                                day: 'numeric',
-                              })
-                            : null}
-                          {event.location ? ` · ${event.location}` : null}
-                        </span>
+                        Search titles on the Events page
                       </CommandItem>
-                    ))}
+                    ) : null}
                   </CommandGroup>
                 ) : null}
                 {habitResults !== null && habitResults.length > 0 ? (

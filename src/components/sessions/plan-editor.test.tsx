@@ -8,6 +8,9 @@ import { SessionPlanView } from './session-plan-view'
 // Editing a session's plan by hand (cybond-specs#2), driven through the session
 // view: what the person sees and presses, and what reaches the save action.
 
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+
 const { saveSessionPlan } = vi.hoisted(() => ({
   saveSessionPlan: vi.fn<(input: unknown) => Promise<unknown>>(),
 }))
@@ -796,8 +799,8 @@ describe('plan editor: saving', () => {
       /^This plan can't be saved as it is\. Check what you changed\.$/,
     ],
     [
-      'a thrown call',
-      () => saveSessionPlan.mockRejectedValueOnce(new Error('offline')),
+      'a call turned away because the person was signed out',
+      () => saveSessionPlan.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE)),
       /^Could not save the plan\. Try again\.$/,
     ],
   ])('keeps everything typed after %s, and saves on a retry', async (_case, fail, message) => {
@@ -818,6 +821,41 @@ describe('plan editor: saving', () => {
     await expectClosed()
     expect(saveSessionPlan).toHaveBeenCalledTimes(2)
   })
+
+  it.each([['no answer came', () => Promise.reject(new Error('Failed to fetch'))]])(
+    'asks for a reload and sends nothing more when %s',
+    async (_case, fail) => {
+      saveSessionPlan.mockImplementationOnce(fail)
+      const { user } = await openEditor()
+      setField(await openRow(user, 'Push-up'), 'Name', 'Dip')
+
+      await save(user)
+
+      await waitFor(() => expect(within(bar()).getByRole('alert')).toHaveTextContent(UNSURE_SAVE))
+      expect(within(bar()).getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+      expect(field(row('Dip'), 'Name').value).toBe('Dip')
+      const saveButton = within(bar()).getByRole('button', { name: 'Save plan' })
+      expect(saveButton).toHaveAttribute('aria-disabled', 'true')
+      await save(user)
+      saveButton.focus()
+      await user.keyboard('{Enter}')
+      expect(saveSessionPlan).toHaveBeenCalledTimes(1)
+
+      // Another edit does not bring Save back, nor does opening the editor again.
+      setField(row('Dip'), 'Name', 'Ring dip')
+      expect(within(bar()).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+      await user.click(within(bar()).getByRole('button', { name: 'Cancel' }))
+      await user.click(screen.getByRole('button', { name: 'Edit plan' }))
+
+      expect(within(bar()).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+      expect(within(bar()).getByRole('button', { name: 'Save plan' })).toHaveAttribute(
+        'aria-disabled',
+        'true',
+      )
+      await save(user)
+      expect(saveSessionPlan).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it('sends the plan editing started from, even after the page refreshed it', async () => {
     const { user, rerender } = await openEditor()

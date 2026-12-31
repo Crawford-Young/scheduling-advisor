@@ -4,6 +4,7 @@ import * as React from 'react'
 import { startTransition, useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Button, Input, Label } from '@/lib/ui'
+import { UnsureNotice } from '@/components/forms/unsure-save'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { addGear, removeGear } from '@/server/actions/gear'
 import {
@@ -15,8 +16,11 @@ import {
   type SavedGearItem,
 } from '@/lib/gear'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { mayBeStored } from '@/lib/may-be-stored'
 
 const SAVE_ERROR = 'Could not save. Try again.'
+const UNSURE_ADD = "We couldn't tell if this was added. Reload to see."
+const UNSURE_REMOVE = "We couldn't tell if this was removed. Reload to see."
 const HEADING_ID = 'me-gear'
 const SECTION_HEADING_ID_PREFIX = 'me-gear-section-'
 const REMOVE_ID_PREFIX = 'me-gear-remove-'
@@ -77,6 +81,8 @@ interface Notice {
   readonly field: boolean
   /** The section the alert shows in. */
   readonly section: string
+  /** True when the change may or may not be stored, so a reload is offered. */
+  readonly unsure?: boolean
 }
 
 /** A held Enter repeats keydown: it must not add or remove again and again. */
@@ -283,10 +289,12 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     countAdd(key, 1)
     startTransition(async () => {
       let result: AddAnswer | null
+      let unsure = false
       try {
         result = await addGear({ name: itemName, seriesId })
       } catch (error) {
         noticeActionError(error)
+        unsure = mayBeStored(error)
         result = null
       }
       countAdd(key, -1)
@@ -311,15 +319,17 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
       setItems((latest) => latest.filter((item) => item.id !== pendingId))
       // Hand the typed text back unless the person has started on something else.
       if (typed !== null) setName(key, (latest) => (latest === '' ? typed : latest))
-      const message =
-        result === null
+      unsure ||= result?.code === 'failed'
+      const message = unsure
+        ? UNSURE_ADD
+        : result === null
           ? SAVE_ERROR
           : result.code === 'duplicate'
             ? { shownIn: result.series }
             : REFUSAL_CODES.has(result.code)
               ? result.error
               : SAVE_ERROR
-      setNotice({ attempt: current, message, field: false, section: key })
+      setNotice({ attempt: current, message, field: false, section: key, unsure })
     })
     return pendingId
   }
@@ -390,16 +400,21 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
     setRemoved((latest) => new Set(latest).add(item.id))
     startTransition(async () => {
       let failed: boolean
+      let unsure: boolean
       try {
-        failed = 'error' in (await removeGear({ id: item.id }))
+        const result = await removeGear({ id: item.id })
+        failed = 'error' in result
+        unsure = 'error' in result && result.code === 'failed'
       } catch (error) {
         noticeActionError(error)
         failed = true
+        unsure = mayBeStored(error)
       }
       if (failed) {
         setRemoved((latest) => new Set([...latest].filter((id) => id !== item.id)))
         setItems((latest) => restore(latest, item, before))
-        setNotice({ attempt: current, message: SAVE_ERROR, field: false, section: key })
+        const message = unsure ? UNSURE_REMOVE : SAVE_ERROR
+        setNotice({ attempt: current, message, field: false, section: key, unsure })
         return
       }
       setSaid({ removed: item.name })
@@ -506,18 +521,21 @@ export function MyGear({ gear }: MyGearProps): React.JSX.Element {
                   </Button>
                 </div>
               </form>
-              {shownNotice !== null && (
-                <p
-                  key={shownNotice.attempt}
-                  id={errorId}
-                  role="alert"
-                  className="text-destructive-text text-sm"
-                >
-                  {typeof shownNotice.message === 'string'
-                    ? shownNotice.message
-                    : duplicateGearError(nameOf(shownNotice.message.shownIn))}
-                </p>
-              )}
+              {shownNotice !== null &&
+                (shownNotice.unsure && typeof shownNotice.message === 'string' ? (
+                  <UnsureNotice key={shownNotice.attempt} text={shownNotice.message} />
+                ) : (
+                  <p
+                    key={shownNotice.attempt}
+                    id={errorId}
+                    role="alert"
+                    className="text-destructive-text text-sm"
+                  >
+                    {typeof shownNotice.message === 'string'
+                      ? shownNotice.message
+                      : duplicateGearError(nameOf(shownNotice.message.shownIn))}
+                  </p>
+                ))}
             </div>
           )
         })}
