@@ -311,8 +311,20 @@ function askMcp(token: string): Promise<Response> {
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values([
-    { id: FREE, email: 'pg-app-free@example.test', name: 'Free', plan: null },
-    { id: PAID, email: 'pg-app-paid@example.test', name: 'Paid', plan: 'pro' },
+    {
+      id: FREE,
+      email: 'pg-app-free@example.test',
+      name: 'Free',
+      username: 'pg_app_free',
+      plan: null,
+    },
+    {
+      id: PAID,
+      email: 'pg-app-paid@example.test',
+      name: 'Paid',
+      username: 'pg_app_paid',
+      plan: 'pro',
+    },
   ])
 })
 

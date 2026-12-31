@@ -286,6 +286,8 @@ describe('an id that names no friend of the caller', () => {
     expect((await askWeek(received)).status).toBe(HTTP_OK)
     expect((await askRemove(received)).status).toBe(HTTP_OK)
     answers.set('ended', await whole(await askWeek(received)))
+    const nameless = await befriend(VIEWER, THIRD, 'accepted')
+    answers.set('no username, so no profile page', await whole(await askWeek(nameless)))
 
     const [first] = answers.values()
     expect(first).toMatchObject({

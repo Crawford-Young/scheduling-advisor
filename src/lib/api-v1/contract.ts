@@ -564,7 +564,12 @@ const friendshipIdSchema = idSchema.describe(
 
 export const friendSchema = z.object({
   friendshipId: friendshipIdSchema,
-  username: z.string().nullable(),
+  username: z
+    .string()
+    .nullable()
+    .describe(
+      'Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`',
+    ),
   name: z.string().nullable().describe("The person's own text, as they typed it"),
   image: z.string().nullable().describe('The address of their picture'),
 })

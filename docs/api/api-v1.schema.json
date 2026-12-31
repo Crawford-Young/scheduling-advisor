@@ -1333,7 +1333,10 @@
           "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
           "$ref": "#/$defs/Id"
         },
-        "username": { "type": ["string", "null"] },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
         "name": {
           "description": "The person's own text, as they typed it",
           "type": ["string", "null"]
@@ -1349,7 +1352,10 @@
           "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
           "$ref": "#/$defs/Id"
         },
-        "username": { "type": ["string", "null"] },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
         "name": {
           "description": "The person's own text, as they typed it",
           "type": ["string", "null"]
