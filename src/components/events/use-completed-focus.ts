@@ -3,6 +3,7 @@ import * as React from 'react'
 import type { EventActionsRow } from '@/components/habits/use-row-actions'
 import type { EventGroupsData, EventsListRowData } from './event-table-rows'
 import { useAnnouncement } from '@/components/common/use-announcement'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { focusFell } from './focus-fell'
 
 interface MarkedRow {
@@ -54,7 +55,7 @@ export function useCompletedFocus(
     const neighbor = row?.querySelector('[data-complete-id]') ?? row?.querySelector('button')
     const heading = (section ?? list).querySelector<HTMLElement>('[data-group-toggle]')
     const emptied = list.querySelector<HTMLElement>('[data-events-empty]')
-    ;(shown(neighbor) ? neighbor : (heading ?? emptied))?.focus()
+    focusInPlace(shown(neighbor) ? neighbor : (heading ?? emptied))
   }, [groups, listRef])
 
   function completeSaved({ id, title }: EventActionsRow, completed: boolean): void {

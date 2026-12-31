@@ -536,3 +536,23 @@ describe('EntryList — a second delete', () => {
     expect(second).not.toBe(first)
   })
 })
+
+describe('EntryList — scrolling after a pointer delete', () => {
+  it('does not move the page', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: {} })
+    const list = (entries: readonly EntryView[]): React.JSX.Element => (
+      <EntryList measure={MEASURE} today={TODAY} entries={entries} totalEntries={2} />
+    )
+    const view = render(list(ENTRIES))
+    await user.click(screen.getAllByRole('button', { name: /^Delete / })[0]!)
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    view.rerender(list([]))
+
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    focus.mockRestore()
+  })
+})

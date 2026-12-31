@@ -305,3 +305,25 @@ describe('GoalBuilder — focus after removing a target', () => {
     expect(screen.getByRole('button', { name: 'Add target' })).toHaveFocus()
   })
 })
+
+describe('GoalBuilder — scrolling after a removed target', () => {
+  it.each([
+    ['pointer', true],
+    ['keyboard', false],
+  ])('by %s focuses with preventScroll %s', async (by, preventScroll) => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    const focus = vi.spyOn(screen.getByRole('button', { name: 'Remove target 2' }), 'focus')
+    const remove = screen.getByRole('button', { name: 'Remove target 1' })
+
+    if (by === 'pointer') await user.click(remove)
+    else {
+      remove.focus()
+      await user.keyboard('{Enter}')
+    }
+
+    expect(focus).toHaveBeenCalledWith({ preventScroll })
+  })
+})

@@ -37,7 +37,7 @@ import type { SignupDeal } from '@/lib/signup-deal'
 import { FirstRunStartStep } from './first-run-start-step'
 import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
 import { focusFell } from '@/components/events/focus-fell'
-import { focusMain } from '@/lib/focus-main'
+import { focusMain } from '@/lib/focus-in-place'
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'

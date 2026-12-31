@@ -1,4 +1,5 @@
 import { focusFell } from '@/components/events/focus-fell'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { viewRange, type CalendarView } from '@/lib/calendar-view'
 
 // The wrappers the calendar page puts around the library's two views.
@@ -157,6 +158,10 @@ export function restoreFocus(
   target?.focus()
 }
 
+// Where the person is typing or choosing: focus there is never taken.
+const IN_USE = '[data-testid="chat-popup-panel"], [role="menu"]:not([data-state="closed"])'
+// How long a change to the grid is waited for.
+const WAIT_MS = 5000
 // What opens over the calendar: focus inside one is not a place to go back to.
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]'
@@ -195,11 +200,6 @@ const OPEN_DIALOG =
   '[role="dialog"]:not([data-state="closed"]):not([data-testid="chat-popup-panel"]), ' +
   '[role="alertdialog"]:not([data-state="closed"])'
 
-/** A pointer user's page stays where it is; a keyboard user is scrolled to their focus. */
-function focusPlace(element: Element | null | undefined, byPointer: boolean): void {
-  ;(element as HTMLElement | null | undefined)?.focus({ preventScroll: byPointer })
-}
-
 /** The drawn event at `index`, or the last one before it; none for a place off the events. */
 function eventNear(events: readonly Element[], index: number): Element | undefined {
   return index < 0 ? undefined : events[Math.min(index, events.length - 1)]
@@ -209,21 +209,38 @@ function eventNear(events: readonly Element[], index: number): Element | undefin
  * Once an overlay has closed: the control the person was on, else the same event
  * redrawn, else (it was deleted) a neighboring event, else the date title.
  * Nothing moves under an open dialog, or once the person has moved focus.
+ * Returns where focus was put, if anywhere.
  */
 export function returnTo(
   { element, spot, index }: CalendarPlace,
   view: CalendarView,
   anchor: Date,
-  byPointer: boolean,
-): void {
-  if (document.querySelector(OPEN_DIALOG)) return
+): Element | null {
+  if (document.querySelector(OPEN_DIALOG)) return null
   const active = document.activeElement
-  if (active !== document.body && !active?.closest(OVERLAY)) return
-  if (element.isConnected) return focusPlace(element, byPointer)
-  const found =
-    (spot ? buttonFor(spot, drawnDays(view, anchor)) : undefined) ??
-    eventNear(eventButtons(view, anchor), index)
-  focusPlace(found ?? document.querySelector(DATE_TITLE), byPointer)
+  if (active?.closest(IN_USE)) return null
+  if (active !== document.body && !active?.closest(OVERLAY)) return null
+  const target = element.isConnected
+    ? element
+    : ((spot ? buttonFor(spot, drawnDays(view, anchor)) : undefined) ??
+      eventNear(eventButtons(view, anchor), index) ??
+      document.querySelector(DATE_TITLE))
+  focusInPlace(target)
+  return target
+}
+
+/** Calls `onChange` as the page changes until it says it is done, for a few seconds at most. */
+function watchPage(onChange: () => boolean): () => void {
+  const stop = (): void => {
+    observer.disconnect()
+    clearTimeout(timer)
+  }
+  const observer = new MutationObserver(() => {
+    if (onChange()) stop()
+  })
+  const timer = setTimeout(stop, WAIT_MS)
+  observer.observe(document.body, { childList: true, subtree: true })
+  return stop
 }
 
 /**
@@ -231,20 +248,33 @@ export function returnTo(
  * once fewer are drawn, focus that fell goes to the one now at `index`, else the
  * date title. Returns a way to stop waiting.
  */
-export function returnOnceFewer(
-  index: number,
+export function returnOnceFewer(index: number, view: CalendarView, anchor: Date): () => void {
+  const before = eventButtons(view, anchor).length
+  return watchPage(() => {
+    const events = eventButtons(view, anchor)
+    if (events.length >= before) return false
+    if (focusFell() && !document.querySelector(OPEN_DIALOG)) {
+      focusInPlace(eventNear(events, index) ?? document.querySelector(DATE_TITLE))
+    }
+    return true
+  })
+}
+
+/**
+ * For a delete that was refused: once the event is drawn again, focus goes back
+ * to it from where `placed` says it was put, or from the page.
+ */
+export function returnOnceDrawn(
+  spot: CalendarSpot,
   view: CalendarView,
   anchor: Date,
-  byPointer: boolean,
+  placed: () => Element | null,
 ): () => void {
-  const before = eventButtons(view, anchor).length
-  const observer = new MutationObserver(() => {
-    const events = eventButtons(view, anchor)
-    if (events.length >= before) return
-    observer.disconnect()
-    if (!focusFell() || document.querySelector(OPEN_DIALOG)) return
-    focusPlace(eventNear(events, index) ?? document.querySelector(DATE_TITLE), byPointer)
+  return watchPage(() => {
+    const found = buttonFor(spot, drawnDays(view, anchor))
+    if (!found) return false
+    const free = focusFell() || document.activeElement === placed()
+    if (free && !document.querySelector(OPEN_DIALOG)) focusInPlace(found)
+    return true
   })
-  observer.observe(document.body, { childList: true, subtree: true })
-  return () => observer.disconnect()
 }

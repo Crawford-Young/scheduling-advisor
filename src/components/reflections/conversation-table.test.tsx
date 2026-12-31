@@ -37,6 +37,42 @@ describe('ConversationTable — focus after the delete question', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Conversation deleted.')
   })
 
+  it.each([
+    ['a row is left', 2],
+    ['the list empties', 1],
+  ])('does not scroll after a pointer delete when %s', async (_case, count) => {
+    render(<ConversationTable conversations={rows.slice(0, count)} />)
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(bin('a'))
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    })
+
+    await waitFor(() => expect(focus).toHaveBeenCalledWith({ preventScroll: true }))
+    focus.mockRestore()
+  })
+
+  it('does not scroll to a refused row after a pointer delete', async () => {
+    vi.mocked(deleteConversation).mockResolvedValueOnce({ error: 'no' } as never)
+    render(<ConversationTable conversations={rows.slice(0, 1)} />)
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(bin('a'))
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    })
+
+    await waitFor(() => expect(bin('a')).toHaveFocus())
+    expect(focus.mock.contexts).toContain(bin('a'))
+    expect(focus.mock.calls[focus.mock.contexts.indexOf(bin('a'))]).toEqual([
+      { preventScroll: true },
+    ])
+    focus.mockRestore()
+  })
+
   it('focuses the empty panel after the last one', async () => {
     render(<ConversationTable conversations={rows.slice(0, 1)} />)
     fireEvent.click(bin('a'))

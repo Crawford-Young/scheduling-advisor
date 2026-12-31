@@ -699,7 +699,7 @@ describe('FirstRun: buttons while saving', () => {
 
 describe('FirstRun: focus once it is finished', () => {
   const inMain = (show: boolean): React.JSX.Element => (
-    <main>
+    <main tabIndex={0}>
       <button type="button">Menu</button>
       {show && <FirstRun {...PROPS} />}
     </main>
@@ -718,6 +718,21 @@ describe('FirstRun: focus once it is finished', () => {
     view.rerender(inMain(false))
 
     expect(screen.getByRole('main')).toHaveFocus()
+  })
+
+  it('never changes the main content, focused or not', async () => {
+    const view = await skip()
+    const main = screen.getByRole('main')
+    const attributes = (): readonly string[] => Array.from(main.attributes, (a) => a.name + a.value)
+    const before = attributes()
+
+    view.rerender(inMain(false))
+    expect(main).toHaveFocus()
+    expect(attributes()).toEqual(before)
+    await userEvent.tab()
+
+    expect(main).not.toHaveFocus()
+    expect(attributes()).toEqual(before)
   })
 
   it('leaves focus the person has moved', async () => {

@@ -2,6 +2,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useTransition, useState, useRef, useEffect } from 'react'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { useAnnouncement } from '@/components/common/use-announcement'
 import { focusFell } from '@/components/events/focus-fell'
 import { deleteConversation } from '@/server/actions/conversations'
@@ -91,7 +92,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
     if (index < 0) return
     refusedId.current = null
     if (!focusFell()) return
-    rootRef.current!.querySelectorAll<HTMLElement>('[data-row-control]')[index]!.focus()
+    focusInPlace(rootRef.current!.querySelectorAll('[data-row-control]')[index])
   })
 
   function handleCloseAutoFocus(event: Event): void {
@@ -100,9 +101,9 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
     if (index === null) return returnFocus.onCloseAutoFocus(event)
     event.preventDefault()
     const root = rootRef.current!
-    const left = root.querySelectorAll<HTMLElement>('[data-row-control]')
+    const left = root.querySelectorAll('[data-row-control]')
     const next = left[Math.min(index, left.length - 1)]
-    ;(next ?? root.querySelector<HTMLElement>('[data-emptied]'))?.focus()
+    focusInPlace(next ?? root.querySelector('[data-emptied]'))
   }
 
   function handleConfirmDelete(): void {

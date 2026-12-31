@@ -669,14 +669,11 @@ describe('SelectionToolbar', () => {
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await waitFor(() => expect(deleteEventsMock).toHaveBeenCalledTimes(1))
 
-      for (const name of ['Move to…', 'Edit…']) {
-        expect(screen.getByRole('button', { name })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Move to…' })).toBeDisabled()
+      // Held, so they keep the focus a closing question hands back.
+      for (const name of ['Edit…', 'Delete']) {
+        expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
       }
-      // Held, so it keeps the focus the question handed back.
-      expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute(
-        'aria-disabled',
-        'true',
-      )
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
       expect(deleteEventsMock).toHaveBeenCalledTimes(1)
@@ -797,5 +794,37 @@ describe('SelectionToolbar — focus around Delete', () => {
 
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
     expect(onDeleted).not.toHaveBeenCalled()
+  })
+})
+
+describe('SelectionToolbar — focus around Edit and after a pointer', () => {
+  const button = (name: string): HTMLElement => screen.getByRole('button', { name })
+
+  it.each(['Cancel', 'Escape'])('returns to Edit on %s', async (way) => {
+    const user = userEvent.setup()
+    setup()
+    await user.click(button('Edit…'))
+    const dialog = await screen.findByRole('dialog')
+
+    if (way === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(button('Edit…')).toHaveFocus())
+  })
+
+  it.each([
+    ['Edit…', 'dialog'],
+    ['Delete', 'alertdialog'],
+  ])('does not scroll to %s after a pointer press', async (name, role) => {
+    const user = userEvent.setup()
+    setup()
+    const opener = button(name)
+    await user.click(opener)
+    const dialog = await screen.findByRole(role)
+    const focus = vi.spyOn(opener, 'focus')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(focus).toHaveBeenCalledWith({ preventScroll: true }))
   })
 })

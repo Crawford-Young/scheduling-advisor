@@ -1458,11 +1458,13 @@ export function CalendarClient({
   }
 
   function deleteNow(target: LibraryCalendarEvent): void {
+    const refused = calendarReturn.holdDeleted()
     persist(
       () => deleteEvent({ id: target.id }),
       (result) => {
-        if ('error' in result) toast.error('Could not delete event')
-        else calendarReturn.announce(`Deleted ${target.title}.`)
+        if (!('error' in result)) return calendarReturn.announce(`Deleted ${target.title}.`)
+        toast.error('Could not delete event')
+        refused()
       },
     )
   }

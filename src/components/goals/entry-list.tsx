@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { NotebookPen, Pencil, Trash2 } from 'lucide-react'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { EmptyPanel } from '@/components/common/empty-panel'
 import { deleteMeasureEntry } from '@/server/actions/measures'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -75,7 +76,7 @@ export function EntryList({
   const emptyRef = React.useRef<HTMLDivElement>(null)
   const { listRef, announcement, leaving } = useRowFocus(
     entries.map(({ id }) => id),
-    () => emptyRef.current?.focus(),
+    () => focusInPlace(emptyRef.current),
   )
 
   function openEdit(entry: EntryView): void {

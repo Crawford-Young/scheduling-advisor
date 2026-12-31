@@ -8211,6 +8211,44 @@ describe('CalendarClient — focus and announcements after a question', () => {
     expect(screen.queryByText(/^Deleted /)).toBeNull()
   })
 
+  it('renders the line first, where the page column spaces nothing for it', () => {
+    renderClient()
+    act(() => toolbar.props!.onDeleted(3))
+
+    const line = screen.getByText('Deleted 3 events.').closest('[aria-live]')!
+
+    expect(line).toBe(line.parentElement!.firstElementChild)
+    expect(line.nextElementSibling).not.toBeNull()
+  })
+
+  it('goes back to the event when its delete is refused', async () => {
+    let settle: (result: unknown) => void = () => undefined
+    deleteEventMock.mockReturnValue(new Promise((done) => (settle = done)))
+    renderClient()
+    const grid = document.body.appendChild(document.createElement('div'))
+    grid.dataset.testid = 'week-calendar'
+    const layer = grid.appendChild(document.createElement('div'))
+    layer.dataset.chipLayer = ''
+    const draw = (): HTMLElement => {
+      const chip = layer.appendChild(document.createElement('div'))
+      const pill = chip.appendChild(document.createElement('button'))
+      pill.textContent = STUB_EDIT_LIB_EVENT.title
+      return pill
+    }
+    draw().focus()
+    fireEvent.click(button('trigger-delete'))
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+    )
+    layer.replaceChildren()
+
+    await act(async () => settle({ error: 'no' }))
+    const back = draw()
+
+    await waitFor(() => expect(back).toHaveFocus())
+    grid.remove()
+  })
+
   it('says how many the selection toolbar deleted', () => {
     renderClient()
 

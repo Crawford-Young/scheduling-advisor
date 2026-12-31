@@ -1,5 +1,6 @@
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CalendarView } from '@/lib/calendar-view'
 import { FollowCalendar, useCalendarReturn } from './use-calendar-return'
 
 const ANCHOR = new Date(2027, 0, 15)
@@ -37,7 +38,11 @@ const chip = (title: string): HTMLElement => screen.getByRole('button', { name: 
 function setup(events: readonly string[]) {
   const view = render(<Month events={events} />)
   const { result } = renderHook(() => useCalendarReturn())
-  render(<FollowCalendar follow={result.current.follow} view="month" anchor={ANCHOR} />)
+  const followed = render(
+    <FollowCalendar follow={result.current.follow} view="month" anchor={ANCHOR} />,
+  )
+  const show = (view: CalendarView, anchor: Date): void =>
+    followed.rerender(<FollowCalendar follow={result.current.follow} view={view} anchor={anchor} />)
   const redraw = (next: readonly string[], add?: boolean): void =>
     view.rerender(<Month events={next} add={add} />)
   const dialog = (): HTMLElement => screen.getByRole('dialog')
@@ -49,7 +54,7 @@ function setup(events: readonly string[]) {
     ;(document.activeElement as HTMLElement).blur()
     dialog().dataset.state = 'closed'
   }
-  return { result, redraw, openDialog, closeDialog }
+  return { result, redraw, openDialog, closeDialog, show }
 }
 
 describe('useCalendarReturn', () => {
@@ -297,5 +302,143 @@ describe('useCalendarReturn from a chip action', () => {
     result.current.restore()
 
     expect(screen.getByRole('button', { name: 'C' })).toHaveFocus()
+  })
+})
+
+const later = (): Promise<void> => act(() => new Promise<void>((done) => setTimeout(done, 0)))
+
+describe('useCalendarReturn where the person is working', () => {
+  it.each([
+    ['the chat panel', { 'data-testid': 'chat-popup-panel', role: 'dialog' }],
+    ['an open menu', { role: 'menu', 'data-state': 'open' }],
+  ])('leaves focus inside %s', (_where, attributes) => {
+    const { result } = setup(['A'])
+    chip('A').focus()
+    const box = document.body.appendChild(document.createElement('div'))
+    for (const [name, value] of Object.entries(attributes)) box.setAttribute(name, value)
+    const inside = box.appendChild(document.createElement('textarea'))
+    inside.focus()
+
+    result.current.restore()
+
+    expect(inside).toHaveFocus()
+    box.remove()
+  })
+})
+
+describe('useCalendarReturn stops waiting for a delete', () => {
+  afterEach(() => (document.activeElement as HTMLElement).blur())
+
+  it.each([
+    ['the view', 'week', ANCHOR],
+    ['the date', 'month', new Date(2027, 1, 15)],
+  ] as const)('once %s changes', async (_what, view, anchor) => {
+    const { result, redraw, show } = setup(['A', 'B'])
+    act(() => result.current.eventsDeleted(1))
+
+    show(view, anchor)
+    redraw(['B'])
+    await later()
+
+    expect(document.body).toHaveFocus()
+  })
+
+  it('goes on waiting through a redraw of the same view and date', async () => {
+    const { result, redraw, show } = setup(['A', 'B'])
+    act(() => result.current.eventsDeleted(1))
+
+    show('month', new Date(ANCHOR))
+    redraw(['B'])
+    await later()
+
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveFocus()
+  })
+
+  it('after a few seconds', async () => {
+    vi.useFakeTimers()
+    const { result, redraw } = setup(['A', 'B'])
+    act(() => result.current.eventsDeleted(1))
+
+    await act(() => vi.advanceTimersByTimeAsync(10_000))
+    redraw(['B'])
+    await act(() => vi.advanceTimersByTimeAsync(10))
+    vi.useRealTimers()
+    await later()
+
+    expect(document.body).toHaveFocus()
+  })
+})
+
+describe('useCalendarReturn after a refused delete', () => {
+  afterEach(() => (document.activeElement as HTMLElement).blur())
+
+  function refuse() {
+    const page = setup(['A', 'B', 'C'])
+    chip('B').focus()
+    const refused = page.result.current.holdDeleted()
+    chip('B').blur()
+    page.redraw(['A', 'C'])
+    page.result.current.restore()
+    expect(chip('C')).toHaveFocus()
+    return { ...page, refused }
+  }
+
+  it('goes back to the event once it is drawn again', async () => {
+    const { refused, redraw } = refuse()
+
+    act(() => refused())
+    // A change that does not bring it back.
+    redraw(['A', 'C', 'D'])
+    await later()
+    expect(chip('C')).toHaveFocus()
+    redraw(['A', 'B', 'C'])
+    await later()
+
+    expect(chip('B')).toHaveFocus()
+  })
+
+  it('goes to it when focus had fallen', async () => {
+    const { refused, redraw } = refuse()
+    chip('C').blur()
+
+    act(() => refused())
+    redraw(['A', 'B', 'C'])
+    await later()
+
+    expect(chip('B')).toHaveFocus()
+  })
+
+  it('leaves focus the person moved', async () => {
+    const { refused, redraw } = refuse()
+    screen.getByRole('button', { name: 'Add' }).focus()
+
+    act(() => refused())
+    redraw(['A', 'B', 'C'])
+    await later()
+
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
+  })
+
+  it('moves nothing under an open dialog', async () => {
+    const { refused, redraw, openDialog } = refuse()
+    openDialog()
+
+    act(() => refused())
+    redraw(['A', 'B', 'C'])
+    await later()
+
+    expect(screen.getByRole('button', { name: 'In the dialog' })).toHaveFocus()
+  })
+
+  it('does nothing when what asked was not an event', async () => {
+    const { result, redraw } = setup(['A'])
+    screen.getByRole('button', { name: 'Add' }).focus()
+    const refused = result.current.holdDeleted()
+
+    act(() => refused())
+    redraw(['A', 'B'])
+    await later()
+
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
   })
 })

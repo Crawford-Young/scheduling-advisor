@@ -1,5 +1,6 @@
 'use client'
 import { HeldButton } from '@/components/common/held-button'
+import { focusInPlace } from '@/lib/focus-in-place'
 import * as React from 'react'
 import {
   AlertDialog,
@@ -169,6 +170,7 @@ export function SelectionToolbar({
   const fixedSelected = selected.filter((e) => e.locked === true)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
   const deleteRef = React.useRef<HTMLButtonElement>(null)
+  const editRef = React.useRef<HTMLButtonElement>(null)
   const [editOpen, setEditOpen] = React.useState(false)
   const [color, setColor] = React.useState(KEEP)
   const [visibility, setVisibility] = React.useState(KEEP)
@@ -291,16 +293,17 @@ export function SelectionToolbar({
           </Button>
         )}
       />
-      <Button
+      {/* Held, not disabled, while saving: focus stays here after a question. */}
+      <HeldButton
+        ref={editRef}
         type="button"
         variant="outline"
         className={CONTROL_CLASS}
-        disabled={pending}
+        busy={pending}
         onClick={openEdit}
       >
         Edit…
-      </Button>
-      {/* Held, not disabled, while saving: focus stays here after the question. */}
+      </HeldButton>
       <HeldButton
         ref={deleteRef}
         type="button"
@@ -321,7 +324,7 @@ export function SelectionToolbar({
           // No Trigger, so Radix has nowhere to send focus back to.
           onCloseAutoFocus={(e) => {
             e.preventDefault()
-            deleteRef.current?.focus()
+            focusInPlace(deleteRef.current)
           }}
           // Escape closes this dialog only, never the calendar's selection.
           onEscapeKeyDown={(e) => {
@@ -345,6 +348,10 @@ export function SelectionToolbar({
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent
           className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            focusInPlace(editRef.current)
+          }}
           onEscapeKeyDown={(e) => {
             e.preventDefault()
             setEditOpen(false)

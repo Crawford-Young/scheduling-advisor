@@ -52,6 +52,7 @@ import {
   type GoalKind,
   type TemplateKey,
 } from '@/lib/schemas/goals'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { useAnnouncement } from '@/components/common/use-announcement'
 import { UnsureSave } from '@/components/forms/unsure-save'
 import { mayBeStored } from '@/lib/may-be-stored'
@@ -232,9 +233,9 @@ export function GoalBuilder({
     flushSync(() => setDrafts((prev) => prev.filter((d) => d.key !== key)))
     announce('Target removed.')
     if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
-    const left = document.querySelectorAll<HTMLElement>('[data-remove-target]')
+    const left = document.querySelectorAll('[data-remove-target]')
     const next = left[Math.min(index, left.length - 1)]
-    ;(next ?? document.querySelector<HTMLElement>('[data-add-target]'))?.focus()
+    focusInPlace(next ?? document.querySelector('[data-add-target]'))
   }
 
   function changeKind(next: GoalKind): void {

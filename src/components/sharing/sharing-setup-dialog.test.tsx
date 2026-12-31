@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -283,7 +283,7 @@ describe('SharingSetupDialog — where focus goes after it closes', () => {
   it('goes back to what had focus when it opened', async () => {
     splash.splashSettled = false
     const view = render(
-      <main>
+      <main tabIndex={0}>
         <button>Elsewhere</button>
         <SharingSetupDialog />
       </main>,
@@ -292,7 +292,7 @@ describe('SharingSetupDialog — where focus goes after it closes', () => {
     elsewhere.focus()
     splash.splashSettled = true
     view.rerender(
-      <main>
+      <main tabIndex={0}>
         <button>Elsewhere</button>
         <SharingSetupDialog />
       </main>,
@@ -306,7 +306,7 @@ describe('SharingSetupDialog — where focus goes after it closes', () => {
   it('goes to the main content when nothing had focus', async () => {
     splash.splashSettled = true
     render(
-      <main>
+      <main tabIndex={0}>
         <SharingSetupDialog />
       </main>,
     )
@@ -321,23 +321,56 @@ describe('SharingSetupDialog — the page it hands focus to', () => {
   const inMain = (): void => {
     splash.splashSettled = true
     render(
-      <main>
+      <main tabIndex={0}>
         <button>Elsewhere</button>
         <SharingSetupDialog />
       </main>,
     )
   }
 
-  it('leaves the main content as it was once focus moves on', async () => {
+  it('never changes the main content, focused or not', async () => {
     inMain()
+    const main = document.querySelector('main')!
+    const before = main.outerHTML.slice(0, main.outerHTML.indexOf('>'))
+    const opening = (): string => main.outerHTML.slice(0, main.outerHTML.indexOf('>'))
+
     await userEvent.keyboard('{Escape}')
-    const main = screen.getByRole('main')
     await waitFor(() => expect(main).toHaveFocus())
+    expect(opening()).toBe(before)
+    act(() => main.blur())
+    expect(opening()).toBe(before)
+    act(() => main.focus())
+    await userEvent.tab()
 
-    act(() => screen.getByRole('button', { name: 'Elsewhere' }).focus())
+    expect(main).not.toHaveFocus()
+    expect(opening()).toBe(before)
+  })
 
-    expect(main).not.toHaveAttribute('tabindex')
-    expect(main.style.outline).toBe('')
+  it('does not scroll the control it returns to after a pointer press', async () => {
+    splash.splashSettled = false
+    const tree = (
+      <main tabIndex={0}>
+        <button>Elsewhere</button>
+        <SharingSetupDialog />
+      </main>
+    )
+    const view = render(tree)
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    elsewhere.focus()
+    splash.splashSettled = true
+    view.rerender(
+      <main tabIndex={0}>
+        <button>Elsewhere</button>
+        <SharingSetupDialog />
+      </main>,
+    )
+    const focus = vi.spyOn(elsewhere, 'focus')
+
+    // The return runs a tick after the close: the press lands in between.
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.pointerDown(document.body)
+
+    await waitFor(() => expect(focus).toHaveBeenCalledWith({ preventScroll: true }))
   })
 
   it('leaves focus to the chat that opened over it', async () => {
@@ -355,17 +388,16 @@ describe('SharingSetupDialog — the page it hands focus to', () => {
   it('goes to the main content when the page itself had focus before it', async () => {
     splash.splashSettled = false
     const tree = (
-      <main tabIndex={-1}>
+      <main tabIndex={0}>
         <SharingSetupDialog />
       </main>
     )
     const view = render(tree)
     const main = screen.getByRole('main')
     main.focus()
-    main.addEventListener('blur', () => main.removeAttribute('tabindex'), { once: true })
     splash.splashSettled = true
     view.rerender(
-      <main tabIndex={-1}>
+      <main tabIndex={0}>
         <SharingSetupDialog />
       </main>,
     )
@@ -373,6 +405,6 @@ describe('SharingSetupDialog — the page it hands focus to', () => {
     await userEvent.keyboard('{Escape}')
 
     await waitFor(() => expect(main).toHaveFocus())
-    expect(main).toHaveAttribute('tabindex', '-1')
+    expect(main).toHaveAttribute('tabindex', '0')
   })
 })

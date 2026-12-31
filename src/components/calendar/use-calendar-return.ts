@@ -2,7 +2,13 @@
 import * as React from 'react'
 import type { CalendarView } from '@/lib/calendar-view'
 import { useAnnouncement } from '@/components/common/use-announcement'
-import { placeOf, returnOnceFewer, returnTo, type CalendarPlace } from './calendar-focus'
+import {
+  placeOf,
+  returnOnceDrawn,
+  returnOnceFewer,
+  returnTo,
+  type CalendarPlace,
+} from './calendar-focus'
 
 export interface CalendarReturn {
   /** Told which view and date the calendar is drawing; see `FollowCalendar`. */
@@ -18,6 +24,11 @@ export interface CalendarReturn {
   readonly retract: (text: string) => void
   /** Call while a selection's deleted events are still drawn. */
   readonly eventsDeleted: (count: number) => void
+  /**
+   * Call as one event's delete is sent. Run what it returns if the delete is
+   * refused: focus goes back to the event once it is drawn again.
+   */
+  readonly holdDeleted: () => () => void
 }
 
 /**
@@ -30,11 +41,15 @@ export function useCalendarReturn(): CalendarReturn {
   const placeRef = React.useRef<CalendarPlace | null>(null)
   // The last event focused: where a selection was, once its toolbar took focus.
   const eventIndexRef = React.useRef(-1)
-  const byPointerRef = React.useRef(false)
+  // Where `restore` last put focus.
+  const placedRef = React.useRef<Element | null>(null)
   const stopWaitingRef = React.useRef<(() => void) | null>(null)
   const { announcement, announce, retract } = useAnnouncement()
 
   const follow = React.useCallback((view: CalendarView, anchor: Date): void => {
+    const [was, at] = shownRef.current ?? []
+    // What a delete waits for is another page of the calendar now.
+    if (was !== view || at?.getTime() !== anchor.getTime()) stopWaitingRef.current?.()
     shownRef.current = [view, anchor]
   }, [])
 
@@ -46,34 +61,38 @@ export function useCalendarReturn(): CalendarReturn {
       placeRef.current = place
       if (place.index >= 0) eventIndexRef.current = place.index
     }
-    const pointer = (): void => void (byPointerRef.current = true)
-    const keyboard = (): void => void (byPointerRef.current = false)
     document.addEventListener('focusin', note)
-    document.addEventListener('pointerdown', pointer, true)
-    document.addEventListener('keydown', keyboard, true)
     return () => {
       document.removeEventListener('focusin', note)
-      document.removeEventListener('pointerdown', pointer, true)
-      document.removeEventListener('keydown', keyboard, true)
       stopWaitingRef.current?.()
     }
   }, [])
 
   const restore = React.useCallback((): void => {
     if (placeRef.current && shownRef.current) {
-      returnTo(placeRef.current, ...shownRef.current, byPointerRef.current)
+      placedRef.current = returnTo(placeRef.current, ...shownRef.current)
     }
   }, [])
 
+  function waitFor(start: () => () => void): void {
+    stopWaitingRef.current?.()
+    stopWaitingRef.current = start()
+  }
+
   function eventsDeleted(count: number): void {
     announce(`Deleted ${count} ${count === 1 ? 'event' : 'events'}.`)
-    if (shownRef.current === null) return
-    stopWaitingRef.current?.()
-    stopWaitingRef.current = returnOnceFewer(
-      eventIndexRef.current,
-      ...shownRef.current,
-      byPointerRef.current,
-    )
+    const shown = shownRef.current
+    if (shown === null) return
+    waitFor(() => returnOnceFewer(eventIndexRef.current, ...shown))
+  }
+
+  function holdDeleted(): () => void {
+    const spot = placeRef.current?.spot
+    return () => {
+      const shown = shownRef.current
+      if (spot?.title === undefined || shown === null) return
+      waitFor(() => returnOnceDrawn(spot, ...shown, () => placedRef.current))
+    }
   }
 
   const onCloseAutoFocus = React.useCallback(
@@ -84,7 +103,16 @@ export function useCalendarReturn(): CalendarReturn {
     [restore],
   )
 
-  return { follow, restore, onCloseAutoFocus, announcement, announce, retract, eventsDeleted }
+  return {
+    follow,
+    restore,
+    onCloseAutoFocus,
+    announcement,
+    announce,
+    retract,
+    eventsDeleted,
+    holdDeleted,
+  }
 }
 
 interface FollowCalendarProps {
@@ -95,6 +123,7 @@ interface FollowCalendarProps {
 
 /** Sits beside the grid, the only place the drawn view and date are known. */
 export function FollowCalendar({ follow, view, anchor }: FollowCalendarProps): null {
-  React.useEffect(() => follow(view, anchor), [follow, view, anchor])
+  // In the commit itself, ahead of the observer a waiting delete has on the page.
+  React.useLayoutEffect(() => follow(view, anchor), [follow, view, anchor])
   return null
 }
