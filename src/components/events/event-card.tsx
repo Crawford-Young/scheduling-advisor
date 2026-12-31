@@ -84,7 +84,7 @@ function CardShell({
 }: CardShellProps): React.JSX.Element {
   return (
     // Below `xl` the first column is only the chevron's icon wide, so names start by the edge.
-    <li className="border-border grid grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem] xl:py-0">
+    <li className="border-border grid grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,5fr)_3.5rem_2.75rem_11rem] xl:py-0">
       {expander && (
         // Above the name, which its 44px target reaches into.
         <div data-part="expander" className="relative z-10 col-start-1 row-start-1">
@@ -180,15 +180,20 @@ interface SeriesDetailsProps {
 function SeriesDetails({ row, entry, next }: SeriesDetailsProps): React.JSX.Element {
   const { series } = row
   const listed = entry.times.length > 1 || (series.dayVariants?.length ?? 0) > 0
-  const pieces = listed
-    ? [...entry.times, ...entry.notes, ...(entry.zoneNote === null ? [] : [entry.zoneNote])]
-    : []
+  const rest = [
+    ...entry.times,
+    ...entry.notes,
+    ...(entry.zoneNote === null ? [] : [entry.zoneNote]),
+  ]
+  // The days and time in full, whatever the line cuts; several of them go one per line.
+  const words = listed ? entry.pattern : [entry.pattern, ...rest].join(' · ')
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium wrap-anywhere">{series.title}</p>
-      {pieces.length > 0 && (
+      <p className="text-muted-foreground text-sm wrap-anywhere">{words}</p>
+      {listed && (
         <ul className="text-muted-foreground text-sm wrap-anywhere">
-          {pieces.map((piece) => (
+          {rest.map((piece) => (
             <li key={piece}>{piece}</li>
           ))}
         </ul>

@@ -44,7 +44,7 @@ export default function EventsLoading(): React.JSX.Element {
                     <div
                       key={entry}
                       data-skeleton="entry"
-                      className="border-border grid grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem] xl:py-0"
+                      className="border-border grid grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,5fr)_3.5rem_2.75rem_11rem] xl:py-0"
                     >
                       <Skeleton className="col-start-1 row-start-1 size-4 rounded-sm xl:justify-self-center" />
                       <div className="col-span-2 col-start-2 row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-span-1">

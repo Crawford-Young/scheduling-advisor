@@ -298,6 +298,28 @@ describe('EventCard — a series', () => {
     expect(line()).not.toHaveTextContent('more')
   })
 
+  // Touch has no hover: what the line cuts is written in full behind the expander.
+  it.each([
+    [{}, {}, 'Mon, Wed, Fri · 7:00 AM · 30m'],
+    [
+      { until: '2026-08-01T12:00:00.000Z' },
+      { zoneNote: 'Los Angeles time' },
+      'Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026 · Los Angeles time',
+    ],
+  ])('writes the days and time in full when opened (%o)', (series, row, full) => {
+    renderOpen(seriesTableRow({ ...row, series: seriesActionsRow(series) }))
+    expect(within(card()).getByText(full, { selector: 'p' })).toHaveClass('wrap-anywhere')
+  })
+
+  it('writes the days above the list of a series with several times', () => {
+    renderOpen(
+      seriesTableRow({
+        series: seriesActionsRow({ slots: [{ slot: 1, startMinutes: 1080, durationMin: 45 }] }),
+      }),
+    )
+    expect(within(card()).getByText('Mon, Wed, Fri', { selector: 'p' })).toBeInTheDocument()
+  })
+
   it('keeps a series with one time and no variants on one line, with no list', () => {
     renderOpen(seriesTableRow())
     expect(card().querySelectorAll('li')).toHaveLength(0)
