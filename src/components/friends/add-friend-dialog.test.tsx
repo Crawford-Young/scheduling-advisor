@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import { AddFriendDialog, SEARCH_DEBOUNCE_MS } from './add-friend-dialog'
+import { AddFriendDialog, SEARCH_DEBOUNCE_MS, SEARCH_FAILED_MESSAGE } from './add-friend-dialog'
 import type { FriendshipView } from '@/lib/friendship-view'
 
 const refreshMock = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: refreshMock }),
+}))
 
 const searchUsersGlobalMock = vi.fn()
 vi.mock('@/server/actions/search', () => ({
@@ -136,6 +139,28 @@ describe('AddFriendDialog', () => {
       send.resolve({ data: { friendshipId: 'f-new' } })
     })
     expect(screen.getByText('Requested')).toBeInTheDocument()
+  })
+
+  it('says a search failed instead of searching for ever, then clears it on the next one', async () => {
+    searchUsersGlobalMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    renderDialog()
+    await typeQuery('dana')
+
+    expect(screen.queryByText('Searching…')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+    expect(screen.queryByText('No people found.')).not.toBeInTheDocument()
+
+    await typeQuery('dan')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Dana Reyes')).toBeInTheDocument()
+  })
+
+  it('does not call a refused search an empty one', async () => {
+    searchUsersGlobalMock.mockResolvedValueOnce({ error: 'Rate limited' })
+    renderDialog()
+    await typeQuery('dana')
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+    expect(screen.queryByText('No people found.')).not.toBeInTheDocument()
   })
 
   it('shows an error on the row and keeps the Add button when the send fails', async () => {

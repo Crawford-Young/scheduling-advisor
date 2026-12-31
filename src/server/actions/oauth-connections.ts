@@ -1,6 +1,7 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
+import { NOT_FOUND } from '@/lib/refusals'
 import { revokeConnection as revokeGrantFor } from '@/server/oauth/store'
 import { sessionUserId } from '@/server/session-user'
 
@@ -28,7 +29,7 @@ export async function revokeConnection(grantId: unknown): Promise<RevokeConnecti
   if (typeof userId !== 'string') return userId
   const parsed = grantIdSchema.safeParse(grantId)
   if (!parsed.success) return { error: 'Invalid input' }
-  if (!(await revokeGrantFor(userId, parsed.data))) return { error: 'Not found' }
+  if (!(await revokeGrantFor(userId, parsed.data))) return { error: NOT_FOUND }
   revalidatePath('/settings')
   return { ok: true }
 }

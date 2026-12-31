@@ -202,8 +202,16 @@ describe('ConnectedAppsSection', () => {
     expect(mockToastError).not.toHaveBeenCalled()
   })
 
-  it('toasts a generic error when the action refuses, and refreshes the real list', async () => {
+  it('only refreshes when the app was already disconnected elsewhere', async () => {
     mockRevoke.mockResolvedValue({ error: 'Not found' })
+    renderSection()
+    await confirmDisconnect()
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+    expect(mockToastError).not.toHaveBeenCalled()
+  })
+
+  it('toasts a generic error when the action refuses, and refreshes the real list', async () => {
+    mockRevoke.mockResolvedValue({ error: 'Invalid input' })
     renderSection()
     await confirmDisconnect()
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(DISCONNECT_ERROR))

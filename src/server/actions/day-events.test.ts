@@ -17,7 +17,7 @@ vi.mock('@/db', () => {
 
 import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
-import { getEventsForDay, getEventsForWeek } from './day-events'
+import { getEventsForDay, getEventsForWeek, getPanelWeek } from './day-events'
 
 // The browser's local June 2 in Chicago (CDT, UTC-5): a UTC-day filter on
 // "2026-06-02" would read 00:00Z–24:00Z and miss everything after 19:00 local.
@@ -245,5 +245,37 @@ describe('getEventsForDay', () => {
       ['trip', true, true],
       ['free', false, false],
     ])
+  })
+})
+
+// The schedule panel replaces what it shows with this answer, so "not read" and
+// "nothing there" are different answers.
+describe('getPanelWeek', () => {
+  const WEEK = { dayStart: CHICAGO_JUNE_2.dayStart, dayEnd: '2026-06-09T05:00:00.000Z' } as const
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    selectRows = []
+    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
+  })
+
+  it('answers the week of the session user, an empty one included', async () => {
+    expect(await getPanelWeek(WEEK)).toEqual([])
+    expect(renderedWhere().params[0]).toBe('u1')
+  })
+
+  it.each([
+    ['signed out', () => vi.mocked(auth).mockResolvedValueOnce(null as never), WEEK],
+    [
+      'over the rate limit',
+      () => vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never),
+      WEEK,
+    ],
+    ['sent no week', () => undefined, { dayStart: WEEK.dayEnd, dayEnd: WEEK.dayStart }],
+  ])('answers null, without the DB, when %s', async (_name, arrange, range) => {
+    arrange()
+    expect(await getPanelWeek(range)).toBeNull()
+    expect(whereMock).not.toHaveBeenCalled()
   })
 })

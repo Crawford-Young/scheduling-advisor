@@ -23,7 +23,7 @@ import type { WalkOfChat } from '@/lib/chat/session-walk'
 import { CardSavesContext, type TrackSave } from '@/components/chat/card-saves'
 import { cardSaveState } from '@/lib/chat/card-saves-state'
 import { cardSaveKey } from '@/lib/chat/pending-proposals'
-import { isHiddenSignal } from '@/lib/chat/card-signal'
+import { isConfirmSignal, isHiddenSignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_METADATA, CUT_OFF_NOTE, CUT_OFF_ROLE, isCutOffMessage } from '@/lib/chat/cut-off'
 import { withConfirmedRecords, type ConfirmedRecord } from '@/lib/chat/confirmed-record'
 import { extractText } from '@/lib/chat/message-content'
@@ -170,6 +170,11 @@ export interface ChatSurfaceProps {
     date?: string,
     time?: string,
   ) => void
+  /**
+   * A turn whose line has Cy make a change (an older card's confirm) has ended.
+   * `onItemConfirmed` fires as that line goes out, before the change is made.
+   */
+  readonly onConfirmTurnEnd?: () => void
   /** A habit card opened; `onEventResolved` tells when it is decided or dropped. */
   readonly onHabitProposed?: (habit: PendingHabit) => void
   readonly onEventProposed?: (proposal: EventProposal) => void
@@ -205,6 +210,7 @@ export function ChatSurface({
   prefill,
   onScheduleUpdate,
   onItemConfirmed,
+  onConfirmTurnEnd,
   onHabitProposed,
   onEventProposed,
   onEventResolved,
@@ -508,6 +514,8 @@ export function ChatSurface({
         }
         setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
         if (unstored) return
+        const asked = finished.findLast((m) => m.role === 'user')
+        if (asked && isConfirmSignal(extractText(asked.parts))) onConfirmTurnEnd?.()
         try {
           const balance = await getTokenBalanceAction()
           setTokenBalance(balance)

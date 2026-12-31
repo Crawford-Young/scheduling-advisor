@@ -18,7 +18,7 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
  * approval.
  */
 export async function getEventsForDay(range: DayRange): Promise<readonly DayEvent[]> {
-  return eventsInRange(range, dayRangeSchema)
+  return (await eventsInRange(range, dayRangeSchema)) ?? []
 }
 
 /**
@@ -26,6 +26,15 @@ export async function getEventsForDay(range: DayRange): Promise<readonly DayEven
  * week, where a day at a time would spend the rate limit on one card.
  */
 export async function getEventsForWeek(range: DayRange): Promise<readonly DayEvent[]> {
+  return (await eventsInRange(range, weekRangeSchema)) ?? []
+}
+
+/**
+ * The week the chat's schedule panel shows, read again after a confirmed card.
+ * The panel replaces what it draws with the answer, so a call that reads nothing
+ * (signed out, rate-limited, invalid) is null and never an empty week.
+ */
+export async function getPanelWeek(range: DayRange): Promise<readonly DayEvent[] | null> {
   return eventsInRange(range, weekRangeSchema)
 }
 
@@ -33,15 +42,15 @@ export async function getEventsForWeek(range: DayRange): Promise<readonly DayEve
 async function eventsInRange(
   range: DayRange,
   schema: typeof dayRangeSchema | typeof weekRangeSchema,
-): Promise<readonly DayEvent[]> {
+): Promise<readonly DayEvent[] | null> {
   const session = await auth()
-  if (!session?.user?.id) return []
+  if (!session?.user?.id) return null
 
   const limit = await checkRateLimit(session.user.id)
-  if (limit === 'limited') return []
+  if (limit === 'limited') return null
 
   const parsed = schema.safeParse(range)
-  if (!parsed.success) return []
+  if (!parsed.success) return null
 
   const dayStart = new Date(parsed.data.dayStart)
   const dayEnd = new Date(parsed.data.dayEnd)

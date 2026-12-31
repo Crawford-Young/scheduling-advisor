@@ -255,6 +255,49 @@ describe('request rows that leave', () => {
     expect(screen.getAllByRole('button', { name: 'Accept' })[1]).toHaveFocus()
   })
 
+  it.each([
+    {
+      List: IncomingRequestsList,
+      press: 'Accept',
+      next: 'Accept',
+      refuse: () =>
+        vi.mocked(acceptFriendRequest).mockResolvedValue({ error: 'Request not found' }),
+    },
+    {
+      List: IncomingRequestsList,
+      press: 'Decline',
+      next: 'Accept',
+      refuse: () =>
+        vi.mocked(declineFriendRequest).mockResolvedValue({ error: 'Request not found' }),
+    },
+    {
+      List: OutgoingRequestsList,
+      press: 'Cancel request',
+      next: 'Cancel request',
+      refuse: () =>
+        vi.mocked(cancelFriendRequest).mockResolvedValue({ error: 'Request not found' }),
+    },
+  ])(
+    '$press on a request already gone: says it changed and focuses the next row',
+    async ({ List, press, next, refuse }) => {
+      refuse()
+      const user = userEvent.setup()
+      const list = (requests: typeof THREE): React.JSX.Element => (
+        <List requests={requests} isFiltered={false} />
+      )
+      const { rerender } = render(list(THREE))
+      screen.getAllByRole('button', { name: press })[1]!.focus()
+
+      await user.keyboard('{Enter}')
+      await screen.findByRole('alert')
+      rerender(list([THREE[0]!, THREE[2]!]))
+
+      expect(screen.getAllByRole('button', { name: next })[1]).toHaveFocus()
+      expect(screen.getByRole('status')).toHaveTextContent('This changed since the page loaded.')
+      expect(screen.getByRole('status')).not.toHaveTextContent('Bo')
+    },
+  )
+
   it('Cancel request: says so and focuses the row above when the last one leaves', async () => {
     const user = userEvent.setup()
     const list = (requests: typeof THREE): React.JSX.Element => (

@@ -219,6 +219,24 @@ describe('FriendsList removal', () => {
     )
   })
 
+  it('says it changed, and focuses the next friend, when the friendship is already gone', async () => {
+    vi.mocked(removeFriend).mockResolvedValue({ error: 'Friendship not found' })
+    const user = userEvent.setup()
+    const { rerender } = render(list(THREE))
+
+    await askToRemove(user, 'Bo')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('This changed since the page loaded.'),
+    )
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Options for Cy' })).toHaveFocus(),
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('Removed')
+  })
+
   it('leaves focus where the person has since moved it', async () => {
     const user = userEvent.setup()
     const { rerender } = render(list(THREE))

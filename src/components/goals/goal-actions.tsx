@@ -9,6 +9,7 @@ import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
+import { GOAL_NOT_FOUND } from '@/lib/goals/refusals'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -91,11 +92,15 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
         catchUp()
         return
       }
+      // A goal that is gone cannot be tried again: the refresh says so.
       if ('error' in result) {
-        toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
-        return
+        if (result.error !== GOAL_NOT_FOUND) {
+          toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
+          return
+        }
+      } else {
+        setStatus(next ? 'Goal archived.' : 'Goal restored.')
       }
-      setStatus(next ? 'Goal archived.' : 'Goal restored.')
       React.startTransition(() => router.refresh())
     })
   }
@@ -105,7 +110,8 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
       const result = await deleteGoal({ id: goalId }).catch(noticeUnconfirmed)
       // Nothing to catch up: if the goal is gone, a refresh would lose this page.
       if (result === NOTICED || result === UNCONFIRMED) return
-      if ('error' in result) {
+      // Already gone is what was asked for.
+      if ('error' in result && result.error !== GOAL_NOT_FOUND) {
         toast.error(actionErrorText(result.error, 'Could not delete the goal. Try again.'))
         return
       }
