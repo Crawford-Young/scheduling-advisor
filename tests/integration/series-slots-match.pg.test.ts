@@ -82,6 +82,9 @@ async function seed(slots: object[] = [evening], fields: object = {}): Promise<s
   return created.data.id
 }
 
+/** A save that opens the series opens its upcoming sessions too. */
+const SHARE_TOO = { upcomingSharing: 'share' }
+
 async function save(id: string, fields: object): Promise<unknown> {
   const [row] = await db
     .select({ slots: eventSeries.slots })
@@ -446,7 +449,9 @@ describe('a title that passes to another time', () => {
   it('keeps the level its title had that day in a save that opens the series', async () => {
     const id = await fourTimes()
 
-    expect(await save(id, { visibility: 'public', slots: [...exchanged, late] })).toBeNull()
+    expect(
+      await save(id, { visibility: 'public', ...SHARE_TOO, slots: [...exchanged, late] }),
+    ).toBeNull()
 
     expect(await day(id, MON)).toContain('09:00 #1 Read private')
     expect(await day(id, WED)).toEqual([
@@ -496,7 +501,7 @@ describe('a save that opens a series', () => {
     await setRow(id, MON, SIX_PM, { fixed: true })
 
     const titles = { title: 'Therapy', slots: [{ ...therapy, title: 'Run' }] }
-    expect(await save(id, { visibility: 'friends', ...titles })).toBeNull()
+    expect(await save(id, { visibility: 'friends', ...SHARE_TOO, ...titles })).toBeNull()
 
     expect(await day(id, MON)).toEqual(['09:00 #0 Therapy private', '18:00 #1 Run private'])
   })
@@ -507,7 +512,7 @@ describe('a save that opens a series', () => {
   ])('opens each session when it %s', async (_what, fields, first, second) => {
     const id = await seed([therapy], closed)
 
-    expect(await save(id, { visibility: 'friends', ...fields })).toBeNull()
+    expect(await save(id, { visibility: 'friends', ...SHARE_TOO, ...fields })).toBeNull()
 
     for (const key of [MON, WED]) {
       expect(await day(id, key)).toEqual([

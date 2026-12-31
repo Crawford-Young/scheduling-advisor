@@ -47,12 +47,16 @@ function plan(holdSec: number, shared: boolean, id = 'ex'): ExerciseBlock {
   return { id, kind: 'exercise', shared, plan: { routes: [{ id: 'main', name: 'Main', items }] } }
 }
 
-/** Saves `fields` from the edited session's dialog as "All in series". */
+/** Saves `fields` from the edited session's dialog as "All in series", the upcoming sessions shared too. */
 async function saveAll(seriesId: string, fields: SeriesOccurrenceFields): Promise<void> {
   const edited = await sessionOn(seriesId, EDITED)
-  expect(await updateSeriesOccurrencesFor(OWNER, { eventId: edited.id, fields })).toHaveProperty(
-    'data',
-  )
+  expect(
+    await updateSeriesOccurrencesFor(OWNER, {
+      eventId: edited.id,
+      fields,
+      upcomingSharing: 'share',
+    }),
+  ).toHaveProperty('data')
 }
 
 async function detailsOn(seriesId: string, days: readonly number[]) {

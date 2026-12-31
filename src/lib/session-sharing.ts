@@ -761,7 +761,8 @@ function chosenOf(visibility: Visibility): ChosenParts['visibility'] {
   return visibility === 'public' ? null : visibility
 }
 
-function stricterLevel(a: SharingLevel, b: SharingLevel): SharingLevel {
+/** The stricter of both, part by part; a block only one shares is unshared. */
+export function stricterLevel(a: SharingLevel, b: SharingLevel): SharingLevel {
   return {
     visibility: stricterOf(a.visibility, b.visibility),
     locationVisible: a.locationVisible && b.locationVisible,

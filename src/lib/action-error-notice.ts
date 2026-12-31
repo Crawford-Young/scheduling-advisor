@@ -14,7 +14,8 @@ import { reportBoundaryError, sendClientError } from '@/lib/client-error'
 import { noticeSignedOut } from '@/lib/signed-out-notice'
 import { toast } from '@/lib/ui'
 
-export const STALE_BUILD_NOTICE = 'Cybond has been updated. Reload the page to keep going.'
+export const STALE_BUILD_NOTICE =
+  'Cybond has been updated. Reload the page to keep going. Copy anything you typed first.'
 export const RELOAD_LABEL = 'Reload'
 /** One id, so every save failing in a stale tab shows one notice, not a stack. */
 export const STALE_BUILD_TOAST_ID = 'stale-build'

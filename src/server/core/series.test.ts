@@ -3432,11 +3432,23 @@ describe('updateSeriesFor: sharing changes reach the series’ sessions', () => 
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
 
-    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })
+    const save = { id: SERIES_ID, ...change, upcomingSharing: 'share' }
+    const result = await updateSeriesFor(USER_B, save)
 
     expect(result).toEqual({ data: seriesRow(change) })
     expect(mockBatch).toHaveBeenCalledTimes(1)
     expect(mockUpdate.mock.calls).toEqual([[eventSeries], [events]])
+  })
+
+  it('writes the series row alone when the upcoming sessions are kept as they are', async () => {
+    const change = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow(change)])
+
+    expect(await updateSeriesFor(USER_B, { id: SERIES_ID, ...change })).toEqual({
+      data: seriesRow(change),
+    })
+    expect(mockUpdate.mock.calls).toEqual([[eventSeries]])
   })
 })
 
