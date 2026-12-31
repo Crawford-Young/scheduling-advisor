@@ -25,11 +25,17 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { insert: mockInsert, update: mockUpdate } }))
 vi.mock('@/db/schema', () => ({
-  dayRatings: { userId: 'dayRatings.userId', date: 'dayRatings.date', rating: 'dayRatings.rating' },
+  dayRatings: {
+    userId: 'dayRatings.userId',
+    date: 'dayRatings.date',
+    rating: 'dayRatings.rating',
+    note: 'dayRatings.note',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  sql: vi.fn((_strings: TemplateStringsArray, ...values: unknown[]) => ({ op: 'sql', values })),
 }))
 
 import { DrizzleQueryError } from 'drizzle-orm/errors'
@@ -317,5 +323,40 @@ describe('setDayRatingFor with an expected rating', () => {
       await setDayRatingFor(USER_B, { date: '2026-11-06', rating: 3, expectedRating: 3 }, TODAY),
     ).toEqual({ error: STALE_DATE_ERROR })
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+// The merge itself is SQL: tests/integration/day-note-keeps-both.pg.test.ts.
+describe('setDayRatingFor with the note a save started from', () => {
+  const auto = { date: TODAY, rating: 3, note: 'new', expectedRating: 3, noteFrom: 'old' }
+
+  it.each([[{}], [{ noteFrom: null, noteSent: 'ne' }], [{ note: null }]])(
+    'writes one conditional statement and answers the note now stored: %j',
+    async (part) => {
+      mockReturning.mockResolvedValue([{ date: TODAY, note: 'other' }])
+      expect(await setDayRatingFor(USER_B, { ...auto, ...part }, TODAY)).toEqual({
+        data: { date: TODAY, rating: 3, note: 'other' },
+      })
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ rating: 3, note: expect.objectContaining({ op: 'sql' }) }),
+      )
+      expect(mockReturning).toHaveBeenCalledWith({
+        date: 'dayRatings.date',
+        note: 'dayRatings.note',
+      })
+    },
+  )
+
+  it('answers a day changed elsewhere with the refusal alone', async () => {
+    mockReturning.mockResolvedValue([])
+    expect(await setDayRatingFor(USER_B, auto, TODAY)).toEqual({ error: DAY_CHANGED_ERROR })
+  })
+
+  it('logs no note when the write fails', async () => {
+    mockReturning.mockRejectedValue(new Error('old new'))
+    await setDayRatingFor(USER_B, auto, TODAY)
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toMatch(/old|new/)
   })
 })

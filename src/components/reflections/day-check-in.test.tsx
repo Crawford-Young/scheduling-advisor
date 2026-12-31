@@ -1462,6 +1462,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 3,
         note: NOTE,
         expectedRating: 3,
+        noteFrom: null,
       })
     })
 
@@ -1486,6 +1487,8 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: `${NOTE}!`,
         expectedRating: 5,
+        noteFrom: null,
+        noteSent: NOTE,
       })
     })
 
@@ -1507,6 +1510,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: NOTE,
         expectedRating: 5,
+        noteFrom: null,
       })
     })
 
@@ -1529,6 +1533,8 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: `${NOTE}!`,
         expectedRating: 5,
+        noteFrom: null,
+        noteSent: NOTE,
       })
     })
 
@@ -1548,6 +1554,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 5,
         note: NOTE,
         expectedRating: 5,
+        noteFrom: null,
       })
     })
 
@@ -1662,6 +1669,7 @@ describe('DayCheckIn — goal values', () => {
         rating: 4,
         note: NOTE,
         expectedRating: 4,
+        noteFrom: null,
       })
     })
 
@@ -1802,6 +1810,7 @@ describe('DayCheckIn — goal values', () => {
           rating: 4,
           note: 'abcd',
           expectedRating: 4,
+          noteFrom: 'abc',
         })
       })
 

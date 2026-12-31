@@ -560,6 +560,7 @@ describe('CheckInPrompt', () => {
         rating: 4,
         note: NOTE,
         expectedRating: 4,
+        noteFrom: null,
       })
     })
 
@@ -580,6 +581,7 @@ describe('CheckInPrompt', () => {
         rating: 4,
         note: NOTE,
         expectedRating: 4,
+        noteFrom: null,
       })
     })
 
