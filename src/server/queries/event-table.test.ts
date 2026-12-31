@@ -693,6 +693,30 @@ describe('getEventTable', () => {
     })
   })
 
+  it('the Past type opens Past with both kinds, and reads no Upcoming rows', async () => {
+    serve({
+      counts: { upcoming: 2, recurring: 1, seriesPast: 1, eventsPast: 1 },
+      recurring: [[seriesRow('s1', 'Run'), NEXT]],
+      pastKeys: [
+        ['series', 's2'],
+        ['event', 'e2'],
+      ],
+      pastSeries: [seriesRow('s2', 'Course')],
+      pastEvents: [eventRow('e2', 'Checkup')],
+    })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view({ type: 'past' }), NOW, ZONE)
+
+    expect(result.past.count).toBe(2)
+    expect(result.past.entries.map((entry) => entry.kind)).toEqual(['series', 'event'])
+    expect(proxy.calls.some(isUpcomingRows)).toBe(false)
+    expect(result.upcoming).toEqual({ entries: [], count: 0 })
+    // Still read: "Merge series" picks from the running series, whatever the list shows.
+    expect(result.recurring.count).toBe(1)
+    expect(result.recurring.entries).toHaveLength(1)
+  })
+
   it('searches titles case-insensitively, escaping LIKE wildcards', async () => {
     serve({ counts: { recurring: 1, upcoming: 1 } })
     const { getEventTable } = await import('./event-table')

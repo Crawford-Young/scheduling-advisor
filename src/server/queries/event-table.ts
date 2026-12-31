@@ -3,7 +3,12 @@ import { db } from '@/db'
 import { events, eventSeries, seriesMergeEvents, seriesMerges } from '@/db/schema'
 import { and, eq, ilike, inArray, isNotNull, isNull, not, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
-import { EVENTS_GROUP_LIMIT, type EventsView, type TrackingFilter } from '@/lib/events-view'
+import {
+  EVENTS_GROUP_LIMIT,
+  showsPast,
+  type EventsView,
+  type TrackingFilter,
+} from '@/lib/events-view'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
@@ -185,7 +190,9 @@ async function readSessionCounts(
  * The signed-in user's Events list in three groups — Upcoming one-offs,
  * Recurring series, and Past — each searched by title, filtered by type and
  * tracking, ordered and capped (`EVENTS_GROUP_LIMIT`) in SQL, with every
- * group's full count. Past's rows are read only when `view.past` is set.
+ * group's full count. Past's rows are read only when the view shows them
+ * (`showsPast`). The Past type reads no Upcoming rows, but still the running
+ * series: "Merge series" picks from them whatever the list shows.
  * `view.sort` = `name` puts each group A–Z by title first, ignoring case and
  * any leading emoji, punctuation or spaces.
  * Identity comes only from `auth()`, and every query carries the user's own
@@ -206,6 +213,7 @@ export async function getEventTable(
     view.q === '' ? undefined : ilike(column, containsPattern(view.q))
   const includeSeries = view.type !== 'one-off'
   const includeEvents = view.type !== 'repeating'
+  const includeUpcoming = includeEvents && view.type !== 'past'
   // A series merged into another is shown only as that one (cybond-specs#57).
   const seriesWhere = and(
     eq(eventSeries.userId, userId),
@@ -343,9 +351,9 @@ export async function getEventTable(
   const [seriesCount, eventCount, upcomingFound, recurringFound, pastFound] = await Promise.all([
     includeSeries ? seriesCounts() : [],
     includeEvents ? eventCounts() : [],
-    includeEvents ? upcomingRows() : [],
+    includeUpcoming ? upcomingRows() : [],
     includeSeries ? recurringRows() : [],
-    view.past ? pastKeys() : [],
+    showsPast(view) ? pastKeys() : [],
   ])
 
   const pastSeriesIds = pastFound.filter((key) => key.kind === 'series').map((key) => key.id)
@@ -383,7 +391,7 @@ export async function getEventTable(
   return {
     upcoming: {
       entries: upcomingFound.map((event) => ({ kind: 'event', event })),
-      count: eventCount[0]?.upcoming ?? 0,
+      count: includeUpcoming ? (eventCount[0]?.upcoming ?? 0) : 0,
     },
     recurring: {
       entries: recurringFound.map((row) => ({ kind: 'series', ...row })),

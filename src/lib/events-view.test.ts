@@ -11,6 +11,7 @@ import {
   hasActiveFilters,
   parseEventsView,
   type EventsView,
+  showsPast,
 } from './events-view'
 
 const DEFAULTS: EventsView = {
@@ -81,6 +82,22 @@ describe('parseEventsView', () => {
     expect(parseEventsView({ all: '1', edit: 'x', sort: 'title', dir: 'desc', page: '2' })).toEqual(
       DEFAULTS,
     )
+  })
+})
+
+describe('the Past choice (cybond-specs#89)', () => {
+  it('reads and writes type=past, and shows Past whatever past= says', () => {
+    const past = parseEventsView({ type: 'past' })
+    expect(past).toEqual({ ...DEFAULTS, type: 'past' })
+    expect(eventsViewHref(past)).toBe('/events?type=past')
+    expect(hasActiveFilters(past)).toBe(true)
+    expect(showsPast(past)).toBe(true)
+  })
+
+  it('otherwise follows past=1', () => {
+    expect(showsPast(DEFAULTS)).toBe(false)
+    expect(showsPast({ ...DEFAULTS, past: true })).toBe(true)
+    expect(showsPast({ ...DEFAULTS, type: 'repeating' })).toBe(false)
   })
 })
 
