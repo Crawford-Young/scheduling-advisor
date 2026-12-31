@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
-import type { TurnRefs } from '@/lib/chat/turn-refs'
+import type { RefTable, TurnRefs } from '@/lib/chat/turn-refs'
 import { checkArgs, checkNoOverlapWithFixed, isRecord, type CheckResult } from './arg-checks'
 import type { EvalCase } from './case-schema'
 import type { GraderEffort } from './config'
@@ -200,6 +200,33 @@ function resolvedRef(ref: unknown, refs: TurnRefs): unknown {
   return (typeof ref === 'string' ? refs.events.idFor(ref) : undefined) ?? ref
 }
 
+/** The entries of a proposeSeriesChanges call: none for any other call. */
+function seriesEntries(call: RecordedToolCall): unknown[] {
+  if (call.name !== 'proposeSeriesChanges' || !isRecord(call.args)) return []
+  return Array.isArray(call.args.changes) ? call.args.changes : []
+}
+
+/**
+ * A proposeSeriesChanges call with each series ref replaced by the case's id,
+ * its entries in the order the context block lists their series: the cards'
+ * order is free, so a case can assert `changes.0` and mean one series.
+ */
+function resolveSeries(call: RecordedToolCall, refs: TurnRefs): RecordedToolCall {
+  const entries = seriesEntries(call)
+  if (entries.length === 0) return call
+  const place = (entry: unknown): number => {
+    const ref = String(itemRef(entry))
+    return refs.series.idFor(ref) === undefined ? Infinity : Number(ref.slice(1))
+  }
+  const changes = [...entries]
+    .sort((a, b) => place(a) - place(b))
+    .map((entry) => {
+      if (!isRecord(entry)) return entry
+      return { ...entry, ref: refs.series.idFor(String(entry.ref)) ?? entry.ref }
+    })
+  return { ...call, args: { ...(call.args as object), changes } }
+}
+
 /**
  * The call with its target refs replaced by the case's event ids, as the
  * server resolves them through the turn's table (cybond-specs#52), so every
@@ -238,9 +265,12 @@ function resolveTarget(call: RecordedToolCall, refs: TurnRefs): RecordedToolCall
 
 /** Each target a call names by anything but a ref the context block shows, as `name: value`. */
 function unknownRef(call: RecordedToolCall, refs: TurnRefs): string[] {
-  return targetRefs(call)
-    .filter((ref) => typeof ref !== 'string' || refs.events.idFor(ref) === undefined)
-    .map((ref) => `${call.name}: ${String(ref)}`)
+  const unknown = (table: RefTable) => (ref: unknown) =>
+    typeof ref !== 'string' || table.idFor(ref) === undefined
+  return [
+    ...targetRefs(call).filter(unknown(refs.events)),
+    ...seriesEntries(call).map(itemRef).filter(unknown(refs.series)),
+  ].map((ref) => `${call.name}: ${String(ref)}`)
 }
 
 function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
@@ -311,7 +341,7 @@ export async function runDeterministicChecks(
 ): Promise<DeterministicResult> {
   const { expect } = evalCase
   const refs = caseTurnRefs(evalCase.context)
-  const calls = response.toolCalls.map((call) => resolveTarget(call, refs))
+  const calls = response.toolCalls.map((call) => resolveSeries(resolveTarget(call, refs), refs))
   const names = calls.map((call) => call.name)
   const outcome = turnOutcome(response.finishReason)
   const refused = outcome === 'refused'

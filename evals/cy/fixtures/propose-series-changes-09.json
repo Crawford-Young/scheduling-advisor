@@ -1,0 +1,60 @@
+{
+  "id": "propose-series-changes-09",
+  "notes": "The card was declined with a reason, so the same series is proposed again with the new length. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Shorten the Language drills series to 20 minutes."
+    },
+    {
+      "role": "assistant",
+      "content": "Proposed: Change series Language drills · Length: 30 min → 20 min"
+    }
+  ],
+  "userTurn": "[DENY] Change series Language drills · Length: 30 min → 20 min reason: still too long, make it 10",
+  "context": {
+    "now": "2032-03-08T13:00:00.000Z",
+    "timeZone": "Europe/Warsaw",
+    "credits": 450,
+    "events": [],
+    "habits": [],
+    "series": [
+      {
+        "id": "00000385-5e71-4c0a-9b1d-000000000385",
+        "title": "Language drills",
+        "pattern": "Weekdays 08:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeSeriesChanges"],
+    "args": {
+      "proposeSeriesChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "changes.0.ref",
+            "seriesId": "00000385-5e71-4c0a-9b1d-000000000385"
+          },
+          {
+            "path": "changes.0.minutes",
+            "equals": 10
+          },
+          {
+            "path": "changes.1",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": [
+      "updateEvent",
+      "deleteEvent",
+      "proposeAction",
+      "proposeHabit",
+      "proposeEvent"
+    ]
+  }
+}

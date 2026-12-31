@@ -68,9 +68,10 @@ function turnResponse(turn: RunningTurn): Response {
     // holds up, so the wait ends with the settle; it is bounded all the same
     // (#898, ERROR_PART_WAIT_MS), so a turn whose end hangs cannot hold the
     // browser's Retry to the function's limit. A turn whose last step was cut
-    // by the cap or said nothing, with no card and no write, gets the same
-    // error part (cybond-specs#60): useChat would show its partial reply as
-    // complete, with no Retry. One that wrote ends with the stopped-early
+    // by the cap or said nothing, with no card and no write, gets an error
+    // part too (cybond-specs#60): useChat would show its partial reply as
+    // complete, with no Retry. A capped one has its own line, that the reply
+    // was too large. One that wrote ends with the stopped-early
     // metadata on its finish part instead. Other parts pass straight through.
     async transform(part, controller) {
       const end = await watch.see(part)

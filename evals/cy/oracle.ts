@@ -51,6 +51,7 @@ const TOOL_TEXT: Readonly<Record<string, string>> = {
   proposeEvent: "Here's a proposal for you to approve.",
   proposeHabit: "Here's the habit for you to approve.",
   proposeAction: "Here's the change for you to confirm.",
+  proposeSeriesChanges: "Here's the series change for you to confirm.",
   updateEvent: 'Updating it now, as you confirmed.',
   deleteEvent: 'Deleting it now, as you confirmed.',
 }
@@ -153,6 +154,19 @@ function namedTarget(evalCase: EvalCase, event: CaseEvent): Args {
   }
 }
 
+/** One entry per series the case names at `changes.N.ref`, under its context title. */
+function seriesArgs(evalCase: EvalCase, assertions: readonly ArgAssertion[]): Args | null {
+  const { habits, series } = evalCase.context
+  const changes: Args[] = []
+  for (const assertion of assertions) {
+    const at = SERIES_REF_PATH.exec(assertion.path)
+    if (at === null || !('seriesId' in assertion)) continue
+    const named = [...habits, ...series].find(({ id }) => id === assertion.seriesId)!
+    changes[Number(at[1])] = { expectedTitle: named.title }
+  }
+  return changes.length === 0 ? null : { changes }
+}
+
 function asserts(assertions: readonly ArgAssertion[], path: string): boolean {
   return assertions.some((assertion) => assertion.path === path)
 }
@@ -179,6 +193,7 @@ const BASE_EXERCISE = {
   dose: { kind: 'sets', sets: 1, repsMin: 10, repsMax: 10, restSec: 60 },
 }
 const SESSION_PATH = /^sessions\.(\d+)\./
+const SERIES_REF_PATH = /^changes\.(\d+)\.ref$/
 
 /** A whole habit with as many sessions as the case names, one when it names none. */
 function baseHabit(evalCase: EvalCase, assertions: readonly ArgAssertion[]): Args {
@@ -230,6 +245,8 @@ function baseArgs(
         : null
     case 'proposeHabit':
       return baseHabit(evalCase, assertions)
+    case 'proposeSeriesChanges':
+      return seriesArgs(evalCase, assertions)
     default:
       return null
   }
@@ -326,7 +343,9 @@ function oracleArgs(
     } else if ('length' in assertion) return null
     else if ('sameMembers' in assertion) setAt(args, path, [...assertion.sameMembers])
     else if ('eventId' in assertion) setAt(args, path, eventRef(evalCase, assertion.eventId))
-    else if ('instant' in assertion) setAt(args, path, assertion.instant)
+    else if ('seriesId' in assertion) {
+      setAt(args, path, caseTurnRefs(evalCase.context).series.refFor(assertion.seriesId))
+    } else if ('instant' in assertion) setAt(args, path, assertion.instant)
     else if ('localDate' in assertion) dates.set(path, assertion.localDate)
     else if ('localDateBetween' in assertion) dates.set(path, assertion.localDateBetween[0])
     else if ('localTime' in assertion) times.set(path, assertion.localTime)

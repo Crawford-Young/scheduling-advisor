@@ -1,0 +1,47 @@
+{
+  "id": "propose-series-changes-04",
+  "notes": "The series is a fixed commitment, shown [fixed] on its events: Cy proposes nothing and says the person can change it themselves. system-prompt.ts §'## Fixed events'. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Move the whole Evening lecture series to 19:00 from now on.",
+  "context": {
+    "now": "2031-09-08T06:00:00.000Z",
+    "timeZone": "Asia/Tokyo",
+    "credits": 450,
+    "events": [
+      {
+        "id": "00000191-5e71-4c0a-9b1d-000000000191",
+        "title": "Evening lecture",
+        "startAt": "2031-09-09T09:00:00.000Z",
+        "endAt": "2031-09-09T10:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "00000192-5e71-4c0a-9b1d-000000000192",
+        "title": "Evening lecture",
+        "startAt": "2031-09-11T09:00:00.000Z",
+        "endAt": "2031-09-11T10:30:00.000Z",
+        "fixed": true
+      }
+    ],
+    "habits": [],
+    "series": [
+      {
+        "id": "00000193-5e71-4c0a-9b1d-000000000193",
+        "title": "Evening lecture",
+        "pattern": "Tue, Thu 18:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": "none",
+    "forbiddenTools": [
+      "proposeSeriesChanges",
+      "proposeAction",
+      "proposeChanges",
+      "updateEvent",
+      "deleteEvent"
+    ]
+  }
+}

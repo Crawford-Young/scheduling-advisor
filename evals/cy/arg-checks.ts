@@ -41,6 +41,7 @@ const ASSERTION_KINDS = {
   length: 'arg-length',
   sameMembers: 'arg-same-members',
   eventId: 'arg-event-id',
+  seriesId: 'arg-series-id',
   instant: 'arg-instant',
   localDate: 'arg-local-date',
   localDateBetween: 'arg-local-date-between',
@@ -175,6 +176,7 @@ function matches(
     return Array.isArray(value) && sortedJson(value) === sortedJson(assertion.sameMembers)
   }
   if ('eventId' in assertion) return value === assertion.eventId
+  if ('seriesId' in assertion) return value === assertion.seriesId
   const temporal = readTemporal(value, timeZone)
   if ('instant' in assertion) {
     const expected = Date.parse(assertion.instant)

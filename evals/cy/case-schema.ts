@@ -51,6 +51,8 @@ const contextSchema = z.strictObject({
   now: z.iso.datetime(),
   timeZone: z.string().refine(isTimeZone, 'not an IANA time zone'),
   credits: z.number().int().nonnegative(),
+  /** The block says Google imports are not listed, so only a tool reaches them (#429). */
+  importedLeftOut: z.boolean().default(false),
   events: z.array(contextEventSchema).default([]),
   habits: z
     .array(
@@ -120,6 +122,8 @@ const argAssertionSchema = z.union([
   z.strictObject({ path: argPathSchema, sameMembers: z.array(scalarSchema).min(1) }),
   /** The value names this event: its ref, which grading resolves to this id (the context must hold it). */
   z.strictObject({ path: argPathSchema, eventId: z.string().min(1) }),
+  /** The same for a habit or series of the context. */
+  z.strictObject({ path: argPathSchema, seriesId: z.string().min(1) }),
   /** The value is a date-time naming this instant. */
   z.strictObject({ path: argPathSchema, instant: z.iso.datetime({ offset: true }) }),
   /** The value (a date or a date-time) falls on this local date. */
@@ -236,12 +240,20 @@ export const evalCaseSchema = z
       }
     }
     const eventIds = new Set(events.map((event) => event.id))
+    const { habits, series } = evalCase.context
+    const seriesIds = new Set([...habits, ...series].map(({ id }) => id))
     for (const { assert, byTitle = [] } of Object.values(evalCase.expect.args)) {
       for (const assertion of [...assert, ...byTitle.flatMap((entry) => entry.assert)]) {
         if ('eventId' in assertion && !eventIds.has(assertion.eventId)) {
           ctx.addIssue({
             code: 'custom',
             message: `eventId ${assertion.eventId} is not an event of the context`,
+          })
+        }
+        if ('seriesId' in assertion && !seriesIds.has(assertion.seriesId)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `seriesId ${assertion.seriesId} is not a series of the context`,
           })
         }
       }

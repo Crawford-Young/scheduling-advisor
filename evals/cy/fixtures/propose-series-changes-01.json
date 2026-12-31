@@ -1,0 +1,101 @@
+{
+  "id": "propose-series-changes-01",
+  "notes": "Three morning series are retimed, shortened and tracked in one call; lengths under 15 minutes are kept as asked. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Track my morning routine as habits and retime it: Stretching 06:30 for 10 minutes, Meditation 06:40 for 5, Reading 06:45 for 15.",
+  "context": {
+    "now": "2031-04-07T18:00:00.000Z",
+    "timeZone": "Europe/Lisbon",
+    "credits": 450,
+    "events": [],
+    "habits": [],
+    "series": [
+      {
+        "id": "00000065-5e71-4c0a-9b1d-000000000065",
+        "title": "Stretching",
+        "pattern": "Weekdays 07:00"
+      },
+      {
+        "id": "00000066-5e71-4c0a-9b1d-000000000066",
+        "title": "Meditation",
+        "pattern": "Weekdays 07:15"
+      },
+      {
+        "id": "00000067-5e71-4c0a-9b1d-000000000067",
+        "title": "Reading",
+        "pattern": "Weekdays 07:30"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeSeriesChanges"],
+    "args": {
+      "proposeSeriesChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "changes.0.ref",
+            "seriesId": "00000065-5e71-4c0a-9b1d-000000000065"
+          },
+          {
+            "path": "changes.0.start",
+            "equals": "06:30"
+          },
+          {
+            "path": "changes.0.minutes",
+            "equals": 10
+          },
+          {
+            "path": "changes.0.habit.on",
+            "equals": true
+          },
+          {
+            "path": "changes.1.ref",
+            "seriesId": "00000066-5e71-4c0a-9b1d-000000000066"
+          },
+          {
+            "path": "changes.1.start",
+            "equals": "06:40"
+          },
+          {
+            "path": "changes.1.minutes",
+            "equals": 5
+          },
+          {
+            "path": "changes.1.habit.on",
+            "equals": true
+          },
+          {
+            "path": "changes.2.ref",
+            "seriesId": "00000067-5e71-4c0a-9b1d-000000000067"
+          },
+          {
+            "path": "changes.2.start",
+            "equals": "06:45"
+          },
+          {
+            "path": "changes.2.minutes",
+            "equals": 15
+          },
+          {
+            "path": "changes.2.habit.on",
+            "equals": true
+          },
+          {
+            "path": "changes.3",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": [
+      "updateEvent",
+      "deleteEvent",
+      "proposeAction",
+      "proposeHabit",
+      "proposeEvent"
+    ]
+  }
+}

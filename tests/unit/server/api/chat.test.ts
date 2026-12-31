@@ -425,8 +425,8 @@ describe('POST /api/chat', () => {
   })
 
   // #894 owner ruling, "cap reply length": every provider call (one per step)
-  // is capped, so no single step can run the turn into its deadline. The cap
-  // math is in the route's comment and the commit that set it.
+  // is capped. The cap does not bound a turn's time, its deadline does: see
+  // MAX_OUTPUT_TOKENS_PER_STEP in src/server/chat-turn-run.ts.
   it('caps each step at 16,000 output tokens', async () => {
     mockAuthed()
     await POST(
