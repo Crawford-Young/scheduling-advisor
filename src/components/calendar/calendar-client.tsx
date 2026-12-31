@@ -870,7 +870,8 @@ export function CalendarClient({
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
   const calendarReturn = useCalendarReturn()
-  const fixed = useFixedConfirm(calendarReturn.restore)
+  const { restore: restoreCalendarFocus } = calendarReturn
+  const fixed = useFixedConfirm(restoreCalendarFocus)
   // An all-day chip opens the edit dialog from code, with no Radix Trigger to
   // hand focus back to (WCAG 2.4.3, #258): the chip is remembered as it is
   // pressed and refocused once the dialog has closed, saved or not.
@@ -882,11 +883,13 @@ export function CalendarClient({
     if (editTarget !== null) return
     if (editOpenedByLink.current) focusAddButton()
     else restoreEditOpener()
+    // The quick form's own Edit is gone by now: back to the event it was on.
+    restoreCalendarFocus()
     editOpenedByLink.current = false
-  }, [editTarget, restoreEditOpener])
+  }, [editTarget, restoreEditOpener, restoreCalendarFocus])
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
-  const seriesScope = useSeriesScope(calendarReturn.restore)
+  const seriesScope = useSeriesScope(restoreCalendarFocus)
   const editedPlans = useEditedPlansConfirm(use24h)
   // Memoized on the persisted rows and their plan lines, which arrive together:
   // MonthCalendarView re-seeds whenever this array's identity changes, so it

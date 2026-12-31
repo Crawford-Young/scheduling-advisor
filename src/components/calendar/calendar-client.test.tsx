@@ -8156,6 +8156,25 @@ describe('CalendarClient — focus and announcements after a question', () => {
     await waitFor(() => expect(button('trigger-delete')).toHaveFocus())
   })
 
+  it('returns to the event when the form its popover opened closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const event = document.body.appendChild(document.createElement('button'))
+    event.focus()
+    // The popover takes focus, and has left the page once its form is open.
+    const popover = document.body.appendChild(document.createElement('div'))
+    popover.setAttribute('role', 'dialog')
+    const edit = popover.appendChild(document.createElement('button'))
+    edit.focus()
+    fireEvent.click(button('trigger-edit'))
+    popover.remove()
+
+    await user.click(await screen.findByRole('button', { name: 'event-form-close' }))
+
+    await waitFor(() => expect(event).toHaveFocus())
+    event.remove()
+  })
+
   it('returns after the series question', async () => {
     const user = userEvent.setup()
     render(
