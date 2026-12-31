@@ -35,6 +35,8 @@ const chatCore = vi.hoisted(() => ({
   createAppChatFor: vi.fn(),
   getAppChatFor: vi.fn(),
 }))
+const chatTurns = vi.hoisted(() => ({ sendChatMessage: vi.fn(), declineChatCard: vi.fn() }))
+const confirmChatCards = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError, reportMessage: vi.fn() }))
@@ -60,6 +62,8 @@ vi.mock('@/server/core/app-reads', () => reads)
 vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
 vi.mock('@/server/core/app-calendar-writes', () => writes)
 vi.mock('@/server/core/app-chats', () => chatCore)
+vi.mock('@/server/api-v1/chat-turns', () => chatTurns)
+vi.mock('@/server/api-v1/chat-confirm', () => ({ confirmChatCards }))
 vi.mock('@/server/core/app-friends', () => friendCore)
 vi.mock('@/server/api-v1/friend-week', () => ({ getAppFriendWeekFor }))
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
@@ -90,6 +94,9 @@ const friendWeek = await import('@/app/api/v1/friends/[friendshipId]/week/route'
 
 const chats = await import('@/app/api/v1/chats/route')
 const chat = await import('@/app/api/v1/chats/[chatId]/route')
+const chatMessages = await import('@/app/api/v1/chats/[chatId]/messages/route')
+const cardsConfirm = await import('@/app/api/v1/chats/[chatId]/cards/confirm/route')
+const cardsDecline = await import('@/app/api/v1/chats/[chatId]/cards/decline/route')
 
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
@@ -98,6 +105,9 @@ const CHAT = { id: CHAT_ID, title: null, updatedAt: '2026-01-05T09:30:00.120Z' }
 const FRIENDSHIP_ID = '9e2f1d3a-5c7b-4a8d-8e6f-1a2b3c4d5e6f'
 const WEEK = 'from=2026-01-05&to=2026-01-11'
 const MAX_DURATION_SECONDS = 30
+// A route that runs a turn may take as long as the website's chat.
+const TURN_MAX_DURATION_SECONDS = 300
+const TURN_ROUTES = ['chats/[chatId]/messages', 'chats/[chatId]/cards/decline']
 
 function get(path: string, token: string | null = TOKEN): Request {
   return new Request(`https://cybond.test/api/v1${path}`, {
@@ -287,15 +297,20 @@ describe('/api/v1: the methods of each route', () => {
     ['events/[eventId]/series-delete-preview', preview, ['GET']],
     ['chats', chats, ['GET', 'POST']],
     ['chats/[chatId]', chat, ['GET']],
+    ['chats/[chatId]/messages', chatMessages, ['POST']],
+    ['chats/[chatId]/cards/confirm', cardsConfirm, ['POST']],
+    ['chats/[chatId]/cards/decline', cardsDecline, ['POST']],
     ['events/[eventId]/check-in', checkIn, ['PUT']],
     ['friends', friends, ['GET']],
     ['friends/[friendshipId]', friend, ['DELETE']],
     ['friends/[friendshipId]/accept', friendAccept, ['POST']],
     ['friends/[friendshipId]/decline', friendDecline, ['POST']],
     ['friends/[friendshipId]/week', friendWeek, ['GET']],
-  ])('%s exports them, the refused ones and the duration cap only', (_name, route, allowed) => {
+  ])('%s exports them, the refused ones and the duration cap only', (name, route, allowed) => {
     const { maxDuration, ...handlers } = route
-    expect(maxDuration).toBe(MAX_DURATION_SECONDS)
+    expect(maxDuration).toBe(
+      TURN_ROUTES.includes(name) ? TURN_MAX_DURATION_SECONDS : MAX_DURATION_SECONDS,
+    )
     expect(Object.keys(handlers).sort()).toEqual(
       ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT'].sort(),
     )
@@ -531,6 +546,25 @@ describe('POST /api/v1/chats', () => {
 
     expect(answer.status).toBe(400)
     expect(chatCore.createAppChatFor).not.toHaveBeenCalled()
+  })
+})
+
+// What each one does with the request is held beside it: chat-turns.test.ts and
+// chat-confirm.test.ts in src/server/api-v1.
+describe.each([
+  ['messages', chatMessages.POST, chatTurns.sendChatMessage],
+  ['cards/confirm', cardsConfirm.POST, confirmChatCards],
+  ['cards/decline', cardsDecline.POST, chatTurns.declineChatCard],
+] as const)('POST /api/v1/chats/[chatId]/%s', (segment, POST, serve) => {
+  it('hands on the request and the path’s chat, and answers what it gets', async () => {
+    const served = new Response('ok')
+    serve.mockResolvedValue(served)
+    const req = new Request(`https://cybond.test/api/v1/chats/${CHAT_ID}/${segment}`, {
+      method: 'POST',
+    })
+
+    expect(await POST(req, { params: Promise.resolve({ chatId: CHAT_ID }) })).toBe(served)
+    expect(serve).toHaveBeenCalledExactlyOnceWith(req, CHAT_ID)
   })
 })
 
