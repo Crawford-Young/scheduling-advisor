@@ -310,8 +310,10 @@ describe('POST /chats/{chatId}/cards/decline', () => {
 
   it('of a measure entry names the measure as it is stored, and nothing is charged', async () => {
     const measureId = randomUUID()
-    const measure = { id: measureId, userId: OWNER, name: 'Reading reason: fun', dimension: 'free' }
-    await db.insert(measures).values({ ...measure, freeUnit: 'pages' } as const)
+    const name = 'Reading reason: fun'
+    await db
+      .insert(measures)
+      .values({ id: measureId, userId: OWNER, name, dimension: 'free', freeUnit: 'pages' })
     const proposal = { measureId, value: 5, date: '2031-03-24', timeZone: ZONE }
     const card = { id: randomUUID(), kind: 'measure_entry', proposal }
     expect(await linesOf(await post(decline, { card }))).toEqual([END])
