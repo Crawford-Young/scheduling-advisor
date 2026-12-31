@@ -28,6 +28,18 @@ vi.mock('next/server', async (importOriginal) => ({
   after: vi.fn(),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/chat/model-tiers', async () => {
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
+  const finish = {
+    type: 'finish',
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+  }
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({ stream: convertArrayToReadableStream([finish] as never[]) }),
+  })
+  return { MODEL_TIERS: { sonnet: { tier: 'sonnet', model, multiplier: 1, label: 'Sonnet' } } }
+})
 vi.mock('@/server/chat-turn-lock', () => ({
   acquireChatTurnLock: async () => ({ status: 'held', release: async () => undefined }),
   getChatTurnInFlight: async () => null,
@@ -68,10 +80,13 @@ import { GET as getBlockedSites } from '@/app/api/site-blocking/route'
 import { GET as authorize } from '@/app/oauth/authorize/route'
 import { auth } from '@/auth'
 import { POST as confirmCards } from '@/app/api/v1/chats/[chatId]/cards/confirm/route'
+import { POST as declineCard } from '@/app/api/v1/chats/[chatId]/cards/decline/route'
+import { POST as sendMessage } from '@/app/api/v1/chats/[chatId]/messages/route'
 import { db } from '@/db'
 import {
   checkIns,
   conversations,
+  tokenLedger,
   events,
   eventSeries,
   friendships,
@@ -262,6 +277,29 @@ function askNewChat(token: string): Promise<Response> {
   )
 }
 
+const newCard = () => ({
+  id: randomUUID(),
+  kind: 'add_event',
+  proposal: { title: 'Row', date: '2027-05-10', start: '09:00', end: '10:00', timeZone: 'UTC' },
+})
+
+/** A write to a new chat of the event's owner, who has tokens for a turn. */
+function askChat(route: typeof confirmCards, path: string, body: () => object): AskRoute {
+  return async (token, eventId) => {
+    const chatId = randomUUID()
+    const userId = sql`(${db.select({ id: events.userId }).from(events).where(eq(events.id, eventId))})`
+    await db.insert(conversations).values({ id: chatId, userId })
+    await db.insert(tokenLedger).values({ userId, type: 'monthly_grant', amount: 1_000 })
+    return route(
+      apiRequest(`/chats/${chatId}${path}`, token, {
+        method: 'POST',
+        body: JSON.stringify(body()),
+      }),
+      { params: Promise.resolve({ chatId }) },
+    )
+  }
+}
+
 const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
   getProfile: (token) => getProfile(apiRequest('/profile', token)),
   getSchedule: (token) => getSchedule(apiRequest('/schedule?from=2027-05-10&to=2027-05-10', token)),
@@ -313,19 +351,10 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
     })
   },
   // The chat is one of the event's owner.
-  confirmChatCards: async (token, eventId) => {
-    const chatId = randomUUID()
-    const owner = db.select({ id: events.userId }).from(events).where(eq(events.id, eventId))
-    await db.insert(conversations).values({ id: chatId, userId: sql`(${owner})` })
-    const card = { id: randomUUID(), kind: 'add_event', proposal: {} }
-    return confirmCards(
-      apiRequest(`/chats/${chatId}/cards/confirm`, token, {
-        method: 'POST',
-        body: JSON.stringify({ cards: [card] }),
-      }),
-      { params: Promise.resolve({ chatId }) },
-    )
-  },
+  confirmChatCards: askChat(confirmCards, '/cards/confirm', () => ({ cards: [newCard()] })),
+  // With no reason it runs no model.
+  declineChatCard: askChat(declineCard, '/cards/decline', () => ({ card: newCard() })),
+  sendChatMessage: askChat(sendMessage, '/messages', () => ({ id: randomUUID(), text: 'Hi' })),
   getFriends: (token) => getFriends(apiRequest('/friends', token)),
   acceptFriendRequest: askFriend('pending', 'POST', postAccept, '/accept'),
   declineFriendRequest: askFriend('pending', 'POST', postDecline, '/decline'),

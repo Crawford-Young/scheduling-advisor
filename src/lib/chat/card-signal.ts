@@ -20,7 +20,7 @@ export function isHiddenSignal(text: string): boolean {
 export const DENY_SIGNAL = '[DENY]'
 
 /** How an action card's confirm line starts; the model then makes the confirmed change. */
-const CONFIRM_SIGNAL_PREFIX = '[CONFIRM] '
+export const CONFIRM_SIGNAL_PREFIX = '[CONFIRM] '
 
 /** Sits between the summary and the person's words in a reasoned denial. */
 const DENY_REASON_MARKER = ' reason: '

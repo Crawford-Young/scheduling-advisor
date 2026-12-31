@@ -98,6 +98,14 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
+  '/api/v1/chats/[chatId]/messages': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/chats/[chatId]/cards/decline': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
   '/api/v1/chats/[chatId]/cards/confirm': {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',

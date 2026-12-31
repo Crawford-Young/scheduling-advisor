@@ -1,7 +1,7 @@
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'
 import { createTurnTally } from '@/lib/chat/turn-ending'
 import { ProviderStreamCutError } from '@/server/chat-provider-stream'
-import { FAILED_FINISH_REASON } from '@/server/chat-settle'
+import { FAILED_FINISH_REASON, safeLogError } from '@/server/chat-settle'
 import {
   INTERRUPTED_FINISH_REASON,
   type RunningTurn,
@@ -106,31 +106,44 @@ export type TurnEvent =
 
 /**
  * The events of `turn`, from its first on, with exactly one `end`, the last:
- * the first part that ends the turn decides it, and a stream that closes with
- * none failed. It comes once the turn has settled, so a read that follows it
- * finds what was stored. A reader that stops reading never stops the turn.
+ * the first part that ends the turn decides it, and a stream that closes or
+ * errors with none failed. It is told once the turn has settled, so a read that
+ * follows it finds what was stored; a settle that outlasts the bounded wait
+ * (`ERROR_PART_WAIT_MS`) is not waited for. A reader that stops reading never
+ * stops the turn.
  */
 export function readTurnEvents(turn: RunningTurn): ReadableStream<TurnEvent> {
   const watch = watchTurn(turn)
-  let ended = false
-  return turn.read().pipeThrough(
-    new TransformStream<StreamPart, TurnEvent>({
-      async transform(part, controller) {
-        if (ended) return
-        if (part.type === 'text-delta') controller.enqueue({ type: 'text', text: part.text })
-        if (part.type === 'tool-result') {
-          const { toolCallId, toolName, input, output } = part
-          controller.enqueue({ type: 'tool', toolCallId, toolName, input, output })
-        }
-        const end = await watch.see(part)
-        if (end === null) return
-        ended = true
-        if (end.cause === 'finish') await turn.endedOrWaitOver()
-        controller.enqueue({ type: 'end', how: end.how })
-      },
-      flush(controller) {
-        if (!ended) controller.enqueue({ type: 'end', how: 'failed' })
-      },
-    }),
-  )
+  const parts = turn.read().getReader()
+  const readFailed = async (error: unknown): Promise<TurnEvent> => {
+    safeLogError('Failed to read a chat turn', error)
+    await turn.endedOrWaitOver()
+    return { type: 'end', how: 'failed' }
+  }
+  /** What the next part tells the reader, or null for nothing. */
+  const next = async (): Promise<TurnEvent | null> => {
+    const { done, value: part } = await parts.read()
+    if (done) return { type: 'end', how: 'failed' }
+    const end = await watch.see(part)
+    if (end !== null) {
+      if (end.cause === 'finish') await turn.endedOrWaitOver()
+      return { type: 'end', how: end.how }
+    }
+    if (part.type === 'text-delta') return { type: 'text', text: part.text }
+    if (part.type !== 'tool-result') return null
+    const { toolCallId, toolName, input, output } = part
+    return { type: 'tool', toolCallId, toolName, input, output }
+  }
+  const leave = (): Promise<void> => parts.cancel().catch(() => undefined)
+  return new ReadableStream<TurnEvent>({
+    async pull(controller) {
+      let event: TurnEvent | null = null
+      while (event === null) event = await next().catch(readFailed)
+      controller.enqueue(event)
+      if (event.type !== 'end') return
+      controller.close()
+      void leave()
+    },
+    cancel: leave,
+  })
 }

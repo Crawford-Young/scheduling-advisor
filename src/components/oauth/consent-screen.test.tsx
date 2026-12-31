@@ -325,6 +325,10 @@ describe('ConsentScreen for Cybond’s own phone app', () => {
     expect(box).toBeDisabled()
     expect(box).toHaveAccessibleDescription(/including private ones/)
     const never = screen.getByText('It will never:').closest('p')
+    expect(document.body).toHaveTextContent(
+      'Talk with Cy and read your chats with it, which uses your Cy tokens.',
+    )
+    expect(document.body).not.toHaveTextContent('use your Cy tokens')
     expect(never).toHaveTextContent(/see your email.*change your sharing settings/)
   })
 

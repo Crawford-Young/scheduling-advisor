@@ -82,8 +82,9 @@ const STORED_EMPTY_AFTER_FAILED_WRITE = 'chat reply stored empty after a failed 
 const SETTLE_AFTER_FAILED = 'Failed to register the chat turn settle with after()'
 // The error log of a finished turn's settle step that threw (#898).
 const SETTLE_FAILED = 'Failed to settle a finished chat turn'
-// The info log of an error part sent before its turn had ended (#898).
-const ERROR_SENT_BEFORE_TURN_ENDED = 'chat error part sent before its turn ended'
+// The info log of a reader told of the end, by an error part or by an `end`
+// event, before the turn had ended (#898).
+const TOLD_BEFORE_TURN_ENDED = 'chat turn end told before the turn had ended'
 // What an error part's wait answers when ERROR_PART_WAIT_MS ran out first (#898).
 const WAIT_OVER = Symbol('error part wait over')
 
@@ -448,7 +449,7 @@ export function startTurnRun({
     safeLogError('Failed to register the chat turn with after()', err)
   }
 
-  // An error part's wait (#883, below): the turn's end, or ERROR_PART_WAIT_MS,
+  // The wait of a reader's last part (#883): the turn's end, or ERROR_PART_WAIT_MS,
   // whichever comes first (#898). The timer is cleared once either does.
   const turnEndedOrWaitOver = async (): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -457,7 +458,7 @@ export function startTurnRun({
     })
     try {
       if ((await Promise.race([turnEnded, waitOver])) === WAIT_OVER) {
-        safeLogInfo(ERROR_SENT_BEFORE_TURN_ENDED, () => ({ conversationId }))
+        safeLogInfo(TOLD_BEFORE_TURN_ENDED, () => ({ conversationId }))
       }
     } finally {
       clearTimeout(timer)

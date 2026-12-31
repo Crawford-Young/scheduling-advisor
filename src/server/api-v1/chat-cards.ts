@@ -3,6 +3,7 @@ import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import type { AnsweredChatCard, ApiChatCard } from '@/lib/api-v1/contract'
 import { changeParts } from '@/lib/chat/action-card-view'
 import {
+  actionCardSummary,
   eventCardSummary,
   habitCardSummary,
   PROPOSED_PREFIX,
@@ -88,11 +89,17 @@ function eventCard({ output, timeZone, clock }: ToolCard): NewChatCard | null {
   }
 }
 
+type SentEvent = z.infer<typeof sentEventSchema>
+
+function eventSummary(event: Omit<SentEvent, 'timeZone'>): string {
+  return eventCardSummary({ ...event, recurring: event.recurrence !== undefined })
+}
+
 function eventWrite(id: string, proposal: unknown): CardWrite | null {
   const parsed = sentEventSchema.safeParse(proposal)
   if (!parsed.success) return null
   const { recurrence, timeZone, ...event } = parsed.data
-  const summary = eventCardSummary({ ...event, recurring: recurrence !== undefined })
+  const summary = eventSummary(parsed.data)
   if (recurrence !== undefined) {
     return {
       to: 'series',
@@ -393,4 +400,25 @@ export function cardWrite({ id, kind, proposal }: AnsweredChatCard): CardWrite |
     case 'measure_entry':
       return measureWrite(proposal)
   }
+}
+
+/** What the line of a declined card says it was: its words, or the entry only its measure can word. */
+export type DeclinedCard =
+  { readonly summary: string } | Pick<Extract<CardWrite, { readonly to: 'measure' }>, 'entry'>
+
+/**
+ * What declining `card` records, or null as `cardWrite`. An event at a time its
+ * day skips is worded too: it cannot be saved, and can be declined.
+ */
+export function declinedCard(card: AnsweredChatCard): DeclinedCard | null {
+  if (card.kind === 'add_event') {
+    const parsed = sentEventSchema.safeParse(card.proposal)
+    return parsed.success && allStorable(card.proposal)
+      ? { summary: eventSummary(parsed.data) }
+      : null
+  }
+  const write = cardWrite(card)
+  if (write === null) return null
+  if (write.to === 'measure') return { entry: write.entry }
+  return { summary: write.to === 'change' ? actionCardSummary(write.shown) : write.summary }
 }

@@ -137,14 +137,17 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 
 The chats with Cy (cybond-specs#82). The app and the website read and write the same `conversations` and `messages`.
 
-| Route                                | What it does                                                       | Answer        |
-| ------------------------------------ | ------------------------------------------------------------------ | ------------- |
-| `GET /chats`                         | the chats to choose from, last used first, at most 50              | JSON          |
-| `POST /chats`                        | starts an empty chat under an id the app made                      | JSON          |
-| `GET /chats/{chatId}`                | one chat with its messages, oldest first                           | JSON          |
-| `POST /chats/{chatId}/messages`      | sends a message (`id`, `text`, `retry`, `timeZone`); Cy answers    | NDJSON stream |
-| `POST /chats/{chatId}/cards/confirm` | does what a card asks; several at once only when all are changes   | JSON          |
-| `POST /chats/{chatId}/cards/decline` | declines a card; with a `reason` Cy answers it, without only `end` | NDJSON stream |
+| Route                                | What it does                                                           | Answer        |
+| ------------------------------------ | ---------------------------------------------------------------------- | ------------- |
+| `GET /chats`                         | the chats to choose from, last used first, at most 50                  | JSON          |
+| `POST /chats`                        | starts an empty chat under an id the app made                          | JSON          |
+| `GET /chats/{chatId}`                | one chat with its messages, oldest first                               | JSON          |
+| `POST /chats/{chatId}/messages`      | sends a message (`id`, `text`, `retry`, `timeZone`); Cy answers        | NDJSON stream |
+| `POST /chats/{chatId}/cards/confirm` | does what a card asks; several at once only when all are changes       | JSON          |
+| `POST /chats/{chatId}/cards/decline` | declines a card; with a `reason` Cy answers it, without only `end`     | NDJSON stream |
+| `POST /chats/{chatId}/messages`      | runs a turn of Cy: `src/server/api-v1/chat-turns.ts`, `chat-stream.ts` |
+| `POST /chats/{chatId}/cards/confirm` | saves cards: `src/server/api-v1/chat-confirm.ts`                       |
+| `POST /chats/{chatId}/cards/decline` | declines a card, as a turn: `src/server/api-v1/chat-turns.ts`          |
 
 - **The list** is the website's (`listUsedConversations` in `src/server/queries/conversations.ts`): own, not deleted, not expired, and used. A chat with no message is not in it, but opens by its id.
 - **A create is safe to repeat.** The insert decides who gets the id, so a repeat, also at the same moment, answers the same chat. An id that is another person's, or an own deleted chat's, answers the same `not_saved`: make a new id. Every new id makes a row; an unused one expires like any chat.
@@ -154,6 +157,11 @@ The chats with Cy (cybond-specs#82). The app and the website read and write the 
 - **Foreign, deleted, missing and malformed** ids answer one same 404.
 - **The stream** is one JSON object per line: `waiting` first and after every 15 seconds of silence, `text` with the next piece of the reply, `card` for something to confirm or decline, and one last `end` whose `how` is `done`, `stopped_early`, `refused`, `cut_off` or `failed`. A stream that stops with no `end` was lost on the way: read the chat again.
 - **Refusals come before the stream**, as the one error shape: `out_of_tokens` (402), `turn_in_flight`, `turn_in_flight_elsewhere`, `already_answered`, `already_stored` and `website_only` (409), `unavailable` (503). One turn runs per person, on the app and the website together.
+- **A turn** (`chat-turns.ts`) is the shared `runChatTurn` with `refuseWalkThrough` and `recordsCardLines`: the line of a card that asks nothing (confirmed, or declined with no reason) is only stored, also after a question with no reply, and a retry finds its question past such lines. The website's turn sets neither. The website's chat limiter runs, failing closed, before the body is read (`serveWrite`'s `limit`).
+- **A retry goes by id:** the text stored under it is what Cy answers, whatever text is sent. A declined card stored as confirmed answers `already_stored`.
+- **The lines** (`chat-stream.ts`): `waiting` first and after each `CHAT_WAITING_SECONDS` of silence, then exactly one `end`, also when the turn's stream errors. A line that is only stored answers `end` alone. A tool is told only by its cards (`draw` in `chat-turns.ts`, the one place a card becomes a line).
+- **Not listed by `GET /chats/{chatId}`:** `[CONFIRM] …`, `[CONFIRMED] …` and declines with no reason, which ask nothing and would read as a question with no reply, and a `cut_off` with no listed message to send again. The website shows a bubble for the last kind; a decline with a reason reads `Declined: …` in both.
+- Tests: `src/server/api-v1/chat-turns.test.ts`, `chat-stream.test.ts`, `src/server/chat-turn-answer.test.ts`, `tests/integration/api-v1-chat-turns.pg.test.ts`.
 
 ## Friends
 

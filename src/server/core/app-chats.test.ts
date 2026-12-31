@@ -162,6 +162,26 @@ describe('getAppChatFor', () => {
     ])
   })
 
+  it('lists no line that asks nothing, and a cut-off only with a message to send again', async () => {
+    getConversationMessages.mockResolvedValue([
+      { id: messageId(1), role: 'user', content: 'When can I run?' },
+      { id: messageId(2), role: 'cut_off', content: '' },
+      { id: messageId(3), role: 'user', content: denyLine('Swim', '') },
+      { id: messageId(4), role: 'cut_off', content: '' },
+      { id: messageId(5), role: 'assistant', content: 'On Monday.' },
+      { id: messageId(6), role: 'user', content: '[CONFIRM] Run' },
+      { id: messageId(7), role: 'cut_off', content: '' },
+      { id: messageId(8), role: 'user', content: '[DENY]' },
+      { id: messageId(9), role: 'cut_off', content: '' },
+    ])
+
+    const answer = await getAppChatFor(USER, CHAT_ID)
+
+    expect('data' in answer && answer.data.messages.map(({ id }) => id)).toEqual(
+      [1, 2, 4, 5].map(messageId),
+    )
+  })
+
   it('cannot be sent to when it is the walk-through of a session', async () => {
     found([{ ...ROW, walk: true }])
 

@@ -656,6 +656,7 @@ const retrySchema = z
 export const sendChatMessageRequestSchema = z.strictObject({
   id: z
     .uuid()
+    .toLowerCase()
     .describe('Made by the app, once per message. Send the same one when it is sent again.'),
   text: z
     .string()

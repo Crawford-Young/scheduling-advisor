@@ -2337,7 +2337,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(releaseTurn).not.toHaveBeenCalled()
         expect(logger.info).toHaveBeenCalledWith(
           { conversationId: CONVO_ID },
-          'chat error part sent before its turn ended',
+          'chat turn end told before the turn had ended',
         )
         bumped()
         await Promise.all(afterTasks)

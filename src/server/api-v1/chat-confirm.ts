@@ -21,7 +21,7 @@ import {
 import type { ConfirmChatActionInput } from '@/lib/chat/confirm-input'
 import { contextClock } from '@/lib/chat/context-format'
 import { conversationTitleFrom } from '@/lib/chat/conversation-title'
-import { buildMeasureProposal } from '@/lib/chat/measure-proposal'
+import { buildMeasureProposal, type MeasureEntryProposal } from '@/lib/chat/measure-proposal'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -86,11 +86,13 @@ async function saveSeries(userId: string, { input, summary }: Write<'series'>): 
   return created(await createSeriesFor(userId, input), summary)
 }
 
-async function saveEntry(
+type SentEntry = Write<'measure'>['entry']
+
+/** `entry` worded by the caller's own measure, as its card is, or why it cannot be. */
+export async function wordedEntry(
   userId: string,
-  id: string,
-  { entry, timeZone }: Write<'measure'>,
-): Promise<Saved> {
+  entry: SentEntry,
+): Promise<MeasureEntryProposal | 'missing' | 'invalid'> {
   const [measure] = await db
     .select({
       id: measures.id,
@@ -101,12 +103,21 @@ async function saveEntry(
     .from(measures)
     .where(and(eq(measures.id, entry.measureId), eq(measures.userId, userId)))
     .limit(1)
-  if (measure === undefined) return { outcome: 'missing' }
+  if (measure === undefined) return 'missing'
   const { value, unit, date } = entry
   const asked = { measureId: entry.measureId, value, ...(unit !== undefined && { unit }), date }
   // Worded for its own day: the write checks the day against today.
   const worded = buildMeasureProposal(measure, asked, date)
-  if ('error' in worded) return { outcome: 'invalid' }
+  return 'error' in worded ? 'invalid' : worded
+}
+
+async function saveEntry(
+  userId: string,
+  id: string,
+  { entry, timeZone }: Write<'measure'>,
+): Promise<Saved> {
+  const worded = await wordedEntry(userId, entry)
+  if (typeof worded === 'string') return { outcome: worded }
   const [own] = await db
     .select({ id: measureEntries.id })
     .from(measureEntries)
@@ -309,6 +320,14 @@ async function keepChat(userId: string, chatId: string, line: string): Promise<v
 type ConfirmAnswer =
   { readonly data: ConfirmChatCardsResponse } | { readonly refusal: ApiErrorCode }
 
+/** Why a chat waits for the turn in flight: its own, or the one of another chat. */
+export function busyRefusal(
+  inFlight: string | null,
+  chatId: string,
+): 'turn_in_flight' | 'turn_in_flight_elsewhere' {
+  return inFlight !== null && inFlight !== chatId ? 'turn_in_flight_elsewhere' : 'turn_in_flight'
+}
+
 /** Saves `cards` in `userId`'s own chat and says what became of each. */
 export async function confirmChatCardsFor(
   userId: string,
@@ -333,9 +352,7 @@ export async function confirmChatCardsFor(
   const lock = await acquireChatTurnLock(userId, chatId)
   if (lock.status === 'unavailable') return { refusal: 'unavailable' }
   if (lock.status === 'busy') {
-    const inFlight = await getChatTurnInFlight(userId)
-    const elsewhere = inFlight !== null && inFlight !== chatId
-    return { refusal: elsewhere ? 'turn_in_flight_elsewhere' : 'turn_in_flight' }
+    return { refusal: busyRefusal(await getChatTurnInFlight(userId), chatId) }
   }
   try {
     return { data: await confirmUnderLock(userId, chatId, cards) }
