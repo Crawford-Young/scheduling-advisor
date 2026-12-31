@@ -76,11 +76,10 @@ vi.mock('drizzle-orm', () => ({
   })),
 }))
 vi.mock('@/server/actions/event-bulk', () => bulk)
-vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/core/create-events', () => ({ createEventsFor: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
-vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEventsFor: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/server/queries/cy-templates', () => ({
   getCyTemplates: vi.fn(),

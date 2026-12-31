@@ -201,7 +201,7 @@ vi.mock('@/server/queries/tokens', async () => {
 // The block lists the caller's live events, so the turn's ref table names
 // them e1, e2, ... earliest first, as the real block does for its week.
 vi.mock('@/lib/chat/context-builder', () => ({
-  buildContextBlock: vi.fn(async (_zone: string, refs: TurnRefs) => {
+  buildContextBlock: vi.fn(async (_userId: string, _zone: string, refs: TurnRefs) => {
     for (const id of shownIds()) refs.events.refFor(id)
     return 'test-context-block'
   }),
@@ -213,12 +213,6 @@ vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolved
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 // The two calendar writes, on the same table, refusing a fixed event as the

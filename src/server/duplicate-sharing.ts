@@ -2,7 +2,7 @@
 // takes a caller-supplied `userId`, so it must never be a client-callable
 // endpoint. Import-only, from create paths that already derived the id from a
 // verified identity (src/server/core/events.ts, src/server/core/series.ts,
-// src/server/actions/chat-mutations.ts, src/server/actions/series.ts).
+// src/server/core/create-events.ts, src/server/actions/series.ts).
 //
 // The calendar's Duplicate sends the source event's id (`duplicateOf`). The
 // sharing the client sends is what it saw when the page loaded, so each field
