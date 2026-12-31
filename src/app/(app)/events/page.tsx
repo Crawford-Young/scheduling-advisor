@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirectToLoginAt } from '@/server/login-redirect'
@@ -31,6 +32,8 @@ import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
 import { menuTemplates } from '@/lib/event-templates'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
+
+export const metadata: Metadata = { title: 'Events | Cybond' }
 
 const editParamSchema = z.uuid()
 

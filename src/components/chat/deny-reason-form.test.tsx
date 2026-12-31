@@ -4,13 +4,18 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { DenyReasonForm } from './deny-reason-form'
 
-function renderForm(disabled?: boolean): {
+function renderForm(
+  disabled?: boolean,
+  takesFocus = true,
+): {
   readonly onSend: ReturnType<typeof vi.fn>
   readonly onCancel: ReturnType<typeof vi.fn>
   readonly onReasonChange: ReturnType<typeof vi.fn>
 } {
   const handlers = { onSend: vi.fn(), onCancel: vi.fn(), onReasonChange: vi.fn() }
-  render(<DenyReasonForm reason="too late" disabled={disabled} {...handlers} />)
+  render(
+    <DenyReasonForm reason="too late" disabled={disabled} takesFocus={takesFocus} {...handlers} />,
+  )
   return handlers
 }
 
@@ -23,6 +28,16 @@ describe('DenyReasonForm', () => {
     await user.click(screen.getByRole('button', { name: 'Send' }))
     expect(onSend).toHaveBeenCalledTimes(2)
     expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('takes focus as it opens, so Deny is heard to have asked something', () => {
+    renderForm()
+    expect(screen.getByRole('textbox', { name: 'Why not? (optional)' })).toHaveFocus()
+  })
+
+  it('leaves focus where it is after a tap or a mouse press', () => {
+    renderForm(false, false)
+    expect(screen.getByRole('textbox')).not.toHaveFocus()
   })
 
   it('cancels without sending', async () => {

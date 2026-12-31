@@ -27,12 +27,15 @@ export type { FriendshipView }
 
 interface FriendButtonProps {
   readonly profileUserId: string
+  /** Who Accept and Decline are about, as /friends names them. */
+  readonly profileName: string
   readonly view: FriendshipView
   readonly friendshipId: string | null
 }
 
 export function FriendButton({
   profileUserId,
+  profileName,
   view,
   friendshipId,
 }: FriendButtonProps): React.JSX.Element {
@@ -122,6 +125,7 @@ export function FriendButton({
               className={CONTROL_CLASS}
               onClick={handleAccept}
               busy={isPending}
+              aria-label={`Accept ${profileName}'s friend request`}
             >
               Accept
             </HeldButton>
@@ -131,6 +135,7 @@ export function FriendButton({
               className={CONTROL_CLASS}
               onClick={handleDecline}
               busy={isPending}
+              aria-label={`Decline ${profileName}'s friend request`}
             >
               Decline
             </HeldButton>

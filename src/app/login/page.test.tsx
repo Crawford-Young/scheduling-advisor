@@ -157,6 +157,27 @@ describe('LoginPage', () => {
     await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: back }))
   })
 
+  // "Not you?" on the consent page: a browser with one Google account would
+  // otherwise sign the same person straight back in.
+  it('asks Google which account to use after "Not you?"', async () => {
+    const back = '/oauth/authorize?client_id=dcr_abc'
+    const { container } = render(await loginPage({ callbackUrl: back, account: 'choose' }))
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() =>
+      expect(signIn).toHaveBeenCalledWith(
+        'google',
+        { redirectTo: back },
+        { prompt: 'select_account' },
+      ),
+    )
+  })
+
+  it.each(['deleted', 'CHOOSE', 'consent'])('asks nothing more for account=%s', async (account) => {
+    const { container } = render(await loginPage({ account }))
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+  })
+
   it.each([
     'https://evil.example/oauth/authorize?x=1',
     '//evil.example/oauth/authorize?x=1',

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
@@ -22,6 +23,8 @@ import { GoalSharing } from '@/components/goals/goal-sharing'
 import { GoalStatusLine, ProgressBar } from '@/components/goals/goal-progress'
 import { MeasureLogForm } from '@/components/goals/measure-log-form'
 import { TargetCard } from '@/components/goals/target-card'
+
+export const metadata: Metadata = { title: 'Goal | Cybond' }
 
 interface GoalPageProps {
   readonly params: Promise<{ goalId: string }>

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import { auth } from '@/auth'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { notFound } from 'next/navigation'
@@ -16,6 +17,8 @@ import { FreshChat } from '@/components/chat/fresh-chat'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
 import ChatConversationLoading from '../loading'
 import React from 'react'
+
+export const metadata: Metadata = { title: 'Chat | Cybond' }
 
 /**
  * `conversations.id` is a Postgres uuid: an id outside its 8-4-4-4-12 hex shape (a typo, the

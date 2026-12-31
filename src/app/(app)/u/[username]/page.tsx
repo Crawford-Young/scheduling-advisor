@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
@@ -20,6 +21,8 @@ import { StaggerReveal } from '@/lib/ui'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { resolveWeekStart } from '@/lib/calendar-week-param'
+
+export const metadata: Metadata = { title: 'Profile | Cybond' }
 
 interface ProfilePageProps {
   readonly params: Promise<{ username: string }>
@@ -96,7 +99,12 @@ export default async function ProfilePage({
             identity={identity}
             action={
               !identity.isOwner ? (
-                <FriendButton profileUserId={identity.id} view={view} friendshipId={friendshipId} />
+                <FriendButton
+                  profileUserId={identity.id}
+                  profileName={identity.name ?? identity.username}
+                  view={view}
+                  friendshipId={friendshipId}
+                />
               ) : undefined
             }
           />
