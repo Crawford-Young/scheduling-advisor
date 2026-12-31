@@ -146,6 +146,12 @@ export function SettingsForm({
     wasDirty.current = dirty
   }, [dirty])
 
+  // Tab's own scroll follows a text field's caret, which can leave the field under the save bar.
+  // Not on every focus: a scroll under a mouse press would spoil selecting text by dragging.
+  function keepInView({ key, target }: React.KeyboardEvent<HTMLElement>): void {
+    if (key === 'Tab') (target as HTMLElement).scrollIntoView({ block: 'nearest' })
+  }
+
   function edit(next: Partial<SettingsDraft>): void {
     setDraft((prev) => ({ ...prev, ...next }))
     setErrors({})
@@ -270,8 +276,17 @@ export function SettingsForm({
   ].filter((line): line is ErrorLine => Boolean(line))
 
   return (
-    <div ref={formRef} tabIndex={-1} data-settings-form className="outline-none">
-      <StaggerReveal className="space-y-6">
+    <div
+      ref={formRef}
+      tabIndex={-1}
+      role="group"
+      aria-label="Settings"
+      data-settings-form
+      className="outline-none"
+      onKeyUp={keepInView}
+    >
+      {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
+      <StaggerReveal className="space-y-6 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mb-[calc(var(--sticky-action-bar-height,0px)+--spacing(2))]">
         <ProfileSection
           draft={draft.profile}
           onChange={(profile) => edit({ profile })}
@@ -311,7 +326,7 @@ export function SettingsForm({
               {line.text}
             </p>
           ))}
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button size="lg" onClick={save} disabled={isSaving}>
               {isSaving ? 'Saving…' : 'Save'}
             </Button>

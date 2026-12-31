@@ -322,6 +322,22 @@ describe('the save bar', () => {
     expect(document.activeElement).toHaveAttribute('data-settings-form')
   })
 
+  it('scrolls a field reached by Tab into view, but not one that is clicked', async () => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    renderForm()
+    const name = screen.getByRole('textbox', { name: 'Name' })
+    await user.click(name)
+    await user.keyboard('a')
+    expect(scroll).not.toHaveBeenCalled()
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(name).toHaveFocus()
+    expect(scroll.mock.contexts.at(-1)).toBe(name)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest' })
+    scroll.mockRestore()
+  })
+
   it('does not take focus on first render', () => {
     renderForm()
     expect(document.body).toHaveFocus()

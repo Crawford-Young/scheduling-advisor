@@ -211,3 +211,22 @@ test('/tokens: a token history row shows its type, amount and date', async ({ pa
     await expect(cell).toBeInViewport({ ratio: 1 })
   }
 })
+
+const LARGE_TEXT_VIEWPORT = { width: 390, height: 844 }
+const LARGE_TEXT_PX = [24, 32]
+const LARGE_TEXT_ROUTES = [...OVERFLOW_ROUTES, '/check-in', '/goals']
+
+for (const path of new Set(LARGE_TEXT_ROUTES)) {
+  test(`${path}: large text does not scroll the page sideways`, async ({ page }) => {
+    await page.setViewportSize(LARGE_TEXT_VIEWPORT)
+    const cdp = await page.context().newCDPSession(page)
+    await page.goto(path)
+    await waitForHydration(page)
+    for (const size of LARGE_TEXT_PX) {
+      await cdp.send('Page.setFontSizes', { fontSizes: { standard: size, fixed: size } })
+      await expect
+        .poll(() => page.locator('main').evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(0)
+    }
+  })
+}

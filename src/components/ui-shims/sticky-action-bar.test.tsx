@@ -132,4 +132,36 @@ describe('StickyActionBar', () => {
     unmount()
     expect(heightVar()).toBe('')
   })
+
+  it('publishes no height while a short window has it unstuck, and again once it sticks', () => {
+    const { unmount } = render(
+      <StickyActionBar label="Session actions">
+        <span>Body</span>
+      </StickyActionBar>,
+    )
+    const bar = screen.getByRole('group', { name: 'Session actions' })
+    // Faked after the query, which reads real styles.
+    let position = 'static'
+    const computed = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation(() => ({ position }) as CSSStyleDeclaration)
+    mockHeight(bar, 68)
+    MockResizeObserver.instances[0]!.trigger()
+    expect(heightVar()).toBe('')
+
+    // A taller window does not resize the bar, so the window itself is watched.
+    position = 'sticky'
+    window.dispatchEvent(new Event('resize'))
+    expect(heightVar()).toBe('68px')
+
+    position = 'static'
+    window.dispatchEvent(new Event('resize'))
+    expect(heightVar()).toBe('')
+
+    unmount()
+    position = 'sticky'
+    window.dispatchEvent(new Event('resize'))
+    expect(heightVar()).toBe('')
+    computed.mockRestore()
+  })
 })

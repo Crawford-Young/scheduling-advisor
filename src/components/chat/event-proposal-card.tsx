@@ -299,7 +299,9 @@ export function EventProposalCard({
       summary={summary}
       heading={
         <>
-          <p className="text-card-foreground truncate text-sm font-medium">{title}</p>
+          <p className="text-card-foreground truncate text-sm font-medium max-[20rem]:wrap-anywhere max-[20rem]:whitespace-normal">
+            {title}
+          </p>
           <p className="text-muted-foreground mt-0.5 text-xs">{timeLabel}</p>
           {recurrenceSummary && (
             <p className="text-muted-foreground mt-0.5 text-xs">{recurrenceSummary}</p>

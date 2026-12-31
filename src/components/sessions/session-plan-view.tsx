@@ -711,7 +711,7 @@ export function SessionPlanView({
               <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
                 Plan
               </h2>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 max-[20rem]:flex-wrap">
                 {canCheckIn && (
                   <Button
                     type="button"
@@ -767,7 +767,7 @@ export function SessionPlanView({
                           {formatIndex(index)}
                         </span>
                         <div className="min-w-0 flex-1 space-y-3">
-                          <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start justify-between gap-3 max-[20rem]:flex-wrap">
                             <div className="min-w-0">
                               <h3 id={headingId} className="font-semibold break-words">
                                 {item.name}

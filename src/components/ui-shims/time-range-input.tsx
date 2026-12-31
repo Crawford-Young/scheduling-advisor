@@ -58,7 +58,13 @@ export function TimeRangeInput({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button id={id} size="lg" variant="outline" aria-label={`${label}, ${display}`}>
+        <Button
+          id={id}
+          size="lg"
+          variant="outline"
+          aria-label={`${label}, ${display}`}
+          className="max-[20rem]:h-auto max-[20rem]:min-h-12 max-[20rem]:whitespace-normal"
+        >
           {display}
         </Button>
       </PopoverTrigger>

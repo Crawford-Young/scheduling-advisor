@@ -221,17 +221,17 @@ export function ProposalCardShell<T>({
 
   return (
     <Card className="shadow-sm">
-      <CardContent className="pt-4">
+      <CardContent className="pt-4 max-[20rem]:px-2">
         <div ref={cardRef}>
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">{heading}</div>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-[min(7rem,100%)] flex-1">{heading}</div>
 
             {savingElsewhere ? (
               <p role="status" className="text-muted-foreground shrink-0 text-sm">
                 {SAVING_TEXT}
               </p>
             ) : showActions ? (
-              <div className="flex shrink-0 items-center gap-3">
+              <div className="flex shrink-0 flex-wrap items-center gap-3 max-[20rem]:shrink">
                 {!checking && warning === null && refused === null && (
                   <Button
                     ref={confirmRef}

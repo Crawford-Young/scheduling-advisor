@@ -109,10 +109,12 @@ export function ActionConfirmCard({
 
   return (
     <Card className="shadow-sm">
-      <CardContent className="pt-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-card-foreground truncate text-sm font-medium">{action}</p>
+      <CardContent className="pt-4 max-[20rem]:px-2">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-[min(7rem,100%)] flex-1">
+            <p className="text-card-foreground truncate text-sm font-medium max-[20rem]:wrap-anywhere max-[20rem]:whitespace-normal">
+              {action}
+            </p>
             {dateTime && (
               <p className="text-muted-foreground mt-0.5 text-xs">
                 {dateTime}
@@ -131,7 +133,7 @@ export function ActionConfirmCard({
           </div>
 
           {state === 'pending' || state === 'denying' ? (
-            <div className="flex shrink-0 items-center gap-3">
+            <div className="flex shrink-0 flex-wrap items-center gap-3 max-[20rem]:shrink">
               <Button
                 variant="ghost"
                 size="icon"

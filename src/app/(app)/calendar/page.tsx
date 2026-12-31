@@ -23,6 +23,7 @@ import { eventFollowsGoogle, importedEventColor } from '@/lib/google-import'
 import { ReconnectNotice } from '@/components/calendar/reconnect-notice'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
+import { FocusSearchedEvent } from '@/components/search/focus-searched-event'
 import { logger } from '@/lib/logger'
 import { getDayNote } from '@/server/queries/day-ratings'
 import { FirstRun } from '@/components/first-run/first-run'
@@ -293,6 +294,7 @@ export default async function CalendarPage({
           (cybond-specs#25); the other views keep their own height. */}
       <div className="flex min-h-full flex-col space-y-6">
         <h1 className="sr-only">Calendar</h1>
+        <FocusSearchedEvent use24h={prefs?.use24h ?? false} />
         {/* Mounts only with an event to answer; the day's rating rides along on
             the card but never mounts it on its own (cybond-specs#34). */}
         {promptDay !== null && (

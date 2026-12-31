@@ -542,9 +542,9 @@ export function ChatMessagesPanel({
         </div>
       </div>
     ) : (
-      <div key={message.id} className="flex justify-start gap-2">
+      <div key={message.id} className="flex justify-start gap-2 max-[20rem]:flex-col">
         <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-        <div className="max-w-[85%] min-w-0 space-y-2">
+        <div className="max-w-[85%] min-w-0 space-y-2 max-[20rem]:w-full max-[20rem]:max-w-full">
           {text && (
             <div className="bg-surface-raised rounded-2xl rounded-bl-md px-3 py-2">
               <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
@@ -581,9 +581,9 @@ export function ChatMessagesPanel({
   })
 
   const carriedRow = (p: CarriedProposal): React.JSX.Element => (
-    <div key={p.toolCallId} className="flex justify-start gap-2">
+    <div key={p.toolCallId} className="flex justify-start gap-2 max-[20rem]:flex-col">
       <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
-      <div className="max-w-[85%] min-w-0">
+      <div className="max-w-[85%] min-w-0 max-[20rem]:w-full max-[20rem]:max-w-full">
         {isHabitCard(p) ? (
           <ProposeHabitResult
             toolCallId={p.toolCallId}
