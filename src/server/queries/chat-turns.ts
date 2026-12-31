@@ -46,7 +46,7 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * pre-#878 code still stores while 0056 is applied ahead of its deploy. With no id (a tab
  * from before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
- * Newest by created_at, as the route's history read and the replay order both
+ * Newest by created_at, as the turn's history read and the replay order both
  * take it. Marker rows are skipped as the history read skips them (#894):
  * a cut turn's Retry finds its question `stored` and runs it.
  * With `pastRecordedLines` the lines of answered cards that no reply follows
