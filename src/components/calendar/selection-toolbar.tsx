@@ -30,6 +30,7 @@ import {
   type LockedChangeContext,
 } from '@/lib/ui'
 import type { FixedConfirmContext } from '@/components/calendar/fixed-confirm'
+import type { OwnDays } from '@/components/calendar/own-days'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { localDayDiff, shiftEventDays } from '@/lib/calendar-shift'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
@@ -54,6 +55,8 @@ export interface SelectionToolbarProps {
   readonly confirmFixed: (ctx: FixedConfirmContext) => Promise<boolean>
   /** Runs after every server call, success or error: the page's refreshAndResync. */
   readonly onChanged: () => void
+  /** Names the stored time behind the one a chip shows, for a move. */
+  readonly ownDays: Pick<OwnDays<CalendarEvent>, 'moving'>
 }
 
 interface BulkOk {
@@ -153,6 +156,7 @@ export function SelectionToolbar({
   ctx,
   confirmFixed,
   onChanged,
+  ownDays,
 }: SelectionToolbarProps): React.JSX.Element {
   const selected = ctx.selectedEvents
   const ids = selected.map((e) => e.id)
@@ -224,7 +228,7 @@ export function SelectionToolbar({
     const send = (sent: readonly SentMove[]): Promise<BulkResult> =>
       moveEvents({ moves: sent, ...gate })
     await run(
-      () => saveMovesOnCurrentTime({ moves, send }),
+      () => saveMovesOnCurrentTime({ moves, send: ownDays.moving(send) }),
       'Could not move events — calendar restored',
       movesGoneText(moves.length),
     )

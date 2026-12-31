@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { noticeThen } from '@/lib/action-error-notice'
+import { mayBeStored } from '@/lib/may-be-stored'
 import type { SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import {
   blankExercise,
@@ -62,6 +63,9 @@ interface UsePlanEditorOptions {
   readonly headingId: string
   readonly onSaved: (route: SessionRoute) => void
   readonly onCancel: () => void
+  /** A save may or may not be stored: nothing more is sent until the page is reloaded. */
+  readonly unsure: boolean
+  readonly onUnsure: () => void
 }
 
 export interface PlanEditorState {
@@ -106,6 +110,8 @@ export function usePlanEditor({
   headingId,
   onSaved,
   onCancel,
+  unsure,
+  onUnsure,
 }: UsePlanEditorOptions): PlanEditorState {
   // A first plan's route gets its id once, so a retry sends the same plan.
   const [head] = useState(() => route ?? blankPlan().routes[0])
@@ -191,8 +197,8 @@ export function usePlanEditor({
 
   function save(): void {
     // The button uses aria-disabled, not disabled (which drops focus), so a
-    // press while pending still lands here.
-    if (pending) return
+    // press while pending or unsure still lands here.
+    if (pending || unsure) return
     const built = buildRoute(head, drafts)
     if ('problem' in built) {
       showProblem(built.problem)
@@ -204,12 +210,15 @@ export function usePlanEditor({
     }
     const plan = planWith(base, built.route)
     startTransition(async () => {
-      const result = await saveSessionPlan({ eventId, base, plan }).catch(noticeThen(null))
+      const result = await saveSessionPlan({ eventId, base, plan }).catch((thrown: unknown) =>
+        mayBeStored(thrown) ? ('unsure' as const) : noticeThen(null)(thrown),
+      )
       // Each outcome in a transition of its own (an update after an await is
       // otherwise urgent): the error never shows a moment before the save stops
       // being pending, and the old plan never shows before the saved one.
       startTransition(() => {
-        if (result === null) showError(GENERIC_ERROR, null)
+        if (result === 'unsure') onUnsure()
+        else if (result === null) showError(GENERIC_ERROR, null)
         else if ('error' in result) showError(messageOf(result, INVALID_PLAN_ERROR), null)
         else onSaved(built.route)
       })

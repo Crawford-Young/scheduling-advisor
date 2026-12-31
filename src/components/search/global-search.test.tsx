@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { GlobalSearch, SEARCH_FAILED_MESSAGE } from '@/components/search/global-search'
 
@@ -25,6 +25,8 @@ const EVENT = {
   id: 'ev-1',
   title: 'Team dinner',
   startAt: new Date(2026, 6, 25, 19, 0),
+  endAt: new Date(2026, 6, 25, 20, 0),
+  allDay: false,
   location: 'Downtown',
 }
 const SEARCH_DATA = {
@@ -44,6 +46,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.setSystemTime(new Date(2026, 6, 20, 12, 0))
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   globalSearchMock.mockResolvedValue({ data: SEARCH_DATA })
   searchUsersGlobalMock.mockResolvedValue({ data: USERS })
@@ -233,6 +236,32 @@ describe('GlobalSearch', () => {
       date: '2026-07-25',
     })
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+  })
+
+  it('dates an all-day event made in another zone by its own day, and opens that day', async () => {
+    const zone = process.env['TZ']
+    process.env['TZ'] = 'America/Chicago'
+    try {
+      // January 5 in New York.
+      const allDay = {
+        ...EVENT,
+        startAt: new Date('2027-01-05T05:00:00Z'),
+        endAt: new Date('2027-01-06T04:59:00Z'),
+        allDay: true,
+      }
+      globalSearchMock.mockResolvedValue({
+        data: { events: [allDay], habits: [], reflections: [] },
+      })
+      render(<GlobalSearch username="crawford" />)
+      await openViaFocus()
+      await typeQuery('dinner')
+      expect(screen.getByText(/Jan 5/)).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Team dinner'))
+      expect(pushMock).toHaveBeenCalledWith('/calendar?date=2027-01-05')
+    } finally {
+      if (zone === undefined) delete process.env['TZ']
+      else process.env['TZ'] = zone
+    }
   })
 
   it('navigates to bare /calendar for an event without startAt', async () => {
@@ -453,6 +482,49 @@ describe('GlobalSearch', () => {
     await typeQuery('dinner')
     expect(screen.getByText('Team dinner')).toBeInTheDocument()
     expect(container.textContent).not.toContain('·')
+  })
+
+  it('names the year of an event in another year only', async () => {
+    globalSearchMock.mockResolvedValue({
+      data: {
+        events: [
+          EVENT,
+          { ...EVENT, id: 'ev-2', startAt: new Date(2025, 2, 5, 9, 0), location: null },
+        ],
+        habits: [],
+        reflections: [],
+      },
+    })
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    expect(screen.getByText('Jul 25 · Downtown')).toBeInTheDocument()
+    expect(screen.getByText('Mar 5, 2025')).toBeInTheDocument()
+  })
+
+  it('ends a full Events group with a way to the same search on the Events page', async () => {
+    const full = Array.from({ length: 8 }, (_, i) => ({
+      ...EVENT,
+      id: `ev-${i}`,
+      title: `Dinner ${i}`,
+    }))
+    globalSearchMock.mockResolvedValue({ data: { events: full, habits: [], reflections: [] } })
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('fish & chips ')
+    const options = within(screen.getByRole('group', { name: 'Events' })).getAllByRole('option')
+    expect(options).toHaveLength(9)
+    expect(options.at(-1)).toHaveTextContent('Search titles on the Events page')
+    await act(async () => options.at(-1)!.click())
+    expect(pushMock).toHaveBeenCalledWith('/events?q=fish+%26+chips&past=1')
+  })
+
+  it('offers no such way while every event found is listed', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    expect(screen.getByText('Team dinner')).toBeInTheDocument()
+    expect(screen.queryByText('Search titles on the Events page')).not.toBeInTheDocument()
   })
 
   it('shows the username as fallback display text when a user has no name', async () => {

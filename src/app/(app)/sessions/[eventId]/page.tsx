@@ -57,7 +57,12 @@ export default async function SessionPage({
           centres at the plan's own width. */}
       <StaggerReveal className="w-full space-y-6">
         <div className="mx-auto w-full max-w-2xl space-y-6 lg:max-w-5xl">
-          <SessionBreadcrumb startAt={startAt} title={view.title} />
+          <SessionBreadcrumb
+            startAt={startAt}
+            endAt={endAt}
+            allDay={view.allDay}
+            title={view.title}
+          />
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-x-3 empty:hidden">
               <SessionWhen
@@ -67,7 +72,12 @@ export default async function SessionPage({
                 use24h={prefs?.use24h ?? false}
               />
               {canMove && startAt !== null && (
-                <MoveSessionLink eventId={view.id} startAt={startAt} />
+                <MoveSessionLink
+                  eventId={view.id}
+                  startAt={startAt}
+                  endAt={endAt}
+                  allDay={view.allDay}
+                />
               )}
             </div>
             <div className="flex items-center gap-2">

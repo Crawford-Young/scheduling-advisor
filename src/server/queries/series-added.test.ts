@@ -58,11 +58,13 @@ describe('getAddChoices', () => {
             ['s1', 'Run', true],
             ['s2', 'Standup', false],
           ]
-        : [['e1', 'Park loop', START]]
+        : [['e1', 'Park loop', START, null, true]]
     vi.mocked(googleLinkedSeries).mockResolvedValue(new Set(['s2']))
 
     expect(await getAddChoices(NOW)).toEqual({
-      events: [{ id: 'e1', title: 'Park loop', startAt: new Date(START) }],
+      events: [
+        { id: 'e1', title: 'Park loop', startAt: new Date(START), endAt: null, allDay: true },
+      ],
       series: [{ id: 's1', title: 'Run', hasTarget: true }],
     })
     expect(googleLinkedSeries).toHaveBeenCalledExactlyOnceWith(USER_ID, ['s1', 's2'])

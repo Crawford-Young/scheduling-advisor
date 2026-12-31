@@ -174,7 +174,7 @@ interface SeriesCardProps extends EntryDisplayProps {
 function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.JSX.Element {
   const { series } = row
   const entry = useSeriesEntry(row, display)
-  const next = nextStartLabel(row.nextStartIso, display.use24h, display.timeZone)
+  const next = nextStartLabel(row, display.use24h, display.timeZone)
   const regionId = `${React.useId()}-events`
 
   return (

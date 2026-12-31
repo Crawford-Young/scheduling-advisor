@@ -49,6 +49,18 @@ import {
   scheduleSchema,
   sendChatMessageRequestSchema,
   seriesDeletePreviewSchema,
+  acceptFriendResponseSchema,
+  declineFriendResponseSchema,
+  friendBusyEventSchema,
+  friendEventSchema,
+  friendPublicEventSchema,
+  friendRequestSchema,
+  friendSchema,
+  friendWeekQuerySchema,
+  friendWeekSchema,
+  friendsSchema,
+  removeFriendResponseSchema,
+  sharedDetailSchema,
   type ApiRoute,
 } from './contract'
 
@@ -99,6 +111,18 @@ const NAMED_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   ConfirmChatCardsRequest: confirmChatCardsRequestSchema,
   ConfirmChatCardsResponse: confirmChatCardsResponseSchema,
   DeclineChatCardRequest: declineChatCardRequestSchema,
+  Friends: friendsSchema,
+  Friend: friendSchema,
+  FriendRequestEntry: friendRequestSchema,
+  AcceptFriendResponse: acceptFriendResponseSchema,
+  DeclineFriendResponse: declineFriendResponseSchema,
+  RemoveFriendResponse: removeFriendResponseSchema,
+  FriendWeekQuery: friendWeekQuerySchema,
+  FriendWeek: friendWeekSchema,
+  FriendEvent: friendEventSchema,
+  FriendPublicEvent: friendPublicEventSchema,
+  FriendBusyEvent: friendBusyEventSchema,
+  SharedDetail: sharedDetailSchema,
 }
 
 /** The shapes only a request uses: the server refuses an unknown key in them. */

@@ -311,6 +311,12 @@ export function localDayStart(timeZone: string | null, instant: Date): Date {
   return wallClockToUtc(zone, day.year, day.month, day.day, 0, 0, 0, 0)
 }
 
+/** The last millisecond of the local day of `at`, or of the one `later` days after it. */
+export function localDayEnd(zone: string, at: Date, later = 0): Date {
+  const { year, month, day } = zonedWallClock(zone, at)
+  return new Date(wallClockToUtc(zone, year, month, day + later + 1, 0, 0, 0, 0).getTime() - 1)
+}
+
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────
 // Ported VERBATIM from src/lib/event-generation.ts:93-173 (retired at A3). No
 // new dependency: Intl.DateTimeFormat (Node ships full ICU) resolves a zone's
@@ -690,7 +696,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
   let cursor: { year: number; month: number; day: number } = zonedWallClock(timeZone, window.from)
   for (;;) {
     const dayStartUtc = wallClockToUtc(timeZone, cursor.year, cursor.month, cursor.day, 0, 0, 0, 0)
-    if (dayStartUtc.getTime() >= window.to.getTime()) break
+    // Asked this way round, an end that is no date makes nothing.
+    if (!(dayStartUtc.getTime() < window.to.getTime())) break
 
     const day = cursor
     const weekday = localWeekday(day.year, day.month, day.day)

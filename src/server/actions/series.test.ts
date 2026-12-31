@@ -905,14 +905,21 @@ describe('updateSeries', () => {
     async (_what, sent) => {
       const stored = { visibility: 'private', locationVisible: false, descriptionVisible: false }
       mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
-      mockUpdateReturning.mockResolvedValueOnce([seriesRow(sent)])
       mockBatch.mockClear()
 
-      expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
-
-      // The series row, its commit point, the sessions it opens, then the mark.
+      // The series row, its commit point, then the mark.
       const mark = { op: 'mark', userId: 'user-123', seriesId: VALID_ID }
       const write = expect.not.objectContaining({ op: 'mark' })
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow(sent)])
+      expect(await updateSeries({ id: VALID_ID, ...sent })).toHaveProperty('data')
+      expect(mockBatch.mock.calls).toEqual([[[write, write, mark]]])
+
+      // Shared too, the sessions it opens come before the mark.
+      mockBatch.mockClear()
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(stored)])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow(sent)])
+      const shared = { id: VALID_ID, ...sent, upcomingSharing: 'share' }
+      expect(await updateSeries(shared)).toHaveProperty('data')
       expect(mockBatch.mock.calls).toEqual([[[write, write, write, mark]]])
     },
   )
@@ -1587,7 +1594,7 @@ describe('updateSeries', () => {
     }
     mockUpdateReturning.mockResolvedValueOnce([seriesRow(fullEdit)])
 
-    const result = await updateSeries(fullEdit)
+    const result = await updateSeries({ ...fullEdit, upcomingSharing: 'share' })
 
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({

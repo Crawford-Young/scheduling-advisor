@@ -1099,6 +1099,8 @@ describe('buildGoalView for a milestone (design §2.5)', () => {
     id: 'ev1',
     title: 'Marathon',
     startAt: RACE_AT,
+    endAt: null,
+    allDay: false,
     completed,
   })
   const longRun = target({

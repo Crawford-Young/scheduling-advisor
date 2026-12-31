@@ -12,6 +12,8 @@ const getDoneEventOptionsMock = vi.hoisted(() =>
       title: 'Time trial',
       // 03:00 UTC on Mar 7 is still Mar 6 in Denver.
       startAt: new Date('2027-03-07T03:00:00Z'),
+      endAt: null,
+      allDay: false,
     },
   ]),
 )
@@ -139,6 +141,8 @@ function milestoneDetail(completed: boolean): OwnerGoalDetail {
         id: EVENT_ID,
         title: 'Marathon',
         startAt: new Date('2027-04-11T07:00:00Z'),
+        endAt: null,
+        allDay: false,
         completed,
       },
     },
@@ -278,6 +282,28 @@ describe('GoalPage', () => {
     expect(done.getByRole('option', { name: 'Time trial (Mar 6, 2027)' })).toBeInTheDocument()
     // The events to pick are the ones nearest the milestone's target date (#279).
     expect(getDoneEventOptionsMock).toHaveBeenCalledWith('2027-04-11')
+  })
+
+  it('gives an all-day done event made in another zone its own day', async () => {
+    const base = milestoneDetail(false)
+    // April 11 in New York; the viewer is in Denver.
+    const race = {
+      startAt: new Date('2027-04-11T04:00:00Z'),
+      endAt: new Date('2027-04-12T03:59:00Z'),
+      allDay: true,
+    }
+    getGoalMock.mockResolvedValue({
+      ...base,
+      goal: { ...base.goal, doneEvent: { ...base.goal.doneEvent!, ...race } },
+    })
+    getDoneEventOptionsMock.mockResolvedValueOnce([{ id: 'e-2', title: 'Open day', ...race }])
+    await renderPage()
+    const done = within(screen.getByRole('region', { name: 'Done event' }))
+    expect(done.getByRole('link', { name: 'Marathon' })).toHaveAttribute(
+      'href',
+      '/calendar?view=day&date=2027-04-11',
+    )
+    expect(done.getByRole('option', { name: 'Open day (Apr 11, 2027)' })).toBeInTheDocument()
   })
 
   it('offers to add the event on the target date when a milestone has none, or one with no time', async () => {

@@ -36,6 +36,8 @@ const USER_ID = 'user-1'
 const SERIES_ID = '0b6f3d2a-9c4e-4f1a-8b7d-2e5c6a9f1d3b'
 const SERIES_TITLE = 'Run'
 const NOW = new Date('2026-03-04T12:00:00.000Z')
+/** The end every listed event with a time is served with. */
+const END = '2026-03-09T10:00:00.000Z'
 const OPEN: SeriesOpen = {
   seriesId: SERIES_ID,
   upcoming: SERIES_EVENTS_FIRST,
@@ -64,7 +66,11 @@ const isPastRows = (call: Call): boolean => call.sql.includes('"start_at" desc')
 
 function serve(data: FakeData): void {
   const listed = (rows: readonly EventValues[] | undefined): unknown[] =>
-    (rows ?? []).map((row) => [...row, data.added?.includes(row[0]) === true ? null : SERIES_ID])
+    (rows ?? []).map((row) => [
+      ...row,
+      data.added?.includes(row[0]) === true ? null : SERIES_ID,
+      row[2] === null ? null : END,
+    ])
   proxy.respond = (call) => {
     if (call.sql.includes('from "event_series" where')) {
       // `[id, title, freq, weekdays, startMinutes, durationMin, slots, dayVariants]`: Tuesdays 9:00.
@@ -276,6 +282,7 @@ describe('getSeriesEvents', () => {
             id: EVENT_A,
             title: 'Run',
             startAt: new Date('2026-03-05T09:00:00.000Z'),
+            endAt: new Date(END),
             allDay: false,
             status: 'pending',
             checkIn: null,
@@ -285,6 +292,7 @@ describe('getSeriesEvents', () => {
             id: EVENT_B,
             title: 'Long run',
             startAt: null,
+            endAt: null,
             allDay: false,
             status: 'pending',
             checkIn: null,
@@ -299,6 +307,7 @@ describe('getSeriesEvents', () => {
             id: EVENT_C,
             title: 'Run',
             startAt: new Date('2026-03-03T09:00:00.000Z'),
+            endAt: new Date(END),
             allDay: false,
             status: 'completed',
             checkIn: 'did',
@@ -308,6 +317,7 @@ describe('getSeriesEvents', () => {
             id: EVENT_D,
             title: 'Run',
             startAt: new Date('2026-03-01T00:00:00.000Z'),
+            endAt: new Date(END),
             allDay: true,
             status: 'pending',
             checkIn: 'didnt',

@@ -78,6 +78,11 @@ describe('RootLayout — toasts', () => {
     expect(html).toContain('data-toaster="calc(var(--tab-bar-clearance) + 0.5rem)"')
   })
 
+  it('mounts it in the layer that lets a notice be pressed over an open dialog', async () => {
+    const html = await renderRoot(<p>page</p>)
+    expect(html).toMatch(/<div class="contents [^"]*pointer-events-auto[^"]*"><i data-toaster/)
+  })
+
   it('lifts desktop toasts by the offset that clears the reminder card', async () => {
     const html = await renderRoot(<p>page</p>)
     expect(html).toContain(`data-offset="${TOAST_DESKTOP_BOTTOM}"`)

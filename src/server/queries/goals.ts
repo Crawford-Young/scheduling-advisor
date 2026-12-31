@@ -54,6 +54,8 @@ export interface OwnerDoneEvent {
   readonly id: string
   readonly title: string
   readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
   readonly completed: boolean
 }
 
@@ -230,7 +232,14 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
 async function doneEventsOf(userId: string, eventIds: string[]): Promise<OwnerDoneEvent[]> {
   if (eventIds.length === 0) return []
   const rows = await db
-    .select({ id: events.id, title: events.title, startAt: events.startAt, status: events.status })
+    .select({
+      id: events.id,
+      title: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      status: events.status,
+    })
     .from(events)
     .where(and(eq(events.userId, userId), inArray(events.id, eventIds)))
   return rows.map(({ status, ...event }) => ({ ...event, completed: status === 'completed' }))
@@ -405,6 +414,8 @@ export interface DoneEventOption {
   readonly id: string
   readonly title: string
   readonly startAt: Date
+  readonly endAt: Date | null
+  readonly allDay: boolean
 }
 
 /** The picker lists this many events at most: the ones nearest the target date. */
@@ -426,7 +437,13 @@ export async function getDoneEventOptions(targetDate: string): Promise<DoneEvent
   if (userId === null) return []
   const target = new Date(`${targetDate}${TARGET_DAY_MIDDAY}`).toISOString()
   const rows = await db
-    .select({ id: events.id, title: events.title, startAt: events.startAt })
+    .select({
+      id: events.id,
+      title: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+    })
     .from(events)
     .where(
       and(

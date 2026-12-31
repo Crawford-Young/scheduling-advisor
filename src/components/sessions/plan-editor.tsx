@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useId } from 'react'
 import { Plus } from 'lucide-react'
+import { UnsureSave } from '@/components/forms/unsure-save'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { Button } from '@/lib/ui'
 import { cn } from '@/lib/utils'
@@ -27,6 +28,12 @@ interface PlanEditorProps {
   readonly onSaved: (route: SessionRoute) => void
   /** Called when editing ends with nothing to save. */
   readonly onCancel: () => void
+  /**
+   * A save may or may not be stored. The caller holds it, so opening the editor
+   * again does not bring a working Save back before a reload.
+   */
+  readonly unsure: boolean
+  readonly onUnsure: () => void
   /** The page's own lines above the plan. */
   readonly children?: React.ReactNode
 }
@@ -41,12 +48,24 @@ export function PlanEditor({
   route,
   onSaved,
   onCancel,
+  unsure,
+  onUnsure,
   children,
 }: PlanEditorProps): React.JSX.Element {
   const baseId = useId()
   const headingId = `${baseId}-heading`
   const fullId = `${baseId}-full`
-  const editor = usePlanEditor({ eventId, base, route, baseId, headingId, onSaved, onCancel })
+  const editor = usePlanEditor({
+    eventId,
+    base,
+    route,
+    baseId,
+    headingId,
+    onSaved,
+    onCancel,
+    unsure,
+    onUnsure,
+  })
   const { drafts, openId, error, pending } = editor
   const isFull = drafts.length >= MAX_ITEMS_PER_ROUTE
   return (
@@ -113,8 +132,8 @@ export function PlanEditor({
           <Button
             type="button"
             size="lg"
-            className="flex-1 px-4 sm:flex-none"
-            aria-disabled={pending}
+            className={cn('flex-1 px-4 sm:flex-none', unsure && 'cursor-not-allowed opacity-50')}
+            aria-disabled={pending || unsure}
             onClick={editor.save}
           >
             {pending ? 'Saving…' : 'Save plan'}
@@ -130,11 +149,15 @@ export function PlanEditor({
             Cancel
           </Button>
           <p className="text-muted-foreground w-full text-sm sm:w-auto">{SCOPE_LINE}</p>
-          {/* Always mounted so it is a live region before text arrives; the text sits in a
-              span keyed by a counter, so the same message twice is a new node, announced again. */}
-          <p role="alert" className="text-destructive-text w-full text-sm empty:hidden">
-            {error !== null && <span key={error.id}>{error.text}</span>}
-          </p>
+          {unsure ? (
+            <UnsureSave />
+          ) : (
+            // Always mounted so it is a live region before text arrives; the text sits in a
+            // span keyed by a counter, so the same message twice is a new node, announced again.
+            <p role="alert" className="text-destructive-text w-full text-sm empty:hidden">
+              {error !== null && <span key={error.id}>{error.text}</span>}
+            </p>
+          )}
         </div>
       </StickyActionBar>
     </>

@@ -102,6 +102,8 @@ function listOf(name: RegExp): HTMLElement {
 }
 
 beforeEach(() => {
+  // Starts in this year name no year.
+  vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'))
   vi.clearAllMocks()
   window.localStorage.clear()
   resetEventGroupsForTests()
@@ -110,6 +112,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 

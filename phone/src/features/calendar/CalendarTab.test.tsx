@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, userEvent, within } from '@testing-libr
 import { router } from 'expo-router'
 import { AccessibilityInfo } from 'react-native'
 
+import { friendsNotAsked } from '@/data/testing'
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import type { ApiResult, CybondSource } from '@/data/source'
@@ -67,6 +68,7 @@ const source: CybondSource = {
   createEvent: jest.fn(),
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
+  ...friendsNotAsked,
   getSeriesDeletePreview: jest.fn(),
 }
 

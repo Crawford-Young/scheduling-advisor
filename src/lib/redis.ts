@@ -265,6 +265,21 @@ export const blockerReadRatelimit = new Ratelimit({
   analytics: false,
 })
 
+/** Each change of what a series edit shares more asks once. */
+const OPENED_COUNTS_PER_MINUTE = 60
+
+/**
+ * `/api/series/opened-count`, every count of one user (fails open in the
+ * route). It has its own budget, so a count spends nothing the save after it
+ * needs, and it notes no reminder activity: it writes nothing.
+ */
+export const openedCountRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(OPENED_COUNTS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:opened-count',
+  analytics: false,
+})
+
 // `POST /api/client-errors`, per caller IP (fails open in the route). Its own
 // limiter so the shared one, keyed on user ids elsewhere, is not the one that
 // sees IPs, and analytics stay off for them.

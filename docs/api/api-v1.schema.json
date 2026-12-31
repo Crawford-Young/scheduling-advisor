@@ -288,6 +288,71 @@
         "payload_too_large",
         "unsupported_media_type"
       ]
+    },
+    "getFriends": {
+      "method": "GET",
+      "path": "/api/v1/friends",
+      "response": { "$ref": "#/$defs/Friends" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
+    },
+    "acceptFriendRequest": {
+      "method": "POST",
+      "path": "/api/v1/friends/{friendshipId}/accept",
+      "response": { "$ref": "#/$defs/AcceptFriendResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
+    },
+    "declineFriendRequest": {
+      "method": "POST",
+      "path": "/api/v1/friends/{friendshipId}/decline",
+      "response": { "$ref": "#/$defs/DeclineFriendResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
+    },
+    "removeFriend": {
+      "method": "DELETE",
+      "path": "/api/v1/friends/{friendshipId}",
+      "response": { "$ref": "#/$defs/RemoveFriendResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
+    },
+    "getFriendWeek": {
+      "method": "GET",
+      "path": "/api/v1/friends/{friendshipId}/week",
+      "query": { "$ref": "#/$defs/FriendWeekQuery" },
+      "response": { "$ref": "#/$defs/FriendWeek" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
     }
   },
   "$defs": {
@@ -469,7 +534,7 @@
             { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             { "type": "null" }
           ],
-          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+          "description": "How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it."
         },
         "hasPlan": {
           "type": "boolean",
@@ -532,7 +597,7 @@
             { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             { "type": "null" }
           ],
-          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+          "description": "How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it."
         },
         "hasPlan": {
           "type": "boolean",
@@ -1682,6 +1747,247 @@
       },
       "required": ["card"],
       "additionalProperties": false
+    },
+    "Friends": {
+      "type": "object",
+      "properties": {
+        "friends": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Friend" },
+          "description": "By name, or by username for a person without one, letter case ignored; one with neither comes first, equal ones by `friendshipId`"
+        },
+        "incoming": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FriendRequestEntry" },
+          "description": "Requests sent to the person: newest first, equal ones by `friendshipId`"
+        },
+        "outgoing": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FriendRequestEntry" },
+          "description": "Requests the person sent, not answered yet, in the same order"
+        }
+      },
+      "required": ["friends", "incoming", "outgoing"]
+    },
+    "Friend": {
+      "type": "object",
+      "properties": {
+        "friendshipId": {
+          "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
+          "$ref": "#/$defs/Id"
+        },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
+        "name": {
+          "description": "The person's own text, as they typed it",
+          "type": ["string", "null"]
+        },
+        "image": { "description": "The address of their picture", "type": ["string", "null"] }
+      },
+      "required": ["friendshipId", "username", "name", "image"]
+    },
+    "FriendRequestEntry": {
+      "type": "object",
+      "properties": {
+        "friendshipId": {
+          "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
+          "$ref": "#/$defs/Id"
+        },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
+        "name": {
+          "description": "The person's own text, as they typed it",
+          "type": ["string", "null"]
+        },
+        "image": { "description": "The address of their picture", "type": ["string", "null"] },
+        "requestedAt": { "description": "When the request was sent", "$ref": "#/$defs/Instant" }
+      },
+      "required": ["friendshipId", "username", "name", "image", "requestedAt"]
+    },
+    "AcceptFriendResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["accepted", "unchanged"],
+          "description": "`accepted`: the two are friends now. `unchanged`: this request to the person was accepted before; nothing was written. Both mean the request is done."
+        }
+      },
+      "required": ["outcome"]
+    },
+    "DeclineFriendResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "declined",
+          "description": "The request is gone. Sent again it answers `not_found`: take that as done too."
+        }
+      },
+      "required": ["outcome"]
+    },
+    "RemoveFriendResponse": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "removed",
+          "description": "The friendship is gone. Sent again it answers `not_found`: take that as done too."
+        }
+      },
+      "required": ["outcome"]
+    },
+    "FriendWeekQuery": {
+      "type": "object",
+      "properties": {
+        "week": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+          "description": "Any local date of the week, YYYY-MM-DD: the answer covers the Sunday to Saturday that holds it"
+        },
+        "timeZone": {
+          "description": "The IANA zone the dates are read in. Left out: the zone stored for the person.",
+          "type": "string"
+        }
+      },
+      "required": ["week"],
+      "additionalProperties": false
+    },
+    "FriendWeek": {
+      "type": "object",
+      "properties": {
+        "friend": { "$ref": "#/$defs/Friend" },
+        "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
+        "weekStart": {
+          "description": "The Sunday this week starts on",
+          "$ref": "#/$defs/LocalDate"
+        },
+        "weekEnd": { "description": "The Saturday this week ends on", "$ref": "#/$defs/LocalDate" },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FriendEvent" },
+          "description": "What the friend shares of that week, in start order. Any event, a `busy` one too, may begin before the week or end after it. An empty list says nothing about what else is on it."
+        }
+      },
+      "required": ["friend", "timeZone", "weekStart", "weekEnd", "events"]
+    },
+    "FriendEvent": {
+      "oneOf": [{ "$ref": "#/$defs/FriendPublicEvent" }, { "$ref": "#/$defs/FriendBusyEvent" }]
+    },
+    "FriendPublicEvent": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "const": "public" },
+        "id": {
+          "description": "Tells the events of this answer apart. No other route takes it.",
+          "$ref": "#/$defs/Id"
+        },
+        "title": { "type": "string", "description": "The friend's own text, as they typed it" },
+        "startAt": { "$ref": "#/$defs/Instant" },
+        "endAt": { "$ref": "#/$defs/Instant" },
+        "allDay": {
+          "type": "boolean",
+          "description": "When true, `startAt` is 00:00 of its first day and `endAt` 23:59 of its last, both in the `timeZone` of the answer"
+        },
+        "color": {
+          "description": "Its colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia); when null, or a name the client does not know, draw the default colour",
+          "type": ["string", "null"]
+        },
+        "location": {
+          "description": "Null when there is none, or none is shared",
+          "type": ["string", "null"]
+        },
+        "description": {
+          "description": "Null when there is none, or none is shared",
+          "type": ["string", "null"]
+        },
+        "completed": { "type": "boolean" },
+        "details": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SharedDetail" },
+          "description": "The shared detail blocks, in display order"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "startAt",
+        "endAt",
+        "allDay",
+        "color",
+        "location",
+        "description",
+        "completed",
+        "details"
+      ]
+    },
+    "FriendBusyEvent": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "const": "busy" },
+        "startAt": { "$ref": "#/$defs/Instant" },
+        "endAt": { "$ref": "#/$defs/Instant" }
+      },
+      "required": ["kind", "startAt", "endAt"],
+      "description": "Time that is taken, and nothing more. It has no id: key it by its place in the list."
+    },
+    "SharedDetail": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "description": "Stable inside one event" },
+            "kind": { "type": "string", "const": "note" },
+            "text": { "type": "string" }
+          },
+          "required": ["id", "kind", "text"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "description": "Stable inside one event" },
+            "kind": { "type": "string", "const": "checklist" },
+            "label": { "type": "string" },
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "text": { "type": "string" }, "done": { "type": "boolean" } },
+                "required": ["text", "done"]
+              }
+            }
+          },
+          "required": ["id", "kind", "label", "items"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "description": "Stable inside one event" },
+            "kind": { "type": "string", "const": "link" },
+            "label": { "type": "string" },
+            "url": {
+              "type": "string",
+              "description": "An https address the friend typed: open it only on a tap"
+            }
+          },
+          "required": ["id", "kind", "label", "url"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "description": "Stable inside one event" },
+            "kind": { "type": "string", "const": "exercise" },
+            "plan": { "$ref": "#/$defs/Plan" }
+          },
+          "required": ["id", "kind", "plan"]
+        }
+      ]
     }
   }
 }

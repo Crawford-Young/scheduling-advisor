@@ -45,6 +45,7 @@ describe('the /api/v1 JSON Schema', () => {
       'SendChatMessageRequest',
       'ConfirmChatCardsRequest',
       'DeclineChatCardRequest',
+      'FriendWeekQuery',
     ])
   })
 

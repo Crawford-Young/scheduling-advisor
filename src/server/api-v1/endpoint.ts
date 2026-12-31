@@ -229,7 +229,7 @@ export function writtenResponse<Answer>(route: AnsweringRoute<Answer>, data: Ans
 }
 
 /** The query of a route that takes no parameter. */
-const noQuerySchema = z.strictObject({})
+export const noQuerySchema = z.strictObject({})
 
 /**
  * The request's query, held to `schema`. A parameter given more than once is a

@@ -1,7 +1,7 @@
 import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
-import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
+import { and, eq, gt, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
 import { allDaySpanIn, type AllDaySpan } from '@/lib/all-day-span'
 import { dropMarks } from '@/lib/edited-marks'
 import { reportMessage } from '@/lib/report-error'
@@ -342,10 +342,12 @@ const ALL_DAY_MARGIN_MS = 2 * 24 * 60 * 60_000
  * excluded in the SQL WHERE for every relation but the owner, and every row
  * is mapped field by field (`toPublicWeekEvent`/`toBusyWeekEvent`).
  *
- * A timed event, and any row shown as busy, is in the week its stored start
- * falls in. An all-day event shown in full is in every week its days in the
- * viewer's zone fall in (`allDaySpanIn`), so those rows are read from a wider
- * window. That window is only for levels `relation` sees in full, in SQL.
+ * A timed event, and any row shown as busy, is in every week its stored times
+ * overlap: one that ends exactly as the week starts is out, one with no length
+ * at the week's first instant is in. An all-day event shown in full is in every
+ * week its days in the viewer's zone fall in (`allDaySpanIn`), so those rows are
+ * read from a wider window. That window is only for levels `relation` sees in
+ * full, in SQL.
  */
 async function resolveWeekEvents(
   profileUserId: string,
@@ -364,6 +366,10 @@ async function resolveWeekEvents(
   const isOwner = relation === 'owner'
   const fullLevels = isOwner ? null : FULL_LEVELS[relation]
 
+  const overlapsWeek = and(
+    lt(events.startAt, to),
+    or(gt(events.endAt, from), gte(events.startAt, from)),
+  )
   const allDayNearWeek = [
     eq(events.allDay, true),
     lt(events.startAt, new Date(to.getTime() + ALL_DAY_MARGIN_MS)),
@@ -375,7 +381,7 @@ async function resolveWeekEvents(
 
   const conditions = [
     eq(events.userId, profileUserId),
-    or(and(gte(events.startAt, from), lt(events.startAt, to)), and(...allDayNearWeek)),
+    or(overlapsWeek, and(...allDayNearWeek)),
     isNotNull(events.startAt),
     isNotNull(events.endAt),
   ]

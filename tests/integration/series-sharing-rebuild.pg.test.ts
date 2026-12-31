@@ -57,9 +57,17 @@ afterEach(restoreFetch)
 
 async function changeRule(seriesId: string, change: Record<string, unknown> = {}): Promise<void> {
   expect(
-    await updateSeriesFor(OWNER, { id: seriesId, startMinutes: NEW_START_MINUTES, ...change }),
+    await updateSeriesFor(OWNER, {
+      id: seriesId,
+      startMinutes: NEW_START_MINUTES,
+      ...SHARE_TOO,
+      ...change,
+    }),
   ).toHaveProperty('data')
 }
+
+/** Sharing the upcoming sessions too, where the change shares more. */
+const SHARE_TOO = { upcomingSharing: 'share' }
 
 /** The two edits that remove sessions and plan new ones in their place. */
 const REBUILDS = [
@@ -207,6 +215,27 @@ describe('a rule change that also changes what the series shares', () => {
       [HAND]: 'private location n1',
       [PLAIN]: 'public location description n1',
       [HAND_TOO]: 'public location description',
+    })
+  })
+
+  it('looser, the upcoming sessions kept: each shares what the one before it did', async () => {
+    const seriesId = await seedSeries({
+      series: { visibility: 'busy', locationVisible: false, details: [note('n1', true)] },
+      byHand: {
+        [EDITED]: { visibility: 'friends' },
+        [HAND]: { visibility: 'private', descriptionVisible: false },
+        [HAND_TOO]: { details: [note('n1', false)] },
+      },
+    })
+    const change = { visibility: 'public', locationVisible: true, upcomingSharing: 'keep' }
+
+    await changeRule(seriesId, change)
+
+    expect(await sharesOn(seriesId, [EDITED, HAND, PLAIN, HAND_TOO])).toEqual({
+      [EDITED]: 'friends description n1',
+      [HAND]: 'private n1',
+      [PLAIN]: 'busy description n1',
+      [HAND_TOO]: 'busy description',
     })
   })
 

@@ -283,6 +283,7 @@ describe('a block whose Shared a save does not name', () => {
       await updateSeriesOccurrencesFor(OWNER, {
         eventId: id,
         fields: { details, detailsSharedChanged },
+        upcomingSharing: 'share',
       }),
     ).toHaveProperty('data')
   }

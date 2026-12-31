@@ -13,12 +13,13 @@ import { setBirthYear } from '@/server/actions/day-ratings'
 import { setTimeZone } from '@/server/actions/time-zone'
 import { STICKY_BAR_FAB_CLEARANCE_CLASS } from '@/lib/shell-padding'
 import { parseBirthYearInput } from '@/lib/day-rating'
-import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import { mapUsernameError } from '@/lib/username-errors'
 import type { DistanceUnit, MassUnit } from '@/lib/units'
 import {
   buildCalendarDraft,
   CalendarSection,
   changedCalendarPrefs,
+  hoursProblem,
   settleCalendarDraft,
   type CalendarDraft,
   type CalendarInitial,
@@ -28,8 +29,11 @@ import { DayOverridesSection } from './day-overrides-section'
 import { changedValues, settleFields } from '@/lib/field-changes'
 import { ProfileSection, type ProfileDraft } from './profile-section'
 import { noticeActionError } from '@/lib/action-error-notice'
+import { BIRTH_YEAR_SAVE_FAILED } from '@/lib/refusals'
+import { UnsureSave } from '@/components/forms/unsure-save'
+import { cn } from '@/lib/utils'
 
-const PROFILE_ERROR = 'Could not save profile — try again.'
+const BLANK_NAME = 'Your name can’t be blank. Your name, bio and units aren’t saved yet.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
 const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
 const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
@@ -123,6 +127,8 @@ export function SettingsForm({
     if (draft.timeZone === baseline.timeZone) setDraft({ ...draft, timeZone: initialTimeZone })
   }
   const [errors, setErrors] = useState<SaveErrors>({})
+  // A save may or may not be stored: nothing more is sent until the page is reloaded.
+  const [unsure, setUnsure] = useState(false)
   // Keys the alert lines, so an identical repeated failure is announced again.
   const [attempt, setAttempt] = useState(0)
   const formRef = useRef<HTMLDivElement>(null)
@@ -194,6 +200,9 @@ export function SettingsForm({
   }
 
   function save(): void {
+    // The button uses aria-disabled, not disabled (which drops focus), so a
+    // press while unsure still lands here.
+    if (unsure) return
     const sent = draft
     setErrors({})
     setAttempt((n) => n + 1)
@@ -203,19 +212,22 @@ export function SettingsForm({
       let storedProfile: Partial<ProfileFields> = {}
       let storedCalendar: CalendarDraft | null = null
       let noticed = false
-      // A failure the notice already explains (signed out, an older build) gets
-      // no line of its own: "try again" could not work.
-      const fail = (part: keyof SaveErrors, message: string, explained: boolean): void => {
+      let unclear = false
+      // A call that threw either got no answer, so nobody knows what is stored, or
+      // was turned away, which the notice explains (signed out, an older build).
+      const threw = (explained: boolean): void => {
         if (explained) noticed = true
-        else failed[part] = message
+        else unclear = true
       }
-      if (profileDirty) {
+      if (profileChanges.name?.trim() === '') {
+        failed.profile = BLANK_NAME
+      } else if (profileDirty) {
         try {
           const { name, bio, massUnit, distanceUnit } = await saveProfile(profileChanges)
           storedProfile = { name: name ?? '', bio: bio ?? '', massUnit, distanceUnit }
           saved = { ...saved, profile: { ...saved.profile, ...storedProfile } }
         } catch (error) {
-          fail('profile', PROFILE_ERROR, noticeActionError(error))
+          threw(noticeActionError(error))
         }
       }
       if (usernameDirty) {
@@ -227,7 +239,7 @@ export function SettingsForm({
             saved = { ...saved, profile: { ...saved.profile, username: sent.profile.username } }
           }
         } catch (error) {
-          fail('username', USERNAME_ERROR_FALLBACK, noticeActionError(error))
+          threw(noticeActionError(error))
         }
       }
       if (birthYearDirty) {
@@ -242,15 +254,20 @@ export function SettingsForm({
                 ...saved,
                 profile: { ...saved.profile, birthYear: sent.profile.birthYear },
               }
+            } else if (result.error === BIRTH_YEAR_SAVE_FAILED) {
+              unclear = true
             } else {
               failed.birthYear = BIRTH_YEAR_ERROR
             }
           } catch (error) {
-            fail('birthYear', BIRTH_YEAR_ERROR, noticeActionError(error))
+            threw(noticeActionError(error))
           }
         }
       }
-      if (calendarDirty) {
+      const wrongHours = calendarDirty ? hoursProblem(sent.calendar) : null
+      if (wrongHours !== null) {
+        failed.calendar = wrongHours
+      } else if (calendarDirty) {
         try {
           const result = await saveCalendarPrefs(calendarChanges)
           if ('data' in result) {
@@ -264,7 +281,7 @@ export function SettingsForm({
             failed.calendar = CALENDAR_ERROR
           }
         } catch (error) {
-          fail('calendar', CALENDAR_ERROR, noticeActionError(error))
+          threw(noticeActionError(error))
         }
       }
       if (timeZoneDirty) {
@@ -276,7 +293,7 @@ export function SettingsForm({
             failed.timeZone = TIME_ZONE_ERROR
           }
         } catch (error) {
-          fail('timeZone', TIME_ZONE_ERROR, noticeActionError(error))
+          threw(noticeActionError(error))
         }
       }
       // A zone the page re-rendered with mid-save stays the baseline's unless
@@ -289,8 +306,10 @@ export function SettingsForm({
           ? settleCalendarDraft(prev.calendar, sent.calendar, storedCalendar)
           : prev.calendar,
       }))
-      setErrors(failed)
-      if (!noticed && Object.keys(failed).length === 0) toast.success('Settings saved.')
+      // One unclear call makes the whole save unclear, so its notice stands alone.
+      setUnsure(unclear)
+      setErrors(unclear ? {} : failed)
+      if (!noticed && !unclear && Object.keys(failed).length === 0) toast.success('Settings saved.')
       // Re-render the server props: the sidebar and other pages pick up the
       // saved values. A refresh is a programmatic navigation, so it runs in a
       // React transition, or the view transition aborts it.
@@ -342,13 +361,18 @@ export function SettingsForm({
         />
         {children}
       </StaggerReveal>
-      {dirty && (
+      {(dirty || unsure) && (
         // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
         // so from md the fab clearance moves above the bar (md:mt-24).
         <StickyActionBar
           label="Unsaved changes"
           className={`mt-6 ${STICKY_BAR_FAB_CLEARANCE_CLASS}`}
         >
+          {unsure && (
+            <div className="mb-2">
+              <UnsureSave />
+            </div>
+          )}
           {errorLines.map((line) => (
             <p
               key={`${line.id}-${attempt}`}
@@ -363,6 +387,8 @@ export function SettingsForm({
             <HeldButton
               size="lg"
               busy={isSaving}
+              aria-disabled={unsure}
+              className={cn(unsure && 'cursor-not-allowed opacity-50')}
               onClick={(event) => {
                 rememberReturn(event)
                 save()

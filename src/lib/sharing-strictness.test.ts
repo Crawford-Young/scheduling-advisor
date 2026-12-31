@@ -5,7 +5,9 @@ import {
   isStricter,
   keepHandCuts,
   loosensSharing,
+  openedParts,
   sharingCut,
+  showsDetails,
   stricterOf,
   type Sharing,
 } from './sharing-strictness'
@@ -32,6 +34,12 @@ function sharing(overrides: Partial<Sharing> = {}): Sharing {
     ...overrides,
   }
 }
+
+describe('showsDetails', () => {
+  it('is true for the levels that show another person more than a time', () => {
+    expect(LEVELS.filter(showsDetails)).toEqual(['public', 'friends'])
+  })
+})
 
 describe('isStricter and stricterOf', () => {
   it.each(PAIRS)('compares $a with $b', ({ a, b, i, j }) => {
@@ -259,5 +267,38 @@ describe('loosensSharing', () => {
         locationVisible: true,
       }),
     ).toBe(true)
+  })
+})
+
+describe('openedParts', () => {
+  const before = sharing({
+    visibility: 'busy',
+    locationVisible: false,
+    descriptionVisible: false,
+    details: [note('n1', false), note('n2', false), note('n3', true)],
+  })
+
+  it('names each part shared more, and no other', () => {
+    expect(
+      openedParts(before, {
+        visibility: 'friends',
+        locationVisible: true,
+        descriptionVisible: true,
+        details: [note('n1', true), note('n2', false), note('n3', true), note('new', true)],
+      }),
+    ).toEqual({
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: true,
+      sharedBlockIds: ['n1'],
+    })
+    expect(openedParts(before, { visibility: 'private', locationVisible: true })).toEqual({
+      locationVisible: true,
+    })
+  })
+
+  it('is null for a change that shares nothing more', () => {
+    expect(openedParts(before, { visibility: 'busy', locationVisible: false })).toBeNull()
+    expect(openedParts(before, { details: [note('new', true)] })).toBeNull()
   })
 })

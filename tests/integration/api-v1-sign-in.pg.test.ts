@@ -56,6 +56,11 @@ import { GET as getDeletePreview } from '@/app/api/v1/events/[eventId]/series-de
 import { POST as postEvent } from '@/app/api/v1/events/route'
 import { GET as getChat } from '@/app/api/v1/chats/[chatId]/route'
 import { GET as getChats, POST as postChat } from '@/app/api/v1/chats/route'
+import { POST as postAccept } from '@/app/api/v1/friends/[friendshipId]/accept/route'
+import { POST as postDecline } from '@/app/api/v1/friends/[friendshipId]/decline/route'
+import { DELETE as deleteFriend } from '@/app/api/v1/friends/[friendshipId]/route'
+import { GET as getFriendWeek } from '@/app/api/v1/friends/[friendshipId]/week/route'
+import { GET as getFriends } from '@/app/api/v1/friends/route'
 import { GET as getHabits } from '@/app/api/v1/habits/route'
 import { GET as getProfile } from '@/app/api/v1/profile/route'
 import { GET as getSchedule } from '@/app/api/v1/schedule/route'
@@ -69,6 +74,7 @@ import {
   conversations,
   events,
   eventSeries,
+  friendships,
   oauthGrants,
   oauthTokens,
   users,
@@ -225,6 +231,29 @@ function apiRequest(path: string, token: string, init: RequestInit = {}): Reques
   return new Request(`${API_RESOURCE}${path}`, { ...init, headers })
 }
 
+const FRIENDSHIP = '6dd00000-0000-4000-8000-0000000006dd'
+
+/** Asks about a friendship of FREE and PAID that is in `status` when it is asked. */
+function askFriend(
+  status: 'pending' | 'accepted',
+  method: string,
+  route: (
+    req: Request,
+    context: { readonly params: Promise<{ readonly friendshipId: string }> },
+  ) => Promise<Response>,
+  segment = '',
+): AskRoute {
+  return async (token) => {
+    await db.delete(friendships)
+    await db
+      .insert(friendships)
+      .values({ id: FRIENDSHIP, requesterId: FREE, addresseeId: PAID, status })
+    return route(apiRequest(`/friends/${FRIENDSHIP}${segment}`, token, { method }), {
+      params: Promise.resolve({ friendshipId: FRIENDSHIP }),
+    })
+  }
+}
+
 /** Every route of the contract, each asked something it answers 200 to for its owner. */
 const NEW_CHAT = '6cb00000-0000-4000-8000-0000000c6a70'
 function askNewChat(token: string): Promise<Response> {
@@ -297,6 +326,11 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
       { params: Promise.resolve({ chatId }) },
     )
   },
+  getFriends: (token) => getFriends(apiRequest('/friends', token)),
+  acceptFriendRequest: askFriend('pending', 'POST', postAccept, '/accept'),
+  declineFriendRequest: askFriend('pending', 'POST', postDecline, '/decline'),
+  removeFriend: askFriend('accepted', 'DELETE', deleteFriend),
+  getFriendWeek: askFriend('accepted', 'GET', getFriendWeek, '/week?week=2027-05-10'),
 }
 
 function askMcp(token: string): Promise<Response> {
@@ -316,8 +350,20 @@ function askMcp(token: string): Promise<Response> {
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values([
-    { id: FREE, email: 'pg-app-free@example.test', name: 'Free', plan: null },
-    { id: PAID, email: 'pg-app-paid@example.test', name: 'Paid', plan: 'pro' },
+    {
+      id: FREE,
+      email: 'pg-app-free@example.test',
+      name: 'Free',
+      username: 'pg_app_free',
+      plan: null,
+    },
+    {
+      id: PAID,
+      email: 'pg-app-paid@example.test',
+      name: 'Paid',
+      username: 'pg_app_paid',
+      plan: 'pro',
+    },
   ])
 })
 

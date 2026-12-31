@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { allDaySpanIn } from './all-day-span'
+import { allDaySpanIn, startShownIn } from './all-day-span'
 import { wallClockToUtc, zonedWallClock } from './series-generation'
 
 /** Wall clock in `zone`, as a calendar there reads it. */
@@ -164,4 +164,24 @@ describe('allDaySpanIn', () => {
     }
     expect(wrong).toEqual([])
   }, 30_000)
+})
+
+describe('startShownIn', () => {
+  // January 5 in New York, whose midnight is still January 4 in Chicago.
+  const startAt = new Date('2027-01-05T05:00:00Z')
+  const endAt = new Date('2027-01-06T04:59:00Z')
+
+  it('is the first of its own days for an all-day event', () => {
+    const start = startShownIn('America/Chicago', { startAt, endAt, allDay: true })
+    expect(wall('America/Chicago', start)).toBe('2027-01-05 00:00')
+  })
+
+  it('takes one with no end as one day', () => {
+    const start = startShownIn('America/Chicago', { startAt, endAt: null, allDay: true })
+    expect(wall('America/Chicago', start)).toBe('2027-01-05 00:00')
+  })
+
+  it('is the stored start for one with clock times', () => {
+    expect(startShownIn('America/Chicago', { startAt, endAt, allDay: false })).toBe(startAt)
+  })
 })
