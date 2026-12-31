@@ -1,7 +1,7 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, exists, gt, inArray, notExists, or, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, isNull, notExists, or, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
@@ -283,6 +283,23 @@ export function seriesNotLinked(): SQL {
       ),
     )
   return notExists(linkToSeries)
+}
+
+/**
+ * The condition that a series was never an import's: it has no mark
+ * (cybond-specs#90), and no link points at it. The link counts for a row that
+ * code from before the marks wrote. True for the null series of a left join.
+ */
+export function seriesNotImported(): SQL {
+  return and(isNull(eventSeries.importFrom), seriesNotLinked())!
+}
+
+/**
+ * The same of an event, on a statement that joins its series: neither is marked
+ * or linked. Which rows Cy's context block and a Retry leave out, both of them.
+ */
+export function notImported(): SQL {
+  return and(isNull(events.importKeys), notLinked(), seriesNotImported())!
 }
 
 /**

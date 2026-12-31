@@ -238,50 +238,41 @@ describe('importedColors', () => {
   })
 })
 
-// #429: every row an import link points at, so Cy's context block can leave
-// them out. Wider than importedTargets: kept, past and completed rows too.
+// #429, cybond-specs#90: every row marked as imported or an import link points at,
+// so Cy's context block can leave them out. Wider than importedTargets: kept, past
+// and completed rows too. Which rows it names is held on a real Postgres
+// (tests/integration/google-import-links.pg.test.ts).
 describe('importedRowIds', () => {
-  it("reads one person's links in one statement", async () => {
+  it("reads one person's events and series, by their marks or a link", async () => {
     await importedRowIds(USER)
-    expect(proxy.calls).toHaveLength(1)
-    expect(proxy.calls[0]!.sql).toContain('from "google_event_links"')
-    expect(proxy.calls[0]!.sql).toContain('"google_event_links"."user_id" = $')
-    expect(proxy.calls[0]!.params).toContain(USER)
+    expect(proxy.calls).toHaveLength(2)
+    const [eventRead, seriesRead] = proxy.calls
+    expect(eventRead!.sql).toContain('"events"."user_id" = $')
+    expect(eventRead!.sql).toContain('"events"."import_keys" is null')
+    expect(seriesRead!.sql).toContain('"event_series"."user_id" = $')
+    for (const { sql, params } of proxy.calls) {
+      expect(sql).toContain('"event_series"."import_from" is null')
+      expect(sql).toContain('from "google_event_links"')
+      expect(params).toEqual([USER])
+    }
   })
 
   it('narrows by no link state or kind, and by no row status or time', async () => {
     await importedRowIds(USER)
-    const { sql, params } = proxy.calls[0]!
-    expect(sql).not.toContain('"state"')
-    expect(sql).not.toContain('"kind"')
-    expect(sql).not.toContain('"status"')
-    expect(sql).not.toContain('"start_at"')
-    expect(params).not.toContain('active')
+    for (const { sql } of proxy.calls) {
+      expect(sql).not.toContain('"state"')
+      expect(sql).not.toContain('"kind"')
+      expect(sql).not.toContain('"status"')
+      expect(sql).not.toContain('"start_at"')
+    }
   })
 
-  it('returns an event id and a series id only: no Google id, calendar or etag', async () => {
+  it('returns ids only: no mark, Google id, calendar or etag', async () => {
     await importedRowIds(USER)
-    const columns = selected(proxy.calls[0]!.sql)
-    expect(columns).toMatch(/^select [^,]+, [^,]+$/)
-    expect(columns).not.toMatch(/google_event_id|calendar_id|etag|exdates|ical_uid/)
-  })
-
-  it('folds the rows into the linked events and the linked series', async () => {
-    // [event id, series id], as the statement selects them.
-    proxy.rows = [
-      [EVENT, null],
-      [KEPT_OVERRIDE, null],
-      [null, SERIES],
-      // A cancelled slot's link names its series again.
-      [null, SERIES],
-      [null, FIXED_SERIES],
-      // A suppressed link points at nothing.
-      [null, null],
-    ]
-    expect(await importedRowIds(USER)).toEqual({
-      events: new Set([EVENT, KEPT_OVERRIDE]),
-      series: new Set([SERIES, FIXED_SERIES]),
-    })
+    expect(proxy.calls.map(({ sql }) => selected(sql))).toEqual([
+      'select "events"."id"',
+      'select "id"',
+    ])
   })
 
   it('answers empty sets for a person with no import', async () => {

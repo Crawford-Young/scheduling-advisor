@@ -54,7 +54,7 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[], refs: TurnRefs
     .join('\n')
 }
 
-/** Every row either link read names. */
+/** Every row either read names. */
 function eitherRead(first: ImportedRowIds, second: ImportedRowIds): ImportedRowIds {
   return {
     events: new Set([...first.events, ...second.events]),
@@ -72,9 +72,9 @@ function eitherRead(first: ImportedRowIds, second: ImportedRowIds): ImportedRowI
  * Rows imported from Google Calendar are left out (#429): this block goes with
  * every message. It is not the only way Google's text reaches the model: a tool
  * can read it, and the person can send it, as in a message the app writes for
- * them (the day reflection, "Ask Cy for a plan"). A row whose import link is gone
- * is listed too. Both limits: docs/agents/google-import.md, "Cy's context block".
- * A failed link read fails the block, never sends the rows unfiltered.
+ * them (the day reflection, "Ask Cy for a plan"). That limit:
+ * docs/agents/google-import.md, "Cy's context block". A failed read of which rows
+ * are imported fails the block, never sends the rows unfiltered.
  */
 export async function buildContextBlock(
   userId: string,
@@ -82,10 +82,9 @@ export async function buildContextBlock(
   refs: TurnRefs,
   now: Date = new Date(),
 ): Promise<string> {
-  // The links are read twice, and a row either read names is imported. A sync
-  // writes a row and its link in one batch, so the read after the rows finds the
-  // link of every imported row read here. The read beside them is for a link
-  // deleted before that later read, whose row was already read.
+  // Which rows are imported is read twice, and a row either read names is. The
+  // read after the rows finds every imported one among them that still stands; the
+  // read beside them is for a row or link deleted before that later read.
   const [events, balance, allSeries, linkedBefore] = await Promise.all([
     getUserEventsFor(userId),
     getTokenBalance(userId),
