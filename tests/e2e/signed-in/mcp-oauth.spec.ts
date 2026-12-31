@@ -116,7 +116,15 @@ async function openConsent(
   await page.goto(authorizePath(client.clientId, challenge, state))
   await expect(page).toHaveURL(/\/oauth\/consent$/)
   await expect(
-    page.getByRole('heading', { name: `Connect ${client.clientName} to Cybond?` }),
+    page.getByRole('heading', { name: `Connect “${client.clientName}” to Cybond?` }),
+  ).toBeVisible()
+}
+
+/** The consent page names this person's account: the username `seedOAuthUser` gave them. */
+async function expectAccountShown(page: Page, person: OAuthUser): Promise<void> {
+  const username = `oauth_${person.id.slice(-8).replace(/-/g, '0')}`
+  await expect(
+    page.getByText(`Signed in as @${username} (e2e-oauth-${person.id}@example.test)`),
   ).toBeVisible()
 }
 
@@ -222,9 +230,9 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
-// Fresh user, fresh client per test; both deleted afterwards (grants, codes,
+// Fresh users, fresh client per test; all deleted afterwards (grants, codes,
 // tokens and activity cascade).
-let user: OAuthUser | undefined
+let userIds: string[] = []
 let clientIds: string[] = []
 
 async function asNewUser(
@@ -232,7 +240,8 @@ async function asNewUser(
   context: BrowserContext,
   baseURL: string,
 ): Promise<OAuthUser> {
-  user = await seedOAuthUser(plan)
+  const user = await seedOAuthUser(plan)
+  userIds.push(user.id)
   await signInAs(context, baseURL, user.id)
   await stubRedirect(context)
   return user
@@ -240,8 +249,8 @@ async function asNewUser(
 
 test.afterEach(async () => {
   for (const clientId of clientIds) await deleteOAuthClient(clientId)
-  if (user) await deleteUser(user.id)
-  user = undefined
+  for (const id of userIds) await deleteUser(id)
+  userIds = []
   clientIds = []
 })
 
@@ -307,6 +316,61 @@ test.describe('MCP OAuth connect', () => {
     })
     expect(replay.status()).toBe(HTTP_BAD_REQUEST)
     expect(((await replay.json()) as { error: string }).error).toBe('invalid_grant')
+  })
+
+  test('"Not you?" brings the same request to the next person, and the grant is theirs', async ({
+    page,
+    context,
+    request,
+    baseURL,
+  }) => {
+    const first = await asNewUser('pro', context, baseURL!)
+    const client = await registerClient(request)
+    clientIds.push(client.clientId)
+    const { verifier, challenge } = pkce()
+    const state = `${randomUUID()}&a=b/c`
+
+    await openConsent(page, client, challenge, state)
+    await expectAccountShown(page, first)
+    // A second tab, left open on the first person's page.
+    const staleTab = await context.newPage()
+    await openConsent(staleTab, client, pkce().challenge, randomUUID())
+    await expectAccountShown(staleTab, first)
+
+    await page.getByRole('button', { name: 'Not you? Use another account' }).click()
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+    const login = new URL(page.url())
+    expect(login.pathname).toBe('/login')
+    expect(login.searchParams.get('account')).toBe('choose')
+    expect((await context.cookies()).map((cookie) => cookie.name)).not.toContain(SESSION_COOKIE)
+
+    // Google's own page is not driven here: the next person's session is set, and
+    // the login page takes them on to the address it was given.
+    const second = await asNewUser('pro', context, baseURL!)
+    await page.reload()
+    await page.getByRole('link', { name: 'Continue', exact: true }).click()
+    await expect(page).toHaveURL(/\/oauth\/consent$/)
+    await expect(
+      page.getByRole('heading', { name: `Connect “${client.clientName}” to Cybond?` }),
+    ).toBeVisible()
+    await expectAccountShown(page, second)
+
+    await staleTab.getByRole('button', { name: 'Allow', exact: true }).click()
+    await expect(staleTab.getByText("This request can't be completed.")).toBeVisible()
+    await expect(staleTab).toHaveURL(/\/oauth\/consent$/)
+
+    const back = await decide(page, 'Allow')
+    expect(back.searchParams.get('state')).toBe(state)
+    const code = back.searchParams.get('code')
+    expect(code).toBeTruthy()
+    const { accessToken } = await exchangeCode(request, client.clientId, code!, verifier)
+    const schedule = (await mcpResult(request, accessToken, 'tools/call', {
+      name: 'get_schedule',
+      arguments: { from: todayUtc(), to: todayUtc(), timeZone: 'UTC' },
+    })) as { structuredContent: { events: { title: string }[] } }
+    expect(schedule.structuredContent.events.map((event) => event.title)).toEqual([
+      second.eventTitle,
+    ])
   })
 
   test('Deny sends the app back with access_denied and no code', async ({

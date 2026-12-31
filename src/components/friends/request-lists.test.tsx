@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { IncomingRequestsList, OutgoingRequestsList } from './request-lists'
 import {
   acceptFriendRequest,
@@ -10,7 +10,8 @@ import {
 
 const refreshMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
@@ -64,10 +65,20 @@ describe('IncomingRequestsList', () => {
     expect(container.querySelector('.divide-y')).not.toBeNull()
   })
 
+  it('names the person on Accept and Decline', () => {
+    render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
+    expect(screen.getByRole('button', { name: /^Accept/ })).toHaveAccessibleName(
+      /^Accept .+'s friend request$/,
+    )
+    expect(screen.getByRole('button', { name: /^Decline/ })).toHaveAccessibleName(
+      /^Decline .+'s friend request$/,
+    )
+  })
+
   it('gives Accept and Decline 44px phone targets', () => {
     render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
-    expect(screen.getByRole('button', { name: 'Accept' })).toHaveClass('min-h-11')
-    expect(screen.getByRole('button', { name: 'Decline' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('button', { name: /^Accept/ })).toHaveClass('min-h-11')
+    expect(screen.getByRole('button', { name: /^Decline/ })).toHaveClass('min-h-11')
   })
 
   it('accepts an incoming request and refreshes on success', async () => {
@@ -75,7 +86,7 @@ describe('IncomingRequestsList', () => {
     vi.mocked(acceptFriendRequest).mockResolvedValue({ data: {} as never })
     render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
 
-    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: /^Accept/ }))
 
     await vi.waitFor(() => {
       expect(acceptFriendRequest).toHaveBeenCalledWith({ friendshipId: 'friendship-1' })
@@ -88,7 +99,7 @@ describe('IncomingRequestsList', () => {
     vi.mocked(declineFriendRequest).mockResolvedValue({ data: { success: true } })
     render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
 
-    await user.click(screen.getByRole('button', { name: 'Decline' }))
+    await user.click(screen.getByRole('button', { name: /^Decline/ }))
 
     await vi.waitFor(() => {
       expect(declineFriendRequest).toHaveBeenCalledWith({ friendshipId: 'friendship-1' })
@@ -101,7 +112,7 @@ describe('IncomingRequestsList', () => {
     vi.mocked(acceptFriendRequest).mockResolvedValue({ error: 'boom' })
     render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
 
-    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: /^Accept/ }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
@@ -119,12 +130,15 @@ describe('IncomingRequestsList', () => {
         }),
     )
     render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
-    const acceptButton = screen.getByRole('button', { name: 'Accept' })
+    const acceptButton = screen.getByRole('button', { name: /^Accept/ })
 
     await user.click(acceptButton)
 
     await vi.waitFor(() => expect(acceptButton).toHaveAttribute('aria-disabled', 'true'))
-    expect(screen.getByRole('button', { name: 'Decline' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: /^Decline/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
     expect(acceptButton).toHaveFocus()
 
     resolveAction({ data: {} as never })
@@ -246,13 +260,13 @@ describe('request rows that leave', () => {
     )
     const { rerender } = render(list(THREE))
     expect(screen.getByRole('status')).toBeEmptyDOMElement()
-    screen.getAllByRole('button', { name: press })[1]!.focus()
+    screen.getAllByRole('button', { name: new RegExp(`^${press}`) })[1]!.focus()
 
     await user.keyboard('{Enter}')
     await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(says))
     rerender(list([THREE[0]!, THREE[2]!]))
 
-    expect(screen.getAllByRole('button', { name: 'Accept' })[1]).toHaveFocus()
+    expect(screen.getAllByRole('button', { name: /^Accept/ })[1]).toHaveFocus()
   })
 
   it.each([
@@ -286,13 +300,13 @@ describe('request rows that leave', () => {
         <List requests={requests} isFiltered={false} />
       )
       const { rerender } = render(list(THREE))
-      screen.getAllByRole('button', { name: press })[1]!.focus()
+      screen.getAllByRole('button', { name: new RegExp(`^${press}`) })[1]!.focus()
 
       await user.keyboard('{Enter}')
       await screen.findByRole('alert')
       rerender(list([THREE[0]!, THREE[2]!]))
 
-      expect(screen.getAllByRole('button', { name: next })[1]).toHaveFocus()
+      expect(screen.getAllByRole('button', { name: new RegExp(`^${next}`) })[1]).toHaveFocus()
       expect(screen.getByRole('status')).toHaveTextContent('This changed since the page loaded.')
       expect(screen.getByRole('status')).not.toHaveTextContent('Bo')
     },
@@ -327,11 +341,66 @@ describe('request rows that leave', () => {
     const { rerender } = render(list([THREE[0]!]))
     const status = screen.getByRole('status')
 
-    await user.click(screen.getByRole('button', { name: press }))
+    await user.click(screen.getByRole('button', { name: new RegExp(`^${press}`) }))
     await vi.waitFor(() => expect(status).not.toBeEmptyDOMElement())
     rerender(list([]))
 
     expect(onEmptied).toHaveBeenCalledOnce()
     expect(screen.getByRole('status')).toBe(status)
+  })
+})
+
+describe('request rows with no answer, and on a new press', () => {
+  const TWO = [
+    makeRequest(),
+    makeRequest({ friendshipId: 'friendship-2', userId: 'user-2', username: 'bo', name: 'Bo' }),
+  ]
+  const CASES = [
+    { name: 'Accept', List: IncomingRequestsList, press: /^Accept/, send: acceptFriendRequest },
+    { name: 'Decline', List: IncomingRequestsList, press: /^Decline/, send: declineFriendRequest },
+    {
+      name: 'Cancel request',
+      List: OutgoingRequestsList,
+      press: /^Cancel request/,
+      send: cancelFriendRequest,
+    },
+  ]
+  beforeEach(() => {
+    for (const { send } of CASES) vi.mocked(send).mockReset()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(CASES)('$name: focuses the next row, saying nothing', async ({ List, press, send }) => {
+    const user = userEvent.setup()
+    vi.mocked(send).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rerender } = render(<List requests={TWO} isFiltered={false} />)
+    const pressed = screen.getAllByRole('button', { name: press })[0]!
+    await user.click(pressed)
+    await vi.waitFor(() => expect(pressed).not.toHaveAttribute('aria-disabled', 'true'))
+
+    rerender(<List requests={[TWO[1]!]} isFiltered={false} />)
+
+    expect(document.querySelector('[data-row-control]')).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
+  it.each(CASES)('$name: clears what the last press said', async ({ List, press, send }) => {
+    const user = userEvent.setup()
+    let settle: () => void = () => undefined
+    vi.mocked(send as typeof acceptFriendRequest)
+      .mockResolvedValueOnce({ data: {} as never })
+      .mockReturnValueOnce(
+        new Promise((resolve) => (settle = () => resolve({ data: {} as never }))),
+      )
+    const { rerender } = render(<List requests={TWO} isFiltered={false} />)
+    await user.click(screen.getAllByRole('button', { name: press })[0]!)
+    await vi.waitFor(() => expect(screen.getByRole('status')).not.toHaveTextContent(/^$/))
+    rerender(<List requests={[TWO[1]!]} isFiltered={false} />)
+
+    await user.click(screen.getByRole('button', { name: press }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    await act(async () => settle())
   })
 })

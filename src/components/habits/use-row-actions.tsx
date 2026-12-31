@@ -22,6 +22,7 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { ownDaysOf } from '@/components/calendar/own-days'
 import { editTimeFields, type TypedTime } from '@/components/forms/event-form-submit'
 import { saveOnCurrentTime, timeRefusalOf } from '@/components/forms/save-on-current-time'
 import { byDayAndSlot } from '@/components/forms/per-day-fields'
@@ -82,7 +83,9 @@ import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { focusFell } from '@/components/events/focus-fell'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
@@ -300,6 +303,11 @@ export interface UseEventActionsArgs {
   readonly shareDetailsByDefault?: boolean
   /** Told when a complete or pending save lands, before the page refreshes. */
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
+  /**
+   * Called once the event is deleted, before the list is read again; `unanswered`
+   * when it may or may not have been.
+   */
+  readonly onDeleted?: (unanswered?: boolean) => void
 }
 
 export interface UseEventActionsResult {
@@ -317,6 +325,33 @@ function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
   return { startAt, endAt, allDay }
 }
 
+/** Reads the page again after a save with no answer, once the server can be reached. */
+function useCatchUp(startTransition: React.TransitionStartFunction): () => void {
+  const router = useRouter()
+  return useRefreshWhenReachable(() => startTransition(() => router.refresh()))
+}
+
+interface OwnDaysRow {
+  readonly ownDays: ReturnType<typeof ownDaysOf>
+  readonly shown: EventActionsRow
+}
+
+/**
+ * The event as its row shows it, an all-day one on its own dates in this zone:
+ * the dialog and its messages work with that, and `ownDays` names the stored
+ * time behind it to the server.
+ */
+function ownDaysRow(event: EventActionsRow): OwnDaysRow {
+  const { id, startAt, endAt, allDay } = event
+  const timed = startAt === null || endAt === null
+  const ownDays = ownDaysOf(timed ? [] : [{ id, start: startAt, end: endAt, allDay }])
+  const [row] = ownDays.rows
+  return {
+    ownDays,
+    shown: row === undefined ? event : { ...event, startAt: row.start, endAt: row.end },
+  }
+}
+
 /**
  * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
  * wiring for a one-off event. A fixed event is deleted only after the calendar's
@@ -329,6 +364,7 @@ export function useEventActions({
   use24h,
   shareDetailsByDefault,
   onCompleteSaved,
+  onDeleted,
 }: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
@@ -336,14 +372,18 @@ export function useEventActions({
   // only what the person changed from it, so what was saved elsewhere since then
   // stands (#943). A stale `fixed: false` never lifts updateEvent's fixed guard.
   const [opened, setOpened] = useState(event)
+  const { ownDays, shown } = ownDaysRow(opened)
   // What the person had typed when a save was refused over the time stored now.
   const [draft, setDraft] = useState<EventFormValues | null>(null)
   // True from that refusal until the dialog showing the draft has taken over.
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useCatchUp(startTransition)
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
+  // A tap may focus nothing: an unanswered delete then has no focus to keep.
+  const tappedRef = useRef(false)
   const { myTemplates, saveEventAsTemplate } = useEventTemplates()
 
   const isComplete = event.status === 'completed'
@@ -352,8 +392,11 @@ export function useEventActions({
   function handleComplete(): void {
     startTransition(async () => {
       const nextStatus: EventStatus = isComplete ? 'pending' : 'completed'
-      const result = await updateEvent({ id: event.id, status: nextStatus }).catch(noticeOrThrow)
+      const result = await updateEvent({ id: event.id, status: nextStatus }).catch(
+        noticeUnconfirmed,
+      )
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         toast.error('Could not update event')
         return
@@ -377,24 +420,29 @@ export function useEventActions({
     // No time while the event stays fixed as the dialog showed it (its time
     // read-only), nor while it reads as the opened row (#139); the new time otherwise.
     const time = editTimeFields(values, opened.fixed, {
-      start: opened.startAt,
-      end: opened.endAt,
-      allDay: opened.allDay,
+      start: shown.startAt,
+      end: shown.endAt,
+      allDay: shown.allDay,
     })
     startTransition(async () => {
       const save =
         time.startAt === undefined
           ? send(time)
-          : saveOnCurrentTime({ values: time, opening: timeOf(opened), send })
-      const result = await save.catch(noticeOrThrow)
+          : saveOnCurrentTime({
+              values: time,
+              opening: timeOf(shown),
+              send: ownDays.saving(opened.id, send),
+            })
+      const result = await save.catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       const refused = timeRefusalOf(result)
       if (refused !== null) {
         // Nothing was written: the dialog shows the time stored now, and the
         // next try is measured from it.
         toast.error(timeRefusalText(refused.refusedTime, refused.reason, use24h ?? false))
         reopeningRef.current = true
-        setOpened({ ...opened, ...refused.refusedTime })
+        setOpened({ ...opened, ...ownDays.stored(opened.id, refused.refusedTime) })
         setDraft({ ...values, wallClockSlot: undefined, ...refused.shownTime })
         router.refresh()
         return
@@ -423,12 +471,18 @@ export function useEventActions({
 
   function handleConfirmDelete(): void {
     startTransition(async () => {
-      const result = await deleteEvent({ id: event.id }).catch(noticeOrThrow)
+      const result = await deleteEvent({ id: event.id }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      // Thrown from here it would take the whole page, and focus with it.
+      if (result === UNCONFIRMED) {
+        if (!tappedRef.current) onDeleted?.(true)
+        return catchUp()
+      }
       if ('error' in result) {
         toast.error('Could not delete event')
         return
       }
+      onDeleted?.()
       router.refresh()
     })
   }
@@ -436,6 +490,8 @@ export function useEventActions({
   function openDelete(): void {
     // One delete at a time: a second request while one runs would repeat it.
     if (isPending) return
+    // Ahead of both questions, the fixed one too.
+    tappedRef.current = focusFell()
     if (!event.fixed) {
       returnFocus.remember()
       setDeleteOpen(true)
@@ -456,9 +512,9 @@ export function useEventActions({
 
   const openedValues: Partial<EventFormValues> = {
     title: opened.title,
-    startAt: opened.startAt ?? undefined,
-    endAt: opened.endAt ?? undefined,
-    allDay: opened.allDay,
+    startAt: shown.startAt ?? undefined,
+    endAt: shown.endAt ?? undefined,
+    allDay: shown.allDay,
     color: opened.color ?? undefined,
     ...sharingSeed(opened),
     location: opened.location ?? undefined,
@@ -614,6 +670,11 @@ export interface UseSeriesActionsArgs {
   readonly onEditClosed?: () => void
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean
+  /**
+   * Called once the series is deleted, before the list is read again; `unanswered`
+   * when it may or may not have been.
+   */
+  readonly onDeleted?: (unanswered?: boolean) => void
 }
 
 export interface UseSeriesActionsResult {
@@ -989,6 +1050,7 @@ export function useSeriesActions({
   initialEditOpen,
   onEditClosed,
   shareDetailsByDefault,
+  onDeleted,
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpenState] = useState(initialEditOpen ?? false)
@@ -1007,7 +1069,10 @@ export function useSeriesActions({
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useCatchUp(startTransition)
   const returnFocus = useReturnFocus()
+  // A tap may focus nothing: an unanswered delete then has no focus to keep.
+  const tappedRef = useRef(false)
   const editedPlans = useEditedPlansConfirm(use24h)
   // Asked each time either dialog opens; zero until the answer lands (#285).
   const keptFixedCount = useKeptFixedCount(
@@ -1206,8 +1271,9 @@ export function useSeriesActions({
   ): void {
     startTransition(async () => {
       const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
-      const result = await updateSeries(sent).catch(noticeOrThrow)
+      const result = await updateSeries(sent).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         const sessions = editedPlansOf(result)
         if (sessions !== null) {
@@ -1242,8 +1308,12 @@ export function useSeriesActions({
         id: series.id,
         mode,
         ...(addedChoice === 'delete' ? { added: addedChoice } : {}),
-      }).catch(noticeOrThrow)
+      }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        if (!tappedRef.current) onDeleted?.(true)
+        return catchUp()
+      }
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
         toast.error(
@@ -1251,6 +1321,7 @@ export function useSeriesActions({
         )
         return
       }
+      onDeleted?.()
       router.refresh()
     })
   }
@@ -1315,6 +1386,7 @@ export function useSeriesActions({
     openDelete: () => {
       // One delete at a time: a second request while one runs would repeat it.
       if (isPending) return
+      tappedRef.current = focusFell()
       returnFocus.remember()
       setAddedChoice('keep')
       setDeleteOpen(true)

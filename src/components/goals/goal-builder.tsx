@@ -1,11 +1,17 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
 import { createGoal, saveGoalChanges } from '@/server/actions/goals'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import {
+  NOTICED,
+  noticeOrThrow,
+  UNCONFIRMED_DURATION_MS,
+  UNCONFIRMED_TOAST_ID,
+} from '@/lib/action-error-notice'
 import {
   NEW_MEASURE,
   actionErrorText,
@@ -51,6 +57,8 @@ import {
   type GoalKind,
   type TemplateKey,
 } from '@/lib/schemas/goals'
+import { focusInPlace } from '@/lib/focus-in-place'
+import { useAnnouncement } from '@/components/common/use-announcement'
 import { UnsureSave } from '@/components/forms/unsure-save'
 import { mayBeStored } from '@/lib/may-be-stored'
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
@@ -64,7 +72,7 @@ import {
   MoveCheckpoints,
   TemplatePicker,
 } from './goal-builder-extras'
-import { missedText, runFollowUps } from './goal-follow-ups'
+import { missedText, runFollowUps, unconfirmedText } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
   reach: 'Reach a value',
@@ -222,9 +230,17 @@ export function GoalBuilder({
     setDrafts((prev) => [...prev, newTargetDraft(key)])
   }
 
+  const { announcement, announce } = useAnnouncement()
+
   function removeTarget(key: string): void {
-    setDrafts((prev) => prev.filter((d) => d.key !== key))
+    const index = drafts.findIndex((d) => d.key === key)
+    // Applied at once, so focus can move off the button that leaves with the target.
+    flushSync(() => setDrafts((prev) => prev.filter((d) => d.key !== key)))
+    announce('Target removed.')
     if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
+    const left = document.querySelectorAll('[data-remove-target]')
+    const next = left[Math.min(index, left.length - 1)]
+    focusInPlace(next ?? document.querySelector('[data-add-target]'))
   }
 
   function changeKind(next: GoalKind): void {
@@ -282,6 +298,8 @@ export function GoalBuilder({
   const addsHabit = (habit: HabitSuggestion): boolean =>
     habitChoices.get(habit.title) ?? !needsGear(habit)
 
+  const formRef = React.useRef<HTMLFormElement>(null)
+
   /** Shows what stops a save, or clears the last save's errors; true when something does. */
   function refused(found: DraftErrors | null): boolean {
     if (found === null && dateError === undefined) {
@@ -289,8 +307,13 @@ export function GoalBuilder({
       setFormError(null)
       return false
     }
-    setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
-    setFormError('Check the highlighted fields.')
+    // Cleared first: the same words refused twice are then read out twice.
+    flushSync(() => setFormError(null))
+    flushSync(() => {
+      setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
+      setFormError('Check the highlighted fields.')
+    })
+    formRef.current!.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
     return true
   }
 
@@ -361,15 +384,25 @@ export function GoalBuilder({
         const sentId = sent?.find((m) => m.key === habit.promptMeasure)?.id
         return { habit, promptMeasureId: sentId === undefined ? undefined : measureIds[sentId] }
       })
-      const missed = await runFollowUps({ goalId, doneEvent, habits })
+      const { missed, unconfirmed } = await runFollowUps({ goalId, doneEvent, habits })
       if (missed.length > 0) toast.error(missedText(missed))
+      // Takes the shared notice's place, with the names.
+      if (unconfirmed.length > 0) {
+        toast.error(unconfirmedText(unconfirmed), {
+          id: UNCONFIRMED_TOAST_ID,
+          duration: UNCONFIRMED_DURATION_MS,
+        })
+      }
       React.startTransition(() => router.push(`/goals/${goalId}`))
     })
   }
 
   const shownDateError = dateError ?? errors.targetDate
   return (
-    <form noValidate onSubmit={handleSubmit} className="space-y-6">
+    <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-6">
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       {edit === undefined && (
         <TemplatePicker
           selected={templateKeys}
@@ -451,7 +484,13 @@ export function GoalBuilder({
       />
       <div className="flex flex-wrap items-center gap-3">
         {drafts.length < MAX_TARGETS_PER_GOAL && (
-          <Button type="button" variant="outline" className={TAP_CLASS} onClick={addTarget}>
+          <Button
+            type="button"
+            variant="outline"
+            className={TAP_CLASS}
+            onClick={addTarget}
+            data-add-target=""
+          >
             <Plus aria-hidden="true" />
             Add target
           </Button>
@@ -522,7 +561,7 @@ function TargetFields({
       <legend className="px-1 text-base font-semibold">{`Target ${index + 1}`}</legend>
       {onRemove !== undefined && (
         <div className="flex justify-end">
-          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove} data-remove-target="">
             <Trash2 aria-hidden="true" />
             {`Remove target ${index + 1}`}
           </Button>

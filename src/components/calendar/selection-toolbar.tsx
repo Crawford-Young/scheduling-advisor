@@ -1,4 +1,6 @@
 'use client'
+import { HeldButton } from '@/components/common/held-button'
+import { focusInPlace } from '@/lib/focus-in-place'
 import * as React from 'react'
 import {
   AlertDialog,
@@ -57,6 +59,8 @@ export interface SelectionToolbarProps {
   readonly onChanged: () => void
   /** Names the stored time behind the one a chip shows, for a move. */
   readonly ownDays: Pick<OwnDays<CalendarEvent>, 'moving'>
+  /** Runs when a delete succeeds, before the selection clears. */
+  readonly onDeleted: (count: number) => void
 }
 
 interface BulkOk {
@@ -157,6 +161,7 @@ export function SelectionToolbar({
   confirmFixed,
   onChanged,
   ownDays,
+  onDeleted,
 }: SelectionToolbarProps): React.JSX.Element {
   const selected = ctx.selectedEvents
   const ids = selected.map((e) => e.id)
@@ -164,6 +169,8 @@ export function SelectionToolbar({
   // the stored rows, which lag until the refresh lands.
   const fixedSelected = selected.filter((e) => e.locked === true)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
+  const deleteRef = React.useRef<HTMLButtonElement>(null)
+  const editRef = React.useRef<HTMLButtonElement>(null)
   const [editOpen, setEditOpen] = React.useState(false)
   const [color, setColor] = React.useState(KEEP)
   const [visibility, setVisibility] = React.useState(KEEP)
@@ -191,6 +198,7 @@ export function SelectionToolbar({
     call: () => Promise<BulkResult | TimeRefusal>,
     failure: string,
     gone: string,
+    onSuccess?: () => void,
   ): Promise<void> {
     if (inFlightRef.current) return
     inFlightRef.current = true
@@ -198,8 +206,10 @@ export function SelectionToolbar({
     try {
       const result = await call()
       if (timeRefusalOf(result) !== null) toast.error(NOTHING_MOVED)
-      else if (!('error' in result)) ctx.clear()
-      else if (result.error === NOT_FOUND) toast.error(gone)
+      else if (!('error' in result)) {
+        onSuccess?.()
+        ctx.clear()
+      } else if (result.error === NOT_FOUND) toast.error(gone)
       else toast.error(result.error === FIXED_EVENT_ERROR ? FIXED_EVENT_ERROR : failure)
     } catch (error) {
       if (!noticeActionError(error)) toast.error(failure)
@@ -241,6 +251,7 @@ export function SelectionToolbar({
       () => deleteEvents({ ids, ...gate }),
       'Could not delete events — calendar restored',
       bulkGoneText('deleted', ids.length),
+      () => onDeleted(ids.length),
     )
   }
 
@@ -282,24 +293,27 @@ export function SelectionToolbar({
           </Button>
         )}
       />
-      <Button
+      {/* Held, not disabled, while saving: focus stays here after a question. */}
+      <HeldButton
+        ref={editRef}
         type="button"
         variant="outline"
         className={CONTROL_CLASS}
-        disabled={pending}
+        busy={pending}
         onClick={openEdit}
       >
         Edit…
-      </Button>
-      <Button
+      </HeldButton>
+      <HeldButton
+        ref={deleteRef}
         type="button"
         variant="outline"
         className={CONTROL_CLASS}
-        disabled={pending}
+        busy={pending}
         onClick={askDelete}
       >
         Delete
-      </Button>
+      </HeldButton>
       <Button type="button" variant="ghost" className={CONTROL_CLASS} onClick={ctx.clear}>
         Clear
       </Button>
@@ -307,6 +321,11 @@ export function SelectionToolbar({
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent
           className={DIALOG_GUTTER_CLASS}
+          // No Trigger, so Radix has nowhere to send focus back to.
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            focusInPlace(deleteRef.current)
+          }}
           // Escape closes this dialog only, never the calendar's selection.
           onEscapeKeyDown={(e) => {
             e.preventDefault()
@@ -329,6 +348,10 @@ export function SelectionToolbar({
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent
           className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            focusInPlace(editRef.current)
+          }}
           onEscapeKeyDown={(e) => {
             e.preventDefault()
             setEditOpen(false)

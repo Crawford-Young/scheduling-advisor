@@ -1,11 +1,9 @@
 'use server'
 import { auth } from '@/auth'
-import { db } from '@/db'
-import { events } from '@/db/schema'
-import { and, eq, gt, gte, lt, or } from 'drizzle-orm'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import { dayRangeSchema, weekRangeSchema, type DayRange } from '@/lib/chat/day-range'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { readEventsInRange } from '@/server/queries/events-in-range'
 
 /**
  * Returns the authenticated user's events OVERLAPPING the browser's local day
@@ -52,28 +50,5 @@ async function eventsInRange(
   const parsed = schema.safeParse(range)
   if (!parsed.success) return null
 
-  const dayStart = new Date(parsed.data.dayStart)
-  const dayEnd = new Date(parsed.data.dayEnd)
-
-  const rows = await db
-    .select()
-    .from(events)
-    .where(
-      and(
-        eq(events.userId, session.user.id),
-        lt(events.startAt, dayEnd),
-        or(gt(events.endAt, dayStart), gte(events.startAt, dayStart)),
-      ),
-    )
-
-  return rows
-    .filter((row): row is typeof row & { startAt: Date } => row.startAt !== null)
-    .map((row) => ({
-      id: row.id,
-      title: row.title,
-      start: row.startAt.toISOString(),
-      end: (row.endAt ?? row.startAt).toISOString(),
-      fixed: row.fixed,
-      allDay: row.allDay,
-    }))
+  return readEventsInRange(session.user.id, parsed.data)
 }

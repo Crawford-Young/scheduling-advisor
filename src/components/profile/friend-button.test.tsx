@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { FriendButton, type FriendshipView } from './friend-button'
 import {
   sendFriendRequest,
@@ -12,7 +12,8 @@ import {
 
 const refreshMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
@@ -28,6 +29,60 @@ const PROFILE_USER_ID = 'user-2'
 const FRIENDSHIP_ID = 'friendship-1'
 const ERROR_MESSAGE = 'Something went wrong. Try again.'
 
+describe('FriendButton with no answer, and on a new press', () => {
+  const button = (view: FriendshipView): React.JSX.Element => (
+    <FriendButton
+      profileUserId={PROFILE_USER_ID}
+      profileName="Sam"
+      view={view}
+      friendshipId={FRIENDSHIP_ID}
+    />
+  )
+  beforeEach(() => {
+    vi.mocked(sendFriendRequest).mockReset()
+    vi.mocked(cancelFriendRequest).mockReset()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('focuses the control that replaced the pressed one, and announces nothing', async () => {
+    const user = userEvent.setup()
+    vi.mocked(sendFriendRequest).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rerender } = render(button('none'))
+    const add = screen.getByRole('button', { name: 'Add friend' })
+
+    await user.click(add)
+    await vi.waitFor(() => expect(add).not.toHaveAttribute('aria-disabled', 'true'))
+    rerender(button('outgoing'))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Cancel request' })).toHaveFocus(),
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
+  it('clears what the last press said', async () => {
+    const user = userEvent.setup()
+    vi.mocked(sendFriendRequest).mockResolvedValue({ data: {} as never })
+    // Settled at the end: React holds every transition while one never settles.
+    let settle: () => void = () => undefined
+    vi.mocked(cancelFriendRequest).mockReturnValue(
+      new Promise((resolve) => (settle = () => resolve({ data: {} as never }))),
+    )
+    const { rerender } = render(button('none'))
+    await user.click(screen.getByRole('button', { name: 'Add friend' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Friend request sent.'),
+    )
+    rerender(button('outgoing'))
+
+    await user.click(screen.getByRole('button', { name: 'Cancel request' }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    await act(async () => settle())
+  })
+})
+
 describe('FriendButton', () => {
   beforeEach(() => {
     refreshMock.mockClear()
@@ -40,14 +95,28 @@ describe('FriendButton', () => {
 
   describe('view: none', () => {
     it('renders an "Add friend" button', () => {
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="none" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="none"
+          friendshipId={null}
+        />,
+      )
       expect(screen.getByRole('button', { name: 'Add friend' })).toBeInTheDocument()
     })
 
     it('sends a friend request and refreshes on success', async () => {
       const user = userEvent.setup()
       vi.mocked(sendFriendRequest).mockResolvedValue({ data: {} as never })
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="none" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="none"
+          friendshipId={null}
+        />,
+      )
 
       await user.click(screen.getByRole('button', { name: 'Add friend' }))
 
@@ -60,7 +129,14 @@ describe('FriendButton', () => {
     it('renders the error message when the action fails', async () => {
       const user = userEvent.setup()
       vi.mocked(sendFriendRequest).mockResolvedValue({ error: 'boom' })
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="none" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="none"
+          friendshipId={null}
+        />,
+      )
 
       await user.click(screen.getByRole('button', { name: 'Add friend' }))
 
@@ -73,7 +149,14 @@ describe('FriendButton', () => {
     it('clears a previous error on the next attempt', async () => {
       const user = userEvent.setup()
       vi.mocked(sendFriendRequest).mockResolvedValueOnce({ error: 'boom' })
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="none" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="none"
+          friendshipId={null}
+        />,
+      )
 
       await user.click(screen.getByRole('button', { name: 'Add friend' }))
       expect(await screen.findByText(ERROR_MESSAGE)).toBeInTheDocument()
@@ -95,7 +178,14 @@ describe('FriendButton', () => {
             resolveAction = resolve
           }),
       )
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="none" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="none"
+          friendshipId={null}
+        />,
+      )
       const button = screen.getByRole('button', { name: 'Add friend' })
 
       await user.click(button)
@@ -113,6 +203,7 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="outgoing"
           friendshipId={FRIENDSHIP_ID}
         />,
@@ -126,6 +217,7 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="outgoing"
           friendshipId={FRIENDSHIP_ID}
         />,
@@ -141,7 +233,14 @@ describe('FriendButton', () => {
 
     it('does not call cancelFriendRequest when friendshipId is null', async () => {
       const user = userEvent.setup()
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="outgoing" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="outgoing"
+          friendshipId={null}
+        />,
+      )
 
       await user.click(screen.getByRole('button', { name: 'Cancel request' }))
 
@@ -154,12 +253,17 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="incoming"
           friendshipId={FRIENDSHIP_ID}
         />,
       )
-      expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Decline' })).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: "Accept Sam's friend request" }),
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('button', { name: "Decline Sam's friend request" }),
+      ).toBeInTheDocument()
     })
 
     it('accepts the request on click', async () => {
@@ -168,12 +272,13 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="incoming"
           friendshipId={FRIENDSHIP_ID}
         />,
       )
 
-      await user.click(screen.getByRole('button', { name: 'Accept' }))
+      await user.click(screen.getByRole('button', { name: "Accept Sam's friend request" }))
 
       await vi.waitFor(() => {
         expect(acceptFriendRequest).toHaveBeenCalledWith({ friendshipId: FRIENDSHIP_ID })
@@ -187,12 +292,13 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="incoming"
           friendshipId={FRIENDSHIP_ID}
         />,
       )
 
-      await user.click(screen.getByRole('button', { name: 'Decline' }))
+      await user.click(screen.getByRole('button', { name: "Decline Sam's friend request" }))
 
       await vi.waitFor(() => {
         expect(declineFriendRequest).toHaveBeenCalledWith({ friendshipId: FRIENDSHIP_ID })
@@ -202,10 +308,17 @@ describe('FriendButton', () => {
 
     it('does not call acceptFriendRequest or declineFriendRequest when friendshipId is null', async () => {
       const user = userEvent.setup()
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="incoming" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="incoming"
+          friendshipId={null}
+        />,
+      )
 
-      await user.click(screen.getByRole('button', { name: 'Accept' }))
-      await user.click(screen.getByRole('button', { name: 'Decline' }))
+      await user.click(screen.getByRole('button', { name: "Accept Sam's friend request" }))
+      await user.click(screen.getByRole('button', { name: "Decline Sam's friend request" }))
 
       expect(acceptFriendRequest).not.toHaveBeenCalled()
       expect(declineFriendRequest).not.toHaveBeenCalled()
@@ -217,6 +330,7 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="friends"
           friendshipId={FRIENDSHIP_ID}
         />,
@@ -228,6 +342,7 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="friends"
           friendshipId={FRIENDSHIP_ID}
         />,
@@ -245,6 +360,7 @@ describe('FriendButton', () => {
       render(
         <FriendButton
           profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
           view="friends"
           friendshipId={FRIENDSHIP_ID}
         />,
@@ -262,7 +378,14 @@ describe('FriendButton', () => {
 
     it('does not call removeFriend when friendshipId is null', async () => {
       const user = userEvent.setup()
-      render(<FriendButton profileUserId={PROFILE_USER_ID} view="friends" friendshipId={null} />)
+      render(
+        <FriendButton
+          profileUserId={PROFILE_USER_ID}
+          profileName="Sam"
+          view="friends"
+          friendshipId={null}
+        />,
+      )
 
       await user.click(screen.getByRole('button', { name: 'Friends' }))
       await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
@@ -278,7 +401,7 @@ describe('FriendButton', () => {
     const VIEWS = [
       { view: 'none', labels: ['Add friend'] },
       { view: 'outgoing', labels: ['Cancel request'] },
-      { view: 'incoming', labels: ['Accept', 'Decline'] },
+      { view: 'incoming', labels: ["Accept Sam's friend request", "Decline Sam's friend request"] },
       { view: 'friends', labels: ['Friends'] },
     ] as const
 
@@ -286,7 +409,12 @@ describe('FriendButton', () => {
       '$view: every control is a 44px touch target on phones, 40px from sm',
       ({ view, labels }) => {
         render(
-          <FriendButton profileUserId={PROFILE_USER_ID} view={view} friendshipId={FRIENDSHIP_ID} />,
+          <FriendButton
+            profileUserId={PROFILE_USER_ID}
+            profileName="Sam"
+            view={view}
+            friendshipId={FRIENDSHIP_ID}
+          />,
         )
         for (const label of labels) {
           expect(screen.getByRole('button', { name: label })).toHaveClass('h-11', 'sm:h-10')
@@ -298,7 +426,12 @@ describe('FriendButton', () => {
       '$view: the controls share the full width on phones, sized to content from sm',
       ({ view, labels }) => {
         render(
-          <FriendButton profileUserId={PROFILE_USER_ID} view={view} friendshipId={FRIENDSHIP_ID} />,
+          <FriendButton
+            profileUserId={PROFILE_USER_ID}
+            profileName="Sam"
+            view={view}
+            friendshipId={FRIENDSHIP_ID}
+          />,
         )
         const row = screen.getByRole('button', { name: labels[0] }).parentElement as HTMLElement
         expect(row).toHaveClass('w-full', 'sm:w-auto')
@@ -311,7 +444,14 @@ describe('FriendButton', () => {
 })
 
 function button(view: FriendshipView): React.JSX.Element {
-  return <FriendButton profileUserId={PROFILE_USER_ID} view={view} friendshipId={FRIENDSHIP_ID} />
+  return (
+    <FriendButton
+      profileUserId={PROFILE_USER_ID}
+      profileName="Sam"
+      view={view}
+      friendshipId={FRIENDSHIP_ID}
+    />
+  )
 }
 
 describe('FriendButton keyboard and announcements', () => {
@@ -355,14 +495,14 @@ describe('FriendButton keyboard and announcements', () => {
     },
     {
       from: 'incoming',
-      press: 'Accept',
+      press: "Accept Sam's friend request",
       to: 'friends',
       next: 'Friends',
       says: 'Friend request accepted.',
     },
     {
       from: 'incoming',
-      press: 'Decline',
+      press: "Decline Sam's friend request",
       to: 'none',
       next: 'Add friend',
       says: 'Friend request declined.',
@@ -404,7 +544,7 @@ describe('FriendButton keyboard and announcements', () => {
     vi.mocked(acceptFriendRequest).mockResolvedValue({ error: 'Request not found' })
     const user = userEvent.setup()
     const { rerender } = render(button('incoming'))
-    screen.getByRole('button', { name: 'Accept' }).focus()
+    screen.getByRole('button', { name: /^Accept/ }).focus()
 
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')

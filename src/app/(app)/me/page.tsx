@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirectToLoginAt } from '@/server/login-redirect'
@@ -16,6 +17,8 @@ import { FriendCounts, ProfileCard } from '@/components/me/profile-card'
 import { FriendsSeeControls } from '@/components/me/friends-see-controls'
 import { SignOutForm } from '@/components/layout/sign-out-form'
 import { MyGear } from '@/components/me/my-gear'
+
+export const metadata: Metadata = { title: 'Me | Cybond' }
 
 const ICON_CLASS = 'h-4 w-4'
 const FRIENDS_SEE_HEADING_ID = 'me-friends-see'

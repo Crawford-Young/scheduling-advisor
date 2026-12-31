@@ -258,6 +258,7 @@ import type { WriteOptions } from '@/server/core/events'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   CREATE_FAILED,
+  CREATE_UNCONFIRMED,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
   createDaySeriesFor,
@@ -380,6 +381,7 @@ beforeEach(() => {
   mockSelectWhere.mockImplementation(selectWhereResult)
   mockSelectFrom.mockReturnValue({ where: mockSelectWhere })
   mockSelect.mockReturnValue({ from: mockSelectFrom })
+  mockSelectLimit.mockResolvedValue([])
   mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
   mockUpdate.mockReturnValue({ set: mockUpdateSet })
@@ -829,19 +831,33 @@ describe('a series create is safe to retry after a lost reply (#646)', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('a read that fails too answers the old failure, logged once by name', async () => {
+  it('a read that fails too gives no answer: nobody knows whether it is stored', async () => {
     mockBatch.mockRejectedValueOnce(lostReply)
     mockSelectLimit.mockRejectedValueOnce(new Error('fetch failed: a secret value'))
 
-    const result = await createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
+    const create = createSeriesFor(USER_B, { ...WEEKLY, id: CLIENT_ID })
 
-    expect(result).toEqual({ error: CREATE_FAILED })
+    await expect(create).rejects.toThrow(new Error(CREATE_UNCONFIRMED))
     expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: CLIENT_ID, errorName: 'DrizzleQueryError' },
       'Series create failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+
+  it('a stored row without the keys the create names as absent is this create', async () => {
+    const slot = { slot: 1, startMinutes: 1200, durationMin: 30 }
+    mockBatch.mockRejectedValueOnce(lostReply)
+    mockSelectLimit.mockResolvedValueOnce([{ ...STORED, slots: [slot] }])
+
+    const result = await createSeriesFor(USER_B, {
+      ...WEEKLY,
+      id: CLIENT_ID,
+      slots: [{ ...slot, title: undefined }],
+    })
+
+    expect(result).toEqual({ data: { ...STORED, slots: [slot] } })
   })
 })
 

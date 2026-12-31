@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useTrackedSave } from '@/components/chat/card-saves'
 import { Check, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent } from '@/lib/ui'
@@ -19,6 +20,7 @@ import { UnsureLog } from '@/components/goals/unsure-log'
 import { mayBeStored } from '@/lib/may-be-stored'
 import { NOTHING_SAVED } from '@/lib/refusals'
 import { ENTRY_SAVE_FAILED, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
@@ -59,11 +61,25 @@ export function MeasureProposalCard({
   const { measureId, measureName, value, unit, date, amount } = proposal
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
+  const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
+  const cardRef = React.useRef<HTMLDivElement>(null)
+  const denyRef = React.useRef<HTMLButtonElement>(null)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const retryRef = React.useRef<HTMLButtonElement>(null)
+  // What took the buttons' place: a badge, the refusal or the "couldn't tell".
+  const outcomeRef = React.useRef<HTMLElement | null>(null)
+  const setOutcome = React.useCallback((node: HTMLElement | null) => {
+    outcomeRef.current = node
+  }, [])
+  // Set by a press made with focus in the card.
+  const focusOwedRef = React.useRef(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
 
   async function handleConfirm(): Promise<void> {
+    // Read before the buttons are disabled, which drops focus to the body.
+    if (cardRef.current?.contains(document.activeElement)) focusOwedRef.current = true
     setSubmitting(true)
     let result: Awaited<ReturnType<typeof logMeasureEntry>>
     try {
@@ -103,13 +119,24 @@ export function MeasureProposalCard({
 
   const confirm = useTrackedSave(handleConfirm)
 
+  function handleDenyClick(event: React.MouseEvent): void {
+    // A keyboard's click counts no presses.
+    setDenyByKeyboard(event.detail === 0)
+    setState('denying')
+  }
+
   function handleCancel(): void {
+    // Cancel goes with the box: Deny takes the focus it held.
+    if (cardRef.current?.contains(document.activeElement)) denyRef.current?.focus()
     setState('pending')
     setReason('')
   }
 
   function handleSend(): void {
-    setState('denied')
+    const hadFocus = cardRef.current?.contains(document.activeElement)
+    // Drawn at once: the box and the buttons go, and "Declined" takes their focus.
+    flushSync(() => setState('denied'))
+    if (hadFocus) outcomeRef.current?.focus()
     append?.({
       role: 'user',
       content: denyLine(measureCardSummary(proposal, false), reason),
@@ -117,85 +144,111 @@ export function MeasureProposalCard({
     })
   }
 
+  // Once the answer is in, hand back the focus the press lost, unless the
+  // person has moved it somewhere else since.
+  React.useEffect(() => {
+    if (submitting || !focusOwedRef.current) return
+    focusOwedRef.current = false
+    if (document.activeElement !== document.body) return
+    // Retry comes first: its refusal is an alert, read out without the focus.
+    focusInPlace(retryRef.current ?? outcomeRef.current ?? confirmRef.current)
+  }, [state, submitting])
+
   const summary = `Log ${amount} for ${measureName}`
   const showActions = state === 'pending' || state === 'denying'
 
   return (
     <Card className="shadow-sm">
       <CardContent className="pt-4">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="text-card-foreground text-sm font-medium break-words">{measureName}</p>
-            <p className="text-card-foreground mt-0.5 text-sm">{amount}</p>
-            <p className="text-muted-foreground mt-0.5 text-xs">{formatLocalDate(date)}</p>
-          </div>
+        <div ref={cardRef}>
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <p className="text-card-foreground text-sm font-medium break-words">{measureName}</p>
+              <p className="text-card-foreground mt-0.5 text-sm">{amount}</p>
+              <p className="text-muted-foreground mt-0.5 text-xs">{formatLocalDate(date)}</p>
+            </div>
 
-          {showActions ? (
-            <div className="flex shrink-0 items-center gap-3">
+            {showActions ? (
+              <div className="flex shrink-0 items-center gap-3">
+                <Button
+                  ref={confirmRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Confirm: ${summary}`}
+                  onClick={confirm}
+                  disabled={submitting}
+                  className={CONFIRM_BUTTON_CLASS}
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+                <Button
+                  ref={denyRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Deny: ${summary}`}
+                  onClick={handleDenyClick}
+                  disabled={submitting}
+                  className={DENY_BUTTON_CLASS}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            ) : state === 'confirmed' ? (
+              // The wrapper takes the focus: a focused Badge draws a ring.
+              <div ref={setOutcome} tabIndex={-1} className="flex shrink-0 outline-none">
+                <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
+                  Logged
+                </Badge>
+              </div>
+            ) : state === 'denied' ? (
+              <div ref={setOutcome} tabIndex={-1} className="flex shrink-0 outline-none">
+                <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
+                  Declined
+                </Badge>
+              </div>
+            ) : refused || state === 'unsure' ? null : (
               <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Confirm: ${summary}`}
+                ref={retryRef}
+                variant="outline"
+                size="sm"
+                aria-label="Retry"
                 onClick={confirm}
                 disabled={submitting}
-                className={CONFIRM_BUTTON_CLASS}
+                className="shrink-0"
               >
-                <Check className="h-4 w-4" />
+                Retry
               </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Deny: ${summary}`}
-                onClick={() => setState('denying')}
-                disabled={submitting}
-                className={DENY_BUTTON_CLASS}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : state === 'confirmed' ? (
-            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-              Logged
-            </Badge>
-          ) : state === 'denied' ? (
-            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
-              Declined
-            </Badge>
-          ) : refused || state === 'unsure' ? null : (
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="Retry"
-              onClick={confirm}
-              disabled={submitting}
-              className="shrink-0"
+            )}
+          </div>
+
+          {state === 'error' && (
+            <p
+              ref={setOutcome}
+              role="alert"
+              tabIndex={-1}
+              className="text-destructive-text mt-2 text-sm outline-none"
             >
-              Retry
-            </Button>
+              {error}
+            </p>
+          )}
+
+          {state === 'unsure' && (
+            <div ref={setOutcome} tabIndex={-1} className="mt-2 outline-none">
+              <UnsureLog />
+            </div>
+          )}
+
+          {state === 'denying' && (
+            <DenyReasonForm
+              takesFocus={denyByKeyboard}
+              disabled={submitting}
+              reason={reason}
+              onReasonChange={setReason}
+              onCancel={handleCancel}
+              onSend={handleSend}
+            />
           )}
         </div>
-
-        {state === 'error' && (
-          <p role="alert" className="text-destructive-text mt-2 text-sm">
-            {error}
-          </p>
-        )}
-
-        {state === 'unsure' && (
-          <div className="mt-2">
-            <UnsureLog />
-          </div>
-        )}
-
-        {state === 'denying' && (
-          <DenyReasonForm
-            disabled={submitting}
-            reason={reason}
-            onReasonChange={setReason}
-            onCancel={handleCancel}
-            onSend={handleSend}
-          />
-        )}
       </CardContent>
     </Card>
   )

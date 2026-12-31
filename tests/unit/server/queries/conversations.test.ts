@@ -30,7 +30,13 @@ vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-1' } }),
 }))
 
-import { listConversations, listConversationTitles } from '@/server/queries/conversations'
+import { MAX_API_CHATS } from '@/lib/api-v1/contract'
+import {
+  LISTED_CONVERSATIONS,
+  listConversations,
+  listConversationTitles,
+  listUsedConversations,
+} from '@/server/queries/conversations'
 
 const makeConv = (overrides: Record<string, unknown> = {}) => ({
   id: 'conv-1',
@@ -249,6 +255,14 @@ describe('listConversationTitles', () => {
     ])
     expect(mockSelect).toHaveBeenCalledTimes(1)
     expect(mockConvLimit).toHaveBeenCalledWith(50)
+  })
+
+  it('hands the phone app the same rows with the time of last use, as many as its contract allows', async () => {
+    const used = { id: 'conv-1', title: 'Planning session', updatedAt: new Date('2026-01-05') }
+    mockConvLimit.mockResolvedValue([used])
+
+    expect(await listUsedConversations('user-7')).toEqual([used])
+    expect(LISTED_CONVERSATIONS).toBe(MAX_API_CHATS)
   })
 
   it('reads the same rows as the Reflections list, for the given user', async () => {

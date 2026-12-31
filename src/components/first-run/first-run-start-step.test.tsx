@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EventFormValues } from '@/components/forms/event-form-dialog'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { EARLIER_TRY_REFUSED } from '@/components/forms/create-once'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 // The error Next's client throws when the server does not know the action id.
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { FirstRunStartStep, type FirstRunStartStepProps } from './first-run-start-step'
@@ -20,6 +21,10 @@ const toastErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   unstable_rethrow: rethrowMock,
+}))
+vi.mock('@/lib/client-error', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/client-error')>()),
+  sendClientError: vi.fn(),
 }))
 vi.mock('@/server/actions/events', () => ({ createEvent: createEventMock }))
 vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
@@ -208,14 +213,52 @@ describe('FirstRunStartStep: add a habit', () => {
     expect(finishMock).not.toHaveBeenCalled()
   })
 
-  it('a thrown save toasts the same error and does not finish', async () => {
-    createEventMock.mockRejectedValueOnce(new Error('network'))
+  it.each([
+    ['habit', 'submit series', createSeriesMock, 'seriesId'],
+    ['one-off', 'submit event', createEventMock, 'id'],
+  ])(
+    'a %s save with no answer says it may be saved, and saving again sends the same id',
+    async (_, submit, create) => {
+      // As the server does, the second try answers with the row as it is stored.
+      create.mockImplementation(async (input: { startAt: string; endAt: string }) => ({
+        data: {
+          fixed: false,
+          weeklyTarget: null,
+          details: [],
+          remindMinutesBefore: null,
+          // An unset field is not sent, so it keeps the default above.
+          ...JSON.parse(JSON.stringify(input)),
+          startAt: new Date(input.startAt),
+          endAt: new Date(input.endAt),
+        },
+      }))
+      create.mockRejectedValueOnce(new Error('network'))
+      const { user } = renderStep()
+      await openSuggestion(user, 'Read')
+      await user.click(screen.getByRole('button', { name: submit }))
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+      expect(toastErrorMock.mock.calls.map(([text]) => text)).toEqual([UNCONFIRMED_NOTICE])
+      expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+      expect(finishMock).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: submit }))
+      await waitFor(() => expect(finishMock).toHaveBeenCalledTimes(1))
+      const [first, second] = create.mock.calls.map(([input]) => (input as { id: string }).id)
+      expect(first).toMatch(/^[0-9a-f-]{36}$/)
+      expect(second).toBe(first)
+    },
+  )
+
+  it('a refusal after an unanswered try says an earlier one may be saved', async () => {
+    createSeriesMock.mockRejectedValueOnce(new Error('network'))
+    createSeriesMock.mockResolvedValueOnce({ error: 'Too many requests' })
     const { user } = renderStep()
     await openSuggestion(user, 'Read')
-    await user.click(screen.getByRole('button', { name: 'submit event' }))
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not create the habit. Try again.'),
-    )
+    await user.click(screen.getByRole('button', { name: 'submit series' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'submit series' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(2))
+    expect(toastErrorMock.mock.lastCall?.[0]).toBe(EARLIER_TRY_REFUSED)
     expect(finishMock).not.toHaveBeenCalled()
   })
 

@@ -39,15 +39,16 @@ vi.mock('drizzle-orm', () => ({
   asc: vi.fn(),
 }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
-vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEventsFor: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/server/queries/cy-templates', () => ({
   getCyTemplates: vi.fn(),
   applyCyTemplate: vi.fn(),
 }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
-vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/core/events', () => ({ createEventFor: vi.fn() }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn(async () => 'ok') }))
+vi.mock('@/server/core/create-events', () => ({ createEventsFor: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
@@ -62,7 +63,7 @@ vi.mock('next/server', () => ({ after: vi.fn() }))
 vi.mock('@/server/google-import/runs', () => ({ syncIfStale: vi.fn() }))
 
 import { updateChatEvent, deleteChatEvent } from '@/server/chat-event-writes'
-import { createEvent } from '@/server/actions/events'
+import { createEventFor } from '@/server/core/events'
 import { buildChatTools, type ChatToolSet } from '@/lib/chat/tools'
 import { createTurnRefs, type TurnRefs } from '@/lib/chat/turn-refs'
 
@@ -416,7 +417,7 @@ describe("an event's reported start round-trips into the target check", () => {
 
   it("createEvent's result carries the local start, and an edit named by it passes", async () => {
     const startAt = new Date('2026-11-02T12:00:00Z')
-    vi.mocked(createEvent).mockResolvedValueOnce({
+    vi.mocked(createEventFor).mockResolvedValueOnce({
       data: fullRow(MONDAY_RUN_ID, 'Morning run', startAt),
     } as never)
 

@@ -2,7 +2,8 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useChat } from '@ai-sdk/react'
-import { APICallError, DefaultChatTransport } from 'ai'
+import { APICallError, DefaultChatTransport, getToolName, isToolUIPart } from 'ai'
+import { isProposalCard } from '@/components/chat/drawn-tool-results'
 import type { UIMessage } from 'ai'
 import { ChatMessagesPanel } from '@/components/chat/chat-messages-panel'
 import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/tool-result-renderer'
@@ -64,6 +65,9 @@ import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
 
 const CHAT_API_ROUTE = '/api/chat'
+// Read out when a reply lands: only that it arrived, not the answer's words.
+const REPLIED_NOTE = 'Cy replied.'
+const WAITING_NOTE = 'Cy replied. Confirm or deny is waiting.'
 const MIN_TITLE_MESSAGE_COUNT = 2
 // A refused reply is no useChat error, so it gets one: the panel shows its
 // usual "couldn't respond" row with Retry (it never shows this message text).
@@ -145,6 +149,17 @@ function questionOpen(messages: readonly UIMessage[]): boolean {
 /** The tool calls whose cards a message holds. */
 function toolCallIdsIn({ parts }: UIMessage): readonly string[] {
   return parts.flatMap((part) => ('toolCallId' in part ? [part.toolCallId] : []))
+}
+
+/** What to say of a reply that has arrived. */
+function noteFor({ parts }: UIMessage): string {
+  const waits = parts.some(
+    (part) =>
+      isToolUIPart(part) &&
+      part.state === 'output-available' &&
+      isProposalCard(getToolName(part), part.output),
+  )
+  return waits ? WAITING_NOTE : REPLIED_NOTE
 }
 
 // A fixed locale, as the composer's own counter uses.
@@ -362,6 +377,8 @@ export function ChatSurface({
   // so it is announced (#897). The next send clears it: one that is refused
   // leaves the marker last again, and it would be read out twice.
   const [liveCutId, setLiveCutId] = React.useState<string | null>(null)
+  // Set only as a reply lands here, never from the history a chat opens with.
+  const [replyNote, setReplyNote] = React.useState('')
   // The newest send of ours, settled or not: a card line sent after the surface
   // unmounts goes once it has settled.
   const lastSendRef = React.useRef<Promise<void>>(Promise.resolve())
@@ -375,6 +392,7 @@ export function ChatSurface({
       setTurnOpen(true)
       setIsRetry(retrying)
       setLiveCutId(null)
+      setReplyNote('')
       setLineDropped(false)
       setPressedPast(false)
       const run = (async (): Promise<void> => {
@@ -513,6 +531,8 @@ export function ChatSurface({
           }
         }
         setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
+        const reply = finished.at(-1)
+        if (!isError && !refusedNow && reply?.role === 'assistant') setReplyNote(noteFor(reply))
         if (unstored) return
         const asked = finished.findLast((m) => m.role === 'user')
         if (asked && isConfirmSignal(extractText(asked.parts))) onConfirmTurnEnd?.()
@@ -560,6 +580,11 @@ export function ChatSurface({
     const cut = last !== undefined && isCutOffMessage(last)
     const retryFailed = cut && last.id === firstAwaitedId
     if (cut && !retryFailed) setLiveCutId(last.id)
+    // The history is text only: what waits is what this tab kept of the cards.
+    if (!cut && last?.role === 'assistant') {
+      const waits = openCards(conversationId).some((card) => card.outcome === undefined)
+      setReplyNote(waits ? WAITING_NOTE : REPLIED_NOTE)
+    }
     setRefusedAfterId(retryFailed ? last.id : unansweredTurnId(initialMessages))
     setTokenBalance(initialTokenBalance)
     window.dispatchEvent(new CustomEvent('token-balance-changed'))
@@ -570,6 +595,7 @@ export function ChatSurface({
     firstAwaitedId,
     setMessages,
     initialTokenBalance,
+    conversationId,
   ])
   const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
@@ -1014,9 +1040,10 @@ export function ChatSurface({
 
   return (
     <CardSavesContext.Provider value={trackSave}>
-      {/* The error row this replaces was an alert; mounted empty so its text is read out. */}
+      {/* Mounted empty so its text is read out: a reply's arrival, or the cut-off
+        row that replaces an error alert. */}
       <span role="status" className="sr-only">
-        {cutOff && lastMessage.id === liveCutId ? CUT_OFF_NOTE : ''}
+        {cutOff && lastMessage.id === liveCutId ? CUT_OFF_NOTE : replyNote}
       </span>
       <ChatMessagesPanel
         messages={shownMessages}

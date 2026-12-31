@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirectToLoginAt } from '@/server/login-redirect'
@@ -18,6 +19,7 @@ import { getMyGearNames } from '@/server/queries/gear'
 import { getAddChoices } from '@/server/queries/series-added'
 import { getUndoableMerges } from '@/server/queries/series-merges'
 import { logger } from '@/lib/logger'
+import { calendarDayWindows } from '@/lib/calendar-windows'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewSeriesButton } from '@/components/habits/new-series-button'
@@ -31,6 +33,8 @@ import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
 import { menuTemplates } from '@/lib/event-templates'
 import { hasActiveFilters, parseEventsView, type EventsSearchParams } from '@/lib/events-view'
+
+export const metadata: Metadata = { title: 'Events | Cybond' }
 
 const editParamSchema = z.uuid()
 
@@ -122,6 +126,7 @@ export default async function EventsPage({
               <AddToSeriesButton />
               <MergeSeriesButton series={mergeCandidates} use24h={use24h} />
               <NewSeriesButton
+                dayWindows={calendarDayWindows(prefs)}
                 use24h={use24h}
                 defaultVisibility={prefs?.defaultVisibility ?? 'private'}
                 shareDetailsByDefault={shareDetailsByDefault}

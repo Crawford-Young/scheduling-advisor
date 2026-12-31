@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,22 +10,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const SECRET = 'a-test-secret-that-is-at-least-32-characters'
 
-const { mockAuth, mockFindClient, mockRedirect, cookieJar } = vi.hoisted(() => ({
-  mockAuth: vi.fn(),
-  mockFindClient: vi.fn(),
-  mockRedirect: vi.fn((path: string): never => {
-    throw new Error(`NEXT_REDIRECT ${path}`)
-  }),
-  cookieJar: { get: vi.fn() },
-}))
+const { mockAuth, mockSignOut, mockAccountName, mockFindClient, mockRedirect, cookieJar } =
+  vi.hoisted(() => ({
+    mockAuth: vi.fn(),
+    mockSignOut: vi.fn(),
+    mockAccountName: vi.fn(),
+    mockFindClient: vi.fn(),
+    mockRedirect: vi.fn((path: string): never => {
+      throw new Error(`NEXT_REDIRECT ${path}`)
+    }),
+    cookieJar: { get: vi.fn(), set: vi.fn() },
+  }))
 
-vi.mock('@/auth', () => ({ auth: mockAuth }))
+vi.mock('@/auth', () => ({ auth: mockAuth, signOut: mockSignOut }))
 vi.mock('@/env', () => ({
   env: { AUTH_SECRET: 'a-test-secret-that-is-at-least-32-characters' },
 }))
 vi.mock('next/headers', () => ({ cookies: vi.fn(async () => cookieJar) }))
 vi.mock('next/navigation', () => ({ redirect: mockRedirect }))
 vi.mock('@/server/oauth/store', () => ({ findClient: mockFindClient }))
+vi.mock('@/server/oauth/account-name', () => ({ ownAccountName: mockAccountName }))
 vi.mock('@/server/actions/oauth-consent', () => ({ decideAuthorization: vi.fn() }))
 
 import { APP_CLIENT_ID, APP_REDIRECT_URI } from '@/server/oauth/app-client'
@@ -92,6 +97,7 @@ describe('ConsentPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockFindClient.mockResolvedValue(CLIENT)
+    mockAccountName.mockResolvedValue('@maya_4821')
     signedIn()
     withCookie(sealedFor('user-1'))
   })
@@ -105,9 +111,9 @@ describe('ConsentPage', () => {
 
   it('asks the bound user to connect the named client, in a main landmark', async () => {
     await renderPage()
-    expect(
-      screen.getByRole('heading', { level: 1, name: 'Connect Claude to Cybond?' }),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Connect “Claude” to Cybond?',
+    )
     expect(screen.getByRole('main')).toContainElement(screen.getByRole('heading', { level: 1 }))
     expect(screen.getByText('claude.ai')).toBeInTheDocument()
     expect(mockFindClient).toHaveBeenCalledWith(CLIENT.id)
@@ -173,6 +179,55 @@ describe('ConsentPage', () => {
     mockFindClient.mockResolvedValue(null)
     await renderPage()
     expectProblemView()
+  })
+
+  it('names the signed-in account, read by the id auth() gave', async () => {
+    await renderPage()
+    expect(screen.getByText('@maya_4821')).toBeInTheDocument()
+    expect(mockAccountName).toHaveBeenCalledExactlyOnceWith('user-1')
+  })
+
+  it('asks nothing of an account it cannot name', async () => {
+    mockAccountName.mockResolvedValue(null)
+    await renderPage()
+    expectProblemView()
+  })
+
+  it('"Not you?" ends the session and the request, then comes back to the request', async () => {
+    // As Auth.js does once it has signed out.
+    mockSignOut.mockImplementation(({ redirectTo }: { readonly redirectTo: string }) =>
+      mockRedirect(redirectTo),
+    )
+    await renderPage()
+    expect(mockSignOut).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByRole('button', { name: /^Not you\?/ }))
+
+    await waitFor(() => expect(mockSignOut).toHaveBeenCalledOnce())
+    const login = new URL(mockSignOut.mock.lastCall![0].redirectTo, ORIGIN)
+    expect(login.pathname).toBe('/login')
+    expect(login.searchParams.get('account')).toBe('choose')
+    const back = new URL(login.searchParams.get('callbackUrl')!, ORIGIN)
+    expect(back.pathname).toBe('/oauth/authorize')
+    expect(Object.fromEntries(back.searchParams)).toEqual({
+      response_type: 'code',
+      client_id: CLIENT.id,
+      redirect_uri: REDIRECT,
+      code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+      code_challenge_method: 'S256',
+      scope: 'cybond.read cybond.write',
+      resource: `${ORIGIN}/api/mcp`,
+      state: 'st-123',
+    })
+    expect(cookieJar.set).toHaveBeenCalledExactlyOnceWith(CONSENT_COOKIE, '', {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      maxAge: 0,
+    })
+    expect(cookieJar.set.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSignOut.mock.invocationCallOrder[0]!,
+    )
   })
 
   it('has no axe violations on either view', async () => {

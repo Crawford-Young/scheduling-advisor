@@ -662,3 +662,160 @@ describe('MeasureLogForm typed numbers', () => {
     expect(logMock).not.toHaveBeenCalled()
   })
 })
+
+describe('MeasureLogForm — a refused value', () => {
+  it('moves focus from Log to the field at fault, which carries the error', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    f.getByRole('button', { name: 'Log' }).focus()
+    await user.keyboard('{Enter}')
+    const field = f.getByLabelText('Value (lb)')
+    expect(field).toHaveFocus()
+    expect(field).toHaveAccessibleDescription('Enter a value')
+    expect(f.queryByRole('alert')).toBeNull()
+  })
+
+  it('says the error when Enter is pressed in the field itself, each time', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    await user.type(f.getByLabelText('Value (lb)'), '-1{Enter}')
+    const first = f.getByRole('alert').firstChild
+    expect(f.getByRole('alert')).not.toBeEmptyDOMElement()
+    await user.keyboard('{Enter}')
+    expect(f.getByRole('alert').firstChild).not.toBe(first)
+    expect(f.getByLabelText('Value (lb)')).toHaveFocus()
+    await user.clear(f.getByLabelText('Value (lb)'))
+    await user.type(f.getByLabelText('Value (lb)'), '5{Enter}')
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(f.queryByRole('alert')).toBeNull()
+  })
+
+  it('moves focus to the minutes box when only minutes are wrong', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    const f = form('Log Run')
+    await user.type(f.getByLabelText('Minutes'), '-5')
+    await user.click(f.getByRole('button', { name: 'Log' }))
+    expect(f.getByLabelText('Minutes')).toHaveFocus()
+  })
+})
+
+describe('MeasureLogForm — a value the server would refuse', () => {
+  const BELOW = 'Enter a number below 1,000,000'
+  const TOO_LONG = 'Enter a duration below 1,000,000 minutes'
+
+  async function refused(label: string, name = 'Log Weight'): Promise<HTMLElement> {
+    const button = form(name).getByRole('button', { name: /^(Log|Save)$/ })
+    button.focus()
+    await userEvent.setup().keyboard('{Enter}')
+    expect(logMock).not.toHaveBeenCalled()
+    expect(updateMock).not.toHaveBeenCalled()
+    const field = form(name).getByLabelText(label)
+    expect(field).toHaveFocus()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    return field
+  }
+
+  it('marks and focuses a value at the limit or over', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    await user.type(form().getByLabelText('Value (lb)'), '1000000')
+    expect(await refused('Value (lb)')).toHaveAccessibleDescription(BELOW)
+  })
+
+  it('does the same on an edit whose value was changed', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} entry={ENTRY} />)
+    const field = form('Edit Weight entry').getByLabelText('Value (lb)')
+    await user.clear(field)
+    await user.type(field, '99999999999')
+    expect(await refused('Value (lb)', 'Edit Weight entry')).toHaveAccessibleDescription(BELOW)
+  })
+
+  it.each([
+    ['Hours', 'Minutes', '20000', ''],
+    ['Minutes', 'Hours', '1', '1000000'],
+  ])('marks only the %s box when it alone is too big', async (big, other, hours, minutes) => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    const f = form('Log Run')
+    await user.type(f.getByLabelText('Hours'), hours)
+    if (minutes !== '') await user.type(f.getByLabelText('Minutes'), minutes)
+    expect(await refused(big, 'Log Run')).toHaveAccessibleDescription(TOO_LONG)
+    expect(f.getByLabelText(other)).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('marks both duration boxes when only together they are too long', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    await user.type(form('Log Run').getByLabelText('Hours'), '16000')
+    await user.type(form('Log Run').getByLabelText('Minutes'), '60000')
+    expect(await refused('Hours', 'Log Run')).toHaveAccessibleDescription(TOO_LONG)
+    expect(form('Log Run').getByLabelText('Minutes')).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('marks a distance that is only too large once converted', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'distance', inputUnit: 'mi' })}
+        today={TODAY}
+      />,
+    )
+    await user.type(form('Log Run').getByLabelText('Value (mi)'), '900000')
+    expect(await refused('Value (mi)', 'Log Run')).toHaveAccessibleDescription('Value out of range')
+  })
+
+  it('marks a count that is not whole', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Pages', dimension: 'count', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    await user.type(form('Log Pages').getByLabelText('Value'), '1.5')
+    expect(await refused('Value', 'Log Pages')).toHaveAccessibleDescription('Enter a whole number')
+  })
+})
+
+describe('MeasureLogForm — no date', () => {
+  it('marks the date, ties the reason to it and puts focus there', async () => {
+    const user = userEvent.setup()
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    await user.type(f.getByLabelText('Value (lb)'), '5')
+    await user.clear(f.getByLabelText('Date'))
+    f.getByRole('button', { name: 'Log' }).focus()
+    await user.keyboard('{Enter}')
+    const date = f.getByLabelText('Date')
+    expect(date).toHaveFocus()
+    expect(date).toHaveAccessibleDescription('Enter a date')
+    expect(f.queryByRole('alert')).toBeNull()
+    await user.keyboard('{Enter}')
+    expect(f.getByRole('alert')).toHaveTextContent('Enter a date')
+    expect(logMock).not.toHaveBeenCalled()
+
+    await user.type(date, '2027-02-14')
+    await user.click(f.getByRole('button', { name: 'Log' }))
+    await waitFor(() => expect(logMock).toHaveBeenCalled())
+    expect(date).not.toHaveAttribute('aria-invalid')
+  })
+})

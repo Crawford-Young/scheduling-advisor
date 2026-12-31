@@ -14,5 +14,5 @@ export interface ModeConfig {
   readonly toolNames: readonly ChatToolName[]
   buildSystem(): string // STABLE prefix only — no dates, no user data
   /** Volatile block, opens the newest user turn; names its rows by `refs` (cybond-specs#52). */
-  buildContext(timezone: string, refs: TurnRefs): Promise<string>
+  buildContext(userId: string, timezone: string, refs: TurnRefs): Promise<string>
 }

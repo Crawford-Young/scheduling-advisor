@@ -1,3 +1,4 @@
+import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { after } from 'next/server'
 import { z } from 'zod'
 import {
@@ -68,6 +69,13 @@ const API_ERROR_MESSAGES: Readonly<Record<ApiErrorCode, string>> = Object.freeze
   series_repeats_by_date: 'This series repeats by date, so it takes a new time but no other day',
   series_days_differ: 'The days of this series have their own times, so it takes no other day',
   series_past_midnight: 'The shift would take another day of this series past midnight',
+  out_of_tokens: 'This person has no tokens left',
+  turn_in_flight: 'Cy is still answering in this chat',
+  turn_in_flight_elsewhere: 'Cy is still answering in another chat',
+  already_answered: 'This message was answered; load the chat',
+  already_stored: 'This message is stored; load the chat',
+  website_only: 'This chat goes on on the website',
+  unavailable: 'Cy is unavailable; try again shortly',
   payload_too_large: 'Request body too large',
   unsupported_media_type: 'Send application/json',
   too_many_requests: 'Too many requests',
@@ -264,15 +272,20 @@ function parsedJson(text: string): unknown {
 /**
  * `serveApi` for a write with a JSON body and no query: `write` gets the body
  * parsed by the contract. The user's write limit counts on top of the one every request
- * counts against, and the body is read only once both let it through.
+ * counts against, then `limit`, a route's own; the body is read only once all let it through.
  */
 export function serveWrite<Body>(
   req: Request,
   schema: z.ZodType<Body>,
   write: (userId: string, body: Body) => Promise<Response>,
+  limit?: (userId: string) => Promise<RateLimitOutcome>,
 ): Promise<Response> {
   return serveApi(req, async (userId) => {
     if ((await apiWriteLimit(userId)) !== 'ok') return apiError('too_many_requests')
+    const allowed = (await limit?.(userId)) ?? 'ok'
+    if (allowed !== 'ok') {
+      return apiError(allowed === 'limited' ? 'too_many_requests' : 'unavailable')
+    }
     const query = parseQuery(req, noQuerySchema)
     if (!query.success) return invalidRequest(query.error)
     if (!hasContentType(req, JSON_CONTENT_TYPE)) return apiError('unsupported_media_type')

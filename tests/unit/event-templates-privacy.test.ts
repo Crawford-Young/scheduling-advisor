@@ -226,12 +226,25 @@ function isPlainInput(parameter: ts.ParameterDeclaration): boolean {
   )
 }
 
-/** A template server function takes nothing, or one `input: unknown` a strict schema parses. */
+/**
+ * The three functions that take a user id, so a turn of Cy can run for a caller
+ * with no session. The read behind them is named by Cy's read alone (below),
+ * which only the chat tools import.
+ */
+const TURN_READS: ReadonlySet<string> = new Set([
+  'getMyTemplatesFor(userId: string)',
+  'getCyTemplates(userId: string)',
+  'applyCyTemplate(userId: string, input: unknown)',
+])
+
+/** Every other template server function takes nothing, or one `input: unknown` a strict schema parses. */
 function parameterViolations(name: string, fn: FunctionNode): string[] {
   const parameters = fn.parameters
   if (parameters.length === 0) return []
   if (parameters.length === 1 && parameters.every(isPlainInput)) return []
-  return [`${name} takes (${parameters.map((parameter) => parameter.getText()).join(', ')})`]
+  const shape = parameters.map((parameter) => parameter.getText()).join(', ')
+  if (TURN_READS.has(`${name}(${shape})`)) return []
+  return [`${name} takes (${shape})`]
 }
 
 /** Why one top-level statement exports something other than such a function. */
@@ -471,8 +484,15 @@ describe('event templates privacy: an importer that is not listed is refused', (
   })
 })
 
-describe('event templates privacy: no template server module takes a user id', () => {
-  it('each exports exactly its known functions, every one of them `()` or `(input: unknown)`', () => {
+describe('event templates privacy: no template server module takes a user id outside a turn', () => {
+  it("the read by user id is named only by its module and Cy's read", () => {
+    const named = scanned.filter(
+      (file) => !/\.test\.tsx?$/.test(file) && read(file).includes('getMyTemplatesFor'),
+    )
+    expect(named).toEqual([CY_TEMPLATES, 'src/server/queries/event-templates.ts'])
+  })
+
+  it('each exports exactly its known functions, in the shapes they may have', () => {
     const exported = SERVER_MODULES.map((file) =>
       parse(file, read(file))
         .statements.filter((statement) => hasModifier(statement, ts.SyntaxKind.ExportKeyword))
@@ -481,7 +501,7 @@ describe('event templates privacy: no template server module takes a user id', (
     )
     expect(exported).toEqual([
       ['saveEventAsTemplate', 'renameTemplate', 'deleteTemplate', 'createTemplate', 'editTemplate'],
-      ['getMyTemplates'],
+      ['getMyTemplates', 'getMyTemplatesFor'],
       ['getCyTemplates', 'applyCyTemplate'],
     ])
     expect(SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
@@ -490,6 +510,7 @@ describe('event templates privacy: no template server module takes a user id', (
   it.each([
     ['a userId', 'export async function templatesOf(userId: string) {}'],
     ['an id under another name', 'export async function templatesOf(ownerId: string) {}'],
+    ['a turn read under another name', 'export async function templatesFor(userId: string) {}'],
     ['a second parameter', 'export async function renameTemplate(input: unknown, who: string) {}'],
     ['a typed input', 'export async function renameTemplate(input: { userId: string }) {}'],
     ['an optional input', 'export async function renameTemplate(input?: unknown) {}'],

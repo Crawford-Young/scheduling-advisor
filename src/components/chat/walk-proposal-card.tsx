@@ -88,6 +88,7 @@ export function WalkProposalCard({
 }: WalkProposalCardProps): React.JSX.Element {
   const [choice, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
+  const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
   const { save, update: updateSave, elsewhere } = useCardSaveState(cardKey)
   const submitting = save.saving ?? false
   const error: CardFailure | null = save.failure ?? null
@@ -215,7 +216,11 @@ export function WalkProposalCard({
                   variant="ghost"
                   size="icon"
                   aria-label={`Deny: ${summary}`}
-                  onClick={() => setState('denying')}
+                  onClick={(event) => {
+                    // A keyboard's click counts no presses.
+                    setDenyByKeyboard(event.detail === 0)
+                    setState('denying')
+                  }}
                   disabled={submitting}
                   className={DENY_BUTTON_CLASS}
                 >
@@ -269,6 +274,7 @@ export function WalkProposalCard({
 
         {state === 'denying' && (
           <DenyReasonForm
+            takesFocus={denyByKeyboard}
             disabled={submitting}
             reason={reason}
             onReasonChange={setReason}

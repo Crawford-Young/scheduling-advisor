@@ -10,8 +10,9 @@ import { describe, expect, it } from 'vitest'
 // import the owner-only goal modules, name the goal tables from the schema, or read them through
 // drizzle's relational API (`db.query.goals`), which needs no table import at all.
 // Cy's read tool (slice 4) arrives only through `src/server/queries/cy-goals.ts`,
-// a session-bound module whose shapes are built field by field. Friends see a
-// shared goal's progress (slice 5) only through `src/server/queries/friend-goals.ts`,
+// a plain module bound to the turn's person, whose shapes are built field by
+// field. Friends see a shared goal's progress (slice 5) only through
+// `src/server/queries/friend-goals.ts`,
 // which only the profile page may import. The check is import-based rather than a bare
 // word match, so prose such as "your goals" in a prompt never trips it.
 
@@ -34,9 +35,16 @@ const CROSS_USER_AND_CY_PATHS = [
   // Cy: the chat pages and route, its prompt and context builders, its UI.
   'src/app/(app)/chat',
   'src/app/api/chat',
+  'src/server/chat-event-creates.ts',
+  'src/server/chat-stream-log.ts',
+  'src/server/chat-turn.ts',
+  'src/server/chat-turn-answer.ts',
+  'src/server/chat-turn-inputs.ts',
+  'src/server/chat-turn-run.ts',
   'src/lib/chat',
   'src/components/chat',
   'src/server/actions/chat-mutations.ts',
+  'src/server/core/create-events.ts',
   // The day check-in prompt Cy is handed by the chat page.
   'src/lib/day-check-in.ts',
 ] as const
@@ -8680,12 +8688,40 @@ describe('goals privacy', () => {
     }
   })
 
-  it("Cy's one goal read is a plain, session-bound module that takes no user id", () => {
+  it("Cy's one goal read is a plain module, its every read bound to the turn's person", () => {
     const source = readFileSync(path.join(ROOT, 'src/server/queries/cy-goals.ts'), 'utf8')
     expect(source).not.toMatch(/['"]use server['"]/)
-    expect(source).not.toMatch(/\buserId\b\s*[:,)]/)
     expect(source).not.toMatch(/from\s*['"]@\/db(?:\/schema)?['"]/)
-    expect(source).toMatch(/export async function getCyGoals\(\)/)
+    const reads = [...source.matchAll(/^export async function (\w+)\(\s*(\w+: \w+)/gm)]
+    expect(reads.map(([, name, first]) => [name, first])).toEqual([
+      ['getCyGoals', 'userId: string'],
+      ['getCyMeasure', 'userId: string'],
+      ['getCyEntriesSince', 'userId: string'],
+    ])
+  })
+
+  // The owner queries hand these to a caller that names the person, so a second
+  // importer would be a way to someone else's goals.
+  it("only Cy's read uses the owner queries that take a user id", () => {
+    const GOALS_FILE = 'src/server/queries/goals.ts'
+    const goals = readFileSync(path.join(ROOT, GOALS_FILE), 'utf8')
+    const byUserId = [...goals.matchAll(/^export async function (\w+)\(\s*userId\b/gm)].map(
+      ([, name]) => name,
+    )
+    expect(byUserId).toEqual([
+      'getUnitPrefsFor',
+      'getGoalsFor',
+      'getMeasureListFor',
+      'getEntriesLoggedSinceFor',
+    ])
+    const named = new RegExp(`\\b(?:${byUserId.join('|')})\\b`)
+    // A namespace, a dynamic import or a star re-export reaches them unnamed.
+    const whole = /(?:\*(?:\s+as\s+\w+)?\s*from|import\s*\()\s*['"][^'"]*queries\/goals['"]/
+    const users = sourceFiles('src').filter((file) => {
+      const source = readFileSync(file, 'utf8')
+      return named.test(source) || whole.test(source)
+    })
+    expect(users.map(repoPath).toSorted()).toEqual([CY_GOALS_FILE, GOALS_FILE])
   })
 
   it('only the chat tools module reads goals for Cy', () => {

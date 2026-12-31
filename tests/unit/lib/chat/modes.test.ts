@@ -29,20 +29,21 @@ vi.mock('drizzle-orm', () => ({
   asc: vi.fn(),
 }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
-vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEventsFor: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/server/queries/cy-templates', () => ({
   getCyTemplates: vi.fn(),
   applyCyTemplate: vi.fn(),
 }))
-vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
+vi.mock('@/server/core/events', () => ({ createEventFor: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
   updateChatEvent: vi.fn(),
   deleteChatEvent: vi.fn(),
 }))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn(async () => 'ok') }))
+vi.mock('@/server/core/create-events', () => ({ createEventsFor: vi.fn() }))
 
 import { getMode } from '@/lib/chat/modes'
 import { toolNamesFor } from '@/lib/chat/modes/advisor-core'
@@ -123,7 +124,7 @@ describe('mode registry (habits model)', () => {
 
   it("advisor context delegates to buildContextBlock with the request's ref table", async () => {
     const refs = createTurnRefs()
-    await expect(getMode('advisor').buildContext('UTC', refs)).resolves.toBe('CTX')
-    expect(buildContextBlock).toHaveBeenCalledWith('UTC', refs)
+    await expect(getMode('advisor').buildContext('u1', 'UTC', refs)).resolves.toBe('CTX')
+    expect(buildContextBlock).toHaveBeenCalledWith('u1', 'UTC', refs)
   })
 })

@@ -1,8 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-vi.mock('@/auth', () => ({ auth: vi.fn().mockResolvedValue({ user: { id: 'user-1' } }) }))
-
-vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEventsFor: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn().mockResolvedValue(847) }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/google-import/links', () => ({ importedRowIds: vi.fn() }))
@@ -10,7 +8,7 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { reportMessage } from '@/lib/report-error'
 import { MAX_DETAIL_LINES, MAX_DETAIL_LINES_PER_EVENT } from '@/lib/chat/detail-summary'
-import { getUserEvents } from '@/server/queries/events'
+import { getUserEventsFor } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser } from '@/server/queries/series'
 import { importedRowIds } from '@/server/google-import/links'
@@ -61,7 +59,7 @@ function series(overrides: Record<string, unknown> = {}): Record<string, unknown
 let refs: TurnRefs = createTurnRefs()
 
 function build(timezone: string, now: Date): Promise<string> {
-  return buildContextBlock(timezone, refs, now)
+  return buildContextBlock('user-1', timezone, refs, now)
 }
 
 /** Which of the person's rows carry a Google import link, as the reader answers. */
@@ -76,7 +74,7 @@ describe('buildContextBlock (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     refs = createTurnRefs()
-    vi.mocked(getUserEvents).mockResolvedValue([] as never)
+    vi.mocked(getUserEventsFor).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
     vi.mocked(importedRowIds).mockReset()
@@ -84,7 +82,7 @@ describe('buildContextBlock (habits model)', () => {
   })
 
   it('marks fixed events with [fixed] on their own line only (cybond-specs#9)', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({ id: 'work', title: 'Work shift', fixed: true }),
       event({ id: 'flex', title: 'Dentist', fixed: false }),
     ] as never)
@@ -104,7 +102,7 @@ describe('buildContextBlock (habits model)', () => {
     const LATER_ID = 'c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f'
 
     it('names the week events e1, e2… in line order and resolves them through the table', async () => {
-      vi.mocked(getUserEvents).mockResolvedValueOnce([
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([
         event({ id: LATE_ID, title: 'Late', startAt: new Date(IN_WEEK.getTime() + 3_600_000) }),
         event({ id: EARLY_ID, title: 'Early', startAt: IN_WEEK }),
       ] as never)
@@ -117,7 +115,7 @@ describe('buildContextBlock (habits model)', () => {
     })
 
     it('gives no ref to an event outside the week', async () => {
-      vi.mocked(getUserEvents).mockResolvedValueOnce([
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([
         event({ id: EARLY_ID, startAt: IN_WEEK }),
         event({ id: LATER_ID, startAt: OUT_OF_WEEK }),
       ] as never)
@@ -152,7 +150,7 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       series({ id: 'run', tracked: true, weeklyTarget: 3 }),
     ] as never)
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({ id: 'done-1', seriesId: 'run', status: 'completed', startAt: IN_WEEK }),
     ] as never)
     const ctx = await build('UTC', NOW)
@@ -160,7 +158,7 @@ describe('buildContextBlock (habits model)', () => {
   })
 
   it('never lists a tracked event with no series as a habit', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({
         id: 'kept',
         title: 'Kept run',
@@ -250,7 +248,7 @@ describe('buildContextBlock (habits model)', () => {
   })
 
   it('renders an all-day event without a wall-clock time', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({ id: 'ad', title: 'Conference', allDay: true, startAt: IN_WEEK }),
     ] as never)
     const ctx = await build('UTC', NOW)
@@ -258,7 +256,7 @@ describe('buildContextBlock (habits model)', () => {
   })
 
   it('lists this-week events and excludes events outside the week', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({ id: 'this', title: 'This week thing', startAt: IN_WEEK }),
       event({ id: 'later', title: 'Later thing', startAt: OUT_OF_WEEK }),
     ] as never)
@@ -268,7 +266,7 @@ describe('buildContextBlock (habits model)', () => {
   })
 
   it('marks a completed event as done and a pending event as pending', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+    vi.mocked(getUserEventsFor).mockResolvedValueOnce([
       event({ id: 'a', title: 'Finished', status: 'completed' }),
       event({ id: 'b', title: 'Upcoming', status: 'pending' }),
     ] as never)
@@ -300,7 +298,7 @@ describe('buildContextBlock (habits model)', () => {
     }
 
     it('lists each block summary on its own line under the event, never the raw blocks', async () => {
-      vi.mocked(getUserEvents).mockResolvedValueOnce([
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([
         event({
           id: 'dent',
           details: [
@@ -324,7 +322,7 @@ describe('buildContextBlock (habits model)', () => {
 
     it('caps each event at the per-event limit and says how many were left out', async () => {
       const count = MAX_DETAIL_LINES_PER_EVENT + 2
-      vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: notes(count) })] as never)
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([event({ details: notes(count) })] as never)
       const lines = blockLines(await build('UTC', NOW))
       expect(lines).toHaveLength(MAX_DETAIL_LINES_PER_EVENT + 1)
       expect(lines.at(-1)).toBe('    · +2 more')
@@ -332,7 +330,7 @@ describe('buildContextBlock (habits model)', () => {
 
     it('caps the summaries across the whole block, then shows only "+N more"', async () => {
       const eventCount = Math.ceil(MAX_DETAIL_LINES / MAX_DETAIL_LINES_PER_EVENT) + 2
-      vi.mocked(getUserEvents).mockResolvedValueOnce(
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce(
         Array.from({ length: eventCount }, (_, i) =>
           event({
             id: `e-${i}`,
@@ -348,7 +346,7 @@ describe('buildContextBlock (habits model)', () => {
     })
 
     it('leaves out an invalid stored list and reports it', async () => {
-      vi.mocked(getUserEvents).mockResolvedValueOnce([
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([
         event({ details: [{ id: 'x', kind: 'mystery' }] }),
       ] as never)
       const ctx = await build('UTC', NOW)
@@ -358,18 +356,9 @@ describe('buildContextBlock (habits model)', () => {
     })
 
     it('adds no lines for an event without blocks', async () => {
-      vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: [] })] as never)
+      vi.mocked(getUserEventsFor).mockResolvedValueOnce([event({ details: [] })] as never)
       expect(blockLines(await build('UTC', NOW))).toEqual([])
     })
-  })
-
-  it('uses an empty userId when unauthenticated and still renders the header', async () => {
-    const { auth } = await import('@/auth')
-    vi.mocked(auth).mockResolvedValueOnce(null as never)
-    const ctx = await build('UTC', NOW)
-    expect(ctx).toContain('--- Current Context ---')
-    expect(getTokenBalance).toHaveBeenCalledWith('')
-    expect(getSeriesForUser).toHaveBeenCalledWith('')
   })
 
   // #85: the chat route passes the viewer's zone (tz cookie). Habit fit, the
@@ -385,7 +374,7 @@ describe('buildContextBlock (habits model)', () => {
       vi.mocked(getSeriesForUser).mockResolvedValue([
         series({ id: 'run', tracked: true, weeklyTarget: 3 }),
       ] as never)
-      vi.mocked(getUserEvents).mockResolvedValue([
+      vi.mocked(getUserEventsFor).mockResolvedValue([
         event({ id: 'done-1', seriesId: 'run', status: 'completed', startAt: SAT_EVENING_LA }),
       ] as never)
     })
@@ -420,7 +409,7 @@ describe('buildContextBlock and Google imports', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     refs = createTurnRefs()
-    vi.mocked(getUserEvents).mockResolvedValue([] as never)
+    vi.mocked(getUserEventsFor).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
     vi.mocked(importedRowIds).mockReset()
@@ -428,7 +417,7 @@ describe('buildContextBlock and Google imports', () => {
   })
 
   function rows(events: readonly object[], seriesRows: readonly object[] = []): void {
-    vi.mocked(getUserEvents).mockResolvedValue(events as never)
+    vi.mocked(getUserEventsFor).mockResolvedValue(events as never)
     vi.mocked(getSeriesForUser).mockResolvedValue(seriesRows as never)
   }
 
@@ -438,7 +427,7 @@ describe('buildContextBlock and Google imports', () => {
 
   const note = (text: string): object => ({ id: `n-${text}`, kind: 'note', text })
 
-  it("asks which of the session user's rows are imported", async () => {
+  it("asks which of the person's rows are imported", async () => {
     await build('UTC', NOW)
     // Once beside the rows and once after them.
     expect(vi.mocked(importedRowIds).mock.calls).toEqual([['user-1'], ['user-1']])
@@ -727,7 +716,7 @@ describe('buildContextBlock and Google imports', () => {
         }
         return found as never
       }
-      vi.mocked(getUserEvents).mockImplementation(() => answer('events', EVENTS))
+      vi.mocked(getUserEventsFor).mockImplementation(() => answer('events', EVENTS))
       vi.mocked(getSeriesForUser).mockImplementation(() => answer('series', SERIES))
       vi.mocked(importedRowIds).mockImplementation(async () => (synced ? LINKED : NONE))
       await expectFiltered()

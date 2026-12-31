@@ -685,3 +685,16 @@ describe('TemplateList: one long unbroken word', () => {
     expect(screen.getByText(new RegExp(`^${word} · `))).toHaveClass('wrap-anywhere')
   })
 })
+
+describe('TemplateList — closing the form dialog', () => {
+  it.each(['New template', 'Edit Reading'])('returns focus to %s on Escape', async (name) => {
+    const user = userEvent.setup()
+    renderList()
+    const opener = screen.getByRole('button', { name })
+    await user.click(opener)
+
+    await user.keyboard('{Escape}')
+
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+})

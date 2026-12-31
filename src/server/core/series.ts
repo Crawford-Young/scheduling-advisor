@@ -30,7 +30,7 @@ import type { BatchItem } from 'drizzle-orm/batch'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { keepStoredShared } from '@/lib/changed-sharing'
 import { sqlStateOf, unwrapQueryError } from '@/lib/db-errors'
-import { dropMarks, markEdited } from '@/lib/edited-marks'
+import { dropMarks, markEdited, sameContent } from '@/lib/edited-marks'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -234,6 +234,8 @@ export { SERIES_FIXED }
 /** Lives in the import-free `src/lib/refusals.ts`; the MCP write tools take it from here. */
 export { SERIES_MERGED }
 export const CREATE_FAILED = "Couldn't create this series. Try again."
+/** Thrown, not answered: the create failed and the read of what it stored failed too. */
+export const CREATE_UNCONFIRMED = 'Series create unconfirmed'
 
 const MISSING_CONDITION = 'A series write needs its whole condition'
 
@@ -2263,15 +2265,17 @@ async function newSeriesRow(
 const NOT_THE_CREATE: ReadonlySet<string> = new Set(['id', 'generatedThrough'])
 
 /**
- * The series a failed create's batch stored after all (#646), or undefined.
+ * The series a failed create's batch stored after all (#646), null when nobody
+ * can tell because the read failed too, or undefined.
  * neon-http can lose a batch's reply after it committed, and a retry under the
  * client's id meets that row: its INSERT conflicts on the key, and the whole
  * batch, occurrences included, rolls back. The row is read by id AND owner, so
  * another user's series under that id is never read, and it counts only when
- * every column the create sets still matches the planned row; any other row,
- * or a read that fails too, leaves the create failed.
+ * every column the create sets still says what the planned row does (a key sent
+ * as `undefined` is not stored, `sameContent`); any other row leaves the create
+ * failed.
  */
-async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | undefined> {
+async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | null | undefined> {
   try {
     const [stored] = await db
       .select()
@@ -2281,12 +2285,12 @@ async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | unde
     if (!stored) return undefined
     const same = Object.entries(planned).every(
       ([key, value]) =>
-        NOT_THE_CREATE.has(key) || isDeepStrictEqual(stored[key as keyof SeriesRow], value),
+        NOT_THE_CREATE.has(key) || sameContent(stored[key as keyof SeriesRow], value),
     )
     return same ? stored : undefined
   } catch {
     // The create's own failure is the one logged.
-    return undefined
+    return null
   }
 }
 
@@ -2299,6 +2303,8 @@ async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | unde
  * fill the same span beside them), a throw leaves nothing to undo, and a
  * function killed mid-request leaves either the whole series or none of it.
  * After a throw, a row the batch stored after all is the answer (`storedCreate`).
+ * When that cannot be read either, this throws: the callers take that as no
+ * answer and say it may be saved.
  */
 async function createAndGenerate(
   userId: string,
@@ -2324,15 +2330,18 @@ async function createAndGenerate(
     ])
     series = inserted
   } catch (err) {
-    series = await storedCreate(planned)
-    if (!series) {
+    const stored = await storedCreate(planned)
+    if (!stored) {
       // The name only: a driver error holds the statement and its bound values.
       logger.error(
         { userId, seriesId: planned.id, errorName: errorName(unwrapQueryError(err)) },
         'Series create failed',
       )
+      // A new Error: the driver's holds the statement and its bound values.
+      if (stored === null) throw new Error(CREATE_UNCONFIRMED)
       return { error: CREATE_FAILED }
     }
+    series = stored
   }
   if (!series) return { error: 'Insert failed' }
 

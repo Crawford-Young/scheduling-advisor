@@ -29,6 +29,7 @@ import {
   USERNAME_ERROR_FALLBACK,
 } from '@/lib/username-errors'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
+import type { DayWindow } from '@/lib/calendar-windows'
 import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
@@ -36,6 +37,8 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { SignupDeal } from '@/lib/signup-deal'
 import { FirstRunStartStep } from './first-run-start-step'
 import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
+import { focusFell } from '@/components/events/focus-fell'
+import { focusMain } from '@/lib/focus-in-place'
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
 const NAME_REQUIRED = 'Enter your name.'
@@ -47,6 +50,8 @@ const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
 const ERROR_ID = 'first-run-error'
 const USERNAME_HELP_ID = 'first-run-username-help'
+const DAYS_PER_WEEK = 7
+const MINUTES_PER_HOUR = 60
 
 type ErrorField = 'username' | 'name' | 'hours'
 
@@ -149,6 +154,15 @@ export function FirstRun({
     setStep(next)
   }
 
+  // The refresh replaces this whole step, and whatever had focus with it.
+  const finishedRef = React.useRef(false)
+  React.useEffect(
+    () => () => {
+      if (finishedRef.current && focusFell()) focusMain()
+    },
+    [],
+  )
+
   // The action revalidates nothing, so `refresh: false` really keeps this page
   // mounted (Connect, until the redirect to Google).
   async function finish(options: { readonly refresh?: boolean } = {}): Promise<boolean> {
@@ -158,7 +172,10 @@ export function FirstRun({
       fail(FINISH_ERROR)
       return false
     }
-    if (options.refresh !== false) router.refresh()
+    if (options.refresh !== false) {
+      finishedRef.current = true
+      router.refresh()
+    }
     return true
   }
 
@@ -333,6 +350,10 @@ export function FirstRun({
 
         {step === 2 && (
           <FirstRunStartStep
+            dayWindows={Array<DayWindow>(DAYS_PER_WEEK).fill({
+              wake: timeStringToMinutes(wake) / MINUTES_PER_HOUR,
+              sleep: windDownMinutes(sleep) / MINUTES_PER_HOUR,
+            })}
             finish={finish}
             calendarConnected={calendarConnected}
             use24h={use24h}

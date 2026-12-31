@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ProposeCheckInResult,
@@ -7,6 +8,7 @@ import {
   ProposePlanChangeResult,
 } from './tool-result-renderer'
 import { MeasureProposalCard } from './measure-proposal-card'
+import { ActionConfirmCard } from './action-confirm-card'
 import { ProposalCardShell } from './proposal-card-shell'
 import { updateCardSaveState } from '@/lib/chat/card-saves-state'
 import { CheckInProposalCard } from './check-in-proposal-card'
@@ -359,5 +361,105 @@ describe('a card saving elsewhere over a fixed event (#1167)', () => {
     expect(screen.getByText('Saving…')).toBeInTheDocument()
     expect(screen.queryByText('Overlaps Work')).toBeNull()
     gone(/Add anyway/)
+  })
+})
+
+const measure = (): React.JSX.Element => (
+  <MeasureProposalCard
+    proposal={{
+      measureId: '22222222-2222-4222-8222-222222222222',
+      measureName: 'Weight',
+      value: 79,
+      unit: 'kg',
+      date: '2027-02-14',
+      amount: '79 kg',
+    }}
+  />
+)
+const action = (): React.JSX.Element => (
+  <ActionConfirmCard
+    action="Delete Dentist"
+    entityType="event"
+    onConfirm={async () => 'done'}
+    onDeny={vi.fn()}
+  />
+)
+
+describe.each([
+  ['event', event],
+  ['habit', habit],
+  ['check-in', checkIn],
+  ['plan change', planChange],
+  ['measure', measure],
+  ['action', action],
+])('denying a %s card', (_, card) => {
+  const question = (): HTMLElement => screen.getByRole('textbox', { name: 'Why not? (optional)' })
+
+  it('takes focus to the question when Deny is pressed from the keyboard', async () => {
+    const user = userEvent.setup()
+    render(card())
+    button(/^Deny/).focus()
+    await user.keyboard('{Enter}')
+    expect(question()).toHaveFocus()
+  })
+
+  it('leaves focus on Deny after a tap or a mouse press, so no phone keyboard opens', async () => {
+    const user = userEvent.setup()
+    render(card())
+    await user.click(button(/^Deny/))
+    expect(question()).not.toHaveFocus()
+    expect(button(/^Deny/)).toHaveFocus()
+  })
+
+  it('gives focus back to Deny after Cancel', async () => {
+    const user = userEvent.setup()
+    render(card())
+    button(/^Deny/).focus()
+    await user.keyboard('{Enter}')
+    button(/^Cancel$/).focus()
+    await user.keyboard('{Enter}')
+    expect(button(/^Deny/)).toHaveFocus()
+  })
+
+  it.each([
+    ['Enter in the box', (): HTMLElement => question()],
+    ['Send', (): HTMLElement => button(/^Send$/)],
+  ])('moves focus to "Declined" after %s', async (_, from) => {
+    const user = userEvent.setup()
+    render(card())
+    button(/^Deny/).focus()
+    await user.keyboard('{Enter}')
+    from().focus()
+    await user.keyboard('{Enter}')
+    const target = screen.getByText('Declined').closest('[tabindex="-1"]')
+    expect(target).toHaveFocus()
+    // The wrapper, not the badge: a focused badge draws a ring.
+    expect(target).toHaveClass('outline-none')
+  })
+
+  it('leaves focus alone on a Send pressed with focus outside the card', () => {
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        {card()}
+      </>,
+    )
+    fireEvent.click(button(/^Deny/))
+    button(/^Elsewhere$/).focus()
+    fireEvent.click(button(/^Send$/))
+    expect(button(/^Elsewhere$/)).toHaveFocus()
+  })
+
+  it('leaves focus alone on a Cancel pressed with focus outside the card', () => {
+    render(
+      <>
+        <button type="button">Elsewhere</button>
+        {card()}
+      </>,
+    )
+    fireEvent.click(button(/^Deny/))
+    button(/^Elsewhere$/).focus()
+    fireEvent.click(button(/^Cancel$/))
+    expect(button(/^Elsewhere$/)).toHaveFocus()
   })
 })

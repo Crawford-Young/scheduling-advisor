@@ -13,7 +13,8 @@ import { generateSeriesSeeds } from '@/lib/series-generation'
 import type { DayEvent } from './day-proposal-preview'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { isSignedOutActionError, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
+import { EARLIER_TRY_REFUSED } from '@/components/forms/create-once'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 
 const toastErrorMock = vi.hoisted(() => vi.fn())
@@ -31,6 +32,7 @@ vi.mock('@/lib/ui', () => ({
   toast: { error: toastErrorMock },
 }))
 
+vi.mock('@/lib/client-error', () => ({ reportBoundaryError: vi.fn(), sendClientError: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 
@@ -490,14 +492,38 @@ describe('EventProposalCard', () => {
     )
   })
 
-  it('re-enables the buttons and shows the error when the create throws', async () => {
-    createEventMock.mockRejectedValue(new Error('network down'))
+  it.each([
+    ['event', {}, createEventMock],
+    ['series', { recurrence: 'weekly', recurrenceDays: ['Tue'] }, createSeriesMock],
+  ] as const)(
+    'says the %s may be saved when the create gets no answer, and Retry sends the same id',
+    async (_, repeat, create) => {
+      create.mockRejectedValueOnce(new Error('network down'))
+      const append = vi.fn()
+      render(<EventProposalCard {...baseProps()} {...repeat} append={append} />)
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(UNCONFIRMED_NOTICE)
+      expect(toastErrorMock.mock.lastCall?.[0]).toBe(UNCONFIRMED_NOTICE)
+      expect(append).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+      expect(await screen.findByText('Added')).toBeInTheDocument()
+      const [first, second] = create.mock.calls.map(([input]) => (input as { id: string }).id)
+      expect([first, second]).toEqual([CREATE_ID, CREATE_ID])
+    },
+  )
+
+  it('does not say it was not created when a retry is refused after no answer', async () => {
+    createEventMock.mockRejectedValueOnce(new Error('network down'))
+    createEventMock.mockResolvedValue({ error: 'Too many requests' } as CreateEventResult)
     render(<EventProposalCard {...baseProps()} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      "Couldn't create the event. Try again.",
-    )
-    expect(screen.getByRole('button', { name: /retry/i })).toBeEnabled()
+    await screen.findByRole('alert')
+    for (const press of [1, 2]) {
+      fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(press + 1))
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(EARLIER_TRY_REFUSED))
+    }
   })
 
   it('shows the signed-out notice and keeps the proposal open when the session has ended', async () => {
@@ -1174,7 +1200,7 @@ describe('EventProposalCard: one answer at a time, and where focus goes', () => 
   it('keeps focus on Deny, then moves it to "Declined" after Send', () => {
     render(<EventProposalCard {...baseProps()} />)
     press('Deny: Standup')
-    expect(button('Deny: Standup')).toHaveFocus()
+    expect(screen.getByRole('textbox')).toHaveFocus()
     press('Send')
     expect(document.activeElement).toHaveTextContent(/^Declined$/)
     expect(document.activeElement).toHaveAttribute('tabindex', '-1')

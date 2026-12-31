@@ -11,6 +11,7 @@ import { addDays, localDateOf, todayIn, weekStartOf } from '@/pure/days'
 import { daysBetween } from '@/pure/zone'
 
 import { invalid, notFound, ok, refused } from './demo-answers'
+import { createDemoCy } from './demo-cy'
 import { createDemoData, type DemoEvent } from './demo-data'
 import { createDemoFriends } from './demo-friends'
 import { createDemoWrites, shown } from './demo-writes'
@@ -134,6 +135,7 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
   const series = new Map(data.habits.map((habit) => [habit.id, habit]))
   const inStartOrder = (): DemoEvent[] =>
     [...events.values()].sort((a, b) => a.startAt.localeCompare(b.startAt))
+  const writes = createDemoWrites({ events, series, now, zone })
 
   return {
     // Friends.
@@ -202,6 +204,7 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
       return ok({ outcome: 'saved', checkIn })
     },
 
-    ...createDemoWrites({ events, series, now, zone }),
+    ...writes,
+    cy: createDemoCy({ events, writes, now, zone }),
   }
 }

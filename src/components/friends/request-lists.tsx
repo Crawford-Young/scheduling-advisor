@@ -21,25 +21,33 @@ const NO_MATCHES = 'No matches.'
 
 interface RequestRowProps {
   readonly request: FriendRequestEntry
-  /** The row is about to go: announce this and take its place. */
-  readonly onLeaving: (announcement: string) => void
+  readonly onPress: () => void
+  /**
+   * The row is about to go, or may be: announce this and take its place. No
+   * `announcement` when the action got no answer.
+   */
+  readonly onLeaving: (announcement?: string) => void
 }
 
-function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+function IncomingRequestRow({ request, onPress, onLeaving }: RequestRowProps): React.JSX.Element {
   const { isPending, error, run } = useFriendRequestAction()
   const name = friendDisplayName(request)
 
   function handleAccept(): void {
+    onPress()
     run(() => acceptFriendRequest({ friendshipId: request.friendshipId }), {
       onDone: () => onLeaving(`You and ${name} are now friends.`),
       onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+      onUnconfirmed: () => onLeaving(),
     })
   }
 
   function handleDecline(): void {
+    onPress()
     run(() => declineFriendRequest({ friendshipId: request.friendshipId }), {
       onDone: () => onLeaving(`Declined ${name}'s friend request.`),
       onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+      onUnconfirmed: () => onLeaving(),
     })
   }
 
@@ -52,6 +60,7 @@ function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.
             className="min-h-11"
             onClick={handleAccept}
             busy={isPending}
+            aria-label={`Accept ${name}'s friend request`}
             data-row-control
           >
             Accept
@@ -62,6 +71,7 @@ function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.
             className="min-h-11"
             onClick={handleDecline}
             busy={isPending}
+            aria-label={`Decline ${name}'s friend request`}
           >
             Decline
           </HeldButton>
@@ -76,13 +86,15 @@ function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.
   )
 }
 
-function OutgoingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+function OutgoingRequestRow({ request, onPress, onLeaving }: RequestRowProps): React.JSX.Element {
   const { isPending, error, run } = useFriendRequestAction()
 
   function handleCancel(): void {
+    onPress()
     run(() => cancelFriendRequest({ friendshipId: request.friendshipId }), {
       onDone: () => onLeaving(`Canceled your request to ${friendDisplayName(request)}.`),
       onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+      onUnconfirmed: () => onLeaving(),
     })
   }
 
@@ -123,7 +135,7 @@ interface RequestRowsProps extends RequestListProps {
 }
 
 function RequestRows({ requests, onEmptied, Row, empty }: RequestRowsProps): React.JSX.Element {
-  const { listRef, announcement, leaving } = useRowFocus(
+  const { listRef, announcement, pressed, leaving } = useRowFocus(
     requests.map((request) => request.friendshipId),
     onEmptied,
   )
@@ -138,6 +150,7 @@ function RequestRows({ requests, onEmptied, Row, empty }: RequestRowsProps): Rea
             <Row
               key={request.friendshipId}
               request={request}
+              onPress={pressed}
               onLeaving={(message) => leaving(request.friendshipId, message)}
             />
           ))}

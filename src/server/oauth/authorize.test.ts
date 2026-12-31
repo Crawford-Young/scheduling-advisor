@@ -2,8 +2,14 @@
 // Node, not happy-dom: a browser Response hides Set-Cookie, which these tests read.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { handleAuthorize, MAX_STATE_LENGTH, type AuthorizeDeps } from './authorize'
-import { CONSENT_COOKIE, consentKey, openConsent } from './consent-cookie'
+import { loginCallbackTarget } from '@/lib/login-callback'
+import {
+  handleAuthorize,
+  MAX_STATE_LENGTH,
+  switchAccountPath,
+  type AuthorizeDeps,
+} from './authorize'
+import { CONSENT_COOKIE, consentKey, openConsent, type ConsentTicket } from './consent-cookie'
 import { API_RESOURCE, BLOCKER_RESOURCE } from './config'
 import { APP_CLIENT, APP_CLIENT_ID, APP_REDIRECT_URI } from './app-client'
 import { EXTENSION_CLIENT, EXTENSION_CLIENT_ID, EXTENSION_REDIRECT_URI } from './extension-client'
@@ -271,6 +277,81 @@ describe('signed out', () => {
     expect(Object.fromEntries(new URL(back, ORIGIN).searchParams)).toEqual(VALID)
     expect(response.headers.get('set-cookie')).toBeNull()
     expect(rateLimit).not.toHaveBeenCalled()
+  })
+})
+
+describe('switchAccountPath', () => {
+  function ticketOf(response: Response): ConsentTicket {
+    const cookie = response.headers.get('set-cookie')!
+    const value = cookie.slice(`${CONSENT_COOKIE}=`.length, cookie.indexOf(';'))
+    return openConsent(value, KEY, NOW)!
+  }
+
+  const REQUESTS: readonly (readonly [string, OAuthClient, Record<string, string | undefined>])[] =
+    [
+      ['a registered client', CLIENT, {}],
+      [
+        'no state, scope or resource',
+        CLIENT,
+        { state: undefined, scope: undefined, resource: undefined },
+      ],
+      ['a state full of URL syntax', CLIENT, { state: 'a&b=c#d?e//f\\g%2F h+i' }],
+      [
+        'the phone app',
+        APP_CLIENT,
+        {
+          client_id: APP_CLIENT_ID,
+          redirect_uri: APP_REDIRECT_URI,
+          scope: 'app:use',
+          resource: API_RESOURCE,
+        },
+      ],
+      [
+        'the browser extension',
+        EXTENSION_CLIENT,
+        {
+          client_id: EXTENSION_CLIENT_ID,
+          redirect_uri: EXTENSION_REDIRECT_URI,
+          scope: 'blocker:read',
+          resource: BLOCKER_RESOURCE,
+        },
+      ],
+    ]
+
+  it.each(REQUESTS)(
+    'brings the next person to the same request: %s',
+    async (_name, client, over) => {
+      resolveClient.mockResolvedValue(client)
+      const first = ticketOf(await handleAuthorize(withParams(over), deps))
+
+      const login = new URL(switchAccountPath(first), ORIGIN)
+      expect(login.origin).toBe(ORIGIN)
+      expect(login.pathname).toBe('/login')
+      const back = login.searchParams.get('callbackUrl')!
+      // The login page honours it as it stands: anything it refuses lands on `/`.
+      expect(loginCallbackTarget(back)).toBe(back)
+
+      sessionUserId.mockResolvedValue('user-2')
+      const second = ticketOf(await handleAuthorize(new URL(back, ORIGIN), deps))
+      const { nonce: firstNonce, ...asked } = first
+      const { nonce: secondNonce, ...askedAgain } = second
+      expect(askedAgain).toEqual({ ...asked, userId: 'user-2' })
+      expect(secondNonce).not.toBe(firstNonce)
+    },
+  )
+
+  it('carries the request alone: not the person, the nonce or the expiry', async () => {
+    const ticket = ticketOf(await handleAuthorize(withParams({}), deps))
+    const login = new URL(switchAccountPath(ticket), ORIGIN)
+    expect([...login.searchParams.keys()].sort()).toEqual(['account', 'callbackUrl'])
+    const back = new URL(login.searchParams.get('callbackUrl')!, ORIGIN)
+    expect(back.pathname).toBe('/oauth/authorize')
+    expect(Object.fromEntries(back.searchParams)).toEqual(VALID)
+  })
+
+  it('has the login page ask which Google account to use', async () => {
+    const ticket = ticketOf(await handleAuthorize(withParams({}), deps))
+    expect(new URL(switchAccountPath(ticket), ORIGIN).searchParams.get('account')).toBe('choose')
   })
 })
 

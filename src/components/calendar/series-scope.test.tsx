@@ -352,3 +352,28 @@ describe('useSeriesScope', () => {
     ).toHaveNoViolations()
   })
 })
+
+describe('useSeriesScope after the question closes', () => {
+  function Closing({ onClose }: { readonly onClose: () => void }): React.JSX.Element {
+    const { ask, dialog } = useSeriesScope(onClose)
+    return (
+      <>
+        <button type="button" onClick={() => void ask({ title: 'Run', action: 'move' })}>
+          ask
+        </button>
+        {dialog}
+      </>
+    )
+  }
+
+  it.each(['Cancel', 'This event', 'All in series'])('hands focus back after %s', async (name) => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    render(<Closing onClose={onClose} />)
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    await user.click(await screen.findByRole('button', { name }))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+})

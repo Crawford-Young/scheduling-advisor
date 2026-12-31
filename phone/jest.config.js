@@ -40,10 +40,13 @@ module.exports = {
     // Route files that only re-export a screen.
     '!<rootDir>/src/app/sign-in.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/calendar.tsx',
+    '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/cy.tsx',
     '!<rootDir>/src/app/oauth/callback.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/habits.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/index.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/me.tsx',
+    '!<rootDir>/src/app/\\(app\\)/friends/index.tsx',
+    '!<rootDir>/src/app/\\(app\\)/friends/\\[friendshipId\\].tsx',
     '!<rootDir>/src/app/\\(app\\)/session/\\[eventId\\].tsx',
   ],
   coverageThreshold: {

@@ -8,6 +8,7 @@ import { friendsNotAsked } from '@/data/testing'
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import type { ApiResult, CybondSource } from '@/data/source'
+import { noCy } from '@/data/testing-cy'
 import type { EventDetail, ScheduleEvent } from '@/pure/types'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 
@@ -70,6 +71,7 @@ const source: CybondSource = {
   deleteEvent: jest.fn(),
   ...friendsNotAsked,
   getSeriesDeletePreview: jest.fn(),
+  cy: noCy,
 }
 
 let store: KeyValueStore

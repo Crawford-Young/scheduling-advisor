@@ -7,7 +7,8 @@ import { removeFriend } from '@/server/actions/friends'
 
 const refreshMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
@@ -262,5 +263,44 @@ describe('FriendsList removal', () => {
     rerender(list([], onEmptied))
 
     await vi.waitFor(() => expect(onEmptied).toHaveBeenCalled())
+  })
+
+  it('focuses the next row when an unanswered removal took the row, saying nothing', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+    const user = userEvent.setup()
+    vi.mocked(removeFriend).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rerender } = render(list(THREE))
+    await askToRemove(user, 'Bo')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    const trigger = screen.getByRole('button', { name: 'Options for Bo', hidden: true })
+    await vi.waitFor(() => expect(trigger).not.toHaveAttribute('aria-disabled', 'true'))
+    await vi.waitFor(() => expect(trigger).toHaveFocus())
+
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    expect(screen.getByRole('button', { name: 'Options for Cy' })).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    vi.unstubAllGlobals()
+  })
+
+  it('clears what the last removal said on the next one', async () => {
+    const user = userEvent.setup()
+    let settle: () => void = () => undefined
+    vi.mocked(removeFriend)
+      .mockResolvedValueOnce({ data: {} as never })
+      .mockReturnValueOnce(
+        new Promise((resolve) => (settle = () => resolve({ data: {} as never }))),
+      )
+    const { rerender } = render(list(THREE))
+    await askToRemove(user, 'Bo')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Removed Bo'))
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    await askToRemove(user, 'Ada')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent(/^$/)
+    await act(async () => settle())
   })
 })

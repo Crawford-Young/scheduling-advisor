@@ -1,15 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
-import {
-  Stack,
-  useIsFocused,
-  useLocalSearchParams,
-  useNavigation,
-  useRoute,
-  useRouter,
-} from 'expo-router'
+import { Stack, useIsFocused, useLocalSearchParams, useRoute, useRouter } from 'expo-router'
 import { useNavigationState } from 'expo-router/react-navigation'
 import type { SaveCheckInRequest } from '@/api/contract'
+import { useLeave } from '@/components/useLeave'
 import { answerOf } from '@/data/check-in-changes'
 import { phoneUses24h } from '@/data/clock'
 import { useData } from '@/data/DataProvider'
@@ -222,16 +216,9 @@ function OpenEvent({ event, onLeave, isOverSession, onRefused }: OpenEventProps)
 
 /** The ways out of a session. A reminder can open a second one above it. */
 function useWayOut(): Pick<OpenEventProps, 'onLeave' | 'isOverSession'> {
-  const router = useRouter()
   const route = useRoute()
-  const navigation = useNavigation()
   return {
-    onLeave: () => {
-      // A link can open a session with no screen under it.
-      if (!router.canGoBack()) router.replace('/')
-      // Closes this one, also when it is not in front: a save can end late.
-      else navigation.dispatch({ type: 'GO_BACK', target: navigation.getState()?.key })
-    },
+    onLeave: useLeave('/'),
     isOverSession: useNavigationState(
       ({ routes }) =>
         routes[routes.findIndex(({ key }) => key === route.key) - 1]?.name === route.name,

@@ -70,12 +70,6 @@ vi.mock('@/lib/chat/context-builder', () => ({
 }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn(async () => 'UTC') }))
 vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn(async () => null) }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 

@@ -28,6 +28,22 @@ vi.mock('next/server', async (importOriginal) => ({
   after: vi.fn(),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/chat/model-tiers', async () => {
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
+  const finish = {
+    type: 'finish',
+    finishReason: { unified: 'stop', raw: 'stop' },
+    usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+  }
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({ stream: convertArrayToReadableStream([finish] as never[]) }),
+  })
+  return { MODEL_TIERS: { sonnet: { tier: 'sonnet', model, multiplier: 1, label: 'Sonnet' } } }
+})
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: async () => ({ status: 'held', release: async () => undefined }),
+  getChatTurnInFlight: async () => null,
+}))
 vi.mock('@/lib/redis', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/redis')>()
   const open = {
@@ -40,7 +56,8 @@ vi.mock('@/lib/redis', async (importOriginal) => {
   )
 })
 
-import { eq } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+import { eq, sql } from 'drizzle-orm'
 import { PUT as putCheckIn } from '@/app/api/v1/events/[eventId]/check-in/route'
 import {
   DELETE as deleteEvent,
@@ -49,6 +66,8 @@ import {
 } from '@/app/api/v1/events/[eventId]/route'
 import { GET as getDeletePreview } from '@/app/api/v1/events/[eventId]/series-delete-preview/route'
 import { POST as postEvent } from '@/app/api/v1/events/route'
+import { GET as getChat } from '@/app/api/v1/chats/[chatId]/route'
+import { GET as getChats, POST as postChat } from '@/app/api/v1/chats/route'
 import { POST as postAccept } from '@/app/api/v1/friends/[friendshipId]/accept/route'
 import { POST as postDecline } from '@/app/api/v1/friends/[friendshipId]/decline/route'
 import { DELETE as deleteFriend } from '@/app/api/v1/friends/[friendshipId]/route'
@@ -60,9 +79,14 @@ import { GET as getSchedule } from '@/app/api/v1/schedule/route'
 import { GET as getBlockedSites } from '@/app/api/site-blocking/route'
 import { GET as authorize } from '@/app/oauth/authorize/route'
 import { auth } from '@/auth'
+import { POST as confirmCards } from '@/app/api/v1/chats/[chatId]/cards/confirm/route'
+import { POST as declineCard } from '@/app/api/v1/chats/[chatId]/cards/decline/route'
+import { POST as sendMessage } from '@/app/api/v1/chats/[chatId]/messages/route'
 import { db } from '@/db'
 import {
   checkIns,
+  conversations,
+  tokenLedger,
   events,
   eventSeries,
   friendships,
@@ -246,6 +270,36 @@ function askFriend(
 }
 
 /** Every route of the contract, each asked something it answers 200 to for its owner. */
+const NEW_CHAT = '6cb00000-0000-4000-8000-0000000c6a70'
+function askNewChat(token: string): Promise<Response> {
+  return postChat(
+    apiRequest('/chats', token, { method: 'POST', body: JSON.stringify({ id: NEW_CHAT }) }),
+  )
+}
+
+const newCard = () => ({
+  id: randomUUID(),
+  kind: 'add_event',
+  proposal: { title: 'Row', date: '2027-05-10', start: '09:00', end: '10:00', timeZone: 'UTC' },
+})
+
+/** A write to a new chat of the event's owner, who has tokens for a turn. */
+function askChat(route: typeof confirmCards, path: string, body: () => object): AskRoute {
+  return async (token, eventId) => {
+    const chatId = randomUUID()
+    const userId = sql`(${db.select({ id: events.userId }).from(events).where(eq(events.id, eventId))})`
+    await db.insert(conversations).values({ id: chatId, userId })
+    await db.insert(tokenLedger).values({ userId, type: 'monthly_grant', amount: 1_000 })
+    return route(
+      apiRequest(`/chats/${chatId}${path}`, token, {
+        method: 'POST',
+        body: JSON.stringify(body()),
+      }),
+      { params: Promise.resolve({ chatId }) },
+    )
+  }
+}
+
 const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
   getProfile: (token) => getProfile(apiRequest('/profile', token)),
   getSchedule: (token) => getSchedule(apiRequest('/schedule?from=2027-05-10&to=2027-05-10', token)),
@@ -287,6 +341,20 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
     getDeletePreview(apiRequest(`/events/${eventId}/series-delete-preview`, token), {
       params: Promise.resolve({ eventId }),
     }),
+  getChats: (token) => getChats(apiRequest('/chats', token)),
+  createChat: (token) => askNewChat(token),
+  getChat: async (token) => {
+    // The app's token makes the chat it then reads; any other has none to read.
+    await askNewChat(token)
+    return getChat(apiRequest(`/chats/${NEW_CHAT}`, token), {
+      params: Promise.resolve({ chatId: NEW_CHAT }),
+    })
+  },
+  // The chat is one of the event's owner.
+  confirmChatCards: askChat(confirmCards, '/cards/confirm', () => ({ cards: [newCard()] })),
+  // With no reason it runs no model.
+  declineChatCard: askChat(declineCard, '/cards/decline', () => ({ card: newCard() })),
+  sendChatMessage: askChat(sendMessage, '/messages', () => ({ id: randomUUID(), text: 'Hi' })),
   getFriends: (token) => getFriends(apiRequest('/friends', token)),
   acceptFriendRequest: askFriend('pending', 'POST', postAccept, '/accept'),
   declineFriendRequest: askFriend('pending', 'POST', postDecline, '/decline'),

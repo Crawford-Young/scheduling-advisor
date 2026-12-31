@@ -1,7 +1,7 @@
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { and, asc, desc, eq, gte, isNull, notInArray, sql, type SQL } from 'drizzle-orm'
-import { CARD_LINE_PREFIXES } from '@/lib/chat/card-signal'
+import { and, asc, desc, eq, gte, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { CARD_LINE_PREFIXES, isRecordOnlySignal } from '@/lib/chat/card-signal'
 import { CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import type { HistoryWindow } from '@/lib/chat/request-parts'
 import type { NewestTurn } from '@/lib/chat/reply-pending'
@@ -13,6 +13,8 @@ export type ResentTurn = 'stored' | 'answered' | 'unstored'
 
 // The newest row, and the one before it: a reply's own user turn.
 const RESENT_TURN_ROWS = 2
+/** The rows a resend looks through when lines that were only recorded may follow it. */
+const RESENT_TURN_ROWS_PAST_LINES = 100
 
 /** The marker rows, which are no turn: a cut-off (#894) and a walk-through's session (cybond-specs#5). */
 const MARKER_ROLES = [CUT_OFF_ROLE, SESSION_LINK_ROLE]
@@ -44,9 +46,11 @@ function ownLiveConversation(userId: string, conversationId: string): SQL | unde
  * pre-#878 code still stores while 0056 is applied ahead of its deploy. With no id (a tab
  * from before #885) the text alone decides, as before: never charged twice.
  * - `unstored`: anything else; the turn is new.
- * Newest by created_at, as the route's history read and the replay order both
+ * Newest by created_at, as the turn's history read and the replay order both
  * take it. Marker rows are skipped as the history read skips them (#894):
  * a cut turn's Retry finds its question `stored` and runs it.
+ * With `pastRecordedLines` the lines of answered cards that no reply follows
+ * (`isRecordOnlySignal`) are skipped too, unless one is this turn.
  * Plain server module: the caller passes the userId it got from auth().
  */
 export async function readResentTurn(
@@ -54,8 +58,9 @@ export async function readResentTurn(
   conversationId: string,
   content: string,
   turnId?: string,
+  { pastRecordedLines = false }: { readonly pastRecordedLines?: boolean } = {},
 ): Promise<ResentTurn> {
-  const [newest, before] = await db
+  const rows = await db
     .select({
       id: messages.id,
       clientMessageId: messages.clientMessageId,
@@ -68,7 +73,7 @@ export async function readResentTurn(
       and(ownLiveConversation(userId, conversationId), notInArray(messages.role, MARKER_ROLES)),
     )
     .orderBy(desc(messages.createdAt))
-    .limit(RESENT_TURN_ROWS)
+    .limit(pastRecordedLines ? RESENT_TURN_ROWS_PAST_LINES : RESENT_TURN_ROWS)
   // Text alone with no id; with one, the row must be stored under it too.
   const isThisTurn = (row: {
     readonly id: string
@@ -76,9 +81,39 @@ export async function readResentTurn(
     readonly content: unknown
   }): boolean =>
     row.content === content && (turnId === undefined || (row.clientMessageId ?? row.id) === turnId)
+  const [newest, before] = pastRecordedLines
+    ? rows.filter(
+        (row) => row.role !== 'user' || !isRecordOnlySignal(String(row.content)) || isThisTurn(row),
+      )
+    : rows
   if (newest?.role === 'user') return isThisTurn(newest) ? 'stored' : 'unstored'
   const answered = newest?.role === 'assistant' && before?.role === 'user' && isThisTurn(before)
   return answered ? 'answered' : 'unstored'
+}
+
+/**
+ * The text the caller's own live chat stored under the client's id `turnId`, or
+ * null: a client that read it back worded otherwise (a declined card) resends
+ * by id. `userId` comes from the verified caller.
+ */
+export async function readStoredTurnText(
+  userId: string,
+  conversationId: string,
+  turnId: string,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ content: messages.content })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(
+      and(
+        ownLiveConversation(userId, conversationId),
+        eq(messages.role, 'user'),
+        or(eq(messages.clientMessageId, turnId), eq(messages.id, turnId)),
+      ),
+    )
+    .limit(1)
+  return typeof row?.content === 'string' ? row.content : null
 }
 
 /**

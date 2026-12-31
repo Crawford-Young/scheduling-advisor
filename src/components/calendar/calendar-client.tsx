@@ -44,9 +44,11 @@ import {
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { scopeSharing } from '@/components/calendar/scope-sharing'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
+import { FollowCalendar, useCalendarReturn } from '@/components/calendar/use-calendar-return'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
 import { ownDaysOf } from '@/components/calendar/own-days'
+import { focusFell } from '@/components/events/focus-fell'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -140,6 +142,8 @@ import { clockTime } from '@/lib/time-of-day'
 import { localDayKeys, localWeekday, zonedWallClock } from '@/lib/series-generation'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 import { SeriesPopoverRow } from '@/components/calendar/series-popover-row'
+
+const SAVED_NOTE = 'Event saved.'
 
 /** "All in series" refusals toasted as they are, instead of the generic failure. */
 const SERIES_REFUSALS: readonly string[] = [
@@ -865,7 +869,9 @@ export function CalendarClient({
   const isClient = useIsClient()
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
-  const fixed = useFixedConfirm()
+  const calendarReturn = useCalendarReturn()
+  const { restore: restoreCalendarFocus } = calendarReturn
+  const fixed = useFixedConfirm(restoreCalendarFocus)
   // An all-day chip opens the edit dialog from code, with no Radix Trigger to
   // hand focus back to (WCAG 2.4.3, #258): the chip is remembered as it is
   // pressed and refocused once the dialog has closed, saved or not.
@@ -877,11 +883,13 @@ export function CalendarClient({
     if (editTarget !== null) return
     if (editOpenedByLink.current) focusAddButton()
     else restoreEditOpener()
+    // The quick form's own Edit is gone by now: back to the event it was on.
+    restoreCalendarFocus()
     editOpenedByLink.current = false
-  }, [editTarget, restoreEditOpener])
+  }, [editTarget, restoreEditOpener, restoreCalendarFocus])
   // "This event / All in series" (cybond-specs#26 part 2): asked when a single
   // move/resize or an edit Save changes one occurrence of a series.
-  const seriesScope = useSeriesScope()
+  const seriesScope = useSeriesScope(restoreCalendarFocus)
   const editedPlans = useEditedPlansConfirm(use24h)
   // Memoized on the persisted rows and their plan lines, which arrive together:
   // MonthCalendarView re-seeds whenever this array's identity changes, so it
@@ -967,6 +975,8 @@ export function CalendarClient({
     settle: (result: T) => void,
     keepDraft?: () => void,
   ): void {
+    // The last "saved" is not about this save.
+    calendarReturn.announce('')
     startTransition(async () => {
       const result = await save().catch(noticeUnconfirmed)
       if (result === NOTICED || result === UNCONFIRMED) {
@@ -991,7 +1001,10 @@ export function CalendarClient({
     persist(
       () => sendTry(form, kind, save),
       (result) => {
-        if (!('error' in result)) return
+        if (!('error' in result)) {
+          calendarReturn.announce(SAVED_NOTE)
+          return
+        }
         noticeNotCreated(result, form, failure, use24h)
         keepDraft()
       },
@@ -1448,11 +1461,16 @@ export function CalendarClient({
   }
 
   function deleteNow(target: LibraryCalendarEvent): void {
+    const refused = calendarReturn.holdDeleted()
     persist(
       () => deleteEvent({ id: target.id }),
       (result) => {
-        if ('error' in result) toast.error('Could not delete event')
+        if (!('error' in result)) return calendarReturn.announce(`Deleted ${target.title}.`)
+        toast.error('Could not delete event')
+        refused()
       },
+      // No answer: the event is drawn again too.
+      () => refused(true),
     )
   }
 
@@ -1666,6 +1684,7 @@ export function CalendarClient({
           }),
         (result) => {
           if ('error' in result) toast.error('Could not create events — calendar restored')
+          else calendarReturn.announce(SAVED_NOTE)
         },
       )
       return
@@ -1736,7 +1755,10 @@ export function CalendarClient({
   }
 
   function openNewEvent(): void {
-    setOpenedFromTemplate(false)
+    // The `c` shortcut: the closed form returns to whatever had focus.
+    const nothing = focusFell()
+    dialogReturnFocus.current = nothing ? null : (document.activeElement as HTMLElement)
+    setOpenedFromTemplate(nothing)
     setNewEventDefaults(newEventValues())
   }
 
@@ -1757,8 +1779,8 @@ export function CalendarClient({
     dialogReturnFocus.current = addTrigger.current
     setNewEventDefaults(values)
   }
-  // A form a template link opened has no element to go back to, and focus would
-  // fall to the page: it goes to the visible Add button.
+  // A form opened by a template link, or by `c` with nothing focused, has no
+  // element to go back to, and focus would fall: it goes to the visible Add button.
   const [openedFromTemplate, setOpenedFromTemplate] = useState(false)
   React.useEffect(() => {
     if (newEventDefaults !== null) return
@@ -1877,6 +1899,7 @@ export function CalendarClient({
           place={`${nav.view}|${nav.anchor.toDateString()}`}
           drop={setDuplicate}
         />
+        <FollowCalendar follow={calendarReturn.follow} view={nav.view} anchor={nav.anchor} />
         {renderGrid(nav)}
       </>
     )
@@ -1959,7 +1982,12 @@ export function CalendarClient({
               <SelectionToolbar
                 ctx={ctx}
                 confirmFixed={fixed.confirm}
-                onChanged={refreshAndResync}
+                onChanged={() => {
+                  // Only a saved line: a delete has just said its own.
+                  calendarReturn.retract(SAVED_NOTE)
+                  refreshAndResync()
+                }}
+                onDeleted={calendarReturn.eventsDeleted}
                 ownDays={ownDays}
               />
             )}
@@ -2037,7 +2065,7 @@ export function CalendarClient({
         <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
           Event
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults())}>
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults(dayWindows))}>
           Habit
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -2064,6 +2092,12 @@ export function CalendarClient({
 
   return (
     <>
+      {/* First: the page's column spaces every child but the last, so a hidden
+          line placed last would push the calendar taller. It has no status role,
+          which the page's own lines have, and says saves and deletes. */}
+      <p aria-live="polite" data-saved-announcer="" className="sr-only">
+        {calendarReturn.announcement}
+      </p>
       {/* The first-run cue: a row of its own, 16px over the header (which
           holds every control, #803), only while the calendar is empty. It
           reads the persisted `events` prop, so an optimistic drag-create
@@ -2169,11 +2203,18 @@ export function CalendarClient({
       )}
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={handleDeleteOpenChange}>
-        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogContent
+          className={DIALOG_GUTTER_CLASS}
+          onCloseAutoFocus={calendarReturn.onCloseAutoFocus}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Delete event</AlertDialogTitle>
             <AlertDialogDescription>
-              {`Delete "${deleteTarget?.title ?? ''}"? This removes the event.`}
+              {`Delete "${deleteTarget?.title ?? ''}"? ${
+                events.find((e) => e.id === deleteTarget?.id)?.seriesId == null
+                  ? 'This removes the event.'
+                  : 'This event repeats. Only this one is deleted.'
+              }`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

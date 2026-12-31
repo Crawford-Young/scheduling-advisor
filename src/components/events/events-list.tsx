@@ -179,7 +179,7 @@ const PAST_SKELETON_ROWS = [1, 2, 3]
 interface GroupSectionProps
   extends
     Omit<EventsListProps, 'groups' | 'view' | 'openSeries'>,
-    Pick<EntryDisplayProps, 'onCompleteSaved'> {
+    Pick<EntryDisplayProps, 'onCompleteSaved' | 'onDeleted'> {
   readonly group: GroupKey
   readonly data: EventRowGroup
   readonly open: boolean
@@ -203,6 +203,7 @@ function GroupSection({
   shareDetailsByDefault,
   timeZone,
   onCompleteSaved,
+  onDeleted,
 }: GroupSectionProps): React.JSX.Element {
   const id = React.useId()
   const headingId = `${id}-heading`
@@ -272,6 +273,7 @@ function GroupSection({
                 shareDetailsByDefault={shareDetailsByDefault}
                 timeZone={timeZone}
                 onCompleteSaved={onCompleteSaved}
+                onDeleted={onDeleted}
               />
             ))}
           </ul>
@@ -336,6 +338,8 @@ function JumpChips({ groups, view, pastOpen, onJump }: JumpChipsProps): React.JS
   )
 }
 
+const NO_MATCH_ANNOUNCEMENT = 'No events match.'
+
 interface NoResultsProps {
   readonly view: EventsView
 }
@@ -395,7 +399,8 @@ export function EventsList({
   const listRef = React.useRef<HTMLDivElement>(null)
 
   useViewLanded(view)
-  const { announcement, completeSaved } = useCompletedFocus(groups, listRef)
+  const filters = JSON.stringify([view.q, view.type, view.tracking])
+  const { announcement, completeSaved, deleted } = useCompletedFocus(groups, listRef, filters)
 
   React.useEffect(() => {
     if (!scrollToPastRows.current) return
@@ -420,18 +425,7 @@ export function EventsList({
     return () => window.removeEventListener('popstate', travelled)
   }, [])
 
-  if (groups.upcoming.count + groups.recurring.count + groups.past.count === 0) {
-    return hasActiveFilters(view) ? (
-      <NoResults view={view} />
-    ) : (
-      <EmptyPanel
-        icon={CalendarRange}
-        title="No events yet"
-        description="Add a habit or ask Cy to plan your week."
-        action={<OpenChatButton label="Plan with Cy" />}
-      />
-    )
-  }
+  const isEmpty = groups.upcoming.count + groups.recurring.count + groups.past.count === 0
 
   const showPast = (past: boolean, hash?: string): void => {
     startTransition(() => {
@@ -482,14 +476,36 @@ export function EventsList({
     timeZone,
     seriesEventsFor,
     onCompleteSaved: completeSaved,
+    onDeleted: deleted,
   }
 
+  // One root for both states, so the live region outlives the last row's delete.
   return (
-    <div ref={listRef} className="space-y-6">
-      <p role="status" className="sr-only">
+    <div ref={listRef} className={cn(!isEmpty && 'space-y-6')}>
+      {/* The page's one live line, mounted in both states. */}
+      <p role="status" data-no-match-announcer="" className="sr-only">
         {announcement}
+        {isEmpty && hasActiveFilters(view) && (
+          // A new node for each search, so a second empty one is read out too.
+          <span key={filters}>{NO_MATCH_ANNOUNCEMENT}</span>
+        )}
       </p>
-      <JumpChips groups={groups} view={view} pastOpen={pastOpen} onJump={jumpTo} />
+      {isEmpty && (
+        // Focusable from script only: where focus goes when a delete empties the list.
+        <div data-events-empty="" tabIndex={-1} className="outline-none">
+          {hasActiveFilters(view) ? (
+            <NoResults view={view} />
+          ) : (
+            <EmptyPanel
+              icon={CalendarRange}
+              title="No events yet"
+              description="Add a habit or ask Cy to plan your week."
+              action={<OpenChatButton label="Plan with Cy" />}
+            />
+          )}
+        </div>
+      )}
+      {!isEmpty && <JumpChips groups={groups} view={view} pastOpen={pastOpen} onJump={jumpTo} />}
       {(['recurring', 'upcoming'] as const).map(
         (group) =>
           groups[group].count > 0 && (

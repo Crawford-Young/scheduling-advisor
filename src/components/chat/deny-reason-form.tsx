@@ -7,6 +7,8 @@ export interface DenyReasonFormProps {
   readonly onReasonChange: (reason: string) => void
   readonly onCancel: () => void
   readonly onSend: () => void
+  /** Deny was pressed from the keyboard. A tap would open the phone's keyboard. */
+  readonly takesFocus: boolean
   /** Holds both buttons, and Enter with them, while an answer is on its way. */
   readonly disabled?: boolean
 }
@@ -21,6 +23,7 @@ export function DenyReasonForm({
   onReasonChange,
   onCancel,
   onSend,
+  takesFocus,
   disabled = false,
 }: DenyReasonFormProps): React.JSX.Element {
   return (
@@ -32,6 +35,8 @@ export function DenyReasonForm({
       }}
     >
       <Input
+        // Focus goes to the question, and Cancel hands it back to Deny.
+        autoFocus={takesFocus}
         value={reason}
         onChange={(e) => onReasonChange(e.target.value)}
         placeholder="Why not? (optional)"

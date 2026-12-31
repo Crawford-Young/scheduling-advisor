@@ -18,6 +18,8 @@ export interface CardSaveState {
   readonly saved?: boolean
   /** What the landed write answered, for a drawing that didn't make it. */
   readonly data?: unknown
+  /** A press had no answer, so what it sent may be stored. */
+  readonly unanswered?: boolean
   readonly failure?: CardFailure | undefined
 }
 
