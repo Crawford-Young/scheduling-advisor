@@ -63,6 +63,8 @@ const CHOICES: AddChoices = {
 const NOTHING: AddChoices = { events: [], series: CHOICES.series }
 
 beforeEach(() => {
+  // Starts in this year name no year.
+  vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'))
   vi.resetAllMocks()
   vi.mocked(addToSeries).mockResolvedValue({
     data: { mergeId: MERGE_ID, seriesId: RUN, count: 1 },
@@ -71,6 +73,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   document.documentElement.className = ''
   cleanup()
 })

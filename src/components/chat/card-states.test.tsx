@@ -18,6 +18,7 @@ import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { logMeasureEntry } from '@/server/actions/measures'
 import { saveWalkCheckIn, saveWalkPlanChange } from '@/server/actions/session-walk'
+import { NOTHING_SAVED } from '@/lib/refusals'
 
 vi.mock('@/server/actions/day-events', () => ({
   getDayEvents: vi.fn(async () => ({ data: [] })),
@@ -253,12 +254,14 @@ describe('a measure card', () => {
     gone(/^Retry/)
   })
 
-  it.each(['Failed to save entry', 'Too many requests', 'Unauthorized'])(
+  it.each([NOTHING_SAVED, 'Too many requests', 'Unauthorized'])(
     'still offers Retry after "%s"',
     async (error) => {
       vi.mocked(logMeasureEntry).mockResolvedValue({ error })
       render(<MeasureProposalCard proposal={proposal} />)
       await press(/^Confirm/)
+      expect(screen.getByRole('alert')).toHaveTextContent(error)
+      expect(screen.getByRole('alert')).not.toHaveTextContent(/won't help/i)
       expect(button(/^Retry/)).toBeEnabled()
     },
   )

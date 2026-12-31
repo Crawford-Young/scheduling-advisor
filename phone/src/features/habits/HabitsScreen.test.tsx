@@ -180,11 +180,11 @@ describe('HabitsScreen', () => {
     [{ status: 'ready', stale: 'failed' }, 'Could not refresh. Loaded at 4:52 PM.'],
     [{ status: 'error', habits: null, stale: 'failed' }, 'Your habits did not load.'],
   ] as const)('says %o out loud', async (over, text) => {
-    const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions')
     say.mockClear()
     await renderScreen(over)
 
-    expect(say).toHaveBeenCalledWith(text)
+    expect(say).toHaveBeenCalledWith(text, { queue: true })
   })
 
   it('refreshes on a pull', async () => {

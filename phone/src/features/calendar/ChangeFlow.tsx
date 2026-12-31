@@ -81,8 +81,6 @@ export interface ChangeAnswers {
   /** The next change may be asked for right here. */
   readonly onSaved?: (event: EventDetail) => void
   readonly onDeleted?: () => void
-  /** Nothing was written, and the event is this now. The stage says so too. */
-  readonly onChangedElsewhere?: (event: EventDetail) => void
   /** Takes the place of the `unknown` stage. */
   readonly onUnknown?: () => void
 }
@@ -141,7 +139,6 @@ export function useChangeQuestions(answers: ChangeAnswers): ChangeQuestions {
       answers.onDeleted?.()
     } else if (answer.outcome === 'changed_elsewhere') {
       setStage({ name: 'changed_elsewhere', event: answer.event })
-      answers.onChangedElsewhere?.(answer.event)
     } else if (answer.outcome === 'refused') {
       setStage({ name: 'refused', text: refusalText(answer.code, action) })
     } else if (answers.onUnknown !== undefined) {

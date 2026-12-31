@@ -9,7 +9,7 @@
 // (`logCheckInMeasures`). The action reads its check-ins' times before the
 // save (`readCheckInTimes`); when the event moved, the save gives the check-in
 // the new start, and `restampCheckInEntries` moves the values still on the old
-// time with it. A value whose day the owner edited by hand (updateMeasureEntry
+// time with it. A value whose day the owner edited by hand (saveMeasureEntryChanges
 // restamps it) no longer carries the old time, so it stays. A day the values
 // could not be logged on (the future, or past the backfill window) keeps the
 // old one.

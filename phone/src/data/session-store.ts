@@ -133,7 +133,7 @@ export function createSessionStore(
       const kept = await store.getItem(KEY).catch(() => null)
       if (get().mode !== 'starting') return
       const app = thisPhone()
-      const found = (await app?.auth.session.restore()) ?? 'signed_out'
+      const found = app === null ? 'signed_out' : await app.auth.session.restore()
       if (get().mode !== 'starting') return
       if (found === 'signed_in') {
         set({ mode: 'signed-in' })

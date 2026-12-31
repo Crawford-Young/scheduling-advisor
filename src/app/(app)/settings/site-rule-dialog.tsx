@@ -2,6 +2,8 @@
 import * as React from 'react'
 import { X } from 'lucide-react'
 import { Button, FormDialog, Input, Label } from '@/lib/ui'
+import { UnsureSave } from '@/components/forms/unsure-save'
+import { mayBeStored } from '@/lib/may-be-stored'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -19,8 +21,16 @@ import {
 // refusal lands on its field; the save itself is handed in.
 
 const SAVE_FAILURE = 'Could not save. Try again.'
+/** Save while a save may or may not be stored: reachable and named, but it sends nothing. */
+const UNSURE_SAVE_CLASS =
+  'aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-primary'
 /** Refusals with no field of their own whose message is meant for the person. */
-const SHOWN_CODES: ReadonlySet<SiteRuleErrorCode> = new Set(['invalid', 'not_found', 'cap'])
+const SHOWN_CODES: ReadonlySet<SiteRuleErrorCode> = new Set([
+  'invalid',
+  'not_found',
+  'cap',
+  'unsaved',
+])
 
 interface SiteRuleDialogProps {
   readonly open: boolean
@@ -30,6 +40,10 @@ interface SiteRuleDialogProps {
   /** Titles of the person's own series, offered while typing. */
   readonly seriesTitles: readonly string[]
   readonly onSave: (fields: SiteRuleFields) => Promise<SaveSiteRuleResult>
+  /** What is typed here may or may not be stored: Save sends nothing until a reload. */
+  readonly unsure: boolean
+  /** Called when a save got no clear answer. */
+  readonly onUnsure: () => void
   /** Called with the stored rule once a save succeeds. */
   readonly onSaved: (rule: SiteRule) => void
 }
@@ -40,6 +54,8 @@ export function SiteRuleDialog({
   rule,
   seriesTitles,
   onSave,
+  unsure,
+  onUnsure,
   onSaved,
 }: SiteRuleDialogProps): React.JSX.Element {
   const baseId = React.useId()
@@ -63,7 +79,7 @@ export function SiteRuleDialog({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
-    if (pendingRef.current) return
+    if (pendingRef.current || unsure) return
     setFormError(null)
     const parsed = siteDomainSchema.safeParse(site)
     if (!parsed.success) {
@@ -81,12 +97,14 @@ export function SiteRuleDialog({
     setPending(true)
     try {
       const result = await onSave({ site, titles: added.titles })
-      // Handed on even when the dialog closed meanwhile: the rule is saved, and the list decides.
+      // Handed on even when the section closed the dialog meanwhile: the rule is saved.
       if ('data' in result) onSaved(result.data)
       else if (result.code === 'duplicate') refuseSite(result.error)
+      else if (result.code === 'failed') onUnsure()
       else setFormError(SHOWN_CODES.has(result.code) ? result.error : SAVE_FAILURE)
     } catch (error) {
-      if (!noticeActionError(error)) setFormError(SAVE_FAILURE)
+      noticeActionError(error)
+      if (mayBeStored(error)) onUnsure()
     }
     pendingRef.current = false
     setPending(false)
@@ -95,13 +113,30 @@ export function SiteRuleDialog({
   return (
     <FormDialog
       open={open}
-      onOpenChange={onOpenChange}
+      // A save in flight holds it open, so its answer always has a place to show.
+      onOpenChange={(next) => {
+        if (!pending) onOpenChange(next)
+      }}
       onSubmit={(event) => void handleSubmit(event)}
       title={rule === null ? 'Add site' : 'Edit site'}
       description="The whole site is blocked, with everything under it."
       isPending={pending}
-      submitLabel="Save site"
-      pendingLabel="Saving…"
+      footer={({ formId, isPending, close }) => (
+        <>
+          <Button type="button" variant="outline" disabled={isPending} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            disabled={isPending}
+            aria-disabled={unsure}
+            className={UNSURE_SAVE_CLASS}
+          >
+            {isPending ? 'Saving…' : 'Save site'}
+          </Button>
+        </>
+      )}
       // The library's footer buttons are 40px tall: 44px here, like every other target.
       className={`${DIALOG_GUTTER_CLASS} [&_button]:min-h-11`}
     >
@@ -142,9 +177,13 @@ export function SiteRuleDialog({
           error={titleError}
           onError={setTitleError}
         />
-        <p role="alert" className="text-destructive-text text-sm empty:hidden">
-          {formError}
-        </p>
+        {unsure ? (
+          <UnsureSave />
+        ) : (
+          <p role="alert" className="text-destructive-text text-sm empty:hidden">
+            {formError}
+          </p>
+        )}
       </div>
     </FormDialog>
   )

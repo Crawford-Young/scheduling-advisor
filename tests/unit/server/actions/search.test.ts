@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockOrderBy = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockLimit }))
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
+// `as` names the events subquery: its columns stand for themselves.
+const mockAs = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ startAt: 'matches.startAt', place: 'matches.place' }),
+)
+const mockSqlAs = vi.hoisted(() => vi.fn().mockReturnValue('place'))
+const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy, as: mockAs }))
 const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 const mockSearchUsers = vi.hoisted(() => vi.fn())
@@ -22,6 +27,7 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     endAt: 'events.endAt',
     allDay: 'events.allDay',
+    seriesId: 'events.seriesId',
   },
   eventSeries: {
     id: 'eventSeries.id',
@@ -51,7 +57,12 @@ vi.mock('drizzle-orm', () => ({
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
   desc: vi.fn((col: unknown) => ({ op: 'desc', col })),
-  sql: vi.fn((strings: TemplateStringsArray, ...vals: unknown[]) => ({ op: 'sql', strings, vals })),
+  sql: vi.fn((strings: TemplateStringsArray, ...vals: unknown[]) => ({
+    op: 'sql',
+    strings,
+    vals,
+    as: mockSqlAs,
+  })),
 }))
 vi.mock('@/server/queries/profile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/queries/profile')>()),

@@ -140,6 +140,7 @@ export function seriesTableRow(
     series: seriesActionsRow(),
     nextStartIso: '2026-12-09T07:00:00.000Z',
     nextAllDayEndIso: null,
+    zoneNote: null,
     completedThisWeek: 2,
     streak: 4,
     upcomingCount: 12,

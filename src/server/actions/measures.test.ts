@@ -69,11 +69,13 @@ vi.mock('@/db/schema', () => ({
     userId: 'measureEntries.userId',
     measureId: 'measureEntries.measureId',
     localDate: 'measureEntries.localDate',
+    occurredAt: 'measureEntries.occurredAt',
   },
 }))
 vi.mock('drizzle-orm', () => ({
   and: (...args: unknown[]) => ({ and: args }),
   eq: (col: unknown, val: unknown) => ({ eq: [col, val] }),
+  sql: (text: readonly string[], ...params: unknown[]) => ({ sql: text.join('?'), params }),
 }))
 
 import { auth } from '@/auth'
@@ -83,8 +85,14 @@ import { revalidatePath } from 'next/cache'
 import { db } from '@/db'
 import { deleteUnusedMeasure } from '@/server/goal-writes'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { NOTHING_SAVED } from '@/lib/refusals'
 import { BACKFILL_ERROR, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
-import { deleteMeasure, deleteMeasureEntry, logMeasureEntry, updateMeasureEntry } from './measures'
+import {
+  deleteMeasure,
+  deleteMeasureEntry,
+  logMeasureEntry,
+  saveMeasureEntryChanges,
+} from './measures'
 
 const USER = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -223,114 +231,110 @@ describe('logMeasureEntry', () => {
           throw new Error('db down')
         }),
     ],
-  ])('answers an error instead of throwing when %s fails', async (_name, arrange) => {
+  ])('says nothing was saved when %s fails before the write', async (_name, arrange) => {
     arrange()
-    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Failed to save entry' })
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: NOTHING_SAVED })
     expect(logger.error).toHaveBeenCalled()
     expect(m.values).not.toHaveBeenCalled()
   })
 })
 
-describe('updateMeasureEntry', () => {
-  const EDIT = { id: ENTRY_ID, value: 165, unit: 'lb', date: TODAY }
+describe('saveMeasureEntryChanges', () => {
+  const EDIT = { id: ENTRY_ID, value: { amount: 165, unit: 'lb' } }
+  const KG = 165 * 0.45359237
+  /** The order within the day: kept while the entry is on `date`, else `at`. */
+  const restamped = (date: string, at: string): unknown => ({
+    sql: 'case when ? = ? then ? else ?::timestamptz end',
+    params: ['measureEntries.localDate', date, 'measureEntries.occurredAt', at],
+  })
   const OWNED = {
     and: [{ eq: ['measureEntries.id', ENTRY_ID] }, { eq: ['measureEntries.userId', USER] }],
   }
 
   beforeEach(() => {
-    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'mass' }]
+    m.measureRows = [{ localDate: TODAY, dimension: 'mass' }]
   })
 
   it('refuses a signed-out caller and a rate-limited one before any read', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Unauthorized' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'Unauthorized' })
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Too many requests' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'Too many requests' })
     expect(m.selectWhere).not.toHaveBeenCalled()
   })
 
   it('reads the entry with its measure by id AND user, then updates by id AND user', async () => {
-    expect(await updateMeasureEntry({ ...EDIT, note: 'new scale' })).toEqual({
-      data: { id: ENTRY_ID },
-    })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ data: { id: ENTRY_ID } })
     expect(m.joinOn).toHaveBeenCalledWith({ eq: ['measures.id', 'measureEntries.measureId'] })
     expect(m.selectWhere).toHaveBeenCalledWith(OWNED)
-    expect(m.updateWhere).toHaveBeenCalledWith(OWNED)
-    // Same day: the entry keeps its place within the day.
-    expect(m.set).toHaveBeenCalledWith({
-      value: 165 * 0.45359237,
-      localDate: TODAY,
-      note: 'new scale',
-      updatedAt: NOW,
-    })
+    expect(m.updateWhere).toHaveBeenCalledWith({ and: [OWNED, undefined] })
     expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
   })
 
-  it('restamps a moved entry at 12:00 in the viewer zone and clears an omitted note', async () => {
-    await updateMeasureEntry({ ...EDIT, date: '2026-12-01' })
-    expect(m.set).toHaveBeenCalledWith({
-      value: 165 * 0.45359237,
-      localDate: '2026-12-01',
-      occurredAt: new Date('2026-12-01T17:00:00Z'),
-      note: null,
-      updatedAt: NOW,
-    })
+  it.each([
+    ['the value', { value: { amount: 165, unit: 'lb' } }, { value: KG }],
+    ['the note', { note: ' new scale ' }, { note: 'new scale' }],
+    ['a note taken off', { note: '' }, { note: null }],
+    [
+      'the day',
+      { date: '2026-12-01' },
+      { localDate: '2026-12-01', occurredAt: restamped('2026-12-01', '2026-12-01T17:00:00.000Z') },
+    ],
+    [
+      'today',
+      { date: TODAY },
+      { localDate: TODAY, occurredAt: restamped(TODAY, NOW.toISOString()) },
+    ],
+  ])('writes %s and names no other field', async (_name, change, written) => {
+    await saveMeasureEntryChanges({ id: ENTRY_ID, ...change })
+    const set = m.set.mock.calls[0]![0] as Record<string, unknown>
+    // Drizzle writes no key that is undefined.
+    const named = Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined))
+    expect(named).toEqual({ ...written, updatedAt: NOW })
   })
 
-  it('restamps an entry moved onto today at now', async () => {
-    m.measureRows = [{ measureId: MEASURE_ID, localDate: '2026-12-01', dimension: 'mass' }]
-    await updateMeasureEntry(EDIT)
-    expect(m.set).toHaveBeenCalledWith(expect.objectContaining({ occurredAt: NOW }))
+  it('writes nothing when nothing was changed', async () => {
+    expect(await saveMeasureEntryChanges({ id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
+    expect(m.set).not.toHaveBeenCalled()
   })
 
   it('refuses a future day and one past the backfill window, from the server’s today', async () => {
-    expect(await updateMeasureEntry({ ...EDIT, date: '2026-12-08' })).toEqual({
+    expect(await saveMeasureEntryChanges({ id: ENTRY_ID, date: '2026-12-08' })).toEqual({
       error: FUTURE_ENTRY_ERROR,
     })
-    expect(await updateMeasureEntry({ ...EDIT, date: '2025-12-06' })).toEqual({
+    expect(await saveMeasureEntryChanges({ id: ENTRY_ID, date: '2025-12-06' })).toEqual({
       error: BACKFILL_ERROR,
     })
     expect(m.set).not.toHaveBeenCalled()
   })
 
-  it('saves an entry kept on its own day even when that day is past the backfill window', async () => {
-    // The window bounds a day the caller picks; an old entry's value or note stays editable.
+  it('judges a day past the window by the day stored as it is written', async () => {
     const OLD_DAY = '2025-11-01'
-    m.measureRows = [{ measureId: MEASURE_ID, localDate: OLD_DAY, dimension: 'mass' }]
-    expect(await updateMeasureEntry({ ...EDIT, date: OLD_DAY, note: 'fixed' })).toEqual({
-      data: { id: ENTRY_ID },
+    m.measureRows = [{ localDate: OLD_DAY, dimension: 'mass' }]
+    const back = { id: ENTRY_ID, date: OLD_DAY }
+    expect(await saveMeasureEntryChanges(back)).toEqual({ data: { id: ENTRY_ID } })
+    expect(m.updateWhere).toHaveBeenCalledWith({
+      and: [OWNED, { eq: ['measureEntries.localDate', OLD_DAY] }],
     })
-    expect(m.set).toHaveBeenCalledWith({
-      value: 165 * 0.45359237,
-      localDate: OLD_DAY,
-      note: 'fixed',
-      updatedAt: NOW,
-    })
-    // Moved to another day past the window, it is still refused.
-    m.set.mockClear()
-    expect(await updateMeasureEntry({ ...EDIT, date: '2025-10-31' })).toEqual({
-      error: BACKFILL_ERROR,
-    })
-    expect(m.set).not.toHaveBeenCalled()
+    // Moved to another day between the read and the write.
+    m.returning.mockResolvedValueOnce([])
+    expect(await saveMeasureEntryChanges(back)).toEqual({ error: BACKFILL_ERROR })
   })
 
-  it('rejects a userId key, an entry that is not the caller’s and a mismatched measure', async () => {
-    expect(await updateMeasureEntry({ ...EDIT, userId: 'someone' })).toHaveProperty('error')
+  it('refuses a userId key, an older page’s whole entry and one that is not the caller’s', async () => {
+    expect(await saveMeasureEntryChanges({ ...EDIT, userId: 'someone' })).toHaveProperty('error')
     expect(
-      await updateMeasureEntry({ ...EDIT, measureId: '22222222-2222-4222-8222-222222222222' }),
-    ).toEqual({ error: 'Entry not found' })
+      await saveMeasureEntryChanges({ id: ENTRY_ID, ...ENTRY, note: 'as it was' }),
+    ).toHaveProperty('error')
+    expect(m.selectWhere).not.toHaveBeenCalled()
     m.measureRows = []
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Entry not found' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'Entry not found' })
     expect(m.set).not.toHaveBeenCalled()
-    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'mass' }]
-    expect(await updateMeasureEntry({ ...EDIT, measureId: MEASURE_ID })).toEqual({
-      data: { id: ENTRY_ID },
-    })
   })
 
   it('refuses a unit that does not fit the entry’s measure', async () => {
-    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'count' }]
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'This measure takes no unit' })
+    m.measureRows = [{ localDate: TODAY, dimension: 'count' }]
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'This measure takes no unit' })
     expect(m.set).not.toHaveBeenCalled()
   })
 
@@ -338,15 +342,15 @@ describe('updateMeasureEntry', () => {
     vi.mocked(revalidatePath).mockImplementationOnce(() => {
       throw new Error('cache down')
     })
-    expect(await updateMeasureEntry({ ...ENTRY, id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ data: { id: ENTRY_ID } })
     expect(logger.error).toHaveBeenCalled()
   })
 
   it('reports an entry gone before the write, and logs a failed write', async () => {
     m.returning.mockResolvedValueOnce([])
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Entry not found' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'Entry not found' })
     m.returning.mockRejectedValueOnce(new Error('db down'))
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Failed to save entry' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: 'Failed to save entry' })
     expect(logger.error).toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
@@ -364,18 +368,18 @@ describe('updateMeasureEntry', () => {
           throw new Error('db down')
         }),
     ],
-  ])('answers an error instead of throwing when %s fails', async (_name, arrange) => {
+  ])('says nothing was saved when %s fails before the write', async (_name, arrange) => {
     arrange()
-    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Failed to save entry' })
+    expect(await saveMeasureEntryChanges(EDIT)).toEqual({ error: NOTHING_SAVED })
     expect(logger.error).toHaveBeenCalled()
     expect(m.set).not.toHaveBeenCalled()
   })
 })
 
 describe('deleteMeasureEntry', () => {
-  it('answers an error instead of throwing when auth fails', async () => {
+  it('says nothing was saved when auth fails before the delete', async () => {
     vi.mocked(auth).mockRejectedValueOnce(new Error('auth down'))
-    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Failed to delete entry' })
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: NOTHING_SAVED })
     expect(logger.error).toHaveBeenCalled()
     expect(m.deleteWhere).not.toHaveBeenCalled()
   })

@@ -88,7 +88,13 @@ function card(): HTMLElement {
   return screen.getByRole('listitem')
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 beforeEach(() => {
+  // Starts in this year name no year.
+  vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'))
   vi.clearAllMocks()
   seriesActions.args = []
   eventActions.completeLabel = 'Mark complete'
@@ -115,7 +121,7 @@ describe('EventCard — a series', () => {
       }),
       'America/Los_Angeles',
     )
-    expect(card()).toHaveTextContent('Next Jan 5 · All day')
+    expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
     expect(card()).not.toHaveTextContent('Jan 4')
   })
 
@@ -144,6 +150,25 @@ describe('EventCard — a series', () => {
   it('ends the pattern line with the end date when the series has one', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ until: '2026-08-01T12:00:00.000Z' }) }))
     expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
+  })
+
+  it('names the clock its times are on when that is not the viewer’s', () => {
+    renderCard(seriesTableRow({ zoneNote: 'Los Angeles time' }))
+    expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
+  })
+
+  it('names that clock last under a series that lists several times', () => {
+    renderCard(
+      seriesTableRow({
+        zoneNote: 'Los Angeles time',
+        series: seriesActionsRow({
+          slots: [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }],
+        }),
+      }),
+    )
+    const days = screen.getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    const pieces = [...days.parentElement!.parentElement!.querySelectorAll('li')]
+    expect(pieces.at(-1)).toHaveTextContent(/^Los Angeles time$/)
   })
 
   // sa#1173: several times or per-day variants read as short separate pieces.
@@ -623,5 +648,25 @@ describe('EventCard — times in the viewer zone', () => {
       </ul>,
     )
     expect(card()).toHaveTextContent('One-off · Dec 10, 00:00')
+  })
+
+  it('names the year of a start in another year, as the viewer’s zone counts it', () => {
+    // 15:00Z on Dec 31 is already Jan 1, 2027 in Tokyo; 14:59Z is still 2026.
+    const row = (start: string): React.JSX.Element => (
+      <ul>
+        <EventCard
+          row={eventTableRow({ event: eventActionsRow({ startAt: start }) })}
+          use24h
+          shareDetailsByDefault
+          timeZone={TOKYO}
+        />
+      </ul>
+    )
+    const { rerender } = render(row('2026-12-31T15:00:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Jan 1, 2027, 00:00')
+    rerender(row('2026-12-31T14:59:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Dec 31, 23:59')
+    rerender(row('2025-03-05T04:30:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Mar 5, 2025, 13:30')
   })
 })

@@ -15,6 +15,7 @@ import { globalSearch, searchUsersGlobal } from '@/server/actions/search'
 import { noticeThen } from '@/lib/action-error-notice'
 import { filterPages, PAGE_INDEX } from '@/lib/search-pages'
 import {
+  GROUP_RESULT_LIMIT,
   SEARCH_QUERY_MIN_LENGTH,
   type HabitSearchResult,
   type EventSearchResult,
@@ -23,6 +24,7 @@ import {
 import type { UserSearchResult } from '@/server/queries/profile'
 import { startShownIn } from '@/lib/all-day-span'
 import { browserTimeZone } from '@/lib/profile-hour-window'
+import { DEFAULT_EVENTS_VIEW, eventsViewHref } from '@/lib/events-view'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { requestEventFocus } from '@/components/search/event-focus-request'
 
@@ -293,6 +295,10 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                               ? start.toLocaleDateString(undefined, {
                                   month: 'short',
                                   day: 'numeric',
+                                  year:
+                                    start.getFullYear() === new Date().getFullYear()
+                                      ? undefined
+                                      : 'numeric',
                                 })
                               : null}
                             {event.location ? ` · ${event.location}` : null}
@@ -300,6 +306,18 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                         </CommandItem>
                       )
                     })}
+                    {eventResults.length >= GROUP_RESULT_LIMIT ? (
+                      <CommandItem
+                        value="events:all"
+                        onSelect={() =>
+                          navigate(
+                            eventsViewHref({ ...DEFAULT_EVENTS_VIEW, q: query.trim(), past: true }),
+                          )
+                        }
+                      >
+                        Search titles on the Events page
+                      </CommandItem>
+                    ) : null}
                   </CommandGroup>
                 ) : null}
                 {habitResults !== null && habitResults.length > 0 ? (

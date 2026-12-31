@@ -452,3 +452,41 @@ describe('the imported flag', () => {
     expect(JSON.stringify(row)).not.toMatch(/eventIds|seriesIds|google/i)
   })
 })
+
+describe('toEventGroups — the clock a series is on', () => {
+  function zoneNoteOf(
+    timeZone: string | null,
+    weekZone: string,
+    nextStart: Date | null = new Date('2026-12-09T15:00:00.000Z'),
+    nextAllDayEnd: Date | null = null,
+  ): string | null {
+    const series = seriesRowDb({ timeZone })
+    const entry = { kind: 'series' as const, series, nextStart, nextAllDayEnd }
+    const data = tableData({ weekZone, recurring: { entries: [entry], count: 1 } })
+    const groups = toEventGroups(data, NOW, {}, NO_IMPORT)
+    const row = groups.recurring.rows[0]!
+    return row.kind === 'series' ? row.zoneNote : 'not a series'
+  }
+
+  it('names it when the viewer’s clock differs', () => {
+    expect(zoneNoteOf('America/Los_Angeles', 'Europe/Paris')).toBe('Los Angeles time')
+    expect(zoneNoteOf(null, 'Europe/Paris')).toBe('UTC time')
+  })
+
+  it('stays silent for the viewer’s own zone', () => {
+    expect(zoneNoteOf('Europe/Paris', 'Europe/Paris')).toBeNull()
+  })
+
+  it('still names it when the next session is all-day: the row prints the series’ times', () => {
+    const start = new Date('2026-12-09T08:00:00.000Z')
+    const end = new Date('2026-12-10T08:00:00.000Z')
+    expect(zoneNoteOf('America/Los_Angeles', 'Europe/Paris', start, end)).toBe('Los Angeles time')
+  })
+
+  it('compares the clocks at the next session, or now when none is ahead', () => {
+    // Phoenix and Denver share a clock in winter only.
+    const summer = new Date('2027-07-07T15:00:00.000Z')
+    expect(zoneNoteOf('America/Phoenix', 'America/Denver', summer)).toBe('Phoenix time')
+    expect(zoneNoteOf('America/Phoenix', 'America/Denver', null)).toBeNull()
+  })
+})

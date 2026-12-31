@@ -941,6 +941,63 @@ describe('Calendar fields', () => {
     })
   })
 
+  it('asks for a name when it was cleared, and sends no profile until there is one', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, '   ')
+    await save(user)
+    expect(profileActions.saveProfile).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Your name can’t be blank. Your name, bio and units aren’t saved yet.',
+    )
+
+    await user.type(name, 'Ada')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('saves another field for someone who has no name yet', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialName: '' })
+    await user.type(screen.getByLabelText('Bio'), 'Runner')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('sends no calendar setting while default Sleep is before Wake; the rest still saves', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await user.type(screen.getByLabelText('Name'), ' B')
+    await openRange(user, /^Default hours,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Default hours: pick a Sleep time after Wake, midnight at the latest. Your calendar settings aren’t saved yet.',
+    )
+
+    await openRange(user, /^Default hours,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '22{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
+      workingHoursEnd: 1320,
+    })
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
   it('describes the default hours as the ones days without an override use', () => {
     renderForm()
     const calendar = screen.getByRole('region', { name: 'Calendar' })
@@ -1123,6 +1180,30 @@ describe('Day overrides section', () => {
     const options = within(await screen.findByRole('listbox')).getAllByRole('option')
     expect(options.map((o) => o.textContent)).not.toContain('Monday')
     expect(options).toHaveLength(WEEKDAYS.length - 1)
+  })
+
+  it('sends no calendar setting while an override has Sleep before Wake, and names its day', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await addDay(user, 'Monday')
+    await openRange(user, /^Monday,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      /^Monday: pick a Sleep time after Wake/,
+    )
+
+    await openRange(user, /^Monday,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '18{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledOnce()
   })
 
   it('saves only the added day, with its edited hours', async () => {

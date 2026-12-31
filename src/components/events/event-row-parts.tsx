@@ -58,9 +58,23 @@ export interface EntryDisplayProps {
   readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
 }
 
-/** "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start. */
+function yearIn(instant: Date, timeZone: string): string {
+  return instant.toLocaleString('en-US', { year: 'numeric', timeZone })
+}
+
+/** A date names its year only when that isn't the current one. */
+function yearOption(start: Date, timeZone: string): 'numeric' | undefined {
+  return yearIn(start, timeZone) === yearIn(new Date(), timeZone) ? undefined : 'numeric'
+}
+
+/**
+ * "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start; a start
+ * in another year than now names it ("Mar 5, 2027, 1:30 PM").
+ */
 export function formatDateTime(iso: string, use24h: boolean, timeZone: string): string {
-  return new Date(iso).toLocaleString('en-US', {
+  const start = new Date(iso)
+  return start.toLocaleString('en-US', {
+    year: yearOption(start, timeZone),
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
@@ -81,7 +95,13 @@ export function formatEventStart(event: RowEvent, use24h: boolean, timeZone: str
   if (!event.allDay) return formatDateTime(event.startAt, use24h, timeZone)
   const endAt = event.endAt === null ? null : new Date(event.endAt)
   const start = startShownIn(timeZone, { startAt: new Date(event.startAt), endAt, allDay: true })
-  return `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone })} · ${ALL_DAY_LABEL}`
+  const day = start.toLocaleDateString('en-US', {
+    year: yearOption(start, timeZone),
+    month: 'short',
+    day: 'numeric',
+    timeZone,
+  })
+  return `${day} · ${ALL_DAY_LABEL}`
 }
 
 function fitPercent(completed: number, target: number): number {
@@ -162,7 +182,7 @@ export function useSeriesEntry(
   row: SeriesListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): SeriesEntry {
-  const { series } = row
+  const { series, zoneNote } = row
   const [tracked, toggleTracked] = useTrackToggle(series.title, series.tracked, (next) =>
     updateSeries({ id: series.id, tracked: next }),
   )
@@ -175,14 +195,15 @@ export function useSeriesEntry(
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
+  const timing = formatSeriesTiming(dated, use24h)
   return {
     tracked,
     toggleTracked,
     isPending,
     isCheckingDelete,
     pattern: words?.days ?? describeSeriesPattern(series),
-    timing: formatSeriesTiming(dated, use24h),
-    pieces: words?.pieces ?? [],
+    timing: zoneNote === null ? timing : `${timing} · ${zoneNote}`,
+    pieces: words === null ? [] : [...words.pieces, ...(zoneNote === null ? [] : [zoneNote])],
     openEdit,
     openDelete,
     dialogs,

@@ -5,6 +5,8 @@
 
 /** The caller has no such row (or it is someone else's). */
 export const NOT_FOUND = 'Not found'
+/** A save that failed before its write: unlike a failed write, nothing may be stored. */
+export const NOTHING_SAVED = 'Nothing was saved. Try again.'
 /**
  * What an edit or drag says to `NOT_FOUND`: the row it started from has gone
  * since. It does not say who: it can be this tab's own earlier delete.

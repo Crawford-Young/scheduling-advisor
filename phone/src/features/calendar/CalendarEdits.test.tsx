@@ -11,6 +11,7 @@ import { createDemoSource } from '@/demo/demo-source'
 import { localDateOf } from '@/pure/days'
 import type { EventDetail, Schedule, ScheduleEvent } from '@/pure/types'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { setEventToOpen, useEventToOpen } from '@/features/reminders/event-to-open'
 
 import { CalendarTab } from './CalendarTab'
 import { SIZES } from './sizes'
@@ -46,7 +47,7 @@ const NOT_SAVED = 'The move of “Swim” was not saved'
 const CHANGED = '“Swim” was changed somewhere else'
 const GONE = '“Swim” is not there any more'
 /** Past the second look at an event that was found at its old time. */
-const SECOND_LOOK = 16_500
+const SECOND_LOOK = 31_500
 
 const detailOf = (event: ScheduleEvent): EventDetail => ({
   ...event,
@@ -1103,6 +1104,116 @@ describe('a move that nobody answered', () => {
     expect(lookUps).toHaveLength(2)
   })
 
+  it('is looked at again only when the server is done, counted from the sending', async () => {
+    const answers = holdEdits()
+    await open()
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+
+    await pass(27_000)
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+    expect(source.getEvent).toHaveBeenCalledTimes(1)
+    await pass(3_000)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+  })
+
+  /** A move whose event never loads by itself again, though the lists do. */
+  async function leaveUnsure(): Promise<void> {
+    const answers = holdEdits()
+    await open()
+    source.getEvent.mockResolvedValue(OFFLINE)
+    await drag('Swim', 4)
+    await answers[0]!(OFFLINE)
+    expect(unsure()).toBeOnTheScreen()
+  }
+
+  it('is saved when lists loaded after the server is done show the new time', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    put(MOVED)
+    await refresh()
+
+    expect(unsure()).toBeNull()
+    expect(modals()).toHaveLength(0)
+    expect(standsAt('Swim', '5:00 to 6:00 PM')).toBe(true)
+    await drag('Read', 1)
+    expect(source.editEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('was not saved when lists loaded after the server is done show the old time', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    await refresh()
+
+    expect(unsure()).toBeNull()
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+    expect(screen.getByText('It is on Tuesday, January 5, 1:00 to 2:00 PM now.')).toBeOnTheScreen()
+    await press('Try again')
+    expect(source.editEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('was changed somewhere else when those lists show another time', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    put(detailOf({ ...SWIM, startAt: at('20:00'), endAt: at('21:00') }))
+    await refresh()
+
+    expect(screen.getByText(CHANGED)).toBeOnTheScreen()
+    expect(screen.getByText('It is on Tuesday, January 5, 8:00 to 9:00 PM now.')).toBeOnTheScreen()
+  })
+
+  it('is not settled by lists loaded while the server may still write', async () => {
+    await leaveUnsure()
+    await pass(5_000)
+    await refresh()
+
+    expect(unsure()).toBeOnTheScreen()
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+  })
+
+  it('stays settled when the look that was under way fails after that', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    const lookUps: ((answer: ApiResult<EventDetail>) => void)[] = []
+    source.getEvent.mockImplementation(() => new Promise((resolve) => lookUps.push(resolve)))
+    put(MOVED)
+    await refresh()
+    expect(lookUps).toHaveLength(1)
+    await act(async () => lookUps[0]!(OFFLINE))
+    await pass()
+
+    expect(unsure()).toBeNull()
+    expect(modals()).toHaveLength(0)
+  })
+
+  it('that is settled leaves the next move alone when its look fails after that', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    const lookUps: ((answer: ApiResult<EventDetail>) => void)[] = []
+    source.getEvent.mockImplementation(() => new Promise((resolve) => lookUps.push(resolve)))
+    put(MOVED)
+    await refresh()
+    await drag('Read', 4)
+    expect(standsAt('Read', '7:00 to 8:00 PM')).toBe(true)
+    await act(async () => lookUps[0]!(OFFLINE))
+
+    expect(standsAt('Read', '7:00 to 8:00 PM')).toBe(true)
+  })
+
+  it('lets an event of a reminder wait while its question is open', async () => {
+    events = [{ ...SWIM, seriesId: 'S' }, READ]
+    await open()
+    await drag('Swim', 4)
+    await act(async () => setEventToOpen(READ))
+    await pass()
+    expect(details('Read')).toBeNull()
+    expect(screen.getByText('Change this event or all in the series?')).toBeOnTheScreen()
+
+    await press('Cancel')
+    expect(details('Read')).toBeOnTheScreen()
+    expect(useEventToOpen.getState().event).toBeNull()
+  })
+
   it('is told only on the Calendar tab', async () => {
     const answers = holdEdits()
     const store = createMemoryStore()
@@ -1187,9 +1298,9 @@ describe('a move the app was closed on', () => {
     await pass(SECOND_LOOK)
     expect(source.getEvent).toHaveBeenCalledTimes(asked)
 
+    // The server is done by now, so one look is enough.
     await openLive(store)
-    await pass(SECOND_LOOK)
-    expect(source.getEvent).toHaveBeenCalledTimes(asked + 2)
+    expect(source.getEvent).toHaveBeenCalledTimes(asked + 1)
     expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
   })
 
@@ -1237,6 +1348,53 @@ describe('a move the app was closed on', () => {
     expect(keptThen).toContain(at('17:00'))
     expect(unsure()).toBeOnTheScreen()
     expect(await store.getItem(KEY)).toBe(keptThen)
+  })
+
+  it('counts the time from when it went out, not from when the phone began to keep it', async () => {
+    const answers = holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    const keep = store.setItem
+    jest.spyOn(store, 'setItem').mockImplementation(async (key, value) => {
+      if (key === KEY) await new Promise((resolve) => setTimeout(resolve, 4_000))
+      return keep(key, value)
+    })
+    await drag('Swim', 4)
+    await pass(4_000)
+    await answers[0]!(OFFLINE)
+    await pass(27_500)
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+    await pass(3_000)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+  })
+
+  it('is looked at once when the server was done long before the next start', async () => {
+    holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    await drag('Swim', 4)
+    await screen.unmount()
+    await pass(60_000)
+
+    const asked = source.getEvent.mock.calls.length
+    await openLive(store)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+    expect(source.getEvent).toHaveBeenCalledTimes(asked + 1)
+  })
+
+  it('says nothing of a move in the details while what is kept is read', async () => {
+    const store = createMemoryStore()
+    const slow: KeyValueStore = {
+      ...store,
+      getItem: (key) => (key === KEY ? new Promise(() => undefined) : store.getItem(key)),
+    }
+    await openLive(slow)
+    await press(/^Read/)
+
+    expect(details('Read')).toBeOnTheScreen()
+    expect(screen.queryByText(BUSY)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
   })
 
   it('locks the events until what is kept was read', async () => {
