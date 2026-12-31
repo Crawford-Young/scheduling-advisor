@@ -459,6 +459,7 @@ describe('the answers', () => {
     location: null,
     color: null,
     colorHex: null,
+    remindMinutesBefore: null,
     description: null,
     checkIn: null,
     hasPlan: false,

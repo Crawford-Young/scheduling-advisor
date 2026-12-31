@@ -254,9 +254,24 @@
         "timeZone": { "type": "string", "description": "An IANA time zone name: America/Chicago" },
         "massUnit": { "type": "string", "enum": ["kg", "lb"] },
         "distanceUnit": { "type": "string", "enum": ["km", "mi"] },
-        "use24h": { "type": "boolean", "description": "Whether times are shown on a 24-hour clock" }
+        "use24h": {
+          "type": "boolean",
+          "description": "Whether times are shown on a 24-hour clock"
+        },
+        "remindersEnabled": {
+          "type": "boolean",
+          "description": "Whether the person has reminders turned on; false until they turn them on. Only answered: no request changes it."
+        }
       },
-      "required": ["id", "name", "timeZone", "massUnit", "distanceUnit", "use24h"]
+      "required": [
+        "id",
+        "name",
+        "timeZone",
+        "massUnit",
+        "distanceUnit",
+        "use24h",
+        "remindersEnabled"
+      ]
     },
     "ScheduleQuery": {
       "type": "object",
@@ -326,6 +341,13 @@
           "anyOf": [{ "type": "string", "pattern": "^#[0-9a-f]{6}$" }, { "type": "null" }],
           "description": "The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour"
         },
+        "remindMinutesBefore": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ],
+          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -349,6 +371,7 @@
         "location",
         "color",
         "colorHex",
+        "remindMinutesBefore",
         "hasPlan",
         "checkIn",
         "startAt",
@@ -381,6 +404,13 @@
           "anyOf": [{ "type": "string", "pattern": "^#[0-9a-f]{6}$" }, { "type": "null" }],
           "description": "The colour of the Google calendar an imported event came from, as `#rrggbb`. When set, draw the event in it, as the web calendar does. Null on an event with a colour of its own (`color`), so the two are never both set, and on an event with no calendar colour"
         },
+        "remindMinutesBefore": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            { "type": "null" }
+          ],
+          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+        },
         "hasPlan": {
           "type": "boolean",
           "description": "Whether `GET /events/{eventId}` answers a plan"
@@ -405,6 +435,7 @@
         "location",
         "color",
         "colorHex",
+        "remindMinutesBefore",
         "hasPlan",
         "checkIn",
         "startAt",

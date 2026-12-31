@@ -14,6 +14,7 @@ import {
   profileSchema,
   saveCheckInRequestSchema,
   scheduleQuerySchema,
+  scheduleSchema,
 } from '@/lib/api-v1/contract'
 
 const TAP = '2027-01-04T15:30:00.000Z'
@@ -88,6 +89,8 @@ describe('the check-in request', () => {
     ['a moment before the first year', { ...DAY, checkedInAt: '1899-12-31T23:59:59.999Z' }],
     ['an unknown answer', { ...DAY, answer: 'maybe' }],
     ['a user id', { ...DAY, userId: 'someone' }],
+    ['a reminder lead time', { ...DAY, remindMinutesBefore: 15 }],
+    ['the reminders switch', { ...SESSION, remindersEnabled: true }],
     ['a note past the cap', { ...DAY, note: 'x'.repeat(501) }],
     ['a note with U+0000', { ...DAY, note: NUL }],
     ['a note with half a surrogate pair', { ...DAY, note: HALF_PAIR }],
@@ -152,6 +155,8 @@ describe('the create request', () => {
     ['a user id', { userId: 'someone' }],
     ['a visibility', { visibility: 'public' }],
     ['a colour as a code', { colorHex: '#0b8043' }],
+    ['a reminder lead time', { remindMinutesBefore: 15 }],
+    ['the reminders switch', { remindersEnabled: true }],
   ])('refuses %s', (_, change) => {
     expect(ask({ ...NEW_EVENT, ...change })).toBe(false)
   })
@@ -192,6 +197,8 @@ describe('the edit request', () => {
     ['a start alone for an event without a time', { startAt: SEEN.startAt, timeSeen: UNTIMED }],
     ['a blank title', { title: ' ' }],
     ['a plan', { title: 'Read', details: [] }],
+    ['a reminder lead time', { title: 'Read', remindMinutesBefore: 15 }],
+    ['the reminders switch', { title: 'Read', remindersEnabled: true }],
     ['a start before the first year', { startAt: '1899-12-31T23:59:59.999Z' }],
     [
       'times before the first year',
@@ -233,8 +240,35 @@ describe('the answers', () => {
       massUnit: 'kg',
       distanceUnit: 'km',
       use24h: false,
+      remindersEnabled: false,
     }
     expect(profileSchema.safeParse({ ...profile, later: 1 }).success).toBe(true)
+  })
+
+  it('always say whether a profile has reminders on, and take no other word for it', () => {
+    const profile = {
+      id: 'user-1',
+      name: null,
+      timeZone: 'UTC',
+      massUnit: 'kg',
+      distanceUnit: 'km',
+      use24h: false,
+    }
+    expect(profileSchema.safeParse(profile).success).toBe(false)
+    expect(profileSchema.safeParse({ ...profile, remindersEnabled: null }).success).toBe(false)
+    expect(profileSchema.safeParse({ ...profile, remindersEnabled: true }).success).toBe(true)
+  })
+
+  it.each([
+    ['none', null, true],
+    ['the start', 0, true],
+    ['ahead of it', 15, true],
+    ['after it', -1, false],
+    ['part of a minute', 1.5, false],
+    ['left out', undefined, false],
+  ])('take a reminder lead time that is %s: %s', (_, remindMinutesBefore, holds) => {
+    const lead = scheduleSchema.shape.events.element.shape.remindMinutesBefore
+    expect(lead.safeParse(remindMinutesBefore).success).toBe(holds)
   })
 
   it('always name the person a profile is of', () => {
@@ -244,6 +278,7 @@ describe('the answers', () => {
       massUnit: 'kg',
       distanceUnit: 'km',
       use24h: false,
+      remindersEnabled: false,
     }
     expect(profileSchema.safeParse(profile).success).toBe(false)
     expect(profileSchema.safeParse({ ...profile, id: '' }).success).toBe(false)
@@ -270,6 +305,7 @@ describe('the answers', () => {
         location: null,
         color: null,
         colorHex: null,
+        remindMinutesBefore: null,
         hasPlan: false,
         checkIn: null,
         plan: null,
