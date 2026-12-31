@@ -99,7 +99,12 @@ export default async function ProfilePage({
             identity={identity}
             action={
               !identity.isOwner ? (
-                <FriendButton profileUserId={identity.id} view={view} friendshipId={friendshipId} />
+                <FriendButton
+                  profileUserId={identity.id}
+                  profileName={identity.name ?? identity.username}
+                  view={view}
+                  friendshipId={friendshipId}
+                />
               ) : undefined
             }
           />
