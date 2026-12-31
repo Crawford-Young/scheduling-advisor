@@ -23,9 +23,11 @@ vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/chat-action', () => ({ confirmProposedAction: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
 vi.mock('@/server/actions/session-walk', () => ({ saveWalkCheckIn: vi.fn() }))
+vi.mock('@/lib/client-error', () => ({ reportBoundaryError: vi.fn(), sendClientError: vi.fn() }))
 vi.mock('@/lib/signed-out-notice', () => ({ noticeSignedOut: noticeSignedOutMock }))
 
 import { createEvent } from '@/server/actions/events'
+import { UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { createSeriesSchema } from '@/lib/schemas/series'
 import type { HabitProposal } from '@/lib/chat/habit-proposal'
 import { ClockSettingProvider } from './clock-setting'
@@ -414,6 +416,14 @@ describe('habit proposal card: confirm', () => {
     const other = await confirm()
     expect(other.id).toMatch(UUID)
     expect(other.id).not.toBe(one.id)
+  })
+
+  it('says the habit may be saved when the create gets no answer', async () => {
+    createSeriesMock.mockRejectedValueOnce(new Error('offline'))
+    draw()
+    await confirm()
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNCONFIRMED_NOTICE)
+    expect(screen.queryByText("Couldn't create the habit. Try again.")).not.toBeInTheDocument()
   })
 
   it('stays open when the person was signed out', async () => {

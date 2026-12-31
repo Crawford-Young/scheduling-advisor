@@ -12,14 +12,25 @@ import {
   toEventCreateInput,
   toSeriesSubmitInput,
 } from '@/components/forms/event-form-submit'
-import { createEvent } from '@/server/actions/events'
+import {
+  createEventOnce,
+  type CreateForm,
+  noticeNotCreated,
+  openCreateForm,
+  sendTry,
+} from '@/components/forms/create-once'
 import { createSeries } from '@/server/actions/series'
 import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 import { HABIT_SUGGESTIONS, PLAN_MY_WEEK_PROMPT } from '@/lib/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DayWindow } from '@/lib/calendar-windows'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
-import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
+import {
+  noticeActionError,
+  noticeUnconfirmed,
+  NOTICED,
+  UNCONFIRMED,
+} from '@/lib/action-error-notice'
 
 const SAVE_ERROR = {
   habit: 'Could not create the habit. Try again.',
@@ -48,6 +59,8 @@ export interface FirstRunStartStepProps {
 interface CreateSeed {
   readonly kind: keyof typeof SAVE_ERROR
   readonly values: Partial<EventFormValues>
+  /** One per open dialog, so saving again sends the same ids. */
+  readonly form: CreateForm
 }
 
 /**
@@ -74,15 +87,22 @@ export function FirstRunStartStep({
   const [seed, setSeed] = useState<CreateSeed | null>(null)
   const [isPending, startTransition] = useTransition()
 
-  function handleCreateSubmit(kind: CreateSeed['kind'], values: EventFormValues): void {
+  function openDialog(kind: CreateSeed['kind'], values: CreateSeed['values']): void {
+    setSeed({ kind, values, form: openCreateForm(undefined, shareDetailsByDefault) })
+  }
+
+  function handleCreateSubmit({ kind, form }: CreateSeed, values: EventFormValues): void {
     startTransition(async () => {
-      const save = values.recurrence
-        ? createSeries(toSeriesSubmitInput(values))
-        : createEvent(toEventCreateInput(values))
-      const result = await save.catch(noticeElse(null))
-      if (result === NOTICED) return
-      if (result === null || 'error' in result) {
-        toast.error(SAVE_ERROR[kind])
+      const save = (): Promise<object> =>
+        values.recurrence
+          ? createSeries(toSeriesSubmitInput({ ...values, seriesId: form.seriesId }))
+          : createEventOnce(form, toEventCreateInput(values))
+      const sent = values.recurrence ? 'series' : 'event'
+      const result = await sendTry(form, sent, save).catch(noticeUnconfirmed)
+      // No refresh: the dialog stays up, and saving again sends the same ids.
+      if (result === NOTICED || result === UNCONFIRMED) return
+      if ('error' in result) {
+        noticeNotCreated(result, form, SAVE_ERROR[kind], use24h)
         return
       }
       setSeed(null)
@@ -155,10 +175,7 @@ export function FirstRunStartStep({
               className="min-h-11"
               busy={isPending}
               onClick={() =>
-                setSeed({
-                  kind: 'habit',
-                  values: { ...newHabitDefaults(dayWindows), title: title ?? '' },
-                })
+                openDialog('habit', { ...newHabitDefaults(dayWindows), title: title ?? '' })
               }
             >
               {title ?? 'Something else'}
@@ -189,9 +206,7 @@ export function FirstRunStartStep({
         <button
           type="button"
           className={OPTION_CLASS}
-          {...held(() =>
-            setSeed({ kind: 'event', values: { ...nextFullHourRange(), allDay: false } }),
-          )}
+          {...held(() => openDialog('event', { ...nextFullHourRange(), allDay: false }))}
         >
           <CalendarCheck className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <span className="flex flex-col">
@@ -207,7 +222,7 @@ export function FirstRunStartStep({
           onOpenChange={(open) => {
             if (!open) setSeed(null)
           }}
-          onSubmit={(values) => handleCreateSubmit(seed.kind, values)}
+          onSubmit={(values) => handleCreateSubmit(seed, values)}
           isPending={isPending}
           use24h={use24h}
           defaultVisibility={defaultVisibility}

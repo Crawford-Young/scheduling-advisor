@@ -5,7 +5,12 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
 import { createGoal, saveGoalChanges } from '@/server/actions/goals'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import {
+  NOTICED,
+  noticeOrThrow,
+  UNCONFIRMED_DURATION_MS,
+  UNCONFIRMED_TOAST_ID,
+} from '@/lib/action-error-notice'
 import {
   NEW_MEASURE,
   actionErrorText,
@@ -64,7 +69,7 @@ import {
   MoveCheckpoints,
   TemplatePicker,
 } from './goal-builder-extras'
-import { missedText, runFollowUps } from './goal-follow-ups'
+import { missedText, runFollowUps, unconfirmedText } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
   reach: 'Reach a value',
@@ -361,8 +366,15 @@ export function GoalBuilder({
         const sentId = sent?.find((m) => m.key === habit.promptMeasure)?.id
         return { habit, promptMeasureId: sentId === undefined ? undefined : measureIds[sentId] }
       })
-      const missed = await runFollowUps({ goalId, doneEvent, habits })
+      const { missed, unconfirmed } = await runFollowUps({ goalId, doneEvent, habits })
       if (missed.length > 0) toast.error(missedText(missed))
+      // Takes the shared notice's place, with the names.
+      if (unconfirmed.length > 0) {
+        toast.error(unconfirmedText(unconfirmed), {
+          id: UNCONFIRMED_TOAST_ID,
+          duration: UNCONFIRMED_DURATION_MS,
+        })
+      }
       React.startTransition(() => router.push(`/goals/${goalId}`))
     })
   }

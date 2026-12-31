@@ -9,7 +9,8 @@ import {
   DENY_BUTTON_CLASS,
 } from '@/components/chat/decision-styles'
 import { useCardSaveState, useTrackedSave } from '@/components/chat/card-saves'
-import { noticeActionError } from '@/lib/action-error-notice'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
+import { EARLIER_TRY_REFUSED } from '@/components/forms/create-once'
 import { confirmedLine, denyLine } from '@/lib/chat/card-signal'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { cn } from '@/lib/utils'
@@ -138,16 +139,20 @@ export function ProposalCardShell<T>({
     } catch (error) {
       // Signed out or an older build (cybond-specs#49): the shared notice says
       // what to do and the proposal stays open, since a retry here fails again.
-      if (noticeActionError(error)) return
-      result = { error: 'Request failed' }
+      if (noticeUnconfirmed(error) === NOTICED) return
+      // No answer: it may be stored. Retry sends the same id.
+      updateSave({ unanswered: true, failure: { text: UNCONFIRMED_NOTICE } })
+      return
     } finally {
       updateSave({ saving: false })
     }
     if ('error' in result) {
       // A map of field errors: the action will answer the same every time.
       const invalid = typeof result.error === 'object' && result.error !== null
+      // After a press with no answer, a refusal can't say nothing was added.
+      const text = save.unanswered ? EARLIER_TRY_REFUSED : failureText
       updateSave({
-        failure: invalid ? { text: INVALID_TEXT, refused: 'invalid' } : { text: failureText },
+        failure: invalid ? { text: INVALID_TEXT, refused: 'invalid' } : { text },
       })
       return
     }
