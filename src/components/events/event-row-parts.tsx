@@ -340,47 +340,76 @@ export function sessionCountLabel(upcoming: number, past: number): string {
 interface SeriesPatternLineProps {
   readonly title: string
   readonly entry: SeriesEntry
+  readonly className?: string
+}
+
+/** A dot held to what it follows, so no line starts with one. */
+const TRAILING_DOT = '\u00a0·'
+
+interface LinePiece {
+  readonly text: string
+  readonly className?: string
+}
+
+/** What follows the days on the line, in order; `seriesTimePieces` words a time as "time · length". */
+function linePieces({ times, zoneNote, notes }: SeriesEntry): readonly LinePiece[] {
+  const [firstTime, ...otherTimes] = times
+  const [time, length] = firstTime!.split(' · ')
+  const whole = 'whitespace-nowrap'
+  const pieces: LinePiece[] = [{ text: time!, className: whole }, { text: length! }]
+  if (otherTimes.length > 0) {
+    pieces.push({ text: `+${otherTimes.length} more`, className: whole })
+  }
+  if (zoneNote !== null) pieces.push({ text: zoneNote, className: whole })
+  if (notes.length > 0) {
+    // Alone may these be cut: a box of their own takes a new line before it ends in "…".
+    pieces.push({
+      text: notes.join(' · '),
+      className: 'inline-block max-w-full truncate align-bottom',
+    })
+  }
+  return pieces
 }
 
 /**
- * "Every weekday · 9:00 AM · 30m" on one line: the days, the first time and its length, "+N more"
- * for the other times, the zone note, the variant count and the end date. "+N more" is never cut,
- * and it or a zone note goes to a second line before anything before it is cut; the tail ends in
- * an ellipsis. A screen reader gets every time in full instead. The words open the series in
- * place, as the row's Edit does (a link to `/events?edit=` would drop the list's search, filters
- * and scroll). The name adds the title, so two rows that repeat alike name different buttons.
+ * "Every weekday · 9:00 AM · 30m": the days, the first time and its length, "+N more" for the
+ * other times, the zone note, the variant count and the end date. It is wrapping text: what has
+ * no room goes to the next line, and only the variant count and end date can end in an ellipsis.
+ * A screen reader gets every time in full instead. The words open the series in place, as the
+ * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and scroll).
+ * The name adds the title, so two rows that repeat alike name different buttons.
  */
-export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): React.JSX.Element {
+export function SeriesPatternLine({
+  title,
+  entry,
+  className,
+}: SeriesPatternLineProps): React.JSX.Element {
   const { times, zoneNote, notes } = entry
-  const [firstTime, ...otherTimes] = times
+  const pieces = linePieces(entry)
   const full = [...times, ...(zoneNote === null ? [] : [zoneNote]), ...notes].join(' · ')
   return (
-    <div
-      className={cn(
-        'flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm',
-        (zoneNote !== null || otherTimes.length > 0) && 'flex-wrap',
-      )}
-    >
-      {/* The name starts with the visible words (label in name). The 44px hit area is the
-          button's own, so the words themselves keep their line's height. */}
-      <button
-        type="button"
-        onClick={entry.openEdit}
-        aria-label={`${entry.pattern}: ${title}`}
-        className="focus-visible:ring-ring relative max-w-full min-w-0 shrink-0 cursor-pointer rounded-sm underline underline-offset-4 after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 focus-visible:ring-2 focus-visible:outline-none"
-      >
-        <span className="block truncate">{entry.pattern}</span>
-      </button>
-      <span aria-hidden className="contents" title={`${entry.pattern} · ${full}`}>
-        <span className="min-w-0 truncate whitespace-pre">{` · ${firstTime}`}</span>
-        {otherTimes.length > 0 && (
-          <span className="shrink-0 whitespace-pre">{` · +${otherTimes.length} more`}</span>
-        )}
-        {zoneNote !== null && <span className="shrink-0 whitespace-pre">{` · ${zoneNote}`}</span>}
-        {notes.length > 0 && (
-          <span className="min-w-0 truncate whitespace-pre">{` · ${notes.join(' · ')}`}</span>
-        )}
-      </span>
+    <div className={cn('flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm', className)}>
+      <p className="min-w-0 wrap-anywhere">
+        {/* The name starts with the visible words (label in name). The 44px hit area is the
+            button's own, so the words themselves keep their line's height. */}
+        <button
+          type="button"
+          onClick={entry.openEdit}
+          aria-label={`${entry.pattern}: ${title}`}
+          className="focus-visible:ring-ring relative max-w-full cursor-pointer rounded-sm text-left after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 focus-visible:ring-2 focus-visible:outline-none"
+        >
+          <span className="underline underline-offset-4">{entry.pattern}</span>
+          <span aria-hidden>{TRAILING_DOT}</span>
+        </button>{' '}
+        <span aria-hidden title={`${entry.pattern} · ${full}`}>
+          {pieces.map(({ text, className: pieceClass }, index) => (
+            <React.Fragment key={index}>
+              <span className={pieceClass}>{text}</span>
+              {index < pieces.length - 1 && `${TRAILING_DOT} `}
+            </React.Fragment>
+          ))}
+        </span>
+      </p>
       <span className="sr-only">{` · ${full}`}</span>
     </div>
   )

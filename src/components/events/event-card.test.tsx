@@ -111,7 +111,7 @@ function line(): HTMLElement {
 function visibleLine(): string {
   const shown = line().firstElementChild!.cloneNode(true) as HTMLElement
   shown.querySelector('.sr-only')!.remove()
-  return shown.textContent ?? ''
+  return (shown.textContent ?? '').replaceAll('\u00a0', ' ')
 }
 
 afterEach(() => {
@@ -267,11 +267,10 @@ describe('EventCard — a series', () => {
     )
     const tail = 'Los Angeles time · 1 variant · ends 8/1/2026'
     expect(visibleLine()).toBe(`Mon, Wed, Fri · 7:00 AM · 30m · +1 more · ${tail}`)
-    // Never cut: outside any cut part of the line.
-    const more = within(line()).getByText('· +1 more')
-    expect(more).toHaveClass('shrink-0')
-    expect(more.closest('.truncate')).toBeNull()
-    expect(within(line()).getByText('· Los Angeles time')).toHaveClass('shrink-0')
+    // Never cut: outside the one box that may be.
+    expect(within(line()).getByText('+1 more').closest('.truncate')).toBeNull()
+    expect(within(line()).getByText('Los Angeles time').closest('.truncate')).toBeNull()
+    expect(within(line()).getByText('1 variant · ends 8/1/2026')).toHaveClass('truncate')
     // A screen reader hears every time, not the count.
     const spoken = line().querySelector('span.sr-only')!
     expect(spoken.textContent).toBe(` · 7:00 AM · 30m · 6:00 PM · 45m (Mon) · ${tail}`)
@@ -285,13 +284,11 @@ describe('EventCard — a series', () => {
     ])
   })
 
-  // "+N more" drops to a second line before the first time or its length is cut for it.
-  it.each([
-    [[{ slot: 1, startMinutes: 1080, durationMin: 45 }], true],
-    [[], false],
-  ])('lets the line wrap only when something follows the first time (%o)', (slots, wraps) => {
-    renderCard(seriesTableRow({ series: seriesActionsRow({ slots }) }))
-    expect(line().firstElementChild!.classList.contains('flex-wrap')).toBe(wraps)
+  it('cuts neither the days, the first time nor its length', () => {
+    renderCard(seriesTableRow())
+    for (const part of ['Mon, Wed, Fri', '7:00 AM', '30m']) {
+      expect(within(line()).getByText(part).closest('.truncate')).toBeNull()
+    }
   })
 
   it('counts no variant or end date as another time', () => {
