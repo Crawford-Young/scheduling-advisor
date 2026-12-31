@@ -169,7 +169,7 @@ export function CardView({
           onPress={state.how === 'confirm' ? onConfirm : onDecline}
         />
       ) : null}
-      {kind === 'other' ? (
+      {kind === 'other' || problem?.onWebsite ? (
         <Button
           label="Open on the website"
           look="outline"

@@ -1,5 +1,5 @@
 import { AccessibilityInfo, Linking, ScrollView } from 'react-native'
-import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { WEBSITE_URL } from '@/config'
 import { DataProvider } from '@/data/DataProvider'
@@ -8,7 +8,7 @@ import type { ApiFailure, CybondSource } from '@/data/source'
 import { chatOf, createFakeCy, MOVE_CARD, said, type FakeCy } from '@/data/testing-cy'
 import { describeStays, networkGoes, PHONE, PROFILE } from '@/data/testing-stays'
 import type { Chat, ChatCard } from '@/pure/chat-types'
-import { createMemoryStore } from '@/storage/key-value'
+import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { CyTab } from './CyTab'
 
 let mockIds = 0
@@ -83,11 +83,14 @@ async function open(...chats: readonly Chat[]): Promise<void> {
   await show()
 }
 
-async function show(mode: 'live' | 'demo' = 'live'): Promise<void> {
+async function show(
+  mode: 'live' | 'demo' = 'live',
+  store: KeyValueStore = createMemoryStore(),
+): Promise<void> {
   const source = { ...loads, cy: server.source } as unknown as CybondSource
   await render(
     <SafeAreaProvider initialMetrics={PHONE}>
-      <DataProvider mode={mode} makeSource={() => source} store={createMemoryStore()}>
+      <DataProvider mode={mode} makeSource={() => source} store={store}>
         <CyTab />
       </DataProvider>
     </SafeAreaProvider>,
@@ -97,6 +100,12 @@ async function show(mode: 'live' | 'demo' = 'live'): Promise<void> {
 
 const button = (name: string | RegExp): ReturnType<typeof screen.getByRole> =>
   screen.getByRole('button', { name })
+const pullDown = async (): Promise<void> => {
+  const { refreshControl } = screen.getByTestId('cy-scroll').props as {
+    readonly refreshControl: { readonly props: { readonly onRefresh: () => void } }
+  }
+  await act(async () => refreshControl.props.onRefresh())
+}
 const noButton = (name: string | RegExp): void =>
   expect(screen.queryByRole('button', { name })).toBeNull()
 const box = (): ReturnType<typeof screen.getByLabelText> => screen.getByLabelText('Message to Cy')
@@ -283,17 +292,84 @@ describe('sending', () => {
     expect(announce.mock.calls).toEqual([['Cy: Only lessons.']])
   })
 
-  it('keeps the text of a message that was refused, and says why', async () => {
+  it('says below a message that it was not sent and why, and sends it again', async () => {
     await open()
     await send('Hi')
-    expect(box().props.editable).toBe(false)
+    expect(box().props.value).toBe('')
+    expect(screen.getByText('Sending…')).toBeOnTheScreen()
+    noButton(/^Delete/)
     const { id } = last().request
     await act(() => last().refuse({ kind: 'offline' }))
 
-    expect(box().props.value).toBe('Hi')
-    expect(screen.getByText(/Your message is still here\./)).toBeOnTheScreen()
-    await press('Try again')
+    expect(screen.getByLabelText('You: Hi')).toBeOnTheScreen()
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+    await press('Try again, Hi')
     expect(last().request).toMatchObject({ id, text: 'Hi' })
+    expect(screen.queryByText(/^Not sent/)).toBeNull()
+  })
+
+  it('keeps a message that was not sent over other chats and a restart, until Delete', async () => {
+    const store = createMemoryStore()
+    const long = 'Plan a long weekend with friends by the lake in June'
+    server = createFakeCy(NEW, OLD)
+    await show('live', store)
+    server.fails.createChat = { kind: 'offline' }
+    await press('New chat')
+    await send(long)
+    await press('Your chats')
+    await press(/^Chat new/)
+    expect(screen.queryByText(/^Not sent/)).toBeNull()
+    await pass(SECOND) // An iPhone needs a moment between two sheets.
+    await press('Your chats')
+    await press(/Has a message that was not sent/)
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+
+    await cleanup()
+    server.fails.getChats = { kind: 'offline' }
+    await show('live', store)
+    await pass(5 * SECOND)
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+    // Opening the list loads it once more.
+    await press('Your chats')
+    await pass(5 * SECOND)
+    expect(screen.getByText('Your chats did not load.')).toBeOnTheScreen()
+    await press(/Has a message that was not sent/)
+    await press('Delete, Plan a long weekend with friends by the...')
+    expect(screen.queryByLabelText(`You: ${long}`)).toBeNull()
+    expect(screen.getByText('Ask me anything about your schedule.')).toBeOnTheScreen()
+  })
+
+  it('shows a message that was not sent in a chat that is not loaded', async () => {
+    const store = createMemoryStore()
+    server = createFakeCy(NEW)
+    await show('live', store)
+    server.fails.sendMessage = { kind: 'offline' }
+    await send('Hi')
+    await cleanup()
+    server.fails.getChat = { kind: 'offline' }
+    await show('live', store)
+    await pass(5 * SECOND)
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+    expect(screen.getByText("You're offline and this chat isn't loaded yet.")).toBeOnTheScreen()
+    delete server.fails.getChat
+    await press('Load again')
+    expect(screen.getByLabelText('You: Am I free?')).toBeOnTheScreen()
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+  })
+
+  it('still says that Cy answers, below what the server has', async () => {
+    server = createFakeCy(NEW)
+    server.fails.sendMessage = { kind: 'offline' }
+    await show()
+    await send('Hi')
+    const messages = said('me: Am I free?', 'cy: Yes.', 'me: And then?')
+    server.chats.set('new', { ...NEW, messages, replyPending: true })
+    await pullDown()
+    await pass(10)
+    expect(screen.getByText('Cy is still answering.')).toBeOnTheScreen()
+    expect(screen.getByText("Not sent. You're offline.")).toBeOnTheScreen()
+    expect(button('Try again, Hi')).toBeDisabled()
+    expect(button('Delete, Hi')).toBeEnabled()
   })
 
   it('keeps what is typed while no chat is loaded', async () => {
@@ -330,8 +406,7 @@ describe('sending', () => {
       .getAllByText(/^(First|Second|Two\.|Cy can't answer this.*)$/)
       .map(({ props }) => String(props.accessibilityLabel ?? 'words'))
     expect(shown[0]).toBe('You: First')
-    expect(screen.getByText("Cy can't answer this. Ask in another way.")).toBeOnTheScreen()
-    noButton('Try again')
+    noButton(/again/)
     expect(announce.mock.calls).toEqual([['Cy: Two.']])
   })
 
@@ -361,8 +436,25 @@ describe('sending', () => {
     await act(() => last().end('failed'))
     await pass(10)
     expect(screen.getByText("Cy couldn't answer.")).toBeOnTheScreen()
-    await press('Try again')
+    await press('Ask again')
     expect(last().request).toMatchObject({ id, text: 'Hi' })
+  })
+
+  it('says that Cy was not asked again without a network', async () => {
+    await open({ ...NEW, messages: said('me: Hi') })
+    await press('Ask again')
+    await act(() => last().refuse({ kind: 'offline' }))
+    await pass(10)
+    expect(screen.getByText("You're offline, so Cy wasn't asked again.")).toBeOnTheScreen()
+    expect(button('Ask again')).toBeEnabled()
+    expect(screen.queryByText(/^Not sent/)).toBeNull()
+  })
+
+  it('does not offer to ask again where the server would say the same', async () => {
+    await open({ ...NEW, messages: said('me: Hi') })
+    server.fails.sendMessage = { kind: 'refused', status: 409, code: 'website_only' }
+    await press('Ask again')
+    noButton('Ask again')
   })
 
   it('leads to the website for a chat that goes on there', async () => {
@@ -461,7 +553,7 @@ describe('a card', () => {
     await pass(10)
     await press('Move, Grocery run')
     expect(button('Send')).toBeDisabled()
-    expect(button('Try again')).toBeDisabled()
+    expect(button('Try again, And then?')).toBeDisabled()
   })
 
   it('holds asking for a missing reply while it runs', async () => {
@@ -471,7 +563,7 @@ describe('a card', () => {
     await act(() => last().end('failed'))
     await pass(10)
     await press('Move, Grocery run')
-    expect(button('Try again')).toBeDisabled()
+    expect(button('Ask again')).toBeDisabled()
   })
 
   it('offers no second try where the server would say the same', async () => {
@@ -480,6 +572,24 @@ describe('a card', () => {
     await press('Move, Grocery run')
     expect(screen.getByText('This chat goes on on the website.')).toBeOnTheScreen()
     noButton(/Grocery run/)
+    await press('Open on the website')
+    expect(openURL).toHaveBeenCalledWith(WEBSITE_URL)
+  })
+
+  it('says that it was not skipped when Cy stopped early', async () => {
+    await showCard()
+    server.cards.decline = 'failed'
+    await press('Skip, Grocery run')
+    expect(screen.getByText(/^Cy stopped early, so this may not be skipped/)).toBeOnTheScreen()
+    expect(button('Try again, Grocery run')).toBeEnabled()
+  })
+
+  it('that was confirmed before says so, and not that it was skipped', async () => {
+    await showCard()
+    server.fails.declineCard = { kind: 'refused', status: 409, code: 'already_stored' }
+    await press('Skip, Grocery run')
+    expect(screen.getByText('Moved')).toBeOnTheScreen()
+    expect(screen.queryByText('Skipped')).toBeNull()
   })
 
   it.each(['Move', 'Skip'] as const)('repeats the same %s after no answer', async (word) => {

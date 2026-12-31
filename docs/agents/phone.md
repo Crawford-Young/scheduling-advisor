@@ -204,9 +204,26 @@ pre-commit tasks; `just phone` checks them.
 
 - The tab (`src/features/cy/`) stands on `useCy` (`src/data/useCy.ts`): the open chat, its rows, the
   message being written and every ending. It opens the newest chat, or an empty one.
-- `createCyTalks` (`src/data/cy-talks.ts`) holds drafts, running replies and answered cards for one
-  sign-in. The tab stays mounted, so all of it hangs on the source of that sign-in and is dropped at
-  sign-out. Chats are in memory only: they are never written to the phone.
+- `createCyTalks` (`src/data/cy-talks.ts`) holds drafts, the outbox, running replies and answered
+  cards for one sign-in. The tab stays mounted, so all of it hangs on the source of that sign-in and
+  is dropped at sign-out. Only the outbox is written to the phone: chats and drafts are in memory.
+- **A message the server doesn't have lives in the outbox and nowhere else** (`src/pure/outbox.ts`):
+  `sending` or `not_sent`, in the order typed. The text leaves the box in the same step as it goes
+  in. It goes out at the first line of a reply, at `already_stored` or `already_answered`, when the
+  server lists its id, or by Delete. Every other refusal, `turn_in_flight` too, and every lost
+  connection leaves it there as "Not sent", with "Try again" and Delete. A newer message can be sent
+  meanwhile.
+- "Try again" sends the same id and text without `retry`, and the server tells whether it has it. If
+  the chat was never made, it is made first under its own id.
+- "Ask again" is for a message the server HAS without a reply (`cut_off`, or a reply that stopped).
+  That is the chat's own state (`tailOf` in `chat-turns.ts`), is sent with `retry`, and never
+  touches the outbox.
+- `src/storage/kept-outbox.ts` keeps the outbox per account. What was `sending` when the app closed
+  is `not_sent` at the start, until a list has it. A sign-in that ends by itself puts it aside for
+  the same account (`clearData`), and a sign-out removes it (`clearAll`). A message written before
+  the profile ever loaded has no known account, and goes when that sign-in ends.
+- Change the outbox only together with `src/pure/outbox.random.test.ts`: random runs against a model
+  of the server. `OUTBOX_SEED` and `OUTBOX_RUNS` repeat a failure or try more.
 - A reply that was lost or has no answer yet is looked for every 4 seconds while the app is open, at
   most 75 times, then "Look again". Nothing is sent again without a tap.
 - After every ending and every confirmed card the chats, weeks, habits and events load again. The
@@ -214,24 +231,24 @@ pre-commit tasks; `just phone` checks them.
 - A card with no answer repeats the same request on "Try again", which is safe. Where the server
   would say the same again (`cardProblem`) there is no such button. A confirm may take as long as
   the first word of a reply (`SILENCE_MS`), and nothing can be sent while a card is being answered.
-- The server doesn't list a message it refused or never took. `placed` keeps its place by the
-  messages above it (`Turn.below`), and only the last message sent has the tail and its button. An
-  older one has a line without a button, and is not drawn once its words were sent again after it.
-- A send that got no answer may have arrived. The chat loads again as soon as there is a network, and
-  when it lists that id, `heard` empties the composer (if the words are the same) and the reason.
+- A skip that the server answers with `already_stored` is shown as saved: the card was confirmed
+  before, and the answer to that was lost.
+- `rowsOf` draws what the server lists in its order. A message of the outbox, or a turn not listed
+  yet, comes after the messages that were above it when it was typed (`above`).
+- A send that got no answer may have arrived, so the chat loads again as soon as there is a network.
 - What is typed before any chat is loaded is kept under `NO_CHAT` and moves into the chat that comes.
 - The conversation follows its end only while a person is within 80 points of it, or has just sent
   something. A finished reply is announced once, whole.
 - The only addresses a chat can open are https links in a text and `WEBSITE_URL`.
 - `describeStays` takes `saved.chats` for this screen: it loads everything once before the trouble
-  begins, because nothing is kept from before. Today's line from Cy (`CyLine`) opens the tab.
+  begins, because no chat is kept from before. Today's line from Cy (`CyLine`) opens the tab.
 - The rules are in `src/pure/chat-turns.ts`, `cy-text.ts` and `rich-text.ts`. The demo has a made-up
   Cy (`src/demo/demo-cy.ts`), which sends no request.
 - A reply is read line by line as it comes (`src/api/json-lines.ts`). A stream that stops without
   an `end` line, or is silent for `SILENCE_MS`, is `lost`: the server may still be writing, so load
   the chat and never send the message again by yourself.
-- A message gets its id once. Trying again sends the same id and text. When the server answers that
-  with `already_stored`, the chat loads again and the button doesn't come back (`Turn.isStuck`).
+- When the server answers "Ask again" with `already_stored`, the chat loads again and the button
+  doesn't come back (`Turn.isStuck`).
 - A chat that is loaded again holds a card only as its `Proposed:` or `Confirmed:` line. `rowsOf`
   puts the cards still in memory back in the place of those lines, so they can still be answered.
 - An unknown role, kind, action or outcome from a newer server is read as a plain one, never an error.

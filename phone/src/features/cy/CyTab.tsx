@@ -30,8 +30,14 @@ const NOT_THERE = {
   failed: 'Your chats did not load.',
 } as const
 
+/** Of a chat that shows only what is on this phone. */
+const NOT_LOADED = {
+  offline: "You're offline and this chat isn't loaded yet.",
+  failed: 'This chat did not load.',
+} as const
+
 function Empty({ cy, demo }: { readonly cy: Cy; readonly demo: boolean }): ReactElement {
-  const { status, stale, refresh, startNew, setDraft, isSending } = cy
+  const { status, stale, refresh, startNew, setDraft } = cy
   if (status === 'loading') {
     return (
       <View
@@ -68,13 +74,7 @@ function Empty({ cy, demo }: { readonly cy: Cy; readonly demo: boolean }): React
         Ask me anything about your schedule.
       </Text>
       {(demo ? DEMO_STARTERS : STARTERS).map((words) => (
-        <Button
-          key={words}
-          label={words}
-          look="outline"
-          disabled={isSending}
-          onPress={() => setDraft(words)}
-        />
+        <Button key={words} label={words} look="outline" onPress={() => setDraft(words)} />
       ))}
     </View>
   )
@@ -117,7 +117,14 @@ export function CyTab(): ReactElement {
       <KeyboardAvoidingView behavior="padding" className="flex-1">
         {stale === null || status !== 'ready' ? null : (
           <View className="items-start gap-2 px-4 pt-3">
-            <StaleNotice {...{ stale, loadedAtMs, ...day, refresh }} />
+            {loadedAtMs === 0 ? (
+              <>
+                <Announced text={NOT_LOADED[stale]} className="font-sans text-sm text-foreground" />
+                <Button label="Load again" look="outline" onPress={refresh} />
+              </>
+            ) : (
+              <StaleNotice {...{ stale, loadedAtMs, ...day, refresh }} />
+            )}
           </View>
         )}
         <Conversation

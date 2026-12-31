@@ -15,73 +15,53 @@ const ICON_SIZE = 20
 
 type ComposerProps = Pick<
   Cy,
-  | 'status'
-  | 'canSend'
-  | 'draft'
-  | 'isSending'
-  | 'isAnswering'
-  | 'isCardBusy'
-  | 'problem'
-  | 'setDraft'
-  | 'send'
-  | 'tryAgain'
+  'status' | 'canSend' | 'draft' | 'isAnswering' | 'isCardBusy' | 'setDraft' | 'send'
 >
 
-/** Where a message is written. It keeps the text until Cy has it. */
+/** Where a message is written. Once it is sent off, the conversation has it. */
 export function Composer(props: ComposerProps): ReactElement {
-  const { status, canSend, draft, isSending, isAnswering, isCardBusy, problem } = props
-  const { setDraft, send, tryAgain } = props
+  const { status, canSend, draft, isAnswering, isCardBusy, setDraft, send } = props
   const { color } = useTheme()
   const blocked = isAnswering || isCardBusy || status !== 'ready' || draft.trim() === ''
-  const said = 'font-sans text-[13px] leading-[18px] text-foreground'
 
   if (!canSend) {
     return (
       <View className="items-start gap-2 border-t border-border px-4 py-2.5">
-        <Announced text="This chat goes on on the website." className={said} />
+        <Announced
+          text="This chat goes on on the website."
+          className="font-sans text-[13px] leading-[18px] text-foreground"
+        />
         <Button label="Open on the website" look="outline" onPress={openWebsite} />
       </View>
     )
   }
   return (
-    <View className="gap-2 border-t border-border px-4 py-2.5">
-      {problem === null ? null : (
-        <View className="items-start gap-2">
-          <Announced text={problem.text} className={said} />
-          {problem.again ? (
-            <Button label="Try again" look="outline" disabled={isCardBusy} onPress={tryAgain} />
-          ) : null}
-        </View>
-      )}
-      <View className="flex-row items-end gap-2">
-        <TextInput
-          accessibilityLabel="Message to Cy"
-          accessibilityState={{ disabled: isSending }}
-          value={draft}
-          onChangeText={setDraft}
-          editable={!isSending}
-          multiline
-          rows={1}
-          maxLength={MAX_LENGTH}
-          placeholder="Ask about your schedule..."
-          placeholderTextColor={color('muted-foreground')}
-          selectionColor={color('accent-text')}
-          textAlignVertical="center"
-          className={`shrink grow basis-0 rounded-lg border border-input px-3 py-2.5 font-sans text-[15px] text-foreground ${isSending ? 'opacity-60' : ''}`}
-          style={{ minHeight: MIN_TOUCH_TARGET, maxHeight: MAX_HEIGHT }}
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Send"
-          accessibilityState={{ disabled: blocked, busy: isSending }}
-          disabled={blocked}
-          onPress={send}
-          className={`items-center justify-center rounded-lg bg-accent active:opacity-80 ${blocked ? 'opacity-60' : ''}`}
-          style={{ width: MIN_TOUCH_TARGET, height: MIN_TOUCH_TARGET }}
-        >
-          <Send size={ICON_SIZE} color={color('accent-foreground')} />
-        </Pressable>
-      </View>
+    <View className="flex-row items-end gap-2 border-t border-border px-4 py-2.5">
+      <TextInput
+        accessibilityLabel="Message to Cy"
+        value={draft}
+        onChangeText={setDraft}
+        multiline
+        rows={1}
+        maxLength={MAX_LENGTH}
+        placeholder="Ask about your schedule..."
+        placeholderTextColor={color('muted-foreground')}
+        selectionColor={color('accent-text')}
+        textAlignVertical="center"
+        className="shrink grow basis-0 rounded-lg border border-input px-3 py-2.5 font-sans text-[15px] text-foreground"
+        style={{ minHeight: MIN_TOUCH_TARGET, maxHeight: MAX_HEIGHT }}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Send"
+        accessibilityState={{ disabled: blocked, busy: isAnswering }}
+        disabled={blocked}
+        onPress={send}
+        className={`items-center justify-center rounded-lg bg-accent active:opacity-80 ${blocked ? 'opacity-60' : ''}`}
+        style={{ width: MIN_TOUCH_TARGET, height: MIN_TOUCH_TARGET }}
+      >
+        <Send size={ICON_SIZE} color={color('accent-foreground')} />
+      </Pressable>
     </View>
   )
 }

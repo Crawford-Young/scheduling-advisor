@@ -1,5 +1,16 @@
-import type { ChatCard, ChatMessage } from './chat-types'
-import { piecesOf, placed, rowsOf, tailOf, withLine, type Piece, type Turn } from './chat-turns'
+import type { Chat, ChatCard, ChatMessage } from './chat-types'
+import {
+  askedIn,
+  piecesOf,
+  rowsOf,
+  settled,
+  tailOf,
+  withLine,
+  type Piece,
+  type Row,
+  type Turn,
+} from './chat-turns'
+import type { Unsent } from './outbox'
 
 const CARD: ChatCard = {
   id: 'k1',
@@ -20,14 +31,12 @@ const cy = (id: string, words = `answer ${id}`): ChatMessage => ({
   text: words,
 })
 const cutOff: ChatMessage = { id: 'x', role: 'cut_off', text: '' }
-const turn = (state: Turn['state'], pieces: readonly Piece[] = [], messageId = 'm1'): Turn => ({
-  chatId: 'c1',
-  messageId,
-  text: `ask ${messageId}`,
-  pieces,
-  state,
-})
-const STUCK: Turn = { ...turn('lost'), isStuck: true }
+const turn = (
+  state: Turn['state'],
+  pieces: readonly Piece[] = [],
+  messageId = 'm1',
+  above: Turn['above'] = [],
+): Turn => ({ messageId, text: `ask ${messageId}`, pieces, state, above })
 
 describe('a reply as it comes', () => {
   it('grows its last words, and starts new ones after a card', () => {
@@ -66,6 +75,20 @@ describe('a stored reply', () => {
   })
 })
 
+const chat = (messages: readonly ChatMessage[]): Chat => ({
+  id: 'c1',
+  title: null,
+  updatedAt: '',
+  canSend: true,
+  replyPending: false,
+  messages,
+})
+const unsent = (id: string, above: Unsent['above'], over: Partial<Unsent> = {}): Unsent => ({
+  ...{ chatId: 'c1', id, text: `ask ${id}`, state: 'not_sent', why: null, above },
+  ...over,
+})
+const ids = (rows: readonly Row[]): readonly string[] => rows.map(({ id }) => id)
+
 describe('the rows of a chat', () => {
   it('are its messages, without the marks', () => {
     expect(rowsOf([me('m1'), cy('a1'), me('m2'), cutOff], [])).toEqual([
@@ -75,180 +98,98 @@ describe('the rows of a chat', () => {
     ])
   })
 
-  it('have a message the loaded chat does not hold yet at the end', () => {
-    expect(rowsOf([me('m0')], [turn('writing', [text('So')])])).toEqual([
-      { id: 'm0', text: 'ask m0' },
-      { id: 'm1', text: 'ask m1' },
-      { id: 'reply-m1', pieces: [text('So')] },
-    ])
+  it('have a message the server took since the load, with its reply', () => {
+    const turns = [turn('writing', [text('So')], 'm2', ['m1'])]
+    const rows = rowsOf([me('m1'), cy('a1')], turns)
+    expect(ids(rows)).toEqual(['m1', 'a1', 'm2', 'reply-m2'])
+    expect(rowsOf([me('m1'), cy('a1'), me('m2')], turns)).toEqual(rows)
   })
-
-  it.each(['writing', 'done', 'stopped_early'] as const)(
-    'show a reply that is %s as it came, not once more as it is stored',
-    (state) => {
-      const live = turn(state, [text('Here'), card()])
-      expect(rowsOf([me('m1'), cy('a1', 'Here\nProposed: Yoga'), me('m2')], [live])).toEqual([
-        { id: 'm1', text: 'ask m1' },
-        { id: 'reply-m1', pieces: [text('Here'), card()] },
-        { id: 'm2', text: 'ask m2' },
-      ])
-    },
-  )
 
   it('show what came of a lost reply until the whole one is there, and keep its cards', () => {
-    const lost = turn('lost', [text('He'), card()])
-    expect(rowsOf([me('m1')], [lost])[1]).toEqual({
-      id: 'reply-m1',
-      pieces: [text('He'), card()],
+    const turns = [turn('left', [text('Half'), card()])]
+    expect(rowsOf([me('m1')], turns)[1]).toEqual({ id: 'reply-m1', pieces: [text('Half'), card()] })
+    expect(rowsOf([me('m1'), cy('a1', 'Whole.\n\nProposed: Yoga')], turns)[1]).toEqual({
+      id: 'a1',
+      pieces: [text('Whole.'), card()],
     })
-    expect(rowsOf([me('m1'), cy('a1', 'Here\nProposed: Yoga')], [lost])).toEqual([
+  })
+
+  it('show a whole reply as it came', () => {
+    const turns = [turn('done', [card()])]
+    expect(rowsOf([me('m1'), cy('a1', 'Proposed: Yoga')], turns)).toEqual([
       { id: 'm1', text: 'ask m1' },
-      { id: 'a1', pieces: [text('Here'), card()] },
+      { id: 'reply-m1', pieces: [card()] },
     ])
+  })
+
+  it('leave out words that were sent again right after, as the server does', () => {
+    const again = { ...me('m2'), text: 'ask m1' }
+    expect(ids(rowsOf([again], [turn('left', [], 'm1', [])]))).toEqual(['m2'])
   })
 })
 
-describe('a message the server never lists', () => {
-  const both = [me('m0'), cy('a0'), me('m2'), cy('a2')]
-  const first = (state: Turn['state'], pieces: readonly Piece[] = []): Turn => ({
-    ...turn(state, pieces),
-    below: ['m0'],
-  })
-
-  it.each([
-    ['refused', 'refused'],
-    ['failed', 'passed'],
-    ['cut_off', 'passed'],
-    ['lost', 'passed'],
-  ] as const)('that was %s stays above the later one, which has the end', (state, how) => {
-    const turns = [first(state), turn('done', [text('Two')], 'm2')]
-    expect(rowsOf(both, turns)).toEqual([
-      { id: 'm0', text: 'ask m0' },
-      { id: 'a0', pieces: [text('answer a0')] },
-      { id: 'm1', text: 'ask m1', how },
-      { id: 'm2', text: 'ask m2' },
-      { id: 'reply-m2', pieces: [text('Two')] },
-    ])
-    expect(tailOf(both, turns, false)).toBeNull()
-  })
-
-  it.each([
-    ['refused', 'refused'],
-    ['failed', 'failed'],
-    ['cut_off', 'cut_off'],
-    ['lost', 'unanswered'],
-  ] as const)('that was %s says so while no later one was answered', (state, how) => {
-    const turns = [first(state), turn('refused', [], 'm2')]
-    expect(rowsOf([me('m0'), cy('a0')], turns).slice(2)).toEqual([
-      { id: 'm1', text: 'ask m1', how },
-      { id: 'm2', text: 'ask m2' },
-    ])
-    expect(tailOf([me('m0'), cy('a0')], turns, false)).toEqual({ how: 'refused' })
-  })
-
-  it('stays above one that came from somewhere else', () => {
-    expect(rowsOf(both, [first('refused')]).map(({ id }) => id)).toEqual([
-      'm0',
-      'a0',
-      'm1',
-      'm2',
-      'a2',
-    ])
-    expect(tailOf(both, [first('refused')], false)).toBeNull()
-    const waits = both.slice(0, 3)
-    expect(tailOf(waits, [first('refused')], true)).toEqual({ how: 'looking' })
-  })
-
-  it('stays above a later one, wherever the chat was loaded last', () => {
-    const turns = [turn('refused'), turn('done', [text('Two')], 'm2')]
-    expect(rowsOf(both, turns).map(({ id }) => id)).toEqual(['m0', 'a0', 'm1', 'm2', 'reply-m2'])
-    // The later one isn't in the loaded chat yet either.
-    expect(rowsOf(both.slice(0, 2), turns).slice(2)).toEqual([
-      { id: 'm1', text: 'ask m1', how: 'refused' },
-      { id: 'm2', text: 'ask m2' },
-      { id: 'reply-m2', pieces: [text('Two')] },
+describe('a message that was not sent', () => {
+  it('stands below what was above it when it was typed, and above what came later', () => {
+    const outbox = [unsent('m2', ['m1']), unsent('m3', ['m1', 'm2'])]
+    expect(ids(rowsOf([me('m1'), cy('a1')], [], outbox))).toEqual(['m1', 'a1', 'm2', 'm3'])
+    const later = [me('m1'), cy('a1'), me('m4'), cy('a4')]
+    expect(ids(rowsOf(later, [], outbox))).toEqual(['m1', 'a1', 'm2', 'm3', 'm4', 'a4'])
+    const taken = [turn('done', [text('Yes')], 'm5', ['m1'])]
+    expect(ids(rowsOf([me('m1'), cy('a1')], taken, outbox))).toEqual([
+      ...['m1', 'a1', 'm2', 'm3', 'm5', 'reply-m5'],
     ])
   })
 
-  it('has its line below what came of its reply', () => {
-    const turns = [first('stopped_early', [text('One')]), turn('writing', [], 'm2')]
-    expect(rowsOf([me('m0')], turns)).toEqual([
-      { id: 'm0', text: 'ask m0' },
+  it('says so in its row, and is at the end while nothing was loaded', () => {
+    const why = { kind: 'offline' }
+    expect(rowsOf([me('m1')], [], [unsent('m2', null, { why })])).toEqual([
       { id: 'm1', text: 'ask m1' },
-      { id: 'reply-m1', pieces: [text('One')], how: 'stopped_early' },
-      { id: 'm2', text: 'ask m2' },
+      { id: 'm2', text: 'ask m2', unsent: { state: 'not_sent', why } },
     ])
   })
 
-  it('has no line when it was answered', () => {
-    const turns = [first('done', [text('One')]), turn('writing', [], 'm2')]
-    expect(rowsOf([me('m0')], turns).filter((row) => 'how' in row)).toEqual([])
-  })
-
-  it('is not drawn once the same words were sent again after it', () => {
-    const same = { ...me('m2'), text: 'ask m1' }
-    const listed = [me('m0'), cy('a0'), same, cy('a2')]
-    expect(rowsOf(listed, [first('failed')]).map(({ id }) => id)).toEqual(['m0', 'a0', 'm2', 'a2'])
-    expect(tailOf(listed, [first('failed')], false)).toBeNull()
-  })
-
-  it('is at the top when all it stood below is gone', () => {
-    expect(rowsOf([me('m2'), cy('a2')], [first('refused')])[0]).toMatchObject({ id: 'm1' })
+  it('is not drawn twice', () => {
+    expect(ids(rowsOf([me('m1')], [], [unsent('m1', [])]))).toEqual(['m1'])
   })
 })
 
-it('says of an older message that asking again would bring nothing', () => {
-  const turns = [{ ...STUCK, below: [] }, turn('lost', [], 'm2')]
-  expect(rowsOf([], turns)).toEqual([
-    { id: 'm1', text: 'ask m1', how: 'stuck' },
-    { id: 'm2', text: 'ask m2' },
-  ])
+it('knows which messages are above the next one', () => {
+  expect(askedIn([me('m1'), cy('a1')], [turn('done', [], 'm2', ['m1'])])).toEqual(['m1', 'm2'])
 })
 
-describe('the place of a message', () => {
-  it('is below what the first load after it listed, and stays there', () => {
-    const [once] = placed([turn('refused')], [me('m0'), cy('a0')])
-    expect(once?.below).toEqual(['m0'])
-    expect(placed([once!], [me('m0'), cy('a0'), me('m2')])[0]?.below).toEqual(['m0'])
-  })
-
-  it('is where the server lists it, for when it no longer does', () => {
-    const listed = [me('m0'), me('m1'), me('m2')]
-    expect(placed([turn('failed')], listed)[0]?.below).toEqual(['m0'])
-  })
-
-  it.each(['writing', 'finding'] as const)('is open while its reply is %s', (state) => {
-    expect(placed([turn(state)], [me('m0')])[0]?.below).toBeUndefined()
-  })
+it('waits no more for a reply that is there', () => {
+  const turns = [turn('finding'), turn('finding', [], 'm2')]
+  const now = settled(turns, chat([me('m1'), cy('a1'), me('m2')]))
+  expect(now.map(({ state }) => state)).toEqual(['left', 'finding'])
 })
 
 describe('what stands below the last message', () => {
   const again = { id: 'm1', text: 'ask m1' }
+  const why = { kind: 'offline' }
 
-  it.each<[string, readonly ChatMessage[], readonly Turn[], boolean, ReturnType<typeof tailOf>]>([
-    ['an empty chat', [], [], false, null],
-    ['a reply', [me('m1'), cy('a1')], [], false, null],
-    ['a reply being written', [], [turn('writing')], true, { how: 'writing' }],
-    ['a reply on its way', [me('m1')], [], true, { how: 'looking' }],
-    ['a lost reply not looked for yet', [me('m1'), cutOff], [turn('finding')], false, LOOKING()],
-    ['a lost reply that is there', [me('m1'), cy('a1')], [turn('lost')], false, null],
-    ['a reply that never came', [me('m1')], [], false, { how: 'unanswered', again }],
-    ['a reply cut off', [me('m1'), cutOff], [], false, { how: 'cut_off', again }],
-    ['a reply cut off just now', [], [turn('cut_off')], false, { how: 'cut_off', again }],
-    ['a reply that failed', [me('m1')], [turn('failed')], false, { how: 'failed', again }],
-    ['a refused message', [me('m1')], [turn('refused')], false, { how: 'refused' }],
-    ['a reply stopped early', [me('m1')], [turn('stopped_early')], false, STOPPED()],
-    ['a whole reply', [me('m1')], [turn('done')], false, null],
-    ['one the server answers no more', [me('m1')], [STUCK], false, { how: 'stuck' }],
-    ['an older failure', [me('m1'), me('m2'), cy('a2')], [turn('failed')], false, null],
-  ])('of %s', (_, messages, turns, pending, tail) => {
-    expect(tailOf(messages, turns, pending)).toEqual(tail)
+  it.each<[string, ReturnType<typeof tailOf>, Turn[], ChatMessage[], boolean]>([
+    ['nothing in a new chat', null, [], [], false],
+    ['nothing below an answer', null, [], [me('m1'), cy('a1')], false],
+    ['a reply that is written', { how: 'writing' }, [turn('writing')], [], false],
+    ['one that was asked for again', { how: 'writing' }, [turn('asking')], [me('m1')], false],
+    ['one that is looked for', { how: 'looking' }, [turn('finding')], [me('m1')], false],
+    ['one the server still writes', { how: 'looking' }, [], [me('m1')], true],
+    ['one it writes after all', { how: 'looking' }, [turn('left')], [me('m1')], true],
+    ['nothing when it is done', null, [turn('done')], [me('m1')], false],
+    ['an early end', { how: 'stopped_early' }, [turn('stopped_early')], [me('m1')], false],
+    ['a refusal', { how: 'refused' }, [turn('refused')], [me('m1')], false],
+    ['no help', { how: 'stuck' }, [{ ...turn('left'), isStuck: true }], [me('m1')], false],
+    ['a failure', { how: 'failed', again }, [turn('failed')], [me('m1')], false],
+    ['a cut off reply', { how: 'cut_off', again }, [], [me('m1'), cutOff], false],
+    ['no reply', { how: 'unanswered', again }, [], [me('m1')], false],
+    [
+      'why asking again came to nothing',
+      { how: 'unanswered', again, why },
+      [{ ...turn('left'), why }],
+      [me('m1'), cutOff],
+      false,
+    ],
+  ])('%s', (_, tail, turns, messages, replyPending) => {
+    expect(tailOf(messages, turns, replyPending)).toEqual(tail)
   })
-
-  function LOOKING() {
-    return { how: 'looking' } as const
-  }
-  function STOPPED() {
-    return { how: 'stopped_early' } as const
-  }
 })

@@ -2,7 +2,9 @@ import { act, cleanup, renderHook } from '@testing-library/react-native'
 import type { ReactElement, ReactNode } from 'react'
 
 import type { Chat, ChatMessage } from '@/pure/chat-types'
-import { createMemoryStore } from '@/storage/key-value'
+import { createKeptOutbox } from '@/storage/kept-outbox'
+import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { createWeekCache } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiFailure, CybondSource } from './source'
@@ -43,6 +45,7 @@ const NEW = chatOf('new', {
 })
 
 let server: FakeCy
+let account: string
 const loads = {
   getSchedule: jest.fn(({ from, to }: { readonly from: string; readonly to: string }) =>
     Promise.resolve({
@@ -67,13 +70,15 @@ interface Shown {
   readonly unmount: () => Promise<void>
 }
 
-async function open(from: FakeCy = server): Promise<Shown> {
+async function open(
+  from: FakeCy = server,
+  store: KeyValueStore = createMemoryStore(),
+): Promise<Shown> {
   const source = {
     ...loads,
-    getProfile: () => Promise.resolve({ ok: true, data: PROFILE }),
+    getProfile: () => Promise.resolve({ ok: true, data: { ...PROFILE, id: account } }),
     cy: from.source,
   } as unknown as CybondSource
-  const store = createMemoryStore()
   const Data = ({ children }: { readonly children: ReactNode }): ReactElement => (
     <DataProvider mode="live" makeSource={() => source} store={store}>
       {children}
@@ -103,7 +108,7 @@ const say = (text: string): Promise<void> => act(() => last().say({ type: 'text'
 const rows = ({ cy }: Shown): readonly string[] =>
   cy().rows.map((row) =>
     'text' in row
-      ? `me: ${row.text}${row.how === undefined ? '' : ` (${row.how})`}`
+      ? `me: ${row.text}${row.unsent === undefined ? '' : ` (${row.unsent.state})`}`
       : row.pieces
           .map((piece) => (piece.kind === 'card' ? `[${piece.card.title}]` : piece.text))
           .join(' '),
@@ -118,6 +123,7 @@ beforeEach(() => {
   jest.useFakeTimers({ now: NOW })
   jest.clearAllMocks()
   server = createFakeCy(OLD, NEW)
+  account = 'own'
 })
 afterEach(async () => {
   await appGoes('active')
@@ -240,14 +246,11 @@ describe('which chat is open', () => {
 })
 
 describe('sending', () => {
-  it('keeps the text until Cy has it, and shows the reply as it comes', async () => {
+  it('shows the text at once in the chat, and shows the reply as it comes', async () => {
     const shown = await open()
     await send(shown, ' Free on Friday? ')
-    expect(shown.cy()).toMatchObject({
-      isSending: true,
-      isAnswering: true,
-      draft: ' Free on Friday? ',
-    })
+    expect(shown.cy()).toMatchObject({ isAnswering: true, draft: '' })
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday? (sending)')
     const { chatId, request, end } = last()
     expect(chatId).toBe('new')
     expect(request).toEqual({
@@ -257,7 +260,7 @@ describe('sending', () => {
     })
 
     await act(() => last().say({ type: 'waiting' }))
-    expect(shown.cy()).toMatchObject({ isSending: false, isAnswering: true, draft: '' })
+    expect(shown.cy()).toMatchObject({ isAnswering: true, draft: '' })
     expect(shown.cy().tail).toEqual({ how: 'writing' })
     expect(rows(shown).at(-1)).toBe('me: Free on Friday?')
     await say('You ')
@@ -348,35 +351,36 @@ describe('sending', () => {
     expect(server.asked).toHaveLength(1)
   })
 
-  it('keeps the text and says why when no chat could be made', async () => {
+  it('keeps the message and says why when no chat could be made', async () => {
     const shown = await open()
     await act(() => shown.cy().startNew())
     server.fails.createChat = OFFLINE
     await send(shown, 'Hello')
-    expect(shown.cy()).toMatchObject({
-      draft: 'Hello',
-      isSending: false,
-      problem: { text: "You're offline. Your message is still here.", again: true },
-    })
+    expect(shown.cy()).toMatchObject({ draft: '', isAnswering: false })
+    expect(shown.cy().rows).toEqual([
+      {
+        id: expect.anything() as string,
+        text: 'Hello',
+        unsent: { state: 'not_sent', why: OFFLINE },
+      },
+    ])
   })
 
-  it('sends the same id and text again, and another id for other words', async () => {
+  it('sends the same id and text again, and gives what is typed anew another id', async () => {
     const shown = await open()
     server.fails.sendMessage = OFFLINE
     await send(shown, 'Free on Friday?')
-    expect(shown.cy().problem?.again).toBe(true)
-    await act(() => shown.cy().tryAgain())
-    await act(() => shown.cy().send())
-    await act(() => shown.cy().setDraft('Free on Sunday?'))
-    // What went wrong was about the other text.
-    expect(shown.cy().problem).toBeNull()
-    await act(() => shown.cy().send())
-
-    const sent = server.source.sendMessage.mock.calls.map(([, { id, text }]) => `${id} ${text}`)
-    expect(sent).toHaveLength(4)
-    expect(new Set(sent.slice(0, 3)).size).toBe(1)
-    expect(sent[3]).not.toContain(server.source.sendMessage.mock.calls[0]![1].id)
-    expect(shown.cy().draft).toBe('Free on Sunday?')
+    const { id } = shown.cy().rows.at(-1)!
+    await act(() => shown.cy().retry(id))
+    await act(() => shown.cy().retry(id))
+    await send(shown, 'Free on Friday?')
+    const sent = server.source.sendMessage.mock.calls.map(([, request]) => request.id)
+    expect(sent.slice(0, 3)).toEqual([id, id, id])
+    expect(sent[3]).not.toBe(id)
+    expect(rows(shown).slice(2)).toEqual([
+      'me: Free on Friday? (not_sent)',
+      'me: Free on Friday? (not_sent)',
+    ])
   })
 
   it('loads the week and the habits again after a reply', async () => {
@@ -417,36 +421,23 @@ describe('a message that got no answer, and a later one that did', () => {
     expect(shown.cy().tail).toEqual({ how: 'refused' })
 
     await answerNext(shown, 'second')
-    expect(rows(shown).slice(2)).toEqual(['me: first (refused)', 'me: second', 'Answer two.'])
+    expect(rows(shown).slice(2)).toEqual(['me: first', 'me: second', 'Answer two.'])
     expect(shown.cy().tail).toBeNull()
     const count = server.asked.length
-    await act(() => shown.cy().tryAgain())
+    await act(() => shown.cy().askAgain())
     expect(server.asked).toHaveLength(count)
   })
 
-  it('stays above it when another reply was running, and no Try again is left', async () => {
+  it('stays above it when another reply was running, as one that was not sent', async () => {
     const shown = await open()
     await send(shown, 'first')
     await act(() => last().refuse(refused('turn_in_flight')))
     await pass(10)
-    expect(shown.cy().tail).toMatchObject({ how: 'unanswered', again: { text: 'first' } })
+    expect(rows(shown).slice(2)).toEqual(['me: first (not_sent)'])
+    expect(shown.cy().tail).toBeNull()
 
     await answerNext(shown, 'second')
-    expect(rows(shown).slice(2)).toEqual(['me: first (passed)', 'me: second', 'Answer two.'])
-    expect(shown.cy().tail).toBeNull()
-  })
-
-  it('is below the message from elsewhere that kept it from being answered', async () => {
-    const shown = await open()
-    await send(shown, 'first')
-    const elsewhere = [...NEW.messages, ...said('me: On the website', 'cy: Fine.')].map(
-      (message, at) => ({ ...message, id: `e${String(at)}` }),
-    )
-    hold('new', { messages: elsewhere })
-    await act(() => last().refuse(refused('turn_in_flight')))
-    await pass(10)
-    expect(rows(shown).slice(2)).toEqual(['me: On the website', 'Fine.', 'me: first'])
-    expect(shown.cy().tail).toMatchObject({ how: 'unanswered', again: { text: 'first' } })
+    expect(rows(shown).slice(2)).toEqual(['me: first (not_sent)', 'me: second', 'Answer two.'])
   })
 
   it('goes when the same words were sent again and answered', async () => {
@@ -490,7 +481,7 @@ describe('a reply that is not whole', () => {
     async (code) => {
       hold('new', { messages: said('me: Am I free?') })
       const shown = await open()
-      await act(() => shown.cy().tryAgain())
+      await act(() => shown.cy().askAgain())
       server.source.getChat.mockClear()
       await act(() => last().refuse(refused(code)))
       await pass(10)
@@ -522,7 +513,7 @@ describe('a reply that is not whole', () => {
       expect(shown.cy().tail?.how).toBe(how)
 
       await act(() => shown.cy().setDraft('Next one'))
-      await act(() => shown.cy().tryAgain())
+      await act(() => shown.cy().askAgain())
       expect(shown.cy()).toMatchObject({ isAnswering: true, tail: { how: 'writing' } })
       expect(last().request).toEqual({
         id,
@@ -541,10 +532,12 @@ describe('a reply that is not whole', () => {
     const shown = await open()
     expect(shown.cy().tail?.how).toBe('unanswered')
     server.fails.sendMessage = refused('out_of_tokens')
-    await act(() => shown.cy().tryAgain())
-    expect(shown.cy()).toMatchObject({ tail: null, draft: '', isAnswering: false })
-    expect(shown.cy().problem?.text).toContain('out of tokens')
-    await act(() => shown.cy().tryAgain())
+    await act(() => shown.cy().askAgain())
+    expect(shown.cy()).toMatchObject({
+      tail: { how: 'unanswered', why: { code: 'out_of_tokens' } },
+      isAnswering: false,
+    })
+    await act(() => shown.cy().askAgain())
     expect(server.source.sendMessage.mock.calls.map(([, { id, retry }]) => [id, retry])).toEqual([
       ['m1', true],
       ['m1', true],
@@ -560,7 +553,7 @@ describe('a reply that is not whole', () => {
       await pass(10)
       expect(shown.cy().tail).toEqual({ how })
       const count = server.asked.length
-      await act(() => shown.cy().tryAgain())
+      await act(() => shown.cy().askAgain())
       expect(server.asked).toHaveLength(count)
     }
   })
@@ -574,7 +567,7 @@ describe('a message without an answer that did arrive', () => {
   ]
   const REPLY: ChatMessage = { id: 'r', role: 'assistant', text: 'You are.' }
 
-  it('leaves the composer once the chat is loaded, which happens right away', async () => {
+  it('is of the chat once that is loaded, which happens right away', async () => {
     const shown = await open()
     await send(shown, ' Free on Friday? ')
     const { id } = last().request
@@ -582,7 +575,7 @@ describe('a message without an answer that did arrive', () => {
     loads.getSchedule.mockClear()
     await act(() => last().refuse(OFFLINE))
     await pass(10)
-    expect(shown.cy()).toMatchObject({ draft: '', problem: null, tail: null })
+    expect(shown.cy()).toMatchObject({ draft: '', tail: null })
     expect(rows(shown).slice(2)).toEqual(['me: Free on Friday?', 'You are.'])
     // Cy may have changed something.
     expect(loads.getSchedule).toHaveBeenCalled()
@@ -597,57 +590,42 @@ describe('a message without an answer that did arrive', () => {
     await act(() => last().refuse(OFFLINE))
     await pass(10)
     expect(server.source.getChat).not.toHaveBeenCalled()
-    expect(shown.cy()).toMatchObject({ draft: 'Free on Friday?', problem: { again: true } })
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday? (not_sent)')
 
     hold('new', { messages: listed(id), replyPending: true })
     await networkGoes(true)
     await pass(10)
-    expect(shown.cy()).toMatchObject({ draft: '', problem: null, tail: { how: 'looking' } })
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday?')
+    expect(shown.cy().tail).toEqual({ how: 'looking' })
     hold('new', { messages: listed(id, REPLY), replyPending: false })
     await pass(LOOK + 10)
     expect(rows(shown).at(-1)).toBe('You are.')
   })
 
-  it('leaves other words that were typed since', async () => {
-    const shown = await open()
-    server.fails.getChat = OFFLINE
-    await send(shown, 'Free on Friday?')
-    const { id } = last().request
-    await act(() => last().refuse(OFFLINE))
-    await act(() => shown.cy().setDraft('Free on Sunday?'))
-    await pass(SETTLED)
-    delete server.fails.getChat
-    hold('new', { messages: listed(id, REPLY) })
-    await act(() => shown.cy().refresh())
-    await pass(10)
-    expect(shown.cy().draft).toBe('Free on Sunday?')
-    await act(() => shown.cy().setDraft('Free on Friday?'))
-    expect(shown.cy().problem).toBeNull()
-    await act(() => shown.cy().send())
-    expect(last().request.id).not.toBe(id)
-  })
-
-  it('keeps its words and the reason when the chat does not list it', async () => {
+  it('stays not sent when the chat does not list it, and takes nothing typed since', async () => {
     const shown = await open()
     await send(shown, 'Free on Friday?')
     await act(() => last().refuse(OFFLINE))
+    await act(() => shown.cy().setDraft('Next one'))
     await pass(10)
-    expect(shown.cy()).toMatchObject({ draft: 'Free on Friday?', problem: { again: true } })
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday? (not_sent)')
+    expect(shown.cy()).toMatchObject({ draft: 'Next one', isAnswering: false })
   })
 
-  it('also when it was asked for again: only a reply says that it arrived', async () => {
+  it('says why Cy could not be asked again, until a reply is there', async () => {
     hold('new', { messages: said('me: Am I free?') })
     const shown = await open()
-    await act(() => shown.cy().setDraft('Next one'))
-    await act(() => shown.cy().tryAgain())
+    await act(() => shown.cy().askAgain())
     await act(() => last().refuse(OFFLINE))
     await pass(10)
-    expect(shown.cy().problem?.again).toBe(true)
+    expect(shown.cy().tail).toMatchObject({ how: 'unanswered', again: { id: 'm1' }, why: OFFLINE })
+    // The server has it, so it is not one that was not sent.
+    expect(rows(shown)).toEqual(['me: Am I free?'])
 
     hold('new', { messages: said('me: Am I free?', 'cy: Yes.') })
     await act(() => shown.cy().refresh())
     await pass(10)
-    expect(shown.cy()).toMatchObject({ problem: null, tail: null, draft: 'Next one' })
+    expect(shown.cy().tail).toBeNull()
   })
 
   it('is not looked for when the server refused it', async () => {
@@ -657,6 +635,269 @@ describe('a message without an answer that did arrive', () => {
     await act(() => last().refuse(refused('out_of_tokens')))
     await pass(10)
     expect(server.source.getChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('a message that was not sent', () => {
+  /** Refused in a chat the server doesn't know. */
+  async function refusedInNew(store: KeyValueStore): Promise<Shown> {
+    const shown = await open(server, store)
+    await act(() => shown.cy().startNew())
+    server.fails.createChat = OFFLINE
+    await send(shown, 'Plan my trip')
+    expect(rows(shown)).toEqual(['me: Plan my trip (not_sent)'])
+    return shown
+  }
+  /** The app is closed, and opened again with what is on the phone. */
+  async function again({ unmount }: Shown, store: KeyValueStore): Promise<Shown> {
+    await unmount()
+    return open(server, store)
+  }
+
+  it('in a new chat is there after another chat, and is sent as it was', async () => {
+    const shown = await refusedInNew(createMemoryStore())
+    const { chatId } = shown.cy()
+    await act(() => shown.cy().open('old'))
+    await pass(10)
+    expect(rows(shown)).toEqual(['me: Hi', 'Hello.'])
+    expect(shown.cy().chats).toMatchObject({
+      unsent: [{ id: chatId, title: 'Plan my trip' }],
+      withUnsent: [chatId],
+    })
+    await act(() => shown.cy().open(chatId!))
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ status: 'ready', stale: null })
+
+    delete server.fails.createChat
+    const { id } = shown.cy().rows[0]!
+    await act(() => shown.cy().retry(id))
+    expect(server.source.createChat).toHaveBeenLastCalledWith(chatId)
+    expect(last()).toMatchObject({ chatId, request: { id, text: 'Plan my trip' } })
+    expect(last().request.retry).toBeUndefined()
+    await say('Where to?')
+    expect(rows(shown)).toEqual(['me: Plan my trip', 'Where to?'])
+    expect(shown.cy().chats.unsent).toEqual([])
+  })
+
+  it('in a new chat is there after a restart, and is sent as it was', async () => {
+    const store = createMemoryStore()
+    const before = await refusedInNew(store)
+    const { chatId } = before.cy()
+    const { id } = before.cy().rows[0]!
+    const shown = await again(before, store)
+    expect(shown.cy()).toMatchObject({ chatId, status: 'ready', stale: null })
+    expect(rows(shown)).toEqual(['me: Plan my trip (not_sent)'])
+    await pass(SETTLED)
+    expect(shown.cy()).toMatchObject({ chatId, status: 'ready', stale: null })
+
+    delete server.fails.createChat
+    await act(() => shown.cy().retry(id))
+    expect(last()).toMatchObject({ chatId, request: { id } })
+    await say('Where to?')
+    expect(rows(shown)).toEqual(['me: Plan my trip', 'Where to?'])
+    const after = await again(shown, store)
+    expect(after.cy().chatId).toBe('new')
+  })
+
+  it('is there after a restart without a network', async () => {
+    const store = createMemoryStore()
+    const before = await refusedInNew(store)
+    server.fails.getChats = OFFLINE
+    server.fails.getChat = OFFLINE
+    const shown = await again(before, store)
+    await pass(SETTLED)
+    expect(rows(shown)).toEqual(['me: Plan my trip (not_sent)'])
+    expect(shown.cy()).toMatchObject({ status: 'ready', stale: 'offline', loadedAtMs: 0 })
+  })
+
+  it('was on its way when the app closed: the list tells whether it arrived', async () => {
+    const store = createMemoryStore()
+    const before = await open(server, store)
+    await send(before, 'Free on Friday?')
+    const { id, text } = last().request
+    const shown = await again(before, store)
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday? (not_sent)')
+
+    hold('new', { messages: [...NEW.messages, { id, role: 'user', text }] })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(rows(shown).at(-1)).toBe('me: Free on Friday?')
+    expect(shown.cy().tail).toEqual({ how: 'unanswered', again: { id, text } })
+  })
+
+  it('is not sent again when a load shows meanwhile that it arrived', async () => {
+    const store = createMemoryStore()
+    const before = await open(server, store)
+    await send(before, 'Free on Friday?')
+    const { id } = last().request
+    server.fails.getChat = OFFLINE
+    const shown = await again(before, store)
+    await pass(SETTLED)
+    expect(rows(shown)).toEqual(['me: Free on Friday? (not_sent)'])
+
+    let made!: () => void
+    server.source.createChat.mockReturnValueOnce(
+      new Promise((resolve) => {
+        made = () => resolve({ ok: true, data: { chat: NEW } })
+      }),
+    )
+    const sent = server.asked.length
+    await act(() => shown.cy().retry(id))
+    delete server.fails.getChat
+    hold('new', {
+      messages: [
+        ...NEW.messages,
+        { id, role: 'user', text: 'Free on Friday?' },
+        { id: 'r', role: 'assistant', text: 'You are.' },
+      ],
+    })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    await act(() => made())
+    await pass(10)
+    expect(rows(shown).slice(-2)).toEqual(['me: Free on Friday?', 'You are.'])
+    expect(shown.cy().chats.unsent).toEqual([])
+    expect(server.asked).toHaveLength(sent)
+  })
+
+  it('goes for good when it is deleted', async () => {
+    const store = createMemoryStore()
+    const before = await refusedInNew(store)
+    await act(() => before.cy().remove(before.cy().rows[0]!.id))
+    expect(rows(before)).toEqual([])
+    const shown = await again(before, store)
+    expect(shown.cy()).toMatchObject({ chatId: 'new', chats: { unsent: [], withUnsent: [] } })
+  })
+
+  it('is on the phone before it is on its way', async () => {
+    const store = createMemoryStore()
+    const setItem = jest.spyOn(store, 'setItem')
+    const shown = await open(server, store)
+    server.source.sendMessage.mockImplementationOnce(() => {
+      expect(setItem.mock.calls.at(-1)![1]).toContain('Free on Friday?')
+      return Promise.resolve({ ok: false, error: OFFLINE })
+    })
+    await send(shown, 'Free on Friday?')
+    expect(server.source.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a reply that is still written on the screen, and looked after', async () => {
+    const shown = await open()
+    server.fails.sendMessage = OFFLINE
+    await send(shown, 'first')
+    delete server.fails.sendMessage
+    hold('new', {
+      messages: said('me: Am I free?', 'cy: Yes.', 'me: And then?'),
+      replyPending: true,
+    })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ tail: { how: 'looking' }, isAnswering: true })
+    expect(rows(shown).slice(2)).toEqual(['me: first (not_sent)', 'me: And then?'])
+
+    hold('new', {
+      messages: said('me: Am I free?', 'cy: Yes.', 'me: And then?', 'cy: Lunch.'),
+      replyPending: false,
+    })
+    await pass(LOOK + 10)
+    expect(rows(shown).at(-1)).toBe('Lunch.')
+    expect(shown.cy()).toMatchObject({ tail: null, isAnswering: false })
+  })
+
+  it('gets the reply by a pull when the phone stopped looking, and Send is free', async () => {
+    const shown = await open()
+    await send(shown, 'Free on Friday?')
+    await say('You')
+    const { id, text } = last().request
+    server.fails.getChat = OFFLINE
+    await act(() => last().end('lost'))
+    await pass(SETTLED)
+    expect(shown.cy()).toMatchObject({ isOver: true, isAnswering: true })
+
+    delete server.fails.getChat
+    const asked: ChatMessage = { id, role: 'user', text }
+    const reply: ChatMessage = { id: 'r', role: 'assistant', text: 'You are.' }
+    hold('new', { messages: [...NEW.messages, asked, reply] })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(rows(shown).slice(2)).toEqual(['me: Free on Friday?', 'You are.'])
+    expect(shown.cy()).toMatchObject({ tail: null, isAnswering: false })
+  })
+
+  it('keeps its place with others, in the order typed', async () => {
+    const shown = await open()
+    server.fails.sendMessage = refused('unavailable')
+    await send(shown, 'first')
+    await send(shown, 'second')
+    delete server.fails.sendMessage
+    await send(shown, 'third')
+    await say('Three.')
+    const all = ['me: first (not_sent)', 'me: second (not_sent)', 'me: third', 'Three.']
+    expect(rows(shown).slice(2)).toEqual(all)
+  })
+
+  it('goes on in a new chat when its own was deleted', async () => {
+    const shown = await open()
+    server.fails.sendMessage = { ...refused('not_found'), status: 404 }
+    await send(shown, 'Free on Friday?')
+    delete server.fails.sendMessage
+    server.source.createChat.mockResolvedValueOnce({ ok: false, error: refused('not_saved') })
+    const { id } = shown.cy().rows.at(-1)!
+    await act(() => shown.cy().setDraft('Next one'))
+    await act(() => shown.cy().retry(id))
+    const { chatId } = shown.cy()
+    expect(chatId).not.toBe('new')
+    expect(last()).toMatchObject({ chatId, request: { id } })
+    expect(shown.cy().draft).toBe('Next one')
+  })
+
+  it('is sent only once by two taps, and only one at a time', async () => {
+    const shown = await open()
+    server.fails.sendMessage = OFFLINE
+    await send(shown, 'first')
+    await send(shown, 'second')
+    delete server.fails.sendMessage
+    const [first, second] = shown.cy().rows.slice(2)
+    await act(() => {
+      shown.cy().retry(first!.id)
+      shown.cy().retry(first!.id)
+      shown.cy().retry(second!.id)
+    })
+    expect(server.asked).toHaveLength(1)
+    await act(() => shown.cy().retry(second!.id))
+    expect(server.asked).toHaveLength(1)
+  })
+
+  it('is for the account that wrote it, also after its sign-in ended by itself', async () => {
+    const store = createMemoryStore()
+    const before = await refusedInNew(store)
+    await createKeptOutbox(store).putAside()
+    await before.unmount()
+    await createWeekCache(store, 'live').clear()
+    account = 'another'
+    const other = await open(server, store)
+    expect(other.cy().chats.unsent).toEqual([])
+    await other.unmount()
+
+    account = 'own'
+    const once = createMemoryStore()
+    const mine = await refusedInNew(once)
+    await createKeptOutbox(once).putAside()
+    const shown = await again(mine, once)
+    expect(shown.cy().chats.unsent).toHaveLength(1)
+    // And it is kept with the new sign-in.
+    expect((await again(shown, once)).cy().chats.unsent).toHaveLength(1)
+  })
+
+  it('goes when another account finds it', async () => {
+    const store = createMemoryStore()
+    const before = await refusedInNew(store)
+    await before.unmount()
+    await createWeekCache(store, 'live').clear()
+    account = 'another'
+    const shown = await open(server, store)
+    expect(shown.cy().chats.unsent).toEqual([])
+    expect(await createKeptOutbox(store).read()).toMatchObject({ outbox: [] })
   })
 })
 
@@ -704,6 +945,17 @@ describe('looking for a reply whose connection was lost', () => {
     await pass(10 * LOOK)
     expect(asks()).toBe(seen)
     expect(server.asked).toHaveLength(1)
+  })
+
+  it('asks once by two taps', async () => {
+    hold('new', { messages: said('me: Hi') })
+    const shown = await open(server)
+    await act(() => {
+      shown.cy().askAgain()
+      shown.cy().askAgain()
+    })
+    expect(server.asked).toHaveLength(1)
+    expect(last().request.retry).toBe(true)
   })
 
   it('offers to ask again when the server has no reply and writes none', async () => {
@@ -774,7 +1026,9 @@ describe('looking for a reply whose connection was lost', () => {
         replyPending: true,
       })
       await act(() => last().refuse(refused(code)))
-      expect(shown.cy()).toMatchObject({ draft: '', tail: { how: 'looking' }, problem: null })
+      await pass(10)
+      expect(shown.cy().tail).toEqual({ how: 'looking' })
+      expect(rows(shown).at(-1)).toBe('me: Free on Friday?')
       answer(id, 'You are.')
       await pass(LOOK + 10)
       expect(rows(shown).at(-1)).toBe('You are.')
@@ -905,6 +1159,22 @@ describe('a card', () => {
     ])
   })
 
+  it('that was confirmed before is saved, also when it is skipped now', async () => {
+    const shown = await proposed()
+    server.fails.confirmCard = OFFLINE
+    await act(() => shown.cy().confirm(MOVE_CARD))
+    server.fails.declineCard = refused('already_stored')
+    await act(() => shown.cy().decline(MOVE_CARD))
+    expect(state(shown)).toMatchObject({ outcome: 'done', failure: null })
+  })
+
+  it('is not skipped when Cy stopped before the end', async () => {
+    const shown = await proposed()
+    server.cards.decline = 'failed'
+    await act(() => shown.cy().decline(MOVE_CARD))
+    expect(state(shown)).toMatchObject({ outcome: null, failure: { kind: 'cut_short' } })
+  })
+
   it('that was skipped is loaded again as well', async () => {
     const shown = await proposed()
     server.source.getChat.mockClear()
@@ -929,7 +1199,7 @@ describe('a card', () => {
       shown.cy().confirm(MOVE_CARD)
       shown.cy().send()
     })
-    expect(shown.cy()).toMatchObject({ isCardBusy: true, draft: 'And then?', isSending: false })
+    expect(shown.cy()).toMatchObject({ isCardBusy: true, draft: 'And then?' })
     await act(() => shown.cy().send())
     expect(server.asked).toHaveLength(count)
 
