@@ -338,8 +338,11 @@ function partOf(id: string): SeriesPart {
   return { base: id.replace(LATER_PART_AT, ''), from: suffix.slice(suffix.lastIndexOf('R') + 1) }
 }
 
-/** The id of the series `item` is, or is an instance of. */
-const seriesIdOf = (item: GoogleEvent): string => item.recurringEventId ?? item.id
+/** The id of the later part `item` is, or is an instance of; null for any other item. */
+function laterPartId(item: GoogleEvent): string | null {
+  const id = item.recurringEventId ?? item.id
+  return id && LATER_PART_AT.test(id) ? id : null
+}
 
 /**
  * `items` without the later parts of a series a merge took in, and their
@@ -352,7 +355,7 @@ export async function withoutMergedParts(
   userId: string,
   items: readonly GoogleEvent[],
 ): Promise<readonly GoogleEvent[]> {
-  const later = items.map(seriesIdOf).filter((id) => LATER_PART_AT.test(id))
+  const later = items.map(laterPartId).filter((id) => id !== null)
   const bases = [...new Set(later.map((id) => partOf(id).base))]
   if (bases.length === 0) return items
   const links = await db
@@ -367,8 +370,8 @@ export async function withoutMergedParts(
     )
   const parts = links.map(({ id, etag }) => ({ id, ...partOf(id), merged: etag === MERGED_ETAG }))
   const isHeld = (item: GoogleEvent): boolean => {
-    const id = seriesIdOf(item)
-    if (!LATER_PART_AT.test(id) || parts.some((part) => part.id === id)) return false
+    const id = laterPartId(item)
+    if (id === null || parts.some((part) => part.id === id)) return false
     const { base, from } = partOf(id)
     const earlier = parts.filter((part) => part.base === base && part.from < from)
     const last = earlier.reduce((latest, part) => (part.from > latest ? part.from : latest), '')
