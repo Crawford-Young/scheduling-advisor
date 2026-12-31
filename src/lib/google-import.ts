@@ -70,6 +70,15 @@ export type GoogleLinkSuppression = (typeof GOOGLE_LINK_SUPPRESSIONS)[number]
  */
 export const DESELECTED_ETAG = 'deselected'
 
+/**
+ * The etag a merge stores on the links of a series it takes in (cybond-specs#90):
+ * `detached`, never released. The sync writes nothing to such an item again and
+ * still knows it, so it is not imported a second time; no other calendar moves
+ * the link, and a disconnect's "remove" leaves what it names alone, because the
+ * merged series is the person's own. Undo puts the link back as it was.
+ */
+export const MERGED_ETAG = 'merged'
+
 /** Google's `calendarList` access roles. Also a CHECK on `google_import_calendars`. */
 export const GOOGLE_CALENDAR_ACCESS_ROLES = ['owner', 'writer', 'reader', 'freeBusyReader'] as const
 export type GoogleCalendarAccessRole = (typeof GOOGLE_CALENDAR_ACCESS_ROLES)[number]

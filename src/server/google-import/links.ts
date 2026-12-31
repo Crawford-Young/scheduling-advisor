@@ -132,7 +132,7 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
 /**
  * Which of `seriesIds` a Google Calendar link names (cybond-specs#57): a link
  * to the series itself or to one of its events, of any kind or state, since
- * the import owns a linked series' rule and its rows. A merge refuses such a
+ * the import owns a linked series' rule and its rows. "Add to series" refuses such a
  * series. `userId`'s own links only, each event joined on `id` AND
  * `user_id`; it returns the asked series ids alone. One statement.
  */

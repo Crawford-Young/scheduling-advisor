@@ -47,6 +47,9 @@ const TABLE_READERS = [
   // The picker (refresh, select, list), disconnect (keep or remove) and Restore,
   // owner-scoped by their userId argument.
   'src/server/google-import/manage.ts',
+  // Takes a series a merge takes in off the import, and puts it back on Undo
+  // (cybond-specs#90): owner-scoped by its userId argument, ids only.
+  'src/server/google-import/merge-links.ts',
   // The statements that stop an import and keep its rows: writes only, each
   // owner-scoped by its userId argument. The picker and `connections` run them.
   'src/server/google-import/stop.ts',

@@ -25,8 +25,21 @@ const proxy = vi.hoisted(() => ({
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/generation', () => ({ planSeriesGeneration: vi.fn() }))
-vi.mock('@/server/google-import/links', () => ({ googleLinkedSeries: vi.fn() }))
+vi.mock('@/server/generation', () => ({
+  planSeriesGeneration: vi.fn(),
+  storedOptionsOf: async () => () => ({ sharingChoices: [] }),
+}))
+// The import's part is held on Postgres: tests/integration/series-merge-google.pg.test.ts.
+vi.mock('@/server/google-import/merge-links', async () => {
+  const { sql } = await import('drizzle-orm')
+  return {
+    followedSeries: vi.fn(),
+    linksMark: () => sql`null`,
+    keepLinks: () => Promise.resolve(),
+    takeOffImport: () => [],
+    backOnImport: () => [],
+  }
+})
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const db = drizzle(async (sql: string, params: unknown[]) => {
@@ -62,7 +75,7 @@ import {
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
 import { planSeriesGeneration } from '@/server/generation'
-import { googleLinkedSeries } from '@/server/google-import/links'
+import { followedSeries } from '@/server/google-import/merge-links'
 import { zoneClock } from '@/server/zone-clock'
 
 const USER = 'user-a'
@@ -173,7 +186,7 @@ beforeEach(() => {
   proxy.calls.length = 0
   proxy.batchError = null
   proxy.respond = () => []
-  vi.mocked(googleLinkedSeries).mockResolvedValue(new Set())
+  vi.mocked(followedSeries).mockResolvedValue(new Set())
   vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: MARK })
 })
 
@@ -203,7 +216,7 @@ describe('previewSeriesMergeFor', () => {
       `where ("events"."user_id" = ? and "events"."series_id" in (?, ?) and "events"."status" = ? and "events"."start_at" > ? and ${NO_CHECK_IN})`,
     )
     expect(counted!.params).toEqual([USER, PUSH, PULL, 'pending', NOW.toISOString()])
-    expect(googleLinkedSeries).toHaveBeenCalledWith(USER, [PUSH, PULL])
+    expect(followedSeries).toHaveBeenCalledWith(USER, [PUSH, PULL])
   })
 
   it('tells the merged sharing: the strictest source’s, and whether the sources differ', async () => {
@@ -272,8 +285,10 @@ describe('mergeSeriesFor', () => {
     const { seriesId, mergeId } = (result as { data: { seriesId: string; mergeId: string } }).data
     const statements = batched()
     expect(statements.map((call) => call.sql.slice(0, 28))).toEqual([
+      'select "id" from "users" whe',
       'insert into "event_series" (',
       'with "ended" as (update "eve',
+      'select (case when null is no',
       'insert into "series_merges" ',
       'insert into "series_merge_ev',
       'select "id" from "events" wh',
@@ -282,7 +297,7 @@ describe('mergeSeriesFor', () => {
       'insert into "goal_series_lin',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [insert, guard, record, reparent, lock, keep, move, links] = statements
+    const [, insert, guard, , record, reparent, lock, keep, move, links] = statements
     expect(insert!.params).toEqual(expect.arrayContaining([seriesId, 'Gym', MARK.toISOString()]))
     expect(shape(guard!.sql)).toContain(
       `where ("event_series"."user_id" = ? and "event_series"."merged_into_id" is null and (("event_series"."id" = ? and date_trunc('milliseconds', "event_series"."updated_at") is not distinct from ?::timestamp and date_trunc('milliseconds', "event_series"."generated_through") is not distinct from ?::timestamp with time zone) or (`,
@@ -398,7 +413,7 @@ describe('mergeSeriesFor', () => {
 
     const highest = proxy.calls.find((call) => call.sql.includes('max('))
     expect(highest!.params).toEqual([USER, PUSH, PULL])
-    const [insert] = batched()
+    const [, insert] = batched()
     const move = batched().find((call) => call.sql.includes('"series_slot" = case'))
     expect(insert!.params).toContain(
       JSON.stringify([
@@ -443,11 +458,11 @@ describe('mergeSeriesFor', () => {
   })
 
   it('answers the refusals in words and writes nothing', async () => {
-    mergeable()
-    vi.mocked(googleLinkedSeries).mockResolvedValue(new Set([PULL]))
+    proxy.respond = ({ sql }) =>
+      sql.includes('from "event_series"') ? seriesRows([push(), pull({ until: NOW })]) : []
 
     expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toEqual({
-      error: '“Gym - pull” comes from Google Calendar.',
+      error: '“Gym - pull” has ended. The series end on different dates.',
     })
     expect(batched()).toEqual([])
   })
@@ -564,6 +579,7 @@ describe('undoSeriesMergeFor', () => {
 
     const statements = batched()
     expect(statements.map((call) => shape(call.sql).slice(0, 40))).toEqual([
+      'select "id" from "users" where "users"."',
       'select "id" from "event_series" where ("',
       'select "id" from "events" where ("events',
       'with "claimed" as (update "series_merges',
@@ -580,8 +596,19 @@ describe('undoSeriesMergeFor', () => {
       'delete from "event_series" where ("event',
     ])
     for (const call of statements) expect(call.params).toContain(USER)
-    const [seriesLock, lock, guard, toPull, toPush, , orphans, removed, restorePush, restorePull] =
-      statements
+    const [
+      ,
+      seriesLock,
+      lock,
+      guard,
+      toPull,
+      toPush,
+      ,
+      orphans,
+      removed,
+      restorePush,
+      restorePull,
+    ] = statements
     // The merged series' row is locked first, in the order a generation claim
     // and a series edit take it (the row, then its events): an in-flight claim
     // commits before the guard reads, and an edit waits instead of deadlocking.
@@ -638,7 +665,7 @@ describe('undoSeriesMergeFor', () => {
 
     await undoSeriesMergeFor(USER, { mergeId: MERGE })
 
-    const [, , , toPull, toPush] = batched()
+    const [, , , , toPull, toPush] = batched()
     expect(shape(toPull!.sql)).toContain(
       'set "series_id" = ?, "series_slot" = case when "events"."series_slot" = ? then ?::smallint ' +
         'else "events"."series_slot" end',

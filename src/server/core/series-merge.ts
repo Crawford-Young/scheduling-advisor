@@ -26,6 +26,7 @@ import {
   goalSeriesLinks,
   seriesMergeEvents,
   seriesMerges,
+  users,
 } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { NOT_FOUND } from '@/lib/refusals'
@@ -40,7 +41,9 @@ import {
   mergedSlotFor,
   mergedTargetMatches,
   mergeMark,
+  mergeNotices,
   mergeRefusals,
+  mergedSharing,
   planMergeUndo,
   planSeriesMerge,
   suggestedMergeName,
@@ -61,8 +64,15 @@ import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { nextSlotNumber } from '@/lib/series-slots'
 import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
-import { planSeriesGeneration } from '@/server/generation'
-import { googleLinkedSeries } from '@/server/google-import/links'
+import { planSeriesGeneration, storedOptionsOf } from '@/server/generation'
+import {
+  backOnImport,
+  followedSeries,
+  keepLinks,
+  linksMark,
+  takeOffImport,
+} from '@/server/google-import/merge-links'
+import { lockPerson } from '@/server/person-lock'
 import { guardSelect, isGuardRefusal, isStaleBatch } from '@/server/core/batch-guard'
 import {
   addedEventsHeld,
@@ -136,6 +146,8 @@ export interface SeriesMergePreview {
   /** How many of those are fixed: the person confirms their move in the preview. */
   readonly fixedMoving: number
   /** Why the merge is refused; empty when it is not. */
+  /** What the person should know first; none of it holds the merge back. */
+  readonly notices: readonly string[]
   readonly refusals: readonly string[]
 }
 
@@ -225,22 +237,6 @@ function movable(userId: string, sourceIds: readonly string[], now: Date): SQL {
 }
 
 /**
- * Why the sources cannot merge, read with what refuses a merge: each
- * source's Google Calendar links.
- */
-async function refusalsOf(
-  userId: string,
-  sources: readonly SeriesRow[],
-  now: Date,
-): Promise<string[]> {
-  const googleLinked = await googleLinkedSeries(
-    userId,
-    sources.map((row) => row.id),
-  )
-  return mergeRefusals(sources, { now, googleLinked })
-}
-
-/**
  * What merging `userId`'s series `seriesIds` would do, and what refuses it:
  * the suggested name, the merged week, and how many upcoming events (and how
  * many fixed ones) move. Writes nothing.
@@ -256,8 +252,8 @@ export async function previewSeriesMergeFor(
 
   const now = new Date()
   const sourceIds = sources.map((row) => row.id)
-  const [refusals, [counted]] = await Promise.all([
-    refusalsOf(userId, sources, now),
+  const [followed, [counted]] = await Promise.all([
+    followedSeries(userId, sourceIds),
     db
       .select({
         moving: count(),
@@ -276,7 +272,8 @@ export async function previewSeriesMergeFor(
       sharing,
       moving: counted!.moving,
       fixedMoving: counted!.fixedMoving,
-      refusals,
+      notices: mergeNotices(sources, { followed }),
+      refusals: mergeRefusals(sources, { now }),
     },
   }
 }
@@ -360,28 +357,35 @@ interface MergeIds {
  * to the furthest source's mark, written onto the merged series so every day
  * of it stands generated through one mark, with its sharing. Each is
  * recorded as `inserted`, for Undo, and holds the merged series' number for
- * its time.
+ * its time. A day Google skipped stays empty, and a session whose sharing was
+ * chosen keeps it where it is stricter (`storedOptionsOf`).
  */
 async function catchUp(
+  userId: string,
   sources: readonly SeriesRow[],
   now: Date,
   { targetId, mergeId, slots }: MergeIds,
-  { visibility, locationVisible, descriptionVisible }: MergedSharing,
+  sharing: MergedSharing,
 ): Promise<CatchUp> {
   const generatedThrough = mergeMark(sources, now)
   const reach = { from: now, to: new Date(generatedThrough.getTime() + INCLUSIVE_END_MS) }
+  const optionsOf = await storedOptionsOf(userId, sources, now)
   const plans = await Promise.all(
-    sources.map((row) => planSeriesGeneration(row, now, reach, { sharingChoices: [] })),
+    sources.map((row) => planSeriesGeneration(row, now, reach, optionsOf(row))),
   )
   const rows: CatchUp['rows'] = []
   const records: MergeEventInsert[] = []
   plans.forEach((plan, index) => {
-    const shared = plan.rows.map((row) => ({
-      ...row,
-      visibility,
-      locationVisible,
-      descriptionVisible,
-    }))
+    const shared = plan.rows.map((row) => {
+      // Non-null: a planned row always has its sharing.
+      const own = {
+        visibility: row.visibility!,
+        locationVisible: row.locationVisible!,
+        descriptionVisible: row.descriptionVisible!,
+      }
+      const { visibility, locationVisible, descriptionVisible } = mergedSharing([sharing, own])
+      return { ...row, visibility, locationVisible, descriptionVisible }
+    })
     for (const row of heldBeside(shared, plan.beside)) {
       const id = randomUUID()
       const source = sources[index]!
@@ -432,14 +436,17 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
   if (sources === null) return { error: NOT_FOUND }
 
   const now = new Date()
-  const refusals = await refusalsOf(userId, sources, now)
+  const refusals = mergeRefusals(sources, { now })
   if (refusals.length > 0) return { error: refusals.join(' ') }
 
   const { target, slots, sharing } = await numberedPlan(userId, sources, parsed.data.title)
   const sourceIds = sources.map((row) => row.id)
   const targetId = randomUUID()
   const mergeId = randomUUID()
-  const caughtUp = await catchUp(sources, now, { targetId, mergeId, slots }, sharing)
+  // Before what is planned from the links, so a change in between is seen below.
+  const mark = linksMark(userId, sourceIds)
+  const [linked] = await db.select({ mark }).from(users).where(eq(users.id, userId))
+  const caughtUp = await catchUp(userId, sources, now, { targetId, mergeId, slots }, sharing)
 
   const ended = db.$with('ended').as(
     db
@@ -468,6 +475,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
     SHARING_FIELDS.some((field) => row[field] !== sharing[field]),
   )
   const statements: BatchItem<'pg'>[] = [
+    lockPerson(userId),
     db.insert(eventSeries).values({
       ...target,
       id: targetId,
@@ -481,6 +489,15 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       .with(ended)
       .select({ matched: guardSelect(MERGE_STALE_MARKER, sql`count(*) = ${sources.length}`) })
       .from(ended),
+    db
+      .select({
+        matched: guardSelect(
+          MERGE_STALE_MARKER,
+          sql`${mark} is not distinct from ${linked?.mark ?? null}`,
+        ),
+      })
+      .from(users)
+      .where(eq(users.id, userId)),
     db.insert(seriesMerges).values({
       id: mergeId,
       userId,
@@ -504,6 +521,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
         .from(events)
         .where(movable(userId, sourceIds, now)),
     ),
+    keepLinks(userId, mergeId),
     ...moveWithSharing(
       userId,
       mergeId,
@@ -515,6 +533,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       },
       sharing,
     ),
+    ...takeOffImport(userId, mergeId),
     ...tightened.flatMap((row) => addedEventsHeld(userId, row.id, sharing, now)),
     db
       .insert(goalSeriesLinks)
@@ -666,11 +685,19 @@ async function lateSessionsOf(
   // From where the merged series took over, not from now: a session made for a slot since past is
   // at its place. A source's mark can be older than the merge, which made nothing for days gone by.
   const { mergedAt } = merge
+  const following = new Set(
+    merge.sources
+      .filter(({ links }) =>
+        links?.some(({ kind, state }) => kind === 'series' && state === 'active'),
+      )
+      .map(({ seriesId }) => seriesId),
+  )
+  const optionsOf = await storedOptionsOf(merge.userId, restored, now, following)
   const plans = await Promise.all(
     restored.map((row) => {
       const mark = row.generatedThrough
       const from = mark !== null && mark > mergedAt ? mark : mergedAt
-      return planSeriesGeneration(row, now, { from, to }, { sharingChoices: [] })
+      return planSeriesGeneration(row, now, { from, to }, optionsOf(row))
     }),
   )
   const slots = plans.flatMap((plan) => plan.rows as LateRow[])
@@ -1095,6 +1122,7 @@ export async function undoSeriesMergeFor(
   )
   const held = [...kept, ...late.rows.map((row) => row.id)]
   const statements: BatchItem<'pg'>[] = [
+    lockPerson(userId),
     db
       .select({ id: eventSeries.id })
       .from(eventSeries)
@@ -1152,6 +1180,7 @@ export async function undoSeriesMergeFor(
     ...(recorded ? sourceSharingKept(userId, merge.id, sourceIds, plan.sharing) : []),
     ...(late.rows.length > 0 ? [db.insert(events).values(late.rows)] : []),
     ...(recorded && held.length > 0 ? [madeEventsHeld(userId, held)] : []),
+    ...backOnImport(userId, merge.id),
     ...goalLinksBack(userId, target.id, sourceIds),
     // Before the delete takes them: the events added to the merged series itself.
     db

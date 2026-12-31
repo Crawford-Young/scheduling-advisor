@@ -119,7 +119,8 @@ export async function importedFixedRows(userId: string): Promise<readonly Releas
  * the original slots of its children whose row still stands (#482,
  * `foldSkipSlots`); of the children only an `instance` one's state is read. Two
  * queries beside `fixedRows` for the whole sweep, keyed by series id; a series with no master link
- * is absent. What an ended copy of the meeting left behind is added (#900): the
+ * is absent. A series in `following` is read as if its master still followed
+ * Google (a merge's Undo, cybond-specs#90). What an ended copy of the meeting left behind is added (#900): the
  * original slots of the overrides it kept, folded as the series' own, and the
  * starts of its `fixedRows` (`importedFixedRows`; an all-day one is `importedAllDaySpans`'). The sweep
  * and a rule edit hold each slot's whole day (`skippedDays`). A sync reads its own
@@ -131,6 +132,7 @@ export async function importedFixedRows(userId: string): Promise<readonly Releas
 export async function importedSkipSlots(
   userId: string,
   fixedRows: Promise<readonly ReleasedRow[]>,
+  following: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
   const links = db
@@ -168,11 +170,14 @@ export async function importedSkipSlots(
       ),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
-  const [rows, fixed, overrides] = await Promise.all([
+  const [read, fixed, overrides] = await Promise.all([
     links,
     fixedRows,
     releasedOverrideSlots(userId),
   ])
+  const rows = read.map((row): (typeof read)[number] =>
+    following.has(row.seriesId) ? { ...row, masterState: 'active' } : row,
+  )
   // Read on the new series' own rule and offset, as its own overrides' slots are.
   const masters = new Map(rows.map((row) => [row.seriesId, row]))
   const ended = overrides.flatMap(({ seriesId, ...slot }): SkipSlotRow[] => {

@@ -27,6 +27,7 @@ import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import {
   DESELECTED_ETAG,
+  MERGED_ETAG,
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
   googleCalendarColor,
@@ -43,6 +44,11 @@ import {
   listGoogleCalendars,
   type GoogleCalendarListEntry,
 } from '@/server/services/impl/google-calendar-read'
+
+/** A link that still holds its item for the import; one a merge took off it does not (#90). */
+function heldLink(): SQL {
+  return and(inArray(googleEventLinks.state, HELD_STATES), ne(googleEventLinks.etag, MERGED_ETAG))!
+}
 
 /** The link states that still hold their target: the ones "remove" may follow. */
 const HELD_STATES = ['active', 'detached'] as const
@@ -302,12 +308,7 @@ function heldSeriesIds(userId: string) {
   return db
     .select({ id: googleEventLinks.seriesId })
     .from(googleEventLinks)
-    .where(
-      and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
-        eq(googleEventLinks.kind, 'series'),
-      ),
-    )
+    .where(and(and(userLinks(userId), heldLink()), eq(googleEventLinks.kind, 'series')))
 }
 
 /** The condition that leaves out a fixed series' rows: "remove" never touches one. */
@@ -333,7 +334,7 @@ function notInFixedSeries(): SQL {
  * never a row a check-in names (#876, `detachCheckedIn` below).
  */
 function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+  const heldLinks = and(userLinks(userId), heldLink())
   return db
     .delete(events)
     .where(
@@ -429,7 +430,7 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
     .delete(googleEventLinks)
     .where(
       and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        and(userLinks(userId), heldLink()),
         or(
           eq(googleEventLinks.kind, 'fallback'),
           and(
@@ -453,7 +454,7 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
  * last, once their series are ended and their rows deleted.
  */
 function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+  const heldLinks = and(userLinks(userId), heldLink())
   return [
     db
       .update(googleEventLinks)
@@ -520,6 +521,38 @@ export async function disconnectImport(
 }
 
 /**
+ * The links of a merged series that is gone: the person deleted it, so Restore
+ * brings its meeting back like any other they deleted (cybond-specs#90). While
+ * the series stands, merged or not, they stay.
+ */
+function mergedAway(userId: string): SQL {
+  const master = alias(googleEventLinks, 'merged_master')
+  return and(
+    eq(googleEventLinks.etag, MERGED_ETAG),
+    inArray(googleEventLinks.kind, ['series', 'override', 'cancelled']),
+    notExists(
+      db
+        .select({ id: master.id })
+        .from(master)
+        .where(
+          and(
+            eq(master.userId, googleEventLinks.userId),
+            eq(master.calendarId, googleEventLinks.calendarId),
+            inArray(
+              master.seriesId,
+              db
+                .select({ id: eventSeries.id })
+                .from(eventSeries)
+                .where(and(eq(eventSeries.userId, userId), isNotNull(eventSeries.mergedIntoId))),
+            ),
+            sql`${master.googleEventId} = coalesce(${googleEventLinks.recurringEventId}, ${googleEventLinks.googleEventId})`,
+          ),
+        ),
+    ),
+  )!
+}
+
+/**
  * Restore for one calendar: clears its deletes (the `suppressed` links marked
  * `deleted`, whose rows the person or Google's delete removed, and the held
  * non-fallback links with no target the sync has not marked yet), resets its
@@ -546,11 +579,12 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
               eq(googleEventLinks.suppression, 'deleted'),
             ),
             and(
-              inArray(googleEventLinks.state, HELD_STATES),
+              heldLink(),
               ne(googleEventLinks.kind, 'fallback'),
               isNull(googleEventLinks.eventId),
               isNull(googleEventLinks.seriesId),
             ),
+            mergedAway(userId),
           ),
         ),
       ),

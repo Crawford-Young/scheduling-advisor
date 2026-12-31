@@ -146,8 +146,9 @@ export const VISIBILITY_STRICTNESS: readonly Visibility[] = ['public', 'friends'
  * or description shown only when every source shows it, so a merge never
  * shows a friend more of a day than its own series did.
  */
-function mergedSharing(sources: readonly MergeSourceRow[]): MergedSharing {
-  const strictness = (row: MergeSourceRow): number => VISIBILITY_STRICTNESS.indexOf(row.visibility)
+export function mergedSharing(sources: readonly Omit<MergedSharing, 'mixed'>[]): MergedSharing {
+  const strictness = (row: Omit<MergedSharing, 'mixed'>): number =>
+    VISIBILITY_STRICTNESS.indexOf(row.visibility)
   const visibility = VISIBILITY_STRICTNESS[Math.max(...sources.map(strictness))]!
   const locationVisible = sources.every((row) => row.locationVisible)
   const descriptionVisible = sources.every((row) => row.descriptionVisible)
@@ -332,22 +333,36 @@ export function zoneOf(row: MergeSourceRow): string {
 
 export interface MergeRefusalContext {
   readonly now: Date
-  /** The sources a Google Calendar link points at, or at one of whose events. */
-  readonly googleLinked: ReadonlySet<string>
+}
+
+/**
+ * What the person should know before these series merge, each in one plain
+ * sentence for the preview, in week order; none of them holds the merge back
+ * (cybond-specs#90). `followed` holds the sources Google's import still writes.
+ */
+export function mergeNotices(
+  sources: readonly MergeSourceRow[],
+  { followed }: { readonly followed: ReadonlySet<string> },
+): string[] {
+  return inWeekOrder(sources)
+    .filter((row) => followed.has(row.id))
+    .map(
+      (row) =>
+        `“${row.title}” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.`,
+    )
 }
 
 /**
  * Why these series cannot merge, each in a sentence for the preview; empty
  * when they can. Each source must repeat on set weekdays (one that runs every
- * day is on all seven, cybond-specs#90) and have started and not ended, was not
- * merged already and does not come from Google Calendar (the import owns its
- * rule); no two may start together on a weekday,
+ * day is on all seven, cybond-specs#90) and have started and not ended, and was
+ * not merged already; no two may start together on a weekday,
  * nor need more extra times than a series holds (cybond-specs#58); and they must
  * share a zone and an end, which neither a variant nor an extra time can carry.
  */
 export function mergeRefusals(
   sources: readonly MergeSourceRow[],
-  { now, googleLinked }: MergeRefusalContext,
+  { now }: MergeRefusalContext,
 ): string[] {
   const refusals: string[] = []
   const weekly: MergeSourceRow[] = []
@@ -357,7 +372,6 @@ export function mergeRefusals(
       refusals.push(`${name} is already merged into another series.`)
       continue
     }
-    if (googleLinked.has(row.id)) refusals.push(`${name} comes from Google Calendar.`)
     if (ruleWeekdays(row).length === 0) {
       refusals.push(`${name} doesn’t repeat on set weekdays.`)
       continue

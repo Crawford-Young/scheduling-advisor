@@ -77,6 +77,7 @@ const PREVIEW: SeriesMergePreview = {
   ],
   moving: 3,
   fixedMoving: 1,
+  notices: [],
   refusals: [],
   sharing: {
     visibility: 'private',

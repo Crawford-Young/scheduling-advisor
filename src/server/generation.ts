@@ -709,6 +709,43 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
   )
 }
 
+/** `GenerationOptions` as read from the database: the sharing choices are always there. */
+type StoredOptions = GenerationOptions & {
+  readonly sharingChoices: readonly SessionSharingChoice[]
+}
+
+/**
+ * What is stored about `series` that new sessions have to keep to, for the
+ * sweep and for a merge and its Undo (cybond-specs#90): the days Google does not
+ * hold or a kept row stands in for, and the sharing chosen for single sessions.
+ * `following` names the series a merge took off the import that followed Google
+ * before it: their skipped days count as if they still did.
+ */
+export async function storedOptionsOf(
+  userId: string,
+  series: readonly SeriesRow[],
+  now: Date,
+  following?: ReadonlySet<string>,
+): Promise<(row: Pick<SeriesRow, 'id' | 'timeZone'>) => StoredOptions> {
+  const fixedRows = importedFixedRows(userId)
+  const [skipSlots, kept, spans, choices] = await Promise.all([
+    importedSkipSlots(userId, fixedRows, following),
+    keptInstanceStarts(userId),
+    importedAllDaySpans(fixedRows),
+    sharingChoicesOf(userId, series, now),
+  ])
+  return ({ id, timeZone }) => {
+    const slots = skipSlots.get(id)
+    const keptStarts = kept.get(id)
+    return {
+      sharingChoices: choices.get(id) ?? [],
+      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
+      skipLocalDays: skippedDays(timeZone, slots),
+      keptAllDaySpans: spans.get(id),
+    }
+  }
+}
+
 /**
  * Bulk sliding-window sweep: regenerates every one of `userId`'s series.
  * `userId` is passed explicitly (no auth here) — this module is import-only,
@@ -755,38 +792,26 @@ export async function generateEvents(
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const fixedRows = importedFixedRows(userId)
-  const [windowRows, skipSlots, kept, spans, choices] = await Promise.all([
+  const [windowRows, optionsOf] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(rows)),
-    importedSkipSlots(userId, fixedRows),
-    keptInstanceStarts(userId),
-    importedAllDaySpans(fixedRows),
-    sharingChoicesOf(userId, rows, now),
+    storedOptionsOf(userId, rows, now),
   ])
   const shared = await storedSessionsOf(
     userId,
-    rows.filter(({ id }) => choices.has(id)),
+    rows.filter((row) => optionsOf(row).sharingChoices.length > 0),
     now,
   )
 
   const writes: GuardedWrite[] = []
   for (const series of rows) {
-    const slots = skipSlots.get(series.id)
-    const keptStarts = kept.get(series.id)
-    const sharingChoices = choices.get(series.id) ?? []
-    const options: GenerationOptions = {
-      sharingChoices,
-      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
-      skipLocalDays: skippedDays(series.timeZone, slots),
-      keptAllDaySpans: spans.get(series.id),
-    }
+    const options = optionsOf(series)
     const plan = planFromRows(
       series,
       window,
       options,
       windowRows.get(series.id) ?? [],
       undefined,
-      countedSessions(series, sharingChoices, shared.get(series.id) ?? []),
+      countedSessions(series, options.sharingChoices, shared.get(series.id) ?? []),
     )
     if (changesNothing(series, plan)) continue
     writes.push({ series, plan })

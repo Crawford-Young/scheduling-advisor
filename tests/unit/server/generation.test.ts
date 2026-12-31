@@ -1364,7 +1364,7 @@ describe('imported series skip slots', () => {
     ])
     await generateEvents('user-123')
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
-    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123', expect.any(Promise))
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123', expect.any(Promise), undefined)
     const first = guardedPlan(0).rows
     const second = guardedPlan(1).rows
     expect(first.map((r) => r.startAt)).not.toContainEqual(slot)

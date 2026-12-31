@@ -25,6 +25,7 @@ import { MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import {
   GOOGLE_CALENDAR_ACCESS_ROLES,
   GOOGLE_LINK_KINDS,
+  type GoogleLinkKind,
   GOOGLE_LINK_STATES,
   GOOGLE_LINK_SUPPRESSIONS,
   MAX_IMPORT_ERROR_LENGTH,
@@ -860,6 +861,22 @@ export interface MovedEventSharing {
   readonly updatedAt: string
 }
 
+/**
+ * One Google Calendar link of a merged source as it stood before the merge took
+ * it off the import (cybond-specs#90), its stamps naive as Postgres writes them in JSON.
+ */
+export interface MergedLink {
+  readonly id: string
+  readonly kind: GoogleLinkKind
+  readonly state: 'active' | 'detached'
+  readonly etag: string
+  readonly eventId: string | null
+  readonly releasedAt: string | null
+  readonly updatedAt: string
+  /** The merge wrote where its event began (`events.moved_from_at`), so Undo clears it. */
+  readonly movedFromSet: boolean
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
@@ -869,6 +886,8 @@ export interface SeriesMergeSource {
   readonly sharingBefore?: readonly MovedEventSharing[]
   /** Sharing was set through the merged series since, so Undo keeps it on this source. */
   readonly sharingSet?: true
+  /** Its Google Calendar links. Absent for a source that had none. */
+  readonly links?: readonly MergedLink[]
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

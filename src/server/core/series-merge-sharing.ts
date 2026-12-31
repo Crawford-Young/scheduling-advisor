@@ -127,7 +127,7 @@ export function moveWithSharing(
 }
 
 /** A merge record's `sources` with `added` merged into every entry, in their order. */
-function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
+export function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
   return sql<SeriesMergeSource[]>`(select jsonb_agg(source.entry || ${added} order by source.place)
     from jsonb_array_elements(${seriesMerges.sources}) with ordinality as source (entry, place))`
 }

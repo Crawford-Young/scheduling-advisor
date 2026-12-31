@@ -299,6 +299,13 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         </p>
         <p>{sharingLine(preview.sharing)}</p>
       </div>
+      {preview.notices.length > 0 && (
+        <ul className="list-disc space-y-1 pl-5">
+          {preview.notices.map((notice) => (
+            <li key={notice}>{notice}</li>
+          ))}
+        </ul>
+      )}
       {preview.refusals.length > 0 && (
         <div role="alert" className="text-destructive-text space-y-1">
           <p className="font-medium">These series can’t be merged:</p>
