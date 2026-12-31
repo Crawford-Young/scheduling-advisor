@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
 import { redirectToLoginAt } from '@/server/login-redirect'
@@ -29,6 +30,8 @@ import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { cn } from '@/lib/utils'
 import { env } from '@/env'
+
+export const metadata: Metadata = { title: 'Tokens | Cybond' }
 
 const TIERS = [
   {

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
@@ -10,6 +11,8 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { GoalList } from '@/components/goals/goal-list'
 import { DeletedGoalNotice } from '@/components/goals/deleted-goal'
 import { UnusedMeasures } from '@/components/goals/unused-measures'
+
+export const metadata: Metadata = { title: 'Goals | Cybond' }
 
 /**
  * Goals (cybond-specs#39): the owner's active goals, each with the status the

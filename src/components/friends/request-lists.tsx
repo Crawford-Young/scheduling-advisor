@@ -52,6 +52,7 @@ function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.
             className="min-h-11"
             onClick={handleAccept}
             busy={isPending}
+            aria-label={`Accept ${name}'s friend request`}
             data-row-control
           >
             Accept
@@ -62,6 +63,7 @@ function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.
             className="min-h-11"
             onClick={handleDecline}
             busy={isPending}
+            aria-label={`Decline ${name}'s friend request`}
           >
             Decline
           </HeldButton>

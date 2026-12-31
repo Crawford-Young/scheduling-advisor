@@ -46,6 +46,15 @@ function isRendered(el: HTMLElement): boolean {
   return supported ? el.checkVisibility() : el.getClientRects().length > 0
 }
 
+/** The first control Tab reaches in the elements after `el`, however many hold none. */
+function firstControlAfter(el: Element | null): HTMLElement | undefined {
+  for (let next = el?.nextElementSibling; next; next = next.nextElementSibling) {
+    const control = Array.from(next.querySelectorAll<HTMLElement>(FOCUSABLE)).find(isRendered)
+    if (control !== undefined) return control
+  }
+  return undefined
+}
+
 // The clock is minute-grained: the snapshot holds still within a minute, and
 // the card appears at most a minute after its time.
 function subscribeMinute(onTick: () => void): () => void {
@@ -136,8 +145,7 @@ export function CheckInPrompt({
     // The focused X is about to unmount; hand focus on to the calendar after
     // the card (the next Tab stop) rather than let it drop to <body>. Only a
     // rendered control: focus on an unrendered one is a no-op.
-    const after = sectionRef.current?.nextElementSibling?.querySelectorAll<HTMLElement>(FOCUSABLE)
-    const next = Array.from(after ?? []).find(isRendered)
+    const next = firstControlAfter(sectionRef.current)
     storeDismissal(userId, today)
     setDismissedHere(today)
     next?.focus()

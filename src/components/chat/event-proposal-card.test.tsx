@@ -1174,7 +1174,7 @@ describe('EventProposalCard: one answer at a time, and where focus goes', () => 
   it('keeps focus on Deny, then moves it to "Declined" after Send', () => {
     render(<EventProposalCard {...baseProps()} />)
     press('Deny: Standup')
-    expect(button('Deny: Standup')).toHaveFocus()
+    expect(screen.getByRole('textbox')).toHaveFocus()
     press('Send')
     expect(document.activeElement).toHaveTextContent(/^Declined$/)
     expect(document.activeElement).toHaveAttribute('tabindex', '-1')

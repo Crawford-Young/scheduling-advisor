@@ -359,6 +359,8 @@ describe('AppLayout topbar and shell', () => {
     const body = screen.getByText('page body').parentElement as HTMLElement
     expect(body.parentElement).toBe(screen.getByRole('main'))
     expect(body).toHaveAttribute('data-app-content')
+    // The skip link's address, for a press made before the page hydrates.
+    expect(body).toHaveAttribute('id', 'main-content')
     const tokens = body.className.split(/\s+/)
     // At least main's height, never shrunk below its content: a fixed h-full
     // let a long page overflow past its own bottom padding.
@@ -549,5 +551,15 @@ describe('AppLayout sidebar initial', () => {
     render(await AppLayout({ children: null }))
     const sidebar = within(screen.getByLabelText('Main sidebar'))
     expect(sidebar.getAllByText('🌻').length).toBeGreaterThan(0)
+  })
+})
+
+describe('AppLayout skip link', () => {
+  it('puts "Skip to content" before everything else that takes focus', async () => {
+    authMock.mockResolvedValue(SIGNED_IN)
+    storedZoneMock.mockResolvedValue(null)
+    prefsMock.mockResolvedValue(null)
+    const { container } = render(await AppLayout({ children: <p>page</p> }))
+    expect(container.querySelector('a[href], button, input')).toHaveTextContent('Skip to content')
   })
 })

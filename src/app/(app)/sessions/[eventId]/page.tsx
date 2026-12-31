@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
@@ -16,6 +17,8 @@ import { getCheckInMeasures, getEventGoalLabels } from '@/server/queries/goals'
 import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
 import { StaggerReveal } from '@/lib/ui'
 import { sessionDurationMinutes } from '@/lib/session-plan-format'
+
+export const metadata: Metadata = { title: 'Session | Cybond' }
 
 interface SessionPageProps {
   readonly params: Promise<{ eventId: string }>

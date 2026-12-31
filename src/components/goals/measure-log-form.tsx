@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import { logMeasureEntry, saveMeasureEntryChanges } from '@/server/actions/measures'
 import { UnsureSave } from '@/components/forms/unsure-save'
@@ -13,6 +14,8 @@ import {
   ENTRY_SAVE_FAILED,
   MAX_BACKFILL_DAYS,
   MAX_ENTRY_NOTE,
+  MAX_MEASURE_VALUE,
+  canonicalEntryValue,
   type EntryUnit,
   type MeasureEntryChanges,
 } from '@/lib/schemas/goals'
@@ -26,6 +29,9 @@ import { noticeActionError } from '@/lib/action-error-notice'
 const MINUTES_PER_HOUR = 60
 const ENTER_VALUE = 'Enter a value'
 const NOT_NEGATIVE = 'Enter zero or more'
+const TOO_LARGE = `Enter a number below ${MAX_MEASURE_VALUE.toLocaleString('en-US')}`
+const TOO_LONG = `Enter a duration below ${MAX_MEASURE_VALUE.toLocaleString('en-US')} minutes`
+const ENTER_DATE = 'Enter a date'
 const SAVE_FAILED = 'Could not log the entry. Try again.'
 const EDIT_FAILED = 'Could not save the entry. Try again.'
 /** Save while a save may or may not be stored: reachable and named, but it sends nothing. */
@@ -100,8 +106,7 @@ interface DayAndNote {
   readonly note: string | null
 }
 
-// The server range-checks what arrives, so blank, unreadable and negative are
-// the cases to name here.
+// What the server would refuse is named here, so the field at fault can say it.
 
 /** A typed number: blank is missing, negative is refused. */
 function parseAmount(text: string): Parsed {
@@ -162,19 +167,16 @@ export function MeasureLogForm({
   const [note, setNote] = React.useState(opened.note ?? '')
   const [fieldError, setFieldError] = React.useState<string | undefined>(undefined)
   const [faulty, setFaulty] = React.useState<readonly DurationField[]>([])
+  const [dateError, setDateError] = React.useState<string | undefined>(undefined)
   const [formError, setFormError] = React.useState<string | null>(null)
   const [logged, setLogged] = React.useState(false)
+  // A refusal with focus already on the field: moving focus would say nothing.
+  const [repeat, setRepeat] = React.useState({ count: 0, say: false })
   const [pending, startTransition] = React.useTransition()
 
   React.useEffect(() => {
     onPendingChange?.(pending)
   }, [pending, onPendingChange])
-
-  function parsed(): Parsed {
-    if (measure.dimension === 'done') return { value: Number(done) }
-    if (measure.dimension === 'duration') return parseDuration(hours, minutes)
-    return parseAmount(amount)
-  }
 
   function valueTouched(): boolean {
     return (
@@ -183,6 +185,40 @@ export function MeasureLogForm({
       minutes !== opening.minutes ||
       done !== opening.done
     )
+  }
+
+  /** The server's limits on a value, so it is refused here instead. */
+  function rangeError(value: number): string | null {
+    if (value >= MAX_MEASURE_VALUE) return TOO_LARGE
+    // Converts as the server does: some units only pass the limit once stored.
+    const stored = canonicalEntryValue(measure.dimension, value, measure.inputUnit ?? undefined)
+    return 'error' in stored ? stored.error : null
+  }
+
+  function parsed(): Parsed {
+    const typed = read()
+    if ('error' in typed) return typed
+    const error = rangeError(typed.value)
+    if (error === null) return typed
+    if (measure.dimension !== 'duration') return { error }
+    return { error: TOO_LONG, fields: tooLongBoxes() }
+  }
+
+  /** The box that is too big by itself; both when it takes the two together. */
+  function tooLongBoxes(): readonly DurationField[] {
+    const boxes: readonly DurationField[] = ['hours', 'minutes']
+    const alone = {
+      hours: parseDuration(hours, '0') as ParsedValue,
+      minutes: parseDuration('0', minutes) as ParsedValue,
+    }
+    const big = boxes.filter((box) => alone[box].value >= MAX_MEASURE_VALUE)
+    return big.length > 0 ? big : boxes
+  }
+
+  function read(): Parsed {
+    if (measure.dimension === 'done') return { value: Number(done) }
+    if (measure.dimension === 'duration') return parseDuration(hours, minutes)
+    return parseAmount(amount)
   }
 
   /** Sends what was changed since the form opened; answers the refusal to show, if any. */
@@ -211,13 +247,26 @@ export function MeasureLogForm({
     setFormError(null)
     // A value left as it opened is not sent, so display rounding never moves it.
     const result = entry !== undefined && !valueTouched() ? null : parsed()
-    if (result !== null && 'error' in result) {
-      setFieldError(result.error)
-      setFaulty(result.fields ?? [])
+    const noDate = date === '' ? ENTER_DATE : undefined
+    if ((result !== null && 'error' in result) || noDate !== undefined) {
+      const refused = result !== null && 'error' in result ? result : undefined
+      const form = event.currentTarget
+      // Drawn at once, so the field has its error when focus reaches it.
+      flushSync(() => {
+        setFieldError(refused?.error)
+        setFaulty(refused?.fields ?? [])
+        setDateError(noDate)
+      })
+      const field = form.querySelector<HTMLElement>('[aria-invalid="true"]')!
+      const say = field === document.activeElement
+      setRepeat(({ count }) => ({ count: count + 1, say }))
+      field.focus()
       return
     }
+    setRepeat(({ count }) => ({ count, say: false }))
     setFieldError(undefined)
     setFaulty([])
+    setDateError(undefined)
     const typed: DayAndNote = { date, note: note.trim() || null }
     const unit: { unit?: EntryUnit } = measure.inputUnit === null ? {} : { unit: measure.inputUnit }
     if (entry !== undefined) {
@@ -344,7 +393,7 @@ export function MeasureLogForm({
             )}
           </FormField>
         )}
-        <FormField id={`${prefix}-date`} label="Date">
+        <FormField id={`${prefix}-date`} label="Date" error={dateError}>
           {(aria) => (
             <Input
               {...aria}
@@ -381,6 +430,11 @@ export function MeasureLogForm({
           {logged ? 'Logged.' : ''}
         </p>
         {unknown && (entry === undefined ? <UnsureLog /> : <UnsureSave />)}
+        {repeat.say && (
+          <p role="alert" className="sr-only">
+            <span key={repeat.count}>{fieldError ?? dateError}</span>
+          </p>
+        )}
         {formError !== null && (
           <p role="alert" className="text-destructive-text text-sm">
             {formError}

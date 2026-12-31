@@ -114,16 +114,19 @@ vi.mock('@/components/profile/profile-header', () => ({
 vi.mock('@/components/profile/friend-button', () => ({
   FriendButton: ({
     profileUserId,
+    profileName,
     view,
     friendshipId,
   }: {
     profileUserId: string
+    profileName: string
     view: string
     friendshipId: string | null
   }) => (
     <div
       data-testid="friend-button"
       data-profile-user-id={profileUserId}
+      data-profile-name={profileName}
       data-view={view}
       data-friendship-id={friendshipId ?? ''}
     >
@@ -340,6 +343,7 @@ describe('ProfilePage', () => {
 
     const friendButton = screen.getByTestId('friend-button')
     expect(friendButton).toHaveAttribute('data-view', 'incoming')
+    expect(friendButton).toHaveAttribute('data-profile-name', 'Ada Lovelace')
     expect(friendButton).toHaveAttribute('data-friendship-id', 'friendship-1')
   })
 

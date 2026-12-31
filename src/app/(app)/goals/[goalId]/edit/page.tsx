@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
@@ -7,6 +8,8 @@ import { getGoal, getMeasureList } from '@/server/queries/goals'
 import type { StoredGoal } from '@/lib/goals/builder-form'
 import { Button } from '@/lib/ui'
 import { GoalBuilder } from '@/components/goals/goal-builder'
+
+export const metadata: Metadata = { title: 'Edit goal | Cybond' }
 
 interface EditGoalPageProps {
   readonly params: Promise<{ goalId: string }>
