@@ -243,6 +243,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         ],
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
+        notices: [],
         refusals: [],
         sharing: {
           visibility: 'private',
@@ -254,7 +255,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     })
   })
 
-  it('refuses a series that has not started yet', async () => {
+  it('says that a series has not started yet, and merges it', async () => {
     const push = await seedSeries('Push', { weekdays: [MONDAY] })
     const later = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
     const pull = await seedSeries('Pull', { weekdays: [TUESDAY], anchorStartAt: later })
@@ -262,13 +263,18 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     const preview = await previewSeriesMergeFor(OWNER, { seriesIds: [push, pull] })
     const merge = await mergeSeriesFor(OWNER, { seriesIds: [push, pull], title: 'Gym' })
 
-    const refusal = '“Pull” hasn’t started yet. Merge it once it starts.'
-    expect(preview).toMatchObject({ data: { refusals: [refusal] } })
-    expect(merge).toEqual({ error: refusal })
-    expect((await seriesRow(pull))!.mergedIntoId).toBeNull()
+    expect(preview).toMatchObject({
+      data: {
+        refusals: [],
+        notices: [
+          '“Pull” hasn’t started yet. In the merged series its days can come before its own start.',
+        ],
+      },
+    })
+    expect(merge).toHaveProperty('data.seriesId', (await seriesRow(pull))!.mergedIntoId)
   })
 
-  it('says why two series that start together, or one from Google Calendar, cannot merge', async () => {
+  it('says which of two series that start together keeps the time, and merges them', async () => {
     const push = await seedSeries('Push', { weekdays: [SUNDAY, MONDAY] })
     const pull = await seedSeries('Pull', { weekdays: [MONDAY, FRIDAY] })
     const [linkedRow] = await eventsOf(pull)
@@ -286,17 +292,13 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(preview).toMatchObject({
       data: {
-        refusals: [
-          '“Pull” comes from Google Calendar.',
-          '“Push” and “Pull” both start at the same time on Monday.',
+        refusals: [],
+        notices: [
+          '“Push” and “Pull” both start at the same time on Monday. New sessions there are made for “Push” only.',
         ],
       },
     })
-    expect(merge).toEqual({
-      error:
-        '“Pull” comes from Google Calendar. “Push” and “Pull” both start at the same time on Monday.',
-    })
-    expect((await seriesRow(push))!.mergedIntoId).toBeNull()
+    expect(merge).toHaveProperty('data.seriesId', (await seriesRow(push))!.mergedIntoId)
   })
 
   it("answers Not found for another person's series", async () => {

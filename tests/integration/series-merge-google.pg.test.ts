@@ -20,8 +20,11 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import {
+  checkIns,
   events,
   eventSeries,
+  goals,
+  goalSeriesLinks,
   googleEventLinks,
   googleImportCalendars,
   seriesMerges,
@@ -168,6 +171,7 @@ let google: string
 let own: string
 
 beforeEach(async () => {
+  await db.delete(checkIns).where(eq(checkIns.userId, OWNER))
   await db.delete(seriesMerges).where(eq(seriesMerges.userId, OWNER))
   await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, OWNER))
   await db.delete(events).where(eq(events.userId, OWNER))
@@ -219,6 +223,77 @@ describe('merging a series from Google Calendar', () => {
     expect(await generateEvents(OWNER)).toBe(0)
   })
 
+  it('keeps a day cancelled in Google empty when it makes the days a series was behind', async () => {
+    const rows = await upcomingOf(google)
+    const behind = rows.filter((row) => row.startAt! > at(3))
+    for (const row of behind) await db.delete(events).where(eq(events.id, row.id))
+    await db
+      .update(eventSeries)
+      .set({ generatedThrough: at(3) })
+      .where(eq(eventSeries.id, google))
+    const { seriesId } = await merge(google, own)
+    const starts = (await upcomingOf(seriesId))
+      .filter((row) => row.startAt!.getUTCHours() === 6)
+      .map((row) => row.startAt!.getTime())
+    expect(starts).toContain(at(5).getTime())
+    expect(starts).not.toContain(at(4).getTime())
+    expect(new Set(starts).size).toBe(starts.length)
+  })
+
+  it('leaves what was checked in, planned by hand or linked to a goal as any merge does', async () => {
+    const [checked, planned, reminded] = await upcomingOf(google)
+    await db.insert(checkIns).values({
+      userId: OWNER,
+      eventId: checked!.id,
+      seriesId: google,
+      occurredAt: checked!.startAt!,
+      results: [],
+    })
+    const details = [{ id: 'b1', kind: 'note', label: 'Bring', text: 'Water' }]
+    await db.execute(
+      sql`update events set details = ${JSON.stringify(details)}::jsonb where id = ${planned!.id}`,
+    )
+    await db.update(events).set({ remindMinutesBefore: 15 }).where(eq(events.id, reminded!.id))
+    const [goal] = await db
+      .insert(goals)
+      .values({ userId: OWNER, title: 'Move', kind: 'ongoing', startedOn: '2026-01-01' })
+      .returning({ id: goals.id })
+    await db.insert(goalSeriesLinks).values({ goalId: goal!.id, userId: OWNER, seriesId: google })
+    const goalsOf = async () =>
+      (await db.select().from(goalSeriesLinks)).map((link) => link.seriesId).sort()
+    const before = await shape()
+
+    const { seriesId, mergeId } = await merge(google, own)
+
+    const rows = new Map((await standing()).rows.map((row) => [row.id, row]))
+    expect(rows.get(checked!.id)!.seriesId).toBe(google)
+    expect(rows.get(planned!.id)).toMatchObject({ seriesId, details })
+    expect(rows.get(reminded!.id)).toMatchObject({ seriesId, remindMinutesBefore: 15 })
+    expect(await goalsOf()).toEqual([google, seriesId].sort())
+    await sync(LISTED)
+    expect(new Map((await standing()).rows.map((row) => [row.id, row]))).toEqual(rows)
+
+    expect(await undo(mergeId)).toHaveProperty('data')
+    expect(await shape()).toEqual(before)
+    expect(await goalsOf()).toEqual([google])
+    expect(await db.select().from(checkIns)).toMatchObject([
+      { eventId: checked!.id, seriesId: google },
+    ])
+    await db.delete(goals).where(eq(goals.id, goal!.id))
+  })
+
+  it('lets one of two merges at once through, whole', async () => {
+    const other = await ownSeries('Read')
+    const results = await Promise.all([
+      mergeSeriesFor(OWNER, { seriesIds: [google, own], title: 'One' }),
+      mergeSeriesFor(OWNER, { seriesIds: [google, other], title: 'Two' }),
+    ])
+    expect(results.filter((result) => 'data' in result)).toHaveLength(1)
+    const { series } = await standing()
+    expect(series.filter((row) => ['One', 'Two'].includes(row.title))).toHaveLength(1)
+    expect(await db.select().from(seriesMerges)).toHaveLength(1)
+  })
+
   it('merges two series from Google with each other', async () => {
     const second = item(
       { ...DAILY, id: 'swim0001', summary: 'Swim', iCalUID: 'swim@x' },
@@ -231,6 +306,50 @@ describe('merging a series from Google Calendar', () => {
     await expireToken()
     await sync([...LISTED, second])
     expect(await standing()).toEqual(before)
+  })
+})
+
+describe('a series from Google that repeats every month', () => {
+  const start = at(5)
+  const monthly = (fields: Record<string, unknown> = {}): GoogleEvent =>
+    item(
+      {
+        id: 'bills0001',
+        iCalUID: 'bills@x',
+        summary: 'Bills',
+        recurrence: [`RRULE:FREQ=MONTHLY;BYMONTHDAY=${Math.min(28, start.getUTCDate())}`],
+        ...fields,
+      },
+      start.getUTCDate() > 28 ? new Date(start.getTime() + 5 * MS_PER_DAY) : start,
+    )
+  const billsId = async (): Promise<string> =>
+    (await db.select().from(eventSeries).where(eq(eventSeries.title, 'Bills')))[0]!.id
+
+  it('leaves its sessions as they are through every later sync, and Undo restores all', async () => {
+    await sync([monthly()])
+    const bills = await billsId()
+    const planned = await upcomingOf(bills)
+    expect(planned.length).toBeGreaterThan(0)
+    const [before, links] = [await shape(), await linksNow()]
+
+    const { mergeId } = await merge(own, bills)
+    const standingNow = await standing()
+    const loose = standingNow.rows.filter((row) => row.seriesId === null)
+    expect(loose.map((row) => row.id)).toEqual(planned.map((row) => row.id))
+    const changed = [...LISTED, monthly({ summary: 'Rent' })]
+    await sync(changed)
+    await expireToken()
+    await sync(changed)
+    expect((await standing()).rows.filter((row) => row.seriesId !== google)).toEqual(
+      standingNow.rows.filter((row) => row.seriesId !== google),
+    )
+
+    expect(await undo(mergeId)).toHaveProperty('data')
+    expect(await shape()).toEqual(before)
+    expect(await linksNow()).toEqual(links)
+    await sync(changed)
+    expect((await upcomingOf(bills)).every((row) => row.title === 'Rent')).toBe(true)
+    expect(await upcomingOf(bills)).toHaveLength(planned.length)
   })
 })
 

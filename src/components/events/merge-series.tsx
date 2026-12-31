@@ -1,8 +1,8 @@
 'use client'
 // Merging series on the Events page (cybond-specs#57): "Merge series" picks two
-// or more series, previews the merged week (its name, each day, the upcoming
-// events that move and how many of them are fixed, or why the merge is
-// refused), then merges with an Undo in its toast. A merged series keeps an
+// or more series, previews the merged week (its name, what to know first, each
+// day, the upcoming events that move and how many of them are fixed, or why the
+// merge is refused), then merges with an Undo in its toast. A merged series keeps an
 // "Undo merge" button on its row while its merge can still be undone; that one
 // asks first, as it can come long after the merge. Focus never falls to the
 // page as the list refreshes: it goes back to "Merge series", or to the merged
@@ -255,6 +255,7 @@ interface PreviewStepProps {
 function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React.JSX.Element {
   const nameId = React.useId()
   const weekId = React.useId()
+  const noticesId = React.useId()
   return (
     <div className="space-y-4 text-sm wrap-anywhere">
       <div className="space-y-1">
@@ -266,27 +267,41 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
           onChange={(event) => onName(event.target.value)}
         />
       </div>
-      <div className="space-y-1">
-        <p id={weekId} className="font-medium">
-          The merged week
-        </p>
-        <ul aria-labelledby={weekId} className="space-y-1">
-          {preview.days.map((day) => {
-            // Blank lines around the text would fill the two clamped ones.
-            const description = day.description?.trim()
-            return (
-              <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
-                {formatSeriesDayLine(day, use24h)}
-                {description && (
-                  <p className="text-muted-foreground line-clamp-2 whitespace-pre-line">
-                    {description}
-                  </p>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      </div>
+      {preview.notices.length > 0 && (
+        <div className="space-y-1">
+          <p id={noticesId} className="font-medium">
+            Good to know
+          </p>
+          <ul aria-labelledby={noticesId} className="space-y-1">
+            {preview.notices.map((notice) => (
+              <li key={notice}>{notice}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {preview.days.length > 0 && (
+        <div className="space-y-1">
+          <p id={weekId} className="font-medium">
+            The merged week
+          </p>
+          <ul aria-labelledby={weekId} className="space-y-1">
+            {preview.days.map((day) => {
+              // Blank lines around the text would fill the two clamped ones.
+              const description = day.description?.trim()
+              return (
+                <li key={`${day.weekday}-${day.startMinutes}-${day.sourceId}`}>
+                  {formatSeriesDayLine(day, use24h)}
+                  {description && (
+                    <p className="text-muted-foreground line-clamp-2 whitespace-pre-line">
+                      {description}
+                    </p>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      )}
       <div className="space-y-1">
         <p>{movingLine(preview.moving)}</p>
         <p>{fixedLine(preview.fixedMoving)}</p>
@@ -299,13 +314,6 @@ function PreviewStep({ preview, name, onName, use24h }: PreviewStepProps): React
         </p>
         <p>{sharingLine(preview.sharing)}</p>
       </div>
-      {preview.notices.length > 0 && (
-        <ul className="list-disc space-y-1 pl-5">
-          {preview.notices.map((notice) => (
-            <li key={notice}>{notice}</li>
-          ))}
-        </ul>
-      )}
       {preview.refusals.length > 0 && (
         <div role="alert" className="text-destructive-text space-y-1">
           <p className="font-medium">These series can’t be merged:</p>

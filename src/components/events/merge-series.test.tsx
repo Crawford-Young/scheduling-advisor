@@ -87,6 +87,11 @@ const PREVIEW: SeriesMergePreview = {
   },
 }
 
+const NOTICES = [
+  '“Gym pull” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.',
+  '“Gym push” has ended. Its past sessions count toward the merged series, and its days don’t join.',
+]
+
 const THEMES = ['dark', 'light'] as const
 
 beforeEach(() => {
@@ -446,11 +451,35 @@ describe('MergeSeriesButton', () => {
     ).toBeInTheDocument()
   })
 
+  it('tells what to know before the merged week, and still merges', async () => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, notices: NOTICES } })
+    const user = renderButton()
+    await preview(user)
+    const list = screen.getByRole('list', { name: 'Good to know' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(NOTICES)
+    const week = screen.getByRole('list', { name: 'The merged week' })
+    expect(list.compareDocumentPosition(week)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Merge' }))
+    await waitFor(() => expect(mergeSeries).toHaveBeenCalledOnce())
+  })
+
+  it('shows neither heading when there is nothing to know and no set weekday', async () => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, days: [] } })
+    const user = renderButton()
+    await preview(user)
+    expect(screen.queryByText('Good to know')).toBeNull()
+    expect(screen.queryByText('The merged week')).toBeNull()
+  })
+
   it('refuses, and says why, when the series cannot merge', async () => {
     const refusals = [
-      '“Gym push” and “Gym pull” both fall on Monday.',
-      '“Gym pull” follows Google Calendar.',
-      '“Gym pull” hasn’t started yet. Merge it once it starts.',
+      '“Gym push” is already merged into another series.',
+      '“Gym pull” is already merged into another series.',
     ]
     vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, refusals } })
     const user = renderButton()
@@ -653,7 +682,11 @@ describe('MergeSeriesButton', () => {
 
   it('has no axe violations in either theme, picking or previewing', async () => {
     vi.mocked(previewSeriesMerge).mockResolvedValue({
-      data: { ...PREVIEW, refusals: ['“Gym pull” follows Google Calendar.'] },
+      data: {
+        ...PREVIEW,
+        notices: NOTICES,
+        refusals: ['“Gym pull” is already merged into another series.'],
+      },
     })
     const user = renderButton()
     await expectNoViolationsInBothThemes()

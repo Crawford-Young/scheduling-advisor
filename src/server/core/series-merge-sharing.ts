@@ -88,7 +88,8 @@ export function sharingRecord(where: SQL | undefined): SQL {
 
 /** Where a merge moves its events: the merged series, and each one's number there. */
 interface MoveTarget {
-  readonly seriesId: string
+  /** Null for an event the merged series only lists. */
+  readonly seriesId: string | SQL
   /** Left out when the merged series has no extra times: every event keeps its number. */
   readonly seriesSlot?: SQL
 }

@@ -27,7 +27,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/generation', () => ({
   planSeriesGeneration: vi.fn(),
-  storedOptionsOf: async () => () => ({ sharingChoices: [] }),
+  storedOptionsOf: vi.fn(async () => () => ({ sharingChoices: [] })),
 }))
 // The import's part is held on Postgres: tests/integration/series-merge-google.pg.test.ts.
 vi.mock('@/server/google-import/merge-links', async () => {
@@ -74,7 +74,7 @@ import {
   undoableMergesFor,
   undoSeriesMergeFor,
 } from '@/server/core/series-merge'
-import { planSeriesGeneration } from '@/server/generation'
+import { planSeriesGeneration, storedOptionsOf } from '@/server/generation'
 import { followedSeries } from '@/server/google-import/merge-links'
 import { zoneClock } from '@/server/zone-clock'
 
@@ -157,6 +157,10 @@ function sourceRow(overrides: Row = {}): Row {
 const push = (overrides: Row = {}): Row => sourceRow(overrides)
 const pull = (overrides: Row = {}): Row =>
   sourceRow({ id: PULL, title: 'Gym - pull', weekdays: [TUESDAY], ...overrides })
+
+/** A rule no weekday stands for. */
+const MONTHLY = { freq: 'monthly', weekdays: null, dayOfMonth: 5 }
+const PRIVATE = { visibility: 'private', locationVisible: false, descriptionVisible: false }
 
 /** Rows as the driver answers them: a value per column, in `columns` order. */
 function answer(columns: object, rows: readonly Row[]): unknown[][] {
@@ -457,12 +461,61 @@ describe('mergeSeriesFor', () => {
     expect(mark.params).toContain(PULL)
   })
 
+  it('lists the sessions of a series kept aside instead of moving them in', async () => {
+    mergeable([push(), pull(MONTHLY)])
+
+    const result = await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })
+
+    const { seriesId, mergeId } = (result as { data: { seriesId: string; mergeId: string } }).data
+    const statements = batched()
+    const at = statements.findIndex((call) => call.sql.startsWith('insert into "series_merges"'))
+    const [record, , list, listed] = statements.slice(at)
+    const sources = JSON.parse(
+      record!.params.find((param) => String(param).startsWith('[{')) as string,
+    ) as readonly Row[]
+    const listId = sources[1]!.listedBy
+    expect(sources.map((source) => source.listedBy)).toEqual([undefined, listId])
+    expect(list!.params).toEqual(expect.arrayContaining([listId, USER, seriesId, false]))
+    expect(shape(listed!.sql)).toContain(
+      'where ("series_merge_events"."merge_id" = ? and "series_merge_events"."from_series_id" in (?))',
+    )
+    expect(listed!.params).toEqual([listId, mergeId, PULL])
+    const move = statements.find((call) => call.sql.startsWith('update "events" set "series_id"'))!
+    expect(shape(move.sql)).toContain(
+      'set "series_id" = case when "events"."series_id" in (?) then null else ?::uuid end',
+    )
+    expect(move.params.slice(0, 2)).toEqual([PULL, seriesId])
+    // None of its days is caught up on: the merged series makes no more of them.
+    expect(vi.mocked(planSeriesGeneration).mock.calls.map(([row]) => row.id)).toEqual([PUSH])
+  })
+
+  it('makes no session at a time another series starts together with', async () => {
+    mergeable([push(), pull({ weekdays: [MONDAY] })])
+    const row = { userId: USER, title: 'Gym', startAt: new Date(LATE_MONDAY), seriesSlot: 0 }
+    vi.mocked(planSeriesGeneration).mockImplementation(async (series) => ({
+      rows: [{ ...row, ...PRIVATE, endAt: row.startAt, seriesId: series.id }] as never,
+      generatedThrough: MARK,
+    }))
+
+    const result = await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })
+
+    expect(result).toHaveProperty('data')
+    const made = batched().filter((call) =>
+      call.sql.startsWith('insert into "series_merge_events"'),
+    )
+    // The merge's records of what it moved, then of the one session it made.
+    expect(made).toHaveLength(2)
+    expect(made[1]!.params.slice(2)).toEqual([PUSH, 'inserted'])
+  })
+
   it('answers the refusals in words and writes nothing', async () => {
     proxy.respond = ({ sql }) =>
-      sql.includes('from "event_series"') ? seriesRows([push(), pull({ until: NOW })]) : []
+      sql.includes('from "event_series"')
+        ? seriesRows([push(), pull({ mergedIntoId: TARGET })])
+        : []
 
     expect(await mergeSeriesFor(USER, { seriesIds: [PUSH, PULL], title: 'Gym' })).toEqual({
-      error: '“Gym - pull” has ended. The series end on different dates.',
+      error: '“Gym - pull” is already merged into another series.',
     })
     expect(batched()).toEqual([])
   })
@@ -651,6 +704,39 @@ describe('undoSeriesMergeFor', () => {
     expect(restorePull!.params).toEqual(
       expect.arrayContaining([LATER.toISOString(), PULL, USER, TARGET]),
     )
+  })
+
+  it('takes back what is still listed of a series kept aside, then drops the list', async () => {
+    const LIST = 'aaaaaaaa-0000-4000-8000-000000000008'
+    const restored = [push({ until: LATER }), pull({ until: LATER, ...MONTHLY })]
+    stored({
+      target: targetOf(restored),
+      sources: restored.map((row) => ({ ...row, until: NOW, mergedIntoId: TARGET })),
+      merge: { sources: [sources[0], { ...sources[1], sharingBefore: [], listedBy: LIST }] },
+    })
+
+    expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
+
+    const statements = batched()
+    const listed =
+      '(("events"."user_id" = ? and "events"."id" in (select "event_id" from "series_merge_events" where ("series_merge_events"."merge_id" = ? and "series_merge_events"."kind" = ?))) and "events"."series_id" is null)'
+    expect(shape(statements[2]!.sql)).toContain(`("events"."series_id" = ? or ${listed})`)
+    const at = statements.findIndex((call) =>
+      call.sql.startsWith(
+        'update "events" set "series_id" = "series_merge_events"."from_series_id"',
+      ),
+    )
+    const [back, days, dropped] = statements.slice(at)
+    expect(back!.params).toEqual([USER, LIST, 'reparented', MERGE])
+    expect(shape(days!.sql)).toContain('"check_ins"."series_id" is null')
+    expect(days!.params).toEqual([USER, USER, LIST, 'reparented'])
+    expect(dropped!.sql).toMatch(/^delete from "series_merges"/)
+    expect(dropped!.params).toEqual([LIST, USER, false])
+    // Gone before the merged series' own adds are listed under a source.
+    const relisted = statements.findIndex((call) =>
+      call.sql.startsWith('update "series_merges" set "target_series_id"'),
+    )
+    expect(relisted).toBeGreaterThan(at + 2)
   })
 
   it('gives an event moved back the number its time has on its own series', async () => {
@@ -980,6 +1066,24 @@ describe('undoSeriesMergeFor', () => {
 
     expect(planSeriesGeneration).not.toHaveBeenCalled()
     expect(written()).toBeUndefined()
+  })
+
+  it('asks for the days skipped in Google of a source that followed it before the merge', async () => {
+    const link = (state: 'active' | 'detached', kind = 'series'): Row => ({ kind, state })
+    stored({
+      target: standing,
+      merge: {
+        sources: [
+          { ...sources[0], links: [link('detached'), link('active', 'instance')] },
+          { ...sources[1], links: [link('active')] },
+        ],
+      },
+    })
+    madeRows(madeAt(NEXT_TUESDAY, true))
+
+    await undoSeriesMergeFor(USER, { mergeId: MERGE })
+
+    expect(vi.mocked(storedOptionsOf).mock.calls.map((call) => call[3])).toEqual([new Set([PULL])])
   })
 
   it('takes one made again as edited while it shares less than its weekday does', async () => {

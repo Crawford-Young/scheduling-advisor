@@ -249,7 +249,11 @@ const WRITERS: Readonly<Record<string, Writer>> = {
   },
   'src/server/core/series-merge.ts mergeSeriesFor': {
     writes: ['...caughtUp.rows'],
-    why: 'new rows of a merge, which takes no series linked to Google',
+    why: 'new rows of a merge, never looser than what was chosen for the session',
+  },
+  'src/server/core/series-merge.ts keptBack': {
+    writes: [],
+    why: 'no sharing: which series a session belongs to',
   },
   'src/server/core/series-merge.ts undoSeriesMergeFor': {
     writes: ['...late.rows', '...ownSlotOf()'],

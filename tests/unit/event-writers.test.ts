@@ -213,6 +213,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
 
   // A merge and its Undo.
   'src/server/core/series-merge.ts mergeSeriesFor insert events': [NEW_ROWS],
+  'src/server/core/series-merge.ts keptBack update events': [MERGE],
   'src/server/core/series-merge.ts undoSeriesMergeFor update events': [MERGE],
   'src/server/core/series-merge.ts undoSeriesMergeFor delete events': [SPARES],
   'src/server/core/series-merge.ts undoSeriesMergeFor insert events': [NEW_ROWS],

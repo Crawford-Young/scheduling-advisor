@@ -888,6 +888,10 @@ export interface SeriesMergeSource {
   readonly sharingSet?: true
   /** Its Google Calendar links. Absent for a source that had none. */
   readonly links?: readonly MergedLink[]
+  /** The first number the merge gave a time of its own. Absent when it gave none. */
+  readonly firstSlot?: number
+  /** The add record that lists its planned sessions, for a source the merged rule cannot run. */
+  readonly listedBy?: string
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const
