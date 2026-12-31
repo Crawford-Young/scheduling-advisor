@@ -89,6 +89,25 @@ it('asks for the chats, one chat, and a new one', async () => {
   ])
 })
 
+it('waits for a confirmed card as long as for the first word of a reply', async () => {
+  jest.useFakeTimers()
+  const { cy, fetch } = setup()
+  fetch.mockImplementation(
+    (_, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Aborted')))
+      }),
+  )
+  const settled = jest.fn()
+  const card = { id: CARD.id, kind: 'change_event', proposal: {} } as const
+  void cy.confirmCard(CHAT, card).then(settled)
+  await jest.advanceTimersByTimeAsync(SILENCE_MS - 1)
+  expect(settled).not.toHaveBeenCalled()
+  await jest.advanceTimersByTimeAsync(1)
+  expect(settled).toHaveBeenCalledWith({ ok: false, error: { kind: 'offline' } })
+  jest.useRealTimers()
+})
+
 it('sends what the contract asks for', async () => {
   const { cy, fetch, send } = setup()
   const card = { id: CARD.id, kind: 'change_event', proposal: CARD.proposal! } as const

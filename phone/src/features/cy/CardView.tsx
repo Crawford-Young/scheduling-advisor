@@ -5,7 +5,15 @@ import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
 import type { CardState } from '@/data/useCy'
 import type { ChatCard } from '@/pure/chat-types'
-import { badgeOf, cardProblem, confirmLabel, headOf, outcomeText } from '@/pure/cy-text'
+import {
+  badgeOf,
+  busyText,
+  cardProblem,
+  confirmLabel,
+  headOf,
+  outcomeText,
+  type Problem,
+} from '@/pure/cy-text'
 import { MIN_TOUCH_TARGET } from '@/theme/tokens'
 import { useTheme } from '@/theme/useTheme'
 import { openWebsite } from './open-outside'
@@ -38,7 +46,8 @@ function CardButton({ label, Icon, look, disabled, busy, onPress }: CardButtonPr
       accessibilityState={{ disabled, busy }}
       disabled={disabled}
       onPress={onPress}
-      className={`items-center justify-center rounded-lg active:opacity-80 ${box} ${disabled ? 'opacity-60' : ''}`}
+      // The one that runs stays bright, next to the other one.
+      className={`items-center justify-center rounded-lg active:opacity-80 ${box} ${disabled && !busy ? 'opacity-60' : ''}`}
       style={SQUARE}
     >
       <Icon size={ICON_SIZE} color={color(icon)} />
@@ -56,11 +65,11 @@ export interface CardViewProps {
   readonly onDecline: () => void
 }
 
-/** Why the last tap changed nothing. */
-function whyNot(card: ChatCard, { outcome, failure }: CardState): string | null {
+/** Why the last tap changed nothing, and whether the same one can still help. */
+function whyNot(card: ChatCard, { outcome, failure }: CardState): Problem | null {
   if (failure !== null) return cardProblem(failure)
   if (outcome === null || outcome === 'done' || outcome === 'skipped') return null
-  return outcomeText(outcome, card)
+  return { text: outcomeText(outcome, card), again: outcome === 'failed' }
 }
 
 /** What Cy proposes. Nothing happens before the check is tapped. */
@@ -78,7 +87,6 @@ export function CardView({
   const busy = state?.busy ?? false
   const badge =
     state?.outcome === 'done' ? badgeOf(card) : state?.outcome === 'skipped' ? 'Skipped' : null
-  const canRepeat = state !== undefined && (state.failure !== null || state.outcome === 'failed')
   const asks = kind !== 'other' && badge === null && problem === null
   const disabled = isLocked || busy
 
@@ -139,13 +147,19 @@ export function CardView({
           {note}
         </Text>
       ))}
+      {state?.busy ? (
+        <Announced
+          text={busyText(card, state.how)}
+          className="font-sans text-[13px] leading-[18px] text-foreground"
+        />
+      ) : null}
       {problem === null ? null : (
         <Announced
-          text={problem}
+          text={problem.text}
           className="font-sans text-[13px] leading-[18px] text-foreground"
         />
       )}
-      {canRepeat ? (
+      {state !== undefined && problem?.again ? (
         <Button
           label="Try again"
           about={title}

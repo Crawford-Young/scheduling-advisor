@@ -12,7 +12,7 @@ import {
   createChatResponseSchema,
 } from './chat-contract'
 import { failureOf, type Call } from './client'
-import type { Lines } from './json-lines'
+import { SILENCE_MS, type Lines } from './json-lines'
 import { parseJson, type Answer } from './transport'
 
 export interface ChatClientOptions {
@@ -77,6 +77,7 @@ export function createChatClient({ request, open }: ChatClientOptions): CySource
           method: 'POST',
           path: `${chatPath(chatId)}/cards/confirm`,
           body: JSON.stringify({ cards: [card] }),
+          timeoutMs: SILENCE_MS,
         }),
         confirmCardsResponseSchema,
       )

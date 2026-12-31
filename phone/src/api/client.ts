@@ -52,6 +52,8 @@ export interface Call {
   readonly method: FetchInit['method']
   readonly path: string
   readonly body?: string
+  /** Where the usual time is too short. */
+  readonly timeoutMs?: number
 }
 
 export function failureOf({ status, retryAfterSec, body }: Answer): ApiFailure {
@@ -98,7 +100,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
   })
 
   const send = (call: Call, token: string): Promise<Answer> =>
-    sendInTime(fetch, `${baseUrl}${call.path}`, partsOf(call, token), TIMEOUT_MS)
+    sendInTime(fetch, `${baseUrl}${call.path}`, partsOf(call, token), call.timeoutMs ?? TIMEOUT_MS)
 
   /** Sends with the token, and once more with a renewed one. Null when signed out. */
   async function signed<T extends { readonly status: number }>(

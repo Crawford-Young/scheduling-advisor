@@ -20,6 +20,7 @@ type ComposerProps = Pick<
   | 'draft'
   | 'isSending'
   | 'isAnswering'
+  | 'isCardBusy'
   | 'problem'
   | 'setDraft'
   | 'send'
@@ -28,10 +29,10 @@ type ComposerProps = Pick<
 
 /** Where a message is written. It keeps the text until Cy has it. */
 export function Composer(props: ComposerProps): ReactElement {
-  const { status, canSend, draft, isSending, isAnswering, problem, setDraft, send, tryAgain } =
-    props
+  const { status, canSend, draft, isSending, isAnswering, isCardBusy, problem } = props
+  const { setDraft, send, tryAgain } = props
   const { color } = useTheme()
-  const blocked = isAnswering || status !== 'ready' || draft.trim() === ''
+  const blocked = isAnswering || isCardBusy || status !== 'ready' || draft.trim() === ''
   const said = 'font-sans text-[13px] leading-[18px] text-foreground'
 
   if (!canSend) {
@@ -47,7 +48,9 @@ export function Composer(props: ComposerProps): ReactElement {
       {problem === null ? null : (
         <View className="items-start gap-2">
           <Announced text={problem.text} className={said} />
-          {problem.again ? <Button label="Try again" look="outline" onPress={tryAgain} /> : null}
+          {problem.again ? (
+            <Button label="Try again" look="outline" disabled={isCardBusy} onPress={tryAgain} />
+          ) : null}
         </View>
       )}
       <View className="flex-row items-end gap-2">

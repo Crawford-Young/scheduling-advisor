@@ -1,6 +1,7 @@
 import type { CardOutcome, ChatCard } from './chat-types'
 import {
   badgeOf,
+  busyText,
   cardProblem,
   confirmLabel,
   headOf,
@@ -94,17 +95,54 @@ describe('a card', () => {
   })
 
   it.each([
-    [{ kind: 'offline' }, "You're offline. Try again."],
-    [{ kind: 'rate_limited' }, 'Too many tries. Wait a moment, then try again.'],
-    [{ kind: 'refused', code: 'turn_in_flight' }, 'Cy is still answering. Try again in a moment.'],
+    [{ kind: 'offline' }, "You're offline. Try again.", true],
+    [{ kind: 'rate_limited' }, 'Too many tries. Wait a few minutes, then try again.', true],
+    [{ kind: 'rate_limited', retryAfterSec: 90 }, 'Too many tries. Try again in 2 min.', true],
+    [
+      { kind: 'refused', code: 'turn_in_flight' },
+      'Cy is still answering. Try again in a moment.',
+      true,
+    ],
     [
       { kind: 'refused', code: 'turn_in_flight_elsewhere' },
       'Cy is still answering. Try again in a moment.',
+      true,
     ],
-    [{ kind: 'server' }, 'No answer. Try again.'],
-    [{ kind: 'refused', code: 'not_found' }, 'No answer. Try again.'],
-  ] as const)('without an answer says why: %j', (failure, text) => {
-    expect(cardProblem(failure)).toBe(text)
+    [{ kind: 'server' }, 'No answer. Try again.', true],
+    [{ kind: 'unreadable' }, 'No answer. Try again.', true],
+    [{ kind: 'unauthorized' }, "You're signed out. Sign in again.", false],
+    [{ kind: 'refused', code: 'website_only' }, 'This chat goes on on the website.', false],
+    [{ kind: 'refused', code: 'not_found' }, 'This chat is gone. Start a new one.', false],
+    [{ kind: 'server', code: 'unavailable' }, "Cy isn't available now. Try again later.", true],
+    [
+      { kind: 'refused', code: 'out_of_tokens' },
+      "You're out of tokens. You can see them on the website.",
+      true,
+    ],
+    [
+      { kind: 'refused', code: 'invalid_request' },
+      "Cy can't take this message. Change it and send it again.",
+      false,
+    ],
+    [
+      { kind: 'refused', code: 'payload_too_large' },
+      "Cy can't take this message. Change it and send it again.",
+      false,
+    ],
+  ] as const)('that came to nothing says why: %j', (failure, text, again) => {
+    expect(cardProblem(failure)).toEqual({ text, again })
+  })
+
+  it.each([
+    ['add', 'Adding…'],
+    ['change', 'Changing…'],
+    ['move', 'Moving…'],
+    ['delete', 'Deleting…'],
+    ['create', 'Adding…'],
+    ['log', 'Logging…'],
+  ] as const)('says what it is doing: %s', (action, text) => {
+    expect(busyText(card({ action }), 'confirm')).toBe(text)
+    expect(busyText(card({ action }), 'decline')).toBe('Skipping…')
   })
 })
 
@@ -117,6 +155,8 @@ describe('below the last message', () => {
     ['refused', "Cy can't answer this. Ask in another way."],
     ['cut_off', 'The answer was cut off.'],
     ['failed', "Cy couldn't answer."],
+    ['passed', 'This was not answered.'],
+    ['stuck', 'This was not answered. Write it again.'],
   ] as const)('says how the reply stands: %s', (how, text) => {
     expect(tailText(how, false)).toBe(text)
     expect(text).not.toMatch(MARKS)

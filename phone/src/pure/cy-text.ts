@@ -1,5 +1,5 @@
 /** What a person reads about Cy: why a message or a card did not go through, and what a card does. */
-import type { Tail } from './chat-turns'
+import type { Standing, Tail } from './chat-turns'
 import type { CardAction, CardOutcome, ChatCard } from './chat-types'
 
 const SECONDS_PER_MINUTE = 60
@@ -45,6 +45,8 @@ function waitText(seconds: number | undefined): string {
     : `Try again in ${Math.ceil(seconds / SECONDS_PER_MINUTE)} min.`
 }
 
+const SIGNED_OUT: Problem = { text: "You're signed out. Sign in again.", again: false }
+
 /** Why a message was not taken. */
 export function sendProblem({ kind, code, retryAfterSec }: Failure): Problem {
   const known = SEND_PROBLEMS.get(code)
@@ -55,13 +57,13 @@ export function sendProblem({ kind, code, retryAfterSec }: Failure): Problem {
     case 'rate_limited':
       return { text: `Too many messages. ${waitText(retryAfterSec)}`, again: true }
     case 'unauthorized':
-      return { text: "You're signed out. Sign in again.", again: false }
+      return SIGNED_OUT
     default:
       return { text: "Cy couldn't answer. Try again.", again: true }
   }
 }
 
-const TAILS: Readonly<Record<Tail['how'], string>> = {
+const TAILS: Readonly<Record<Tail['how'] | Standing, string>> = {
   writing: 'Cy is writing.',
   looking: 'Cy is still answering.',
   unanswered: 'This has no answer yet.',
@@ -69,35 +71,47 @@ const TAILS: Readonly<Record<Tail['how'], string>> = {
   refused: "Cy can't answer this. Ask in another way.",
   cut_off: 'The answer was cut off.',
   failed: "Cy couldn't answer.",
+  stuck: 'This was not answered. Write it again.',
+  passed: 'This was not answered.',
 }
 
 /** How the last reply stands. `isOver`: the phone stopped looking for it. */
-export const tailText = (how: Tail['how'], isOver: boolean): string =>
+export const tailText = (how: Tail['how'] | Standing, isOver: boolean): string =>
   how === 'looking' && isOver ? "Cy's answer isn't here yet." : TAILS[how]
 
 /** Why nobody knows yet what a tap on a card came to. */
-export function cardProblem({ kind, code }: Failure): string {
+export function cardProblem({ kind, code, retryAfterSec }: Failure): Problem {
   if (code === 'turn_in_flight' || code === 'turn_in_flight_elsewhere') {
-    return 'Cy is still answering. Try again in a moment.'
+    return { text: 'Cy is still answering. Try again in a moment.', again: true }
   }
-  if (kind === 'offline') return `${OFFLINE} Try again.`
-  if (kind === 'rate_limited') return 'Too many tries. Wait a moment, then try again.'
-  return 'No answer. Try again.'
+  const known = SEND_PROBLEMS.get(code)
+  if (known !== undefined) return known
+  switch (kind) {
+    case 'offline':
+      return { text: `${OFFLINE} Try again.`, again: true }
+    case 'rate_limited':
+      return { text: `Too many tries. ${waitText(retryAfterSec)}`, again: true }
+    case 'unauthorized':
+      return SIGNED_OUT
+    default:
+      return { text: 'No answer. Try again.', again: true }
+  }
 }
 
 interface Words {
   readonly head: string
   readonly confirm: string
+  readonly busy: string
   readonly badge: string
 }
 
 const WORDS: Readonly<Record<CardAction, Words>> = {
-  add: { head: 'New event', confirm: 'Add', badge: 'Added' },
-  change: { head: 'Change', confirm: 'Change', badge: 'Changed' },
-  move: { head: 'Move', confirm: 'Move', badge: 'Moved' },
-  delete: { head: 'Delete', confirm: 'Delete', badge: 'Deleted' },
-  create: { head: 'New habit', confirm: 'Add', badge: 'Added' },
-  log: { head: 'Log', confirm: 'Log', badge: 'Logged' },
+  add: { head: 'New event', confirm: 'Add', busy: 'Adding…', badge: 'Added' },
+  change: { head: 'Change', confirm: 'Change', busy: 'Changing…', badge: 'Changed' },
+  move: { head: 'Move', confirm: 'Move', busy: 'Moving…', badge: 'Moved' },
+  delete: { head: 'Delete', confirm: 'Delete', busy: 'Deleting…', badge: 'Deleted' },
+  create: { head: 'New habit', confirm: 'Add', busy: 'Adding…', badge: 'Added' },
+  log: { head: 'Log', confirm: 'Log', busy: 'Logging…', badge: 'Logged' },
 }
 
 const wordsOf = ({ action }: ChatCard): Words => WORDS[action ?? 'change']
@@ -107,6 +121,9 @@ export const headOf = (card: ChatCard): string | null =>
   card.action === null ? null : wordsOf(card).head
 /** What its check does, for a screen reader. */
 export const confirmLabel = (card: ChatCard): string => wordsOf(card).confirm
+/** While what was tapped runs. */
+export const busyText = (card: ChatCard, how: 'confirm' | 'decline'): string =>
+  how === 'decline' ? 'Skipping…' : wordsOf(card).busy
 export const badgeOf = (card: ChatCard): string => wordsOf(card).badge
 
 /** Why a confirmed card saved nothing. Only after `failed` does the same tap help. */

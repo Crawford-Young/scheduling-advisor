@@ -6,7 +6,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 import * as Crypto from 'expo-crypto'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { useStore } from 'zustand'
 
 import { rowsOf, tailOf, type Row, type Tail } from '@/pure/chat-turns'
@@ -14,7 +14,15 @@ import type { Chat, ChatCard, ChatListItem } from '@/pure/chat-types'
 import { sendProblem, type Problem } from '@/pure/cy-text'
 
 import { phoneUses24h } from './clock'
-import { createCyTalks, NO_TALK, type CardState, type CyTalks, type Talk } from './cy-talks'
+import {
+  createCyTalks,
+  isCardBusy,
+  NO_CHAT,
+  NO_TALK,
+  type CardState,
+  type CyTalks,
+  type Talk,
+} from './cy-talks'
 import { useData } from './DataProvider'
 import { chatQuery, chatsQuery, LoadError, reasonOf } from './queries'
 import type { CybondSource } from './source'
@@ -49,6 +57,8 @@ export interface Cy {
   readonly isSending: boolean
   /** A message is on its way or a reply is being written: nothing else can be sent. */
   readonly isAnswering: boolean
+  /** A card is being answered: until then nothing can be sent. */
+  readonly isCardBusy: boolean
   readonly problem: Problem | null
   /** By the card's id: those that were answered since the app was opened. */
   readonly cards: Readonly<Record<string, CardState>>
@@ -142,7 +152,8 @@ export function useCy(): Cy {
   const client = useQueryClient()
   const profile = useProfile()
   const [talks] = useState(() => createCyTalks(client, mode))
-  const { chosen, newId, talks: all, cards } = useStore(talks.store)
+  const held = useStore(talks.store)
+  const { chosen, newId, talks: all, cards } = held
   const [refreshing, setRefreshing] = useState(false)
 
   const list = useQuery({ ...chatsQuery(source, mode), enabled: ready })
@@ -156,7 +167,13 @@ export function useCy(): Cy {
     enabled: ready && chatId !== null && !isNew,
   })
 
-  const talk = all[chatId ?? ''] ?? NO_TALK
+  useEffect(() => talks.follow(), [talks])
+  // Before it is drawn, so the words never leave the composer.
+  useLayoutEffect(() => {
+    if (chatId !== null) talks.takeEarly(chatId)
+  }, [talks, chatId])
+
+  const talk = all[chatId ?? NO_CHAT] ?? NO_TALK
   const messages = chat.data?.messages ?? []
   const status =
     chatId === null
@@ -169,7 +186,7 @@ export function useCy(): Cy {
   const isAnswering = talk.sending !== null || tail?.how === 'writing' || tail?.how === 'looking'
   useLooks(talks, source, chatId, tail?.how === 'looking' && !talk.isOver)
 
-  /** Without a chat there is nothing a person could tap. */
+  /** Without a chat there is nothing to do but write. */
   const inChat = (act: (chatId: string) => unknown): void => {
     if (chatId !== null) void act(chatId)
   }
@@ -193,6 +210,7 @@ export function useCy(): Cy {
     draft: talk.draft,
     isSending: talk.sending !== null,
     isAnswering,
+    isCardBusy: isCardBusy(held),
     problem: problem === null ? null : sendProblem(problem.failure),
     cards,
     stale: staleOf(chatId === null ? list : chat),
@@ -206,7 +224,7 @@ export function useCy(): Cy {
     },
     open: talks.open,
     startNew: talks.startNew,
-    setDraft: (draft) => inChat((id) => talks.change(id, { draft })),
+    setDraft: (draft) => talks.change(chatId ?? NO_CHAT, { draft }),
     send: () =>
       inChat((id) => {
         const text = talk.draft.trim()

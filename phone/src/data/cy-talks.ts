@@ -2,12 +2,12 @@
  * What was said to Cy since the app was opened, by chat, and what came of it. In memory only: it
  * goes with the sign-in. What the server holds is in the queries.
  */
-import type { QueryClient } from '@tanstack/react-query'
+import { hashKey, onlineManager, type QueryClient } from '@tanstack/react-query'
 import * as Crypto from 'expo-crypto'
 import { createStore, type StoreApi } from 'zustand/vanilla'
 
 import type { ErrorCode } from '@/api/contract'
-import { withLine, type Piece, type Turn } from '@/pure/chat-turns'
+import { isAnswered, placed, withLine, type Piece, type Turn } from '@/pure/chat-turns'
 import type { CardOutcome, Chat, ChatCard } from '@/pure/chat-types'
 import type { CacheMode } from '@/storage/week-cache'
 
@@ -22,6 +22,8 @@ const HELD: readonly (ErrorCode | undefined)[] = [
   'already_answered',
   'already_stored',
 ]
+/** Nobody knows whether the message arrived. */
+const UNSURE: readonly ApiFailure['kind'][] = ['offline', 'server', 'unreadable']
 /** The skipped card is recorded already. */
 const SKIPPED: readonly (ErrorCode | undefined)[] = ['already_answered', 'already_stored']
 /** Replies of which nothing is kept. */
@@ -46,6 +48,8 @@ export interface Talk {
   readonly isOver: boolean
 }
 
+/** Holds what is typed while nobody knows which chat is the newest. */
+export const NO_CHAT = ''
 export const NO_TALK: Talk = { draft: '', sending: null, problem: null, turns: [], isOver: false }
 
 /** What the last tap on a card came to. */
@@ -66,6 +70,10 @@ export interface Talks {
   readonly cards: Readonly<Record<string, CardState>>
 }
 
+/** A card was tapped, and what came of it isn't known yet. */
+export const isCardBusy = ({ cards }: Talks): boolean =>
+  Object.values(cards).some(({ busy }) => busy)
+
 /** Where to ask: another day or zone brings another source. */
 export interface Place {
   readonly source: CybondSource
@@ -77,6 +85,10 @@ export interface CyTalks {
   readonly open: (chatId: string) => void
   readonly startNew: () => void
   readonly change: (chatId: string, part: Partial<Talk>) => void
+  /** Moves what was typed before any chat was there into this one. */
+  readonly takeEarly: (chatId: string) => void
+  /** Hears of every load of a chat. Answers how to stop. */
+  readonly follow: () => () => void
   readonly send: (place: Place, chatId: string, attempt: Attempt) => Promise<void>
   /** Loads the chat once, to see whether the missing reply is there. */
   readonly look: (source: CybondSource, chatId: string) => Promise<'found' | 'pending' | 'failed'>
@@ -113,6 +125,21 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
     void showAnswered(client, mode, [])
   }
 
+  /** A message without an answer may be in the chat all the same: then it needs no second send. */
+  function heard(chatId: string, { messages, replyPending }: Chat): void {
+    const { draft, problem, turns } = talkOf(chatId)
+    if (turns.length > 0) change(chatId, { turns: placed(turns, messages) })
+    if (problem === null) return
+    const { id, text, retry } = problem.attempt
+    if (messages.every((message) => message.id !== id)) return
+    // One that was asked for again was there before; only a reply tells that this arrived.
+    if (retry && !replyPending && !isAnswered(messages, id)) return
+    const isUnchanged = !retry && draft.trim() === text
+    change(chatId, { problem: null, ...(isUnchanged && { draft: '' }) })
+    void client.invalidateQueries({ queryKey: chatsKey(mode) })
+    void showAnswered(client, mode, [])
+  }
+
   /** Makes a new chat known to the server, under another id when its own can't be used. */
   async function made({ source }: Place, chatId: string): Promise<ApiResult<string>> {
     if (chatId !== store.getState().newId) return { ok: true, data: chatId }
@@ -143,8 +170,23 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
     startNew: () => store.setState(({ newId }) => ({ chosen: newId })),
     change,
 
+    takeEarly(chatId) {
+      const { draft } = talkOf(NO_CHAT)
+      if (draft === '') return
+      change(NO_CHAT, { draft: '' })
+      change(chatId, { draft })
+    },
+
+    follow: () =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.type !== 'updated' || event.action.type !== 'success') return
+        const chatId = String((event.query.queryKey as readonly unknown[]).at(-1))
+        if (event.query.queryHash !== hashKey(chatKey(mode, chatId))) return
+        heard(chatId, event.query.state.data as Chat)
+      }),
+
     async send(place, asked, attempt) {
-      if (talkOf(asked).sending !== null) return
+      if (talkOf(asked).sending !== null || isCardBusy(store.getState())) return
       change(asked, { sending: attempt, problem: null, isOver: false })
       const chat = await made(place, asked)
       if (!chat.ok) {
@@ -156,12 +198,12 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
       let pieces: readonly Piece[] = []
       let isTaken = false
 
-      const show = (state: Turn['state']): void => {
+      const show = (state: Turn['state'], isStuck = false): void => {
         // The server has the message, so the text can go. After a retry it is another one's.
         if (!isTaken) change(chatId, { sending: null, ...(retry ? {} : { draft: '' }) })
         isTaken = true
         const others = talkOf(chatId).turns.filter(({ messageId }) => messageId !== id)
-        const turn: Turn = { chatId, messageId: id, text, pieces, state }
+        const turn: Turn = { chatId, messageId: id, text, pieces, state, isStuck }
         change(chatId, { turns: [...others, turn] })
       }
 
@@ -175,9 +217,14 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
         show(answer.data)
         reload(chatId)
       } else if (answer.ok || isTaken || HELD.includes(answer.error.code)) {
-        show('finding')
+        // The server has it and refused to answer it: after the look, nothing else helps.
+        show('finding', retry && !answer.ok && answer.error.code !== 'turn_in_flight')
       } else {
         change(chatId, { sending: null, problem: { failure: answer.error, attempt } })
+        if (!UNSURE.includes(answer.error.kind)) return
+        // Without a network it loads as soon as there is one.
+        const refetchType = onlineManager.isOnline() ? 'active' : 'none'
+        void client.invalidateQueries({ queryKey: chatKey(mode, chatId), refetchType })
       }
     },
 
@@ -185,17 +232,18 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
       const query = chatQuery(source, mode, chatId)
       // A load that began before the message was sent doesn't know of it.
       await client.cancelQueries({ queryKey: query.queryKey }, { silent: true })
+      let chat: Chat
       try {
-        const { replyPending } = await client.fetchQuery({ ...query, staleTime: 0, retry: false })
-        if (replyPending) return 'pending'
+        chat = await client.fetchQuery({ ...query, staleTime: 0, retry: false })
       } catch (error) {
         // Otherwise another load took over from this one.
         return error instanceof LoadError ? 'failed' : 'pending'
       }
+      if (chat.replyPending) return 'pending'
       const turns = talkOf(chatId).turns.map((turn): Turn =>
         turn.state === 'finding' ? { ...turn, state: 'lost' } : turn,
       )
-      change(chatId, { turns })
+      change(chatId, { turns: placed(turns, chat.messages) })
       void client.invalidateQueries({ queryKey: chatsKey(mode) })
       void showAnswered(client, mode, [])
       return 'found'
@@ -222,6 +270,7 @@ export function createCyTalks(client: QueryClient, mode: CacheMode): CyTalks {
       const isSkipped = answer.ok ? answer.data === 'done' : SKIPPED.includes(answer.error.code)
       if (isSkipped) set({ outcome: 'skipped' })
       else set({ failure: answer.ok ? { kind: 'server' } : answer.error })
+      reload(chatId)
     },
   }
 }

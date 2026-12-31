@@ -17,14 +17,22 @@ export interface Turn {
   readonly pieces: readonly Piece[]
   /** `finding`: its connection was lost. `lost`: and the chat was loaded since. */
   readonly state: 'writing' | 'finding' | 'lost' | Ending
+  /** The person's messages it stands below. Unknown until the chat was loaded after its end. */
+  readonly below?: readonly string[]
+  /** The server would not have it answered again, so asking once more brings nothing. */
+  readonly isStuck?: boolean
 }
 
-export type Row =
-  | { readonly id: string; readonly text: string }
-  | { readonly id: string; readonly pieces: readonly Piece[] }
+/** `how`: how a message stands that has others below it. The server doesn't list that one. */
+export type Row = { readonly id: string; readonly how?: Standing } & (
+  { readonly text: string } | { readonly pieces: readonly Piece[] }
+)
+
+/** `stuck`: no reply, and none can be asked for. `passed`: a later message was answered. */
+export type Standing = 'unanswered' | 'stuck' | 'passed' | Exclude<Ending, 'done'>
 
 export interface Tail {
-  readonly how: 'writing' | 'looking' | 'unanswered' | Exclude<Ending, 'done'>
+  readonly how: 'writing' | 'looking' | Exclude<Standing, 'passed'>
   /** What to send again. */
   readonly again?: { readonly id: string; readonly text: string }
 }
@@ -77,19 +85,100 @@ function repliesTo(messages: readonly ChatMessage[], at: number): readonly ChatM
   return (next < 0 ? after : after.slice(0, next)).filter(isReply)
 }
 
+/** Whether the loaded chat has a reply to this message. */
+export function isAnswered(messages: readonly ChatMessage[], messageId: string): boolean {
+  const at = messages.findIndex(({ id }) => id === messageId)
+  return at >= 0 && repliesTo(messages, at).length > 0
+}
+
+/** The turns with their places, as the chat that was loaded just now tells them. */
+export function placed(turns: readonly Turn[], messages: readonly ChatMessage[]): readonly Turn[] {
+  const asked = messages.flatMap(({ id, role }) => (role === 'user' ? [id] : []))
+  return turns.map((turn) => {
+    const at = asked.indexOf(turn.messageId)
+    // The server may stop listing it, so its place is kept.
+    if (at >= 0) return { ...turn, below: asked.slice(0, at) }
+    const isOpen = turn.state === 'writing' || turn.state === 'finding'
+    return isOpen || turn.below !== undefined ? turn : { ...turn, below: asked }
+  })
+}
+
+interface Unlisted {
+  readonly turn: Turn
+  /** The message of the chat it stands above; its length for the end. */
+  readonly at: number
+  readonly isPassed: boolean
+}
+
+/** Where a message belongs that stands below these. */
+function endOf(messages: readonly ChatMessage[], below: Turn['below']): number {
+  if (below === undefined) return messages.length
+  const last = messages.findLastIndex(({ id }) => below.includes(id))
+  const next = messages.findIndex(({ role }, at) => at > last && role === 'user')
+  return next < 0 ? messages.length : next
+}
+
+/** The turns the loaded chat doesn't list, in the order they were sent. */
+function unlistedOf(messages: readonly ChatMessage[], turns: readonly Turn[]): readonly Unlisted[] {
+  const found: Unlisted[] = []
+  let end = messages.length
+  let isPassed = false
+  for (const turn of [...turns].reverse()) {
+    const own = messages.findIndex(({ id }) => id === turn.messageId)
+    const at = own < 0 ? Math.min(end, endOf(messages, turn.below)) : own
+    end = Math.min(end, at)
+    if (own < 0) {
+      const later = messages.slice(at)
+      // Of the same words sent twice in a row the server lists only the later ones.
+      const isRepeated = later.some(({ role, text }) => role === 'user' && text === turn.text)
+      if (isWhole(turn) || !isRepeated) {
+        found.unshift({ turn, at, isPassed: isPassed || later.some(isReply) })
+      }
+    }
+    isPassed ||= turn.state === 'done' || turn.state === 'stopped_early'
+  }
+  return found
+}
+
+function standingOf({ turn: { state, isStuck }, isPassed }: Unlisted): Standing | undefined {
+  switch (state) {
+    case 'writing':
+    case 'finding':
+    case 'done':
+      return undefined
+    case 'refused':
+    case 'stopped_early':
+      return state
+  }
+  if (isPassed) return 'passed'
+  if (isStuck) return 'stuck'
+  return state === 'lost' ? 'unanswered' : state
+}
+
 /** The messages of one chat, with the turns of that chat. */
 export function rowsOf(messages: readonly ChatMessage[], turns: readonly Turn[]): readonly Row[] {
   const byId = new Map(turns.map((turn) => [turn.messageId, turn]))
+  const unlisted = unlistedOf(messages, turns)
   const rows: Row[] = []
   const live = ({ messageId, pieces }: Turn): void => {
     if (pieces.length > 0) rows.push({ id: `reply-${messageId}`, pieces })
   }
+  const showUnlisted = (above: number): void => {
+    for (const one of unlisted) {
+      if (one.at !== above) continue
+      rows.push({ id: one.turn.messageId, text: one.turn.text })
+      live(one.turn)
+      // How the last one stands is told by `tailOf`.
+      const how = one === unlisted.at(-1) && above === messages.length ? undefined : standingOf(one)
+      if (how !== undefined) rows.push({ ...rows.pop()!, how })
+    }
+  }
   let turn: Turn | undefined
   messages.forEach((message, at) => {
+    showUnlisted(at)
     if (message.role === 'user') {
       rows.push({ id: message.id, text: message.text })
       turn = byId.get(message.id)
-      byId.delete(message.id)
       if (turn !== undefined && (isWhole(turn) || repliesTo(messages, at).length === 0)) live(turn)
       return
     }
@@ -98,14 +187,11 @@ export function rowsOf(messages: readonly ChatMessage[], turns: readonly Turn[])
     turn = undefined
     if (pieces.length > 0) rows.push({ id: message.id, pieces })
   })
-  for (const unheld of byId.values()) {
-    rows.push({ id: unheld.messageId, text: unheld.text })
-    live(unheld)
-  }
+  showUnlisted(messages.length)
   return rows
 }
 
-/** What to say below the last message, if anything. */
+/** What to say below the last message, if anything. Only the last one sent has a say in it. */
 export function tailOf(
   messages: readonly ChatMessage[],
   turns: readonly Turn[],
@@ -113,9 +199,8 @@ export function tailOf(
 ): Tail | null {
   const at = messages.findLastIndex(({ role }) => role === 'user')
   const asked = messages[at]
-  const unheld = turns
-    .filter(({ messageId }) => messages.every(({ id }) => id !== messageId))
-    .at(-1)
+  const end = unlistedOf(messages, turns).at(-1)
+  const unheld = end?.at === messages.length ? end.turn : undefined
   const turn = unheld ?? turns.find(({ messageId }) => messageId === asked?.id)
   const last = unheld === undefined ? asked : { id: unheld.messageId, text: unheld.text }
   if (last === undefined) return null
@@ -134,6 +219,7 @@ export function tailOf(
   if (unheld === undefined && repliesTo(messages, at).length > 0) return null
   if (replyPending) return { how: 'looking' }
   if (turn?.state === 'refused') return { how: 'refused' }
+  if (turn?.isStuck) return { how: 'stuck' }
   if (turn?.state === 'cut_off' || turn?.state === 'failed') return { how: turn.state, again }
   return { how: messages.at(-1)?.role === 'cut_off' ? 'cut_off' : 'unanswered', again }
 }

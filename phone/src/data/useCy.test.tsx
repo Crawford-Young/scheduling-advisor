@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react-native'
 import type { ReactElement, ReactNode } from 'react'
 
-import type { Chat } from '@/pure/chat-types'
+import type { Chat, ChatMessage } from '@/pure/chat-types'
 import { createMemoryStore } from '@/storage/key-value'
 
 import { DataProvider } from './DataProvider'
@@ -103,7 +103,7 @@ const say = (text: string): Promise<void> => act(() => last().say({ type: 'text'
 const rows = ({ cy }: Shown): readonly string[] =>
   cy().rows.map((row) =>
     'text' in row
-      ? `me: ${row.text}`
+      ? `me: ${row.text}${row.how === undefined ? '' : ` (${row.how})`}`
       : row.pieces
           .map((piece) => (piece.kind === 'card' ? `[${piece.card.title}]` : piece.text))
           .join(' '),
@@ -184,6 +184,34 @@ describe('which chat is open', () => {
     await act(() => shown.cy().refresh())
     await pass(10)
     expect(shown.cy()).toMatchObject({ status: 'ready', stale: null, chatId: 'new' })
+  })
+
+  it('keeps what is typed before a chat is there for the one that comes', async () => {
+    server.fails.getChats = OFFLINE
+    const shown = await open()
+    await act(() => shown.cy().setDraft('Typed early'))
+    expect(shown.cy()).toMatchObject({ status: 'loading', draft: 'Typed early' })
+    await pass(SETTLED)
+    expect(shown.cy()).toMatchObject({ status: 'error', draft: 'Typed early' })
+    await act(() => shown.cy().send())
+    expect(server.asked).toHaveLength(0)
+
+    delete server.fails.getChats
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ chatId: 'new', draft: 'Typed early' })
+    await act(() => shown.cy().open('old'))
+    expect(shown.cy().draft).toBe('')
+  })
+
+  it('takes what is typed before a chat is there into a new one', async () => {
+    server.fails.getChats = OFFLINE
+    const shown = await open()
+    await act(() => shown.cy().setDraft('Typed early'))
+    await act(() => shown.cy().startNew())
+    expect(shown.cy()).toMatchObject({ status: 'ready', draft: 'Typed early' })
+    await act(() => shown.cy().send())
+    expect(last().request.text).toBe('Typed early')
   })
 
   it('can start a new chat while the others do not load', async () => {
@@ -364,7 +392,120 @@ describe('sending', () => {
   })
 })
 
+describe('a message that got no answer, and a later one that did', () => {
+  /** The later message, answered; the server lists only that one after what it held. */
+  async function answerNext(shown: Shown, text: string): Promise<void> {
+    await send(shown, text)
+    const { id } = last().request
+    await say('Answer two.')
+    hold('new', {
+      messages: [
+        ...NEW.messages,
+        { id, role: 'user', text },
+        { id: 'r', role: 'assistant', text: 'Answer two.' },
+      ],
+    })
+    await act(() => last().end('done'))
+    await pass(10)
+  }
+
+  it('stays above it when Cy refused it, and leaves the end to the new reply', async () => {
+    const shown = await open()
+    await send(shown, 'first')
+    await act(() => last().end('refused'))
+    await pass(10)
+    expect(shown.cy().tail).toEqual({ how: 'refused' })
+
+    await answerNext(shown, 'second')
+    expect(rows(shown).slice(2)).toEqual(['me: first (refused)', 'me: second', 'Answer two.'])
+    expect(shown.cy().tail).toBeNull()
+    const count = server.asked.length
+    await act(() => shown.cy().tryAgain())
+    expect(server.asked).toHaveLength(count)
+  })
+
+  it('stays above it when another reply was running, and no Try again is left', async () => {
+    const shown = await open()
+    await send(shown, 'first')
+    await act(() => last().refuse(refused('turn_in_flight')))
+    await pass(10)
+    expect(shown.cy().tail).toMatchObject({ how: 'unanswered', again: { text: 'first' } })
+
+    await answerNext(shown, 'second')
+    expect(rows(shown).slice(2)).toEqual(['me: first (passed)', 'me: second', 'Answer two.'])
+    expect(shown.cy().tail).toBeNull()
+  })
+
+  it('is below the message from elsewhere that kept it from being answered', async () => {
+    const shown = await open()
+    await send(shown, 'first')
+    const elsewhere = [...NEW.messages, ...said('me: On the website', 'cy: Fine.')].map(
+      (message, at) => ({ ...message, id: `e${String(at)}` }),
+    )
+    hold('new', { messages: elsewhere })
+    await act(() => last().refuse(refused('turn_in_flight')))
+    await pass(10)
+    expect(rows(shown).slice(2)).toEqual(['me: On the website', 'Fine.', 'me: first'])
+    expect(shown.cy().tail).toMatchObject({ how: 'unanswered', again: { text: 'first' } })
+  })
+
+  it('goes when the same words were sent again and answered', async () => {
+    const shown = await open()
+    await send(shown, 'Plan my week')
+    const { id } = last().request
+    hold('new', { messages: [...NEW.messages, { id, role: 'user', text: 'Plan my week' }] })
+    await act(() => last().end('failed'))
+    await pass(10)
+    expect(shown.cy().tail?.how).toBe('failed')
+
+    await answerNext(shown, 'Plan my week')
+    expect(rows(shown).slice(2)).toEqual(['me: Plan my week', 'Answer two.'])
+    expect(shown.cy().tail).toBeNull()
+  })
+
+  it('goes as well when they were sent again and answered somewhere else', async () => {
+    const shown = await open()
+    await send(shown, 'Plan my week')
+    const { id } = last().request
+    hold('new', { messages: [...NEW.messages, { id, role: 'user', text: 'Plan my week' }] })
+    await act(() => last().end('failed'))
+    await pass(10)
+    hold('new', {
+      messages: [
+        ...NEW.messages,
+        { id: 'w', role: 'user', text: 'Plan my week' },
+        { id: 'r', role: 'assistant', text: 'Done.' },
+      ],
+    })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(rows(shown).slice(2)).toEqual(['me: Plan my week', 'Done.'])
+    expect(shown.cy().tail).toBeNull()
+  })
+})
+
 describe('a reply that is not whole', () => {
+  it.each(['already_stored', 'already_answered'] as const)(
+    'loads the chat when asking again comes to %s, and offers that no more',
+    async (code) => {
+      hold('new', { messages: said('me: Am I free?') })
+      const shown = await open()
+      await act(() => shown.cy().tryAgain())
+      server.source.getChat.mockClear()
+      await act(() => last().refuse(refused(code)))
+      await pass(10)
+      expect(server.source.getChat).toHaveBeenCalled()
+      expect(shown.cy()).toMatchObject({ tail: { how: 'stuck' }, isAnswering: false })
+      expect(shown.cy().tail?.again).toBeUndefined()
+
+      hold('new', { messages: said('me: Am I free?', 'cy: Yes.') })
+      await act(() => shown.cy().refresh())
+      await pass(10)
+      expect(shown.cy().tail).toBeNull()
+      expect(rows(shown)).toEqual(['me: Am I free?', 'Yes.'])
+    },
+  )
+
   it.each(['cut_off', 'failed'] as const)(
     '%s drops what came of it, and is asked for again with the same id',
     async (how) => {
@@ -422,6 +563,100 @@ describe('a reply that is not whole', () => {
       await act(() => shown.cy().tryAgain())
       expect(server.asked).toHaveLength(count)
     }
+  })
+})
+
+describe('a message without an answer that did arrive', () => {
+  const listed = (id: string, ...after: readonly ChatMessage[]): readonly ChatMessage[] => [
+    ...NEW.messages,
+    { id, role: 'user', text: 'Free on Friday?' },
+    ...after,
+  ]
+  const REPLY: ChatMessage = { id: 'r', role: 'assistant', text: 'You are.' }
+
+  it('leaves the composer once the chat is loaded, which happens right away', async () => {
+    const shown = await open()
+    await send(shown, ' Free on Friday? ')
+    const { id } = last().request
+    hold('new', { messages: listed(id, REPLY) })
+    loads.getSchedule.mockClear()
+    await act(() => last().refuse(OFFLINE))
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ draft: '', problem: null, tail: null })
+    expect(rows(shown).slice(2)).toEqual(['me: Free on Friday?', 'You are.'])
+    // Cy may have changed something.
+    expect(loads.getSchedule).toHaveBeenCalled()
+  })
+
+  it('is looked for once the network is back, and not before', async () => {
+    const shown = await open()
+    await send(shown, 'Free on Friday?')
+    const { id } = last().request
+    await networkGoes(false)
+    server.source.getChat.mockClear()
+    await act(() => last().refuse(OFFLINE))
+    await pass(10)
+    expect(server.source.getChat).not.toHaveBeenCalled()
+    expect(shown.cy()).toMatchObject({ draft: 'Free on Friday?', problem: { again: true } })
+
+    hold('new', { messages: listed(id), replyPending: true })
+    await networkGoes(true)
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ draft: '', problem: null, tail: { how: 'looking' } })
+    hold('new', { messages: listed(id, REPLY), replyPending: false })
+    await pass(LOOK + 10)
+    expect(rows(shown).at(-1)).toBe('You are.')
+  })
+
+  it('leaves other words that were typed since', async () => {
+    const shown = await open()
+    server.fails.getChat = OFFLINE
+    await send(shown, 'Free on Friday?')
+    const { id } = last().request
+    await act(() => last().refuse(OFFLINE))
+    await act(() => shown.cy().setDraft('Free on Sunday?'))
+    await pass(SETTLED)
+    delete server.fails.getChat
+    hold('new', { messages: listed(id, REPLY) })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(shown.cy().draft).toBe('Free on Sunday?')
+    await act(() => shown.cy().setDraft('Free on Friday?'))
+    expect(shown.cy().problem).toBeNull()
+    await act(() => shown.cy().send())
+    expect(last().request.id).not.toBe(id)
+  })
+
+  it('keeps its words and the reason when the chat does not list it', async () => {
+    const shown = await open()
+    await send(shown, 'Free on Friday?')
+    await act(() => last().refuse(OFFLINE))
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ draft: 'Free on Friday?', problem: { again: true } })
+  })
+
+  it('also when it was asked for again: only a reply says that it arrived', async () => {
+    hold('new', { messages: said('me: Am I free?') })
+    const shown = await open()
+    await act(() => shown.cy().setDraft('Next one'))
+    await act(() => shown.cy().tryAgain())
+    await act(() => last().refuse(OFFLINE))
+    await pass(10)
+    expect(shown.cy().problem?.again).toBe(true)
+
+    hold('new', { messages: said('me: Am I free?', 'cy: Yes.') })
+    await act(() => shown.cy().refresh())
+    await pass(10)
+    expect(shown.cy()).toMatchObject({ problem: null, tail: null, draft: 'Next one' })
+  })
+
+  it('is not looked for when the server refused it', async () => {
+    const shown = await open()
+    await send(shown, 'Free on Friday?')
+    server.source.getChat.mockClear()
+    await act(() => last().refuse(refused('out_of_tokens')))
+    await pass(10)
+    expect(server.source.getChat).not.toHaveBeenCalled()
   })
 })
 
@@ -668,6 +903,41 @@ describe('a card', () => {
       'new',
       { card: { id: 'k1', kind: 'change_event', proposal: MOVE_CARD.proposal }, timeZone: ZONE },
     ])
+  })
+
+  it('that was skipped is loaded again as well', async () => {
+    const shown = await proposed()
+    server.source.getChat.mockClear()
+    await act(() => shown.cy().decline(MOVE_CARD))
+    await pass(10)
+    expect(server.source.getChat).toHaveBeenCalledTimes(1)
+  })
+
+  it('on its way holds the next message until it has its answer', async () => {
+    const shown = await proposed()
+    let answer = (): void => undefined
+    server.source.confirmCard.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ ok: true, data: 'done' })
+        }),
+    )
+    const count = server.asked.length
+    await act(() => shown.cy().setDraft('And then?'))
+    // Two taps before the screen is drawn again.
+    await act(() => {
+      shown.cy().confirm(MOVE_CARD)
+      shown.cy().send()
+    })
+    expect(shown.cy()).toMatchObject({ isCardBusy: true, draft: 'And then?', isSending: false })
+    await act(() => shown.cy().send())
+    expect(server.asked).toHaveLength(count)
+
+    await act(() => answer())
+    await pass(10)
+    expect(shown.cy().isCardBusy).toBe(false)
+    await act(() => shown.cy().send())
+    expect(server.asked).toHaveLength(count + 1)
   })
 
   it('that was skipped at once says so, and one refused for now says why', async () => {

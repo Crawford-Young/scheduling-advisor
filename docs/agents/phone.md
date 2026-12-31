@@ -209,8 +209,17 @@ pre-commit tasks; `just phone` checks them.
   sign-out. Chats are in memory only: they are never written to the phone.
 - A reply that was lost or has no answer yet is looked for every 4 seconds while the app is open, at
   most 75 times, then "Look again". Nothing is sent again without a tap.
-- After every ending and every answered card the chats, weeks, habits and events load again. The
-  screen never patches them itself. A card with no answer repeats the same request on "Try again".
+- After every ending and every confirmed card the chats, weeks, habits and events load again. The
+  screen never patches them itself. After a skipped card only its chat does.
+- A card with no answer repeats the same request on "Try again", which is safe. Where the server
+  would say the same again (`cardProblem`) there is no such button. A confirm may take as long as
+  the first word of a reply (`SILENCE_MS`), and nothing can be sent while a card is being answered.
+- The server doesn't list a message it refused or never took. `placed` keeps its place by the
+  messages above it (`Turn.below`), and only the last message sent has the tail and its button. An
+  older one has a line without a button, and is not drawn once its words were sent again after it.
+- A send that got no answer may have arrived. The chat loads again as soon as there is a network, and
+  when it lists that id, `heard` empties the composer (if the words are the same) and the reason.
+- What is typed before any chat is loaded is kept under `NO_CHAT` and moves into the chat that comes.
 - The conversation follows its end only while a person is within 80 points of it, or has just sent
   something. A finished reply is announced once, whole.
 - The only addresses a chat can open are https links in a text and `WEBSITE_URL`.
@@ -221,7 +230,8 @@ pre-commit tasks; `just phone` checks them.
 - A reply is read line by line as it comes (`src/api/json-lines.ts`). A stream that stops without
   an `end` line, or is silent for `SILENCE_MS`, is `lost`: the server may still be writing, so load
   the chat and never send the message again by yourself.
-- A message gets its id once. Trying again sends the same id and text.
+- A message gets its id once. Trying again sends the same id and text. When the server answers that
+  with `already_stored`, the chat loads again and the button doesn't come back (`Turn.isStuck`).
 - A chat that is loaded again holds a card only as its `Proposed:` or `Confirmed:` line. `rowsOf`
   puts the cards still in memory back in the place of those lines, so they can still be answered.
 - An unknown role, kind, action or outcome from a newer server is read as a plain one, never an error.

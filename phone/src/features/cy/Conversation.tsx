@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import {
   AccessibilityInfo,
   ScrollView,
@@ -107,7 +107,9 @@ function useSpokenReply(rows: readonly Row[], isAnswering: boolean): void {
 }
 
 export interface ConversationProps
-  extends CardProps, Pick<Cy, 'rows' | 'tail' | 'isOver' | 'tryAgain' | 'lookAgain'> {
+  extends
+    CardProps,
+    Pick<Cy, 'rows' | 'tail' | 'isOver' | 'isCardBusy' | 'tryAgain' | 'lookAgain'> {
   readonly refreshControl: ReactElement<RefreshControlProps>
   /** In place of the messages while there are none. */
   readonly children: ReactNode
@@ -115,7 +117,7 @@ export interface ConversationProps
 
 /** The newest message is at the bottom, and in view as long as nobody scrolled up. */
 export function Conversation(props: ConversationProps): ReactElement {
-  const { rows, tail, isOver, tryAgain, lookAgain, refreshControl, children } = props
+  const { rows, tail, isOver, isCardBusy, tryAgain, lookAgain, refreshControl, children } = props
   const scroll = useRef<ScrollViewInstance>(null)
   const isNearEnd = useRef(true)
   const own = rows.findLast((row) => 'text' in row)?.id
@@ -149,25 +151,32 @@ export function Conversation(props: ConversationProps): ReactElement {
       refreshControl={refreshControl}
     >
       {rows.length === 0 ? children : null}
-      {rows.map((row) =>
-        'text' in row ? (
-          <View key={row.id} className="ml-14 self-end rounded-lg bg-accent-subtle p-3">
-            <Text
-              selectable
-              accessibilityLabel={`You: ${row.text}`}
-              className="font-sans text-sm text-accent-subtle-foreground"
-            >
-              {row.text}
+      {rows.map((row) => (
+        <Fragment key={row.id}>
+          {'text' in row ? (
+            <View className="ml-14 self-end rounded-lg bg-accent-subtle p-3">
+              <Text
+                selectable
+                accessibilityLabel={`You: ${row.text}`}
+                className="font-sans text-sm text-accent-subtle-foreground"
+              >
+                {row.text}
+              </Text>
+            </View>
+          ) : (
+            <View className="gap-2.5">
+              {row.pieces.map((piece, at) => (
+                <PieceView key={at} piece={piece} {...props} />
+              ))}
+            </View>
+          )}
+          {row.how === undefined ? null : (
+            <Text className="ml-9 font-sans text-[13px] leading-[18px] text-muted-foreground">
+              {tailText(row.how, false)}
             </Text>
-          </View>
-        ) : (
-          <View key={row.id} className="gap-2.5">
-            {row.pieces.map((piece, at) => (
-              <PieceView key={at} piece={piece} {...props} />
-            ))}
-          </View>
-        ),
-      )}
+          )}
+        </Fragment>
+      ))}
       {tail === null ? null : (
         <View className="ml-9 items-start gap-2">
           <Announced
@@ -178,6 +187,7 @@ export function Conversation(props: ConversationProps): ReactElement {
             <Button
               label={AGAIN[tail.how as keyof typeof AGAIN]}
               look="outline"
+              disabled={isCardBusy && tail.how !== 'looking'}
               onPress={tail.how === 'looking' ? lookAgain : tryAgain}
             />
           ) : null}

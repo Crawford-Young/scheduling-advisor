@@ -296,6 +296,45 @@ describe('sending', () => {
     expect(last().request).toMatchObject({ id, text: 'Hi' })
   })
 
+  it('keeps what is typed while no chat is loaded', async () => {
+    server = createFakeCy(NEW)
+    server.fails.getChats = { kind: 'offline' }
+    await show()
+    await fireEvent.changeText(box(), 'Typed early')
+    await pass(5 * SECOND)
+    expect(box().props.value).toBe('Typed early')
+    expect(button('Send')).toBeDisabled()
+    delete server.fails.getChats
+    await press('Try again')
+    expect(box().props.value).toBe('Typed early')
+    expect(button('Send')).toBeEnabled()
+  })
+
+  it('leaves a refused message where it was sent, and reads out the reply to the next', async () => {
+    await open()
+    await send('First')
+    await act(() => last().end('refused'))
+    await pass(10)
+    await send('Second')
+    await act(() => last().say({ type: 'text', text: 'Two.' }))
+    const { chatId, request } = last()
+    const messages = [
+      { id: request.id, role: 'user', text: 'Second' },
+      { id: 'r', role: 'assistant', text: 'Two.' },
+    ] as const
+    server.chats.set(chatId, chatOf(chatId, { messages }))
+    await act(() => last().end('done'))
+    await pass(10)
+
+    const shown = screen
+      .getAllByText(/^(First|Second|Two\.|Cy can't answer this.*)$/)
+      .map(({ props }) => String(props.accessibilityLabel ?? 'words'))
+    expect(shown[0]).toBe('You: First')
+    expect(screen.getByText("Cy can't answer this. Ask in another way.")).toBeOnTheScreen()
+    noButton('Try again')
+    expect(announce.mock.calls).toEqual([['Cy: Two.']])
+  })
+
   it('offers to look again when the reply did not come for long', async () => {
     await open()
     await send('Hi')
@@ -394,6 +433,7 @@ describe('a card', () => {
     await act(() => last().say({ type: 'card', card: MOVE_CARD }))
     expect(button('Move, Grocery run')).toBeDisabled()
     expect(button('Skip, Grocery run')).toBeDisabled()
+    expect(screen.queryByText('Moving…')).toBeNull()
   })
 
   it('is busy while it runs', async () => {
@@ -402,6 +442,44 @@ describe('a card', () => {
     await press('Move, Grocery run')
     expect(button('Move, Grocery run')).toBeBusy()
     expect(button('Skip, Grocery run')).toBeDisabled()
+    expect(screen.getByText('Moving…')).toBeOnTheScreen()
+  })
+
+  it('says that it is being skipped, too', async () => {
+    await showCard()
+    server.source.declineCard.mockReturnValue(new Promise(() => undefined))
+    await press('Skip, Grocery run')
+    expect(button('Skip, Grocery run')).toBeBusy()
+    expect(screen.getByText('Skipping…')).toBeOnTheScreen()
+  })
+
+  it('holds every way to send while it runs', async () => {
+    await showCard()
+    server.source.confirmCard.mockReturnValue(new Promise(() => undefined))
+    await send('And then?')
+    await act(() => last().refuse(SERVER))
+    await pass(10)
+    await press('Move, Grocery run')
+    expect(button('Send')).toBeDisabled()
+    expect(button('Try again')).toBeDisabled()
+  })
+
+  it('holds asking for a missing reply while it runs', async () => {
+    await showCard()
+    server.source.confirmCard.mockReturnValue(new Promise(() => undefined))
+    await send('And then?')
+    await act(() => last().end('failed'))
+    await pass(10)
+    await press('Move, Grocery run')
+    expect(button('Try again')).toBeDisabled()
+  })
+
+  it('offers no second try where the server would say the same', async () => {
+    await showCard()
+    server.fails.confirmCard = { kind: 'refused', status: 409, code: 'website_only' }
+    await press('Move, Grocery run')
+    expect(screen.getByText('This chat goes on on the website.')).toBeOnTheScreen()
+    noButton(/Grocery run/)
   })
 
   it.each(['Move', 'Skip'] as const)('repeats the same %s after no answer', async (word) => {
