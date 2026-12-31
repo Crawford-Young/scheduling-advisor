@@ -777,7 +777,7 @@ const PATTERN_ROWS: readonly PatternRow[] = [
     title: 'Fit day suffix',
     rule: {
       freq: 'daily',
-      slots: [{ startMinutes: 600, durationMin: 45, weekdays: [0, 1, 3, 5, 6] }],
+      slots: [{ slot: 1, startMinutes: 600, durationMin: 45, weekdays: [0, 1, 3, 5, 6] }],
     },
     startMinutes: ELEVEN_AM,
     durationMin: 30,
