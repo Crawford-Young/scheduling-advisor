@@ -6,6 +6,9 @@ import {
   type ApiErrorCode,
 } from '@/lib/api-v1/contract'
 import { deniedParts, denyLine, measureCardSummary } from '@/lib/chat/card-signal'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
 import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { cardsFromTool, declinedCard } from '@/server/api-v1/chat-cards'
 import { busyRefusal, wordedEntry } from '@/server/api-v1/chat-confirm'
@@ -88,7 +91,11 @@ async function answerTurn(turn: AppTurn): Promise<Response> {
   if (outcome.kind !== 'running') return apiError(refusalOf(outcome, chat.data))
   let clockRead: Promise<boolean> | undefined
   const draw: DrawCards = async ({ toolName, output }) => {
-    clockRead ??= readsOn24hClock(userId)
+    // Only how a time is written: the turn is stored and paid for either way.
+    clockRead ??= readsOn24hClock(userId).catch((error: unknown) => {
+      logger.error({ errorName: errorName(unwrapQueryError(error)) }, 'Failed to read the clock')
+      return false
+    })
     const [timeZone, use24h] = await Promise.all([readTimeZone(), clockRead])
     const clock = { now: new Date(startedAt), use24h }
     const cards = cardsFromTool({ toolName, output, timeZone, clock })

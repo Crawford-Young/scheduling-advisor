@@ -63,7 +63,7 @@ import { POST as send } from '@/app/api/v1/chats/[chatId]/messages/route'
 import { POST as sendOnWebsite } from '@/app/api/chat/route'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { conversations, messages, tokenLedger, users } from '@/db/schema'
+import { conversations, measures, messages, tokenLedger, users } from '@/db/schema'
 import { chatStreamLineSchema, type ApiChatStreamLine } from '@/lib/api-v1/contract'
 import { getAppChatFor } from '@/server/core/app-chats'
 import { resetDatabase } from '../e2e/support/database'
@@ -306,6 +306,19 @@ describe('POST /chats/{chatId}/cards/decline', () => {
     expect(await linesOf(await post(decline, { ...again, retry: true }))).toEqual([END])
     expect(await rowsOf()).toEqual(rows)
     expect([fake.calls, await chargesOf()]).toEqual([[], []])
+  })
+
+  it('of a measure entry names the measure as it is stored, and nothing is charged', async () => {
+    const measureId = randomUUID()
+    const measure = { id: measureId, userId: OWNER, name: 'Reading reason: fun', dimension: 'free' }
+    await db.insert(measures).values({ ...measure, freeUnit: 'pages' } as const)
+    const proposal = { measureId, value: 5, date: '2031-03-24', timeZone: ZONE }
+    const card = { id: randomUUID(), kind: 'measure_entry', proposal }
+    expect(await linesOf(await post(decline, { card }))).toEqual([END])
+    expect(await rowsOf()).toEqual([
+      'user: [DENY] Log 5 pages for Reading reason fun on 2031-03-24',
+    ])
+    expect(fake.calls).toEqual([])
   })
 
   it('with a reason is answered and charged once', async () => {

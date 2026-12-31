@@ -184,6 +184,28 @@ describe('a message', () => {
     expect(readsOn24hClock).toHaveBeenCalledExactlyOnceWith('user-1')
     expect(storedTimeZone).toHaveBeenCalledExactlyOnceWith('user-1')
   })
+
+  it('a clock that cannot be read does not end a turn that is already paid for', async () => {
+    outcome({ kind: 'running', turn: {} })
+    vi.mocked(readsOn24hClock).mockRejectedValueOnce(new Error('down'))
+    vi.mocked(readTurnEvents).mockReturnValue(
+      new ReadableStream<TurnEvent>({
+        start(controller) {
+          controller.enqueue({
+            type: 'tool',
+            toolCallId: 'c',
+            toolName: 'proposeEvent',
+            input: {},
+            output: EVENT,
+          })
+          controller.enqueue({ type: 'end', how: 'done' })
+        },
+      }),
+    )
+    const text = await (await say()).text()
+    expect(text).toContain('"type":"card"')
+    expect(text).toMatch(/"how":"done"}\n$/)
+  })
 })
 
 describe('a decline', () => {
@@ -205,12 +227,12 @@ describe('a decline', () => {
 
   it('words an entry by its measure, and one that is gone by nothing', async () => {
     vi.mocked(wordedEntry).mockResolvedValueOnce({
-      measure: 'Weight',
-      value: '5 kg',
-      day: 'Mon',
+      measureName: 'Weight',
+      amount: '5 kg',
+      date: '2031-01-06',
     } as never)
     await decline(MEASURE_CARD)
-    expect(askedText()).toMatch(/^\[DENY\] ./)
+    expect(askedText()).toBe('[DENY] Log 5 kg for Weight on 2031-01-06')
     vi.mocked(runChatTurn).mockClear()
     vi.mocked(wordedEntry).mockResolvedValueOnce('missing')
     await decline(MEASURE_CARD)
