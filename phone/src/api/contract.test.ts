@@ -1,8 +1,21 @@
 import type { z } from 'zod'
 
-import type { EventDetail, Habits, Profile, Schedule, SeriesDeletePreview } from '@/pure/types'
+import type {
+  EventDetail,
+  Friends,
+  FriendWeek,
+  Habits,
+  Profile,
+  Schedule,
+  SeriesDeletePreview,
+} from '@/pure/types'
 
 import {
+  acceptFriendResponseSchema,
+  declineFriendResponseSchema,
+  friendsSchema,
+  friendWeekSchema,
+  removeFriendResponseSchema,
   createEventResponseSchema,
   deleteEventResponseSchema,
   editEventResponseSchema,
@@ -13,7 +26,10 @@ import {
   saveCheckInResponseSchema,
   scheduleSchema,
   seriesDeletePreviewSchema,
+  type AcceptFriendResponse,
   type CreateEventResponse,
+  type DeclineFriendResponse,
+  type RemoveFriendResponse,
   type DeleteEventResponse,
   type EditEventResponse,
   type SaveCheckInResponse,
@@ -37,7 +53,12 @@ const readersMatchTheTypes: [
   Reads<typeof editEventResponseSchema, EditEventResponse>,
   Reads<typeof deleteEventResponseSchema, DeleteEventResponse>,
   Reads<typeof seriesDeletePreviewSchema, SeriesDeletePreview>,
-] = [true, true, true, true, true, true, true, true, true]
+  Reads<typeof friendsSchema, Friends>,
+  Reads<typeof friendWeekSchema, FriendWeek>,
+  Reads<typeof acceptFriendResponseSchema, AcceptFriendResponse>,
+  Reads<typeof declineFriendResponseSchema, DeclineFriendResponse>,
+  Reads<typeof removeFriendResponseSchema, RemoveFriendResponse>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 
 // Node's own names, declared here so its types don't spread into the app.
 declare const __dirname: string
@@ -56,6 +77,11 @@ const READERS: Readonly<Record<string, z.ZodType>> = {
   EditEventResponse: editEventResponseSchema,
   DeleteEventResponse: deleteEventResponseSchema,
   SeriesDeletePreview: seriesDeletePreviewSchema,
+  Friends: friendsSchema,
+  FriendWeek: friendWeekSchema,
+  AcceptFriendResponse: acceptFriendResponseSchema,
+  DeclineFriendResponse: declineFriendResponseSchema,
+  RemoveFriendResponse: removeFriendResponseSchema,
   Error: errorSchema,
 }
 
@@ -177,7 +203,7 @@ it('keeps the copy of the schema byte for byte', () => {
 })
 
 it('has a reader for every answer the schema names', () => {
-  expect(readersMatchTheTypes).toHaveLength(9)
+  expect(readersMatchTheTypes).toHaveLength(14)
   const answered = Object.values(schema.routes).map((route) =>
     route.response.$ref.replace('#/$defs/', ''),
   )

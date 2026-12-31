@@ -336,3 +336,68 @@ export interface SeriesDeletePreview {
   /** Events the person added to the series, which stay as one-off events. */
   readonly keptAddedEvents: number
 }
+
+// Friends.
+
+export interface Friend {
+  readonly friendshipId: string
+  readonly username: string | null
+  readonly name: string | null
+  readonly image: string | null
+}
+
+export interface FriendRequest extends Friend {
+  readonly requestedAt: string
+}
+
+export interface Friends {
+  readonly friends: readonly Friend[]
+  readonly incoming: readonly FriendRequest[]
+  readonly outgoing: readonly FriendRequest[]
+}
+
+export interface ChecklistItem {
+  readonly text: string
+  readonly done: boolean
+}
+
+export type SharedDetail =
+  | { readonly id: string; readonly kind: 'note'; readonly text: string }
+  | {
+      readonly id: string
+      readonly kind: 'checklist'
+      readonly label: string
+      readonly items: readonly ChecklistItem[]
+    }
+  | { readonly id: string; readonly kind: 'link'; readonly label: string; readonly url: string }
+  | { readonly id: string; readonly kind: 'exercise'; readonly plan: Plan }
+
+export interface FriendPublicEvent {
+  readonly kind: 'public'
+  readonly id: string
+  readonly title: string
+  readonly startAt: string
+  readonly endAt: string
+  readonly allDay: boolean
+  readonly color: string | null
+  readonly location: string | null
+  readonly description: string | null
+  readonly completed: boolean
+  readonly details: readonly SharedDetail[]
+}
+
+export interface FriendBusyEvent {
+  readonly kind: 'busy'
+  readonly startAt: string
+  readonly endAt: string
+}
+
+export type FriendEvent = FriendPublicEvent | FriendBusyEvent
+
+export interface FriendWeek {
+  readonly friend: Friend
+  readonly timeZone: string
+  readonly weekStart: string
+  readonly weekEnd: string
+  readonly events: readonly FriendEvent[]
+}

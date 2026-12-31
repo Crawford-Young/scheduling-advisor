@@ -225,6 +225,11 @@ export function describeStays(options: StaysOptions): void {
       const good = answersWith(saved)
       const loads = jest.fn()
       const loading: CybondSource = {
+        getFriends: ask,
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: ask,
         getSchedule: (query) => (loads(), good.getSchedule(query)),
         getProfile: () => (loads(), good.getProfile()),
         getHabits: () => (loads(), good.getHabits()),
@@ -236,6 +241,11 @@ export function describeStays(options: StaysOptions): void {
         getSeriesDeletePreview: ask,
       }
       const failing: CybondSource = {
+        getFriends: ask,
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: ask,
         getSchedule: ask,
         getProfile: ask,
         getHabits: ask,
