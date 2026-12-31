@@ -111,8 +111,8 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
         onChange={(event) => setText(event.target.value)}
         className={`${CONTROL_HEIGHT_CLASS} w-full sm:w-auto sm:flex-1`}
       />
-      {/* Phones: the three share one row. From sm the wrapper drops out of layout. */}
-      <div className="grid w-full grid-cols-3 gap-2 sm:contents">
+      {/* Phones: a two-column grid, so every value reads in full. From sm it drops out of layout. */}
+      <div className="grid w-full grid-cols-2 gap-2 sm:contents">
         <Select
           value={view.type}
           onValueChange={(type) => navigate({ type: type as EventTypeFilter })}
@@ -152,7 +152,7 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
         <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
           <SelectTrigger
             aria-label="Sort"
-            className={`${CONTROL_HEIGHT_CLASS} sm:w-32 sm:flex-none`}
+            className={`${CONTROL_HEIGHT_CLASS} col-span-2 sm:w-32 sm:flex-none`}
           >
             {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
             <span>

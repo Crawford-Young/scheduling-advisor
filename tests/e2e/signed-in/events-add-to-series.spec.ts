@@ -238,11 +238,15 @@ for (const viewport of VIEWPORTS) {
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
-        // One red button: keeping the events is painted as Cancel is.
-        const plain = await paint(question, 'Cancel')
-        expect(await paint(question, 'Keep its events')).toBe(plain)
-        expect(await ink(question, 'Keep its events')).toBe(await ink(question, 'Cancel'))
-        expect(await paint(question, 'Delete its future events')).not.toBe(plain)
+        // One red button: keeping the events is painted as Cancel is. The
+        // pointer goes away first, or a button under it reads its hover colour.
+        await page.mouse.move(0, 0)
+        await expect(async () => {
+          const plain = await paint(question, 'Cancel')
+          expect(await paint(question, 'Keep its events')).toBe(plain)
+          expect(await ink(question, 'Keep its events')).toBe(await ink(question, 'Cancel'))
+          expect(await paint(question, 'Delete its future events')).not.toBe(plain)
+        }).toPass({ timeout: SETTLE_TIMEOUT_MS })
         await question.getByRole('button', { name: 'Keep its events' }).click()
         await expect(question).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
         await expect

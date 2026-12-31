@@ -51,8 +51,9 @@ describe('EventsLoading', () => {
     expect(toolbar).toHaveClass('flex', 'flex-wrap', 'gap-2')
     expect(toolbar?.children).toHaveLength(2)
     const filters = toolbar?.querySelector(':scope > [data-skeleton="filters"]')
-    expect(filters).toHaveClass('grid', 'w-full', 'grid-cols-3', 'gap-2', 'sm:contents')
+    expect(filters).toHaveClass('grid', 'w-full', 'grid-cols-2', 'gap-2', 'sm:contents')
     expect(filters?.children).toHaveLength(3)
+    expect(filters?.lastElementChild).toHaveClass('col-span-2')
     for (const control of [toolbar?.firstElementChild, ...(filters?.children ?? [])]) {
       expect(control).toHaveClass('h-11')
     }

@@ -17,13 +17,13 @@ export default function EventsLoading(): React.JSX.Element {
             <Skeleton data-skeleton="merge" className="h-11 w-36" />
             <Skeleton className="h-9 w-28" />
           </div>
-          {/* Toolbar: search, then the Type, Tracking and Sort filters (one row on phones). */}
+          {/* Toolbar: search, then the Type, Tracking and Sort filters (a grid on phones). */}
           <div data-skeleton="toolbar" className="flex flex-wrap items-center gap-2">
             <Skeleton className="h-11 w-full sm:w-auto sm:flex-1" />
-            <div data-skeleton="filters" className="grid w-full grid-cols-3 gap-2 sm:contents">
+            <div data-skeleton="filters" className="grid w-full grid-cols-2 gap-2 sm:contents">
               <Skeleton className="h-11 sm:w-36" />
               <Skeleton className="h-11 sm:w-40" />
-              <Skeleton className="h-11 sm:w-32" />
+              <Skeleton className="col-span-2 h-11 sm:w-32" />
             </div>
           </div>
           {/* The groups: a 44px heading toggle over entries laid out like the entry card. */}
