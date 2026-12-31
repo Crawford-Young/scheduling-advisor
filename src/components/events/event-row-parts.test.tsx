@@ -71,6 +71,7 @@ const ONE_OFF_ENTRY: OneOffEntry = {
   id: 'e1',
   ...ENTRY_BASE,
   when: 'No time set',
+  shortWhen: 'No time set',
   isCompleted: false,
   completeLabel: 'Mark complete',
   handleComplete: vi.fn(),
