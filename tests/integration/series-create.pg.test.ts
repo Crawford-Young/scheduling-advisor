@@ -15,7 +15,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
-import { CREATE_FAILED, createSeriesFor } from '@/server/core/series'
+import { CREATE_FAILED, CREATE_UNCONFIRMED, createSeriesFor } from '@/server/core/series'
 import { executeRaw, resetDatabase } from '../e2e/support/database'
 import { restoreFetch, statementsOf } from './support/race'
 
@@ -65,8 +65,13 @@ function recordBatches(): string[][] {
   return batches
 }
 
-function dailyRun(title: string, named: { userId?: string; id?: string } = {}) {
+function dailyRun(
+  title: string,
+  named: { userId?: string; id?: string } = {},
+  fields: Record<string, unknown> = {},
+) {
   return createSeriesFor(named.userId ?? OWNER, {
+    ...fields,
     ...(named.id === undefined ? {} : { id: named.id }),
     title,
     freq: 'daily',
@@ -143,11 +148,11 @@ describe('a series create is all or nothing (#375)', () => {
 describe('a series create is safe to retry after a lost reply (#646)', () => {
   it('a retry after a committed batch whose reply was lost leaves one series', async () => {
     loseReplies()
-    const lost = await dailyRun('Morning run', { id: CLIENT_ID })
+    // The batch committed; its answer and the read after it were lost, so
+    // nothing is known: no answer, never "could not create".
+    await expect(dailyRun('Morning run', { id: CLIENT_ID })).rejects.toThrow(CREATE_UNCONFIRMED)
     restoreFetch()
 
-    // The batch committed; only its answer (and the read after it) was lost.
-    expect(lost).toEqual({ error: CREATE_FAILED })
     expect((await ownersSeries()).map((row) => row.id)).toEqual([CLIENT_ID])
     const generated = await ownersEvents()
     expect(generated.length).toBeGreaterThan(1)
@@ -159,6 +164,20 @@ describe('a series create is safe to retry after a lost reply (#646)', () => {
     expect((await ownersSeries()).map((row) => row.id)).toEqual([CLIENT_ID])
     // Not one occurrence more: the retry's batch rolled back whole.
     expect(await ownersEvents()).toEqual(generated)
+  })
+
+  it('a retry heals when the form names a field of an extra time as absent', async () => {
+    // A server action carries an `undefined` key through; the stored JSON drops it.
+    const slot = { slot: 1, startMinutes: 1200, durationMin: DURATION_MIN, title: undefined }
+    const fields = { slots: [slot] }
+    loseReplies()
+    await expect(dailyRun('Morning run', { id: CLIENT_ID }, fields)).rejects.toThrow()
+    restoreFetch()
+
+    const retried = await dailyRun('Morning run', { id: CLIENT_ID }, fields)
+
+    if (!('data' in retried)) throw new Error('the retry did not answer the series')
+    expect(retried.data.id).toBe(CLIENT_ID)
   })
 
   it('a lost batch reply is answered by the stored row on the same request', async () => {
