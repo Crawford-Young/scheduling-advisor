@@ -1,4 +1,5 @@
 'use server'
+import { BIRTH_YEAR_SAVE_FAILED } from '@/lib/refusals'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
@@ -149,7 +150,7 @@ export async function setBirthYear(input: unknown): Promise<SetBirthYearResult> 
     await db.update(users).set({ birthYear }).where(eq(users.id, caller.userId))
   } catch (error) {
     logger.error({ error }, 'setBirthYear failed')
-    return { error: 'Failed to save birth year' }
+    return { error: BIRTH_YEAR_SAVE_FAILED }
   }
   revalidatePath('/check-in')
   revalidatePath('/settings')

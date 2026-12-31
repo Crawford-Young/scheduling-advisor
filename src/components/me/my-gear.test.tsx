@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GEAR_SUGGESTIONS, type GearItem, type MyGearView } from '@/lib/gear'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import { MyGear } from './my-gear'
 
 const addGear = vi.fn()
@@ -24,6 +25,8 @@ const BIKE: GearItem = { id: '22222222-2222-4222-8222-222222222222', name: 'Bike
 const MAT: GearItem = { id: '33333333-3333-4333-8333-333333333333', name: 'Yoga mat' }
 const SAVED_ID = '44444444-4444-4444-8444-444444444444'
 const SAVE_ERROR = 'Could not save. Try again.'
+const UNSURE_ADD = "We couldn't tell if this was added. Reload to see."
+const UNSURE_REMOVE = "We couldn't tell if this was removed. Reload to see."
 const UNAVAILABLE = 'That activity no longer takes gear'
 const TARGET_CLASSES = ['h-11', 'min-h-11']
 
@@ -494,10 +497,10 @@ describe('MyGear', () => {
       render(<MyGear gear={gear()} />)
       await user.click(screen.getByRole('button', { name: 'Add kettlebell to Workout' }))
       await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
-      expect(await within(part('Code')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Code')).findByRole('alert')).toHaveTextContent(UNSURE_ADD)
       first.settle({ data: { id: SAVED_ID, name: 'Kettlebell', seriesId: WORKOUT_ID } })
       await screen.findByText('Added Kettlebell to Workout')
-      expect(screen.getByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.getByRole('alert')).toHaveTextContent(UNSURE_ADD)
     })
 
     it.each([
@@ -508,7 +511,7 @@ describe('MyGear', () => {
       addGear.mockResolvedValueOnce(answer)
       render(<MyGear gear={gear()} />)
       await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
-      await screen.findByText(/^Added Desk to Code$|^Could not save/)
+      await screen.findByText(/^Added Desk to Code$|^We couldn/)
       await user.type(nameInput('Code'), '{Enter}')
       expect(screen.getByRole('alert')).toHaveTextContent('Enter a name')
       expect(nameInput('Code')).toHaveAttribute('aria-invalid', 'true')
@@ -590,7 +593,6 @@ describe('MyGear', () => {
     it.each([
       ['unauthorized', 'Unauthorized'],
       ['rate_limited', 'Too many requests'],
-      ['failed', 'Failed to save gear'],
     ])('says only "Could not save" for a %s failure', async (code, error) => {
       const user = userEvent.setup()
       addGear.mockResolvedValueOnce({ error, code })
@@ -606,7 +608,7 @@ describe('MyGear', () => {
       addGear.mockRejectedValueOnce(new Error('network'))
       render(<MyGear gear={gear()} />)
       await user.click(screen.getByRole('button', { name: 'Add kettlebell to Workout' }))
-      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_ADD)
       expect(screen.queryByRole('button', { name: 'Remove Kettlebell' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Add kettlebell to Workout' })).toBeInTheDocument()
     })
@@ -632,7 +634,7 @@ describe('MyGear', () => {
       await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
       await screen.findByText('Added Desk to Code')
       first.settle({ error: 'Failed to save gear', code: 'failed' })
-      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_ADD)
       expect(screen.queryByRole('button', { name: 'Remove Kettlebell' })).toBeNull()
       expect(screen.getByRole('button', { name: 'Remove Desk' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Remove Bench' })).toBeInTheDocument()
@@ -757,6 +759,61 @@ describe('MyGear', () => {
     })
   })
 
+  describe('when nobody can tell what is stored', () => {
+    const FAILURES: readonly (readonly [string, () => Promise<unknown>])[] = [
+      ['the call got no answer', () => Promise.reject(new Error('Failed to fetch'))],
+      ['the write failed', async () => ({ error: 'Failed', code: 'failed' })],
+    ]
+
+    it.each(FAILURES)('says so for an add when %s', async (_case, fail) => {
+      const user = userEvent.setup()
+      addGear.mockImplementationOnce(fail)
+      render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      const alert = await within(part('Workout')).findByRole('alert')
+      expect(alert).toHaveTextContent(UNSURE_ADD)
+      expect(within(alert).getByRole('button', { name: 'Reload' })).toHaveClass('min-h-11')
+      expect(nameInput('Workout')).toHaveValue('Rope')
+      expect(within(section()).queryByRole('button', { name: 'Remove Rope' })).toBeNull()
+      await user.click(addButton('Workout'))
+      expect(addGear).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(FAILURES)('says so for a remove when %s', async (_case, fail) => {
+      const user = userEvent.setup()
+      removeGear.mockImplementationOnce(fail)
+      render(<MyGear gear={gear({ workout: [BENCH] })} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      const alert = await within(part('Workout')).findByRole('alert')
+      expect(alert).toHaveTextContent(UNSURE_REMOVE)
+      expect(within(alert).getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(removeGear).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['a remove answered Too many requests', async () => ({ error: 'x', code: 'rate_limited' })],
+      [
+        'a remove turned away signed out',
+        () => Promise.reject(new Error(SIGNED_OUT_ACTION_MESSAGE)),
+      ],
+    ])('keeps the plain message for %s', async (_case, fail) => {
+      const user = userEvent.setup()
+      removeGear.mockImplementationOnce(fail)
+      render(<MyGear gear={gear({ workout: [BENCH] })} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+    })
+
+    it('keeps the plain message for an add turned away signed out', async () => {
+      const user = userEvent.setup()
+      addGear.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE))
+      render(<MyGear gear={gear()} />)
+      await typeAndAdd(user, 'Workout', 'Rope')
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+    })
+  })
+
   describe('removing', () => {
     it('removes at once, saves by id and announces it', async () => {
       const user = userEvent.setup()
@@ -778,7 +835,7 @@ describe('MyGear', () => {
       const rope: GearItem = { id: SAVED_ID, name: 'Rope' }
       render(<MyGear gear={gear({ workout: [BENCH, BIKE, rope] })} />)
       await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
-      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
       const names = within(list('Workout'))
         .getAllByRole('button', { name: /^Remove / })
         .map((button) => button.getAttribute('aria-label'))
@@ -791,7 +848,7 @@ describe('MyGear', () => {
       removeGear.mockRejectedValueOnce(new Error('network'))
       render(<MyGear gear={gear({ other: [BENCH] })} />)
       await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
-      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
       expect(
         within(list('Other')).getByRole('button', { name: 'Remove Bench' }),
       ).toBeInTheDocument()
@@ -823,7 +880,7 @@ describe('MyGear', () => {
         await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
         await user.click(screen.getByRole('button', { name: 'Add bench to Workout' }))
         removal.settle(REMOVE_FAILED)
-        expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+        expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
         expect(benchChips()).toHaveLength(1)
         expect(benchChips()[0]).not.toHaveAttribute('aria-disabled', 'true')
         adding.settle({
@@ -885,7 +942,7 @@ describe('MyGear', () => {
         await user.click(screen.getByRole('button', { name: 'Add bench to Workout' }))
         await screen.findByText('Added Bench to Workout')
         removal.settle(REMOVE_FAILED)
-        expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+        expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
         expect(benchChips()).toHaveLength(1)
         expect(consoleError).not.toHaveBeenCalled()
         await user.click(benchChips()[0] as HTMLElement)
@@ -997,7 +1054,7 @@ describe('MyGear', () => {
       expect(screen.queryByRole('button', { name: 'Remove Bench' })).toBeNull()
       expect(within(list('Other')).getByText('Bike')).toBeInTheDocument()
       call.settle({ error: 'Failed to remove gear', code: 'failed' })
-      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Workout')).findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
       expect(screen.getAllByRole('button', { name: 'Remove Bench' })).toHaveLength(1)
     })
 
@@ -1011,7 +1068,7 @@ describe('MyGear', () => {
       // Bench was removed elsewhere: the list is shorter now than when the remove started.
       rerender(<MyGear gear={gear({ other: [BIKE, rope] })} />)
       call.settle({ error: 'Failed to remove gear', code: 'failed' })
-      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
       const names = within(list('Other'))
         .getAllByRole('button', { name: /^Remove / })
         .map((button) => button.getAttribute('aria-label'))
@@ -1026,7 +1083,7 @@ describe('MyGear', () => {
       await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
       rerender(<MyGear gear={gear({ other: [BIKE, MAT] })} />)
       call.settle({ error: 'Failed to remove gear', code: 'failed' })
-      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(await within(part('Other')).findByRole('alert')).toHaveTextContent(UNSURE_REMOVE)
       const names = within(list('Other'))
         .getAllByRole('button', { name: /^Remove / })
         .map((button) => button.getAttribute('aria-label'))

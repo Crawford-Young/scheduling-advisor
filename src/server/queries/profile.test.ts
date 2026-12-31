@@ -41,6 +41,7 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
   ilike: vi.fn((col: unknown, val: unknown) => ({ op: 'ilike', col, val })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
+  gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),

@@ -36,6 +36,8 @@ export const PLAN_CHANGED =
 export const CHECK_IN_GONE_ERROR = 'This check-in changed since the page loaded. Reload the page.'
 /** A step of the session check-in's save failed, so it may be stored or not. */
 export const CHECK_IN_SAVE_FAILED = 'Failed to save check-in'
+/** The write of the birth year failed, so it may be stored or not. */
+export const BIRTH_YEAR_SAVE_FAILED = 'Failed to save birth year'
 /** The same for the goal values a check-in logs. */
 export const MEASURES_SAVE_FAILED = 'Failed to save measures'
 /**

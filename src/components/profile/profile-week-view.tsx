@@ -11,6 +11,10 @@ import { browserTimeZone, profileHourWindow } from '@/lib/profile-hour-window'
 import { SharedDetailsView } from './shared-details-view'
 
 const BUSY_TITLE = 'Busy'
+const DAYS_PER_WEEK = 7
+const MS_PER_DAY = 86_400_000
+/** The library's day headers, Sunday first: the only pressable-state buttons it draws up front. */
+const DAY_HEADERS = 'button[aria-pressed]'
 
 interface ProfileWeekViewProps {
   readonly events: readonly ProfileWeekEvent[]
@@ -46,6 +50,51 @@ function toLibraryEvent(event: ProfileWeekEvent): CalendarEvent {
     description: event.description ?? undefined,
     completed: event.completed,
     completable: false,
+  }
+}
+
+/** Today's column in the week that starts on `weekStart`, by the browser's date; -1 in any other. */
+function todayColumn(weekStart: string): number {
+  const [year, month, day] = weekStart.split('-').map(Number)
+  const now = new Date()
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const column = (today - Date.UTC(year!, month! - 1, day)) / MS_PER_DAY
+  return column < DAYS_PER_WEEK ? Math.max(column, -1) : -1
+}
+
+/**
+ * Where the week sits sideways on a screen too narrow for it: when the week
+ * shown holds today and today is cut off, today goes to the middle, at once and
+ * before paint. Only the scroller moves, never the page or the focus. It runs
+ * when a week opens, not on a refresh of the same one, and no more once the
+ * person has scrolled the week themselves.
+ */
+function useTodayInView(
+  weekStart: string,
+  isDrawn: boolean,
+): Pick<React.ComponentPropsWithRef<'div'>, 'ref' | 'onScroll'> {
+  const ref = React.useRef<HTMLDivElement>(null)
+  const placedAt = React.useRef(0)
+  const movedByHand = React.useRef(false)
+
+  React.useLayoutEffect(() => {
+    if (!isDrawn || movedByHand.current) return
+    const scroller = ref.current!
+    const today = scroller.querySelectorAll(DAY_HEADERS)[todayColumn(weekStart)]
+    if (today === undefined) return
+    const view = scroller.getBoundingClientRect()
+    const column = today.getBoundingClientRect()
+    if (column.left >= view.left && column.right <= view.right) return
+    scroller.scrollLeft += (column.left + column.right - view.left - view.right) / 2
+    // Read back: the browser stops at the end of the week.
+    placedAt.current = scroller.scrollLeft
+  }, [weekStart, isDrawn])
+
+  return {
+    ref,
+    onScroll: (e) => {
+      if (e.currentTarget.scrollLeft !== placedAt.current) movedByHand.current = true
+    },
   }
 }
 
@@ -85,6 +134,7 @@ export function ProfileWeekView({
   // the BROWSER zone, so the window switches to it — a cookie zone that differs
   // (or the UTC fallback) would otherwise clip an evening event.
   const isClient = useIsClient()
+  const todayInView = useTodayInView(weekStart, isClient)
   const windowZone = isClient ? browserTimeZone() : timeZone
   const { hourStart, hourCount } = React.useMemo(
     () => profileHourWindow(events, windowZone),
@@ -126,8 +176,9 @@ export function ProfileWeekView({
         </div>
       )}
       {/* A 640px floor: scroll sideways on phones rather than squeezing seven
-          day columns (the calendar page shows three days there instead). */}
-      <div className="isolate overflow-x-auto">
+          day columns (the calendar page shows three days there instead). It opens
+          on today (`useTodayInView`). */}
+      <div data-testid="profile-week-scroller" className="isolate overflow-x-auto" {...todayInView}>
         <div className="min-w-[640px]">
           {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
           calendar mounted once on the client — not remounted by its own week
