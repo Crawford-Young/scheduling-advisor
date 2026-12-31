@@ -3203,6 +3203,22 @@ describe('CalendarClient — Add menu Event', () => {
     expect(region).toHaveTextContent(/^Event saved\.$/)
   })
 
+  it.each([
+    ['one-off', 'trigger-create', createEventMock],
+    ['several-day', 'trigger-create-span', createDaySeriesMock],
+  ])('stops saying saved once the next %s create starts', async (_kind, trigger, create) => {
+    const user = userEvent.setup()
+    renderClient()
+    const region = document.querySelector('[data-saved-announcer]')!
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(region).toHaveTextContent('Event saved.'))
+
+    create.mockResolvedValueOnce({ error: 'refused' })
+    await user.click(screen.getByRole('button', { name: trigger }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(region).toHaveTextContent('')
+  })
+
   // The page's column spaces every child but the last: a hidden line placed
   // last would push the calendar taller.
   it('puts the hidden saved line first, before anything that shows', () => {
@@ -7720,7 +7736,7 @@ describe('CalendarClient — a save with no answer', () => {
     renderClient()
     await user.click(screen.getByRole('button', { name: 'trigger-create' }))
     await findKeptDraft('create')
-    expect(document.querySelector('[data-saved-announcer]')).toBeEmptyDOMElement()
+    expect(document.querySelector('[data-saved-announcer]')).toHaveTextContent('')
   })
 
   it('opens the edit form again over what was typed', async () => {

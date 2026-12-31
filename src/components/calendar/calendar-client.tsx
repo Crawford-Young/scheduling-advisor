@@ -992,6 +992,8 @@ export function CalendarClient({
     failure: string,
     keepDraft: () => void,
   ): void {
+    // The last create's word is not this one's.
+    announceSaved('')
     persist(
       () => sendTry(form, kind, save),
       (result) => {
@@ -1659,6 +1661,7 @@ export function CalendarClient({
     setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
+      announceSaved('')
       persist(
         () =>
           createDaySeries({
