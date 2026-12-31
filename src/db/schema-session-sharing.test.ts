@@ -50,6 +50,18 @@ describe('events.moved_from_at', () => {
   })
 })
 
+describe('the marks of a session', () => {
+  it.each([
+    ['sharing_by_hand', events.sharingByHand],
+    ['made_beside_moved', events.madeBesideMoved],
+  ])('%s is a boolean, null where it is not known', (name, column) => {
+    expect(column.name).toBe(name)
+    expect(column.getSQLType()).toBe('boolean')
+    expect(column.notNull).toBe(false)
+    expect(column.hasDefault).toBe(false)
+  })
+})
+
 describe('event_series.was_imported', () => {
   it('is false unless a write says so, and never null', () => {
     expect(eventSeries.wasImported.getSQLType()).toBe('boolean')

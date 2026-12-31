@@ -174,6 +174,7 @@ describe('the person’s own rule change', { timeout: TIMEOUT_MS }, () => {
     await importShared(RULE, undefined, 'busy')
     const { id } = await rowOn(HIDDEN)
     await edit(id, { visibility: 'busy', locationVisible: false })
+    await db.update(events).set({ sharingByHand: false }).where(eq(events.id, id))
     await db.insert(checkIns).values({
       userId: OWNER,
       eventId: id,

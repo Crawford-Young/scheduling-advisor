@@ -20,13 +20,22 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { sql, type SQL } from 'drizzle-orm'
+import { gt, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import type { events, eventSeries } from '@/db/schema'
+import { events, type eventSeries } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPairing, StoredSession } from '@/lib/series-match'
 import type { SharingLevel } from '@/lib/session-sharing'
-import { heldOnUpcoming, keepUpcomingSharing, reachingMoved, type KeptPlan } from './series-keep'
+import {
+  anySession,
+  heldWhere,
+  keepUpcomingSharing,
+  reachingMoved,
+  sessionsHandedOn,
+  type HandedSessions,
+  type KeepRequest,
+  type KeptPlan,
+} from './series-keep'
 
 type EventInsert = (typeof events)['$inferInsert']
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -91,6 +100,7 @@ interface Standing {
   readonly description?: boolean
   readonly details?: readonly DetailBlock[]
   readonly goes?: boolean
+  readonly byHand?: boolean
 }
 
 /** `standing` as the driver answers it, sharing all unless it says otherwise. */
@@ -104,6 +114,7 @@ function stand(...standing: readonly Standing[]): void {
     row.location ?? true,
     row.description ?? true,
     row.details ?? [note('n1', true), note('n2', true)],
+    row.byHand ?? false,
     row.goes ?? true,
   ])
 }
@@ -116,8 +127,9 @@ interface Extra {
   readonly through?: Date
 }
 
-function keep(rows: readonly EventInsert[], extra: Extra = {}): Promise<KeptPlan> {
-  return keepUpcomingSharing({
+/** A save that plans `rows`. */
+function request(rows: readonly EventInsert[], extra: Extra = {}): KeepRequest {
+  return {
     bases: new Map(),
     counted: new Map(),
     pairing: undefined,
@@ -128,7 +140,11 @@ function keep(rows: readonly EventInsert[], extra: Extra = {}): Promise<KeptPlan
     removed: sql`goes`,
     removable: sql`could go`,
     now: NOW,
-  })
+  }
+}
+
+function keep(rows: readonly EventInsert[], extra: Extra = {}): Promise<KeptPlan> {
+  return keepUpcomingSharing(request(rows, extra))
 }
 
 const levels = (kept: KeptPlan): unknown[] => kept.rows.map(({ visibility }) => visibility)
@@ -178,8 +194,20 @@ describe('keepUpcomingSharing', () => {
       locationVisible: false,
       descriptionVisible: false,
       details: [note('n1', false), note('n2', false), note('n3', false)],
+      sharingByHand: false,
     })
     expect(rows[1]).toEqual(planned(4))
+  })
+
+  it('marks a session as set by hand where one it stands for is, or it is itself', async () => {
+    stand({ id: 'a', start: at(3), byHand: true }, { id: 'b', start: at(4) })
+    const { rows } = await keep([
+      planned(3),
+      planned(4),
+      { ...planned(4, 18), sharingByHand: true },
+    ])
+
+    expect(rows.map(({ sharingByHand }) => sharingByHand)).toEqual([true, false, true])
   })
 
   it('plans nothing for a save that leaves no session, without asking the old rule', async () => {
@@ -353,6 +381,68 @@ describe('keepUpcomingSharing', () => {
   })
 })
 
+describe('sessionsHandedOn', () => {
+  const handed = (rows: readonly EventInsert[], extra?: Extra): Promise<HandedSessions> =>
+    sessionsHandedOn(request(rows, extra))
+  /** Weekly on the planned day: the 3rd is a Tuesday, the 4th a Wednesday. */
+  const TUESDAYS = { current: { freq: 'weekly', weekdays: [2] } } as unknown as Extra
+
+  it('gives a planned row the session of another day it stands for, as it was read', async () => {
+    const shares = { visibility: 'busy', location: false, details: [note('n1', true)] }
+    stand({ id: 'a', start: at(3), slot: 1, byHand: true, ...shares })
+    const row = planned(4)
+    const { from, held } = await handed([row, planned(12)], TUESDAYS)
+
+    expect([...from.keys()]).toEqual([row])
+    expect(from.get(row)).toEqual([
+      expect.objectContaining({
+        id: 'a',
+        slot: 1,
+        startAt: at(3),
+        byHand: true,
+        shares: {
+          visibility: 'busy',
+          locationVisible: false,
+          descriptionVisible: true,
+          details: [{ id: 'n1', shared: true }],
+        },
+      }),
+    ])
+
+    // One that is no longer as read here fails the batch: that one alone.
+    proxy.calls = []
+    await (held as unknown as PromiseLike<unknown>)
+    const [call] = proxy.calls
+    expect(call!.sql).toContain('"events"."id" in (')
+    expect(call!.params).toContain('a')
+    expect(call!.params.some((value) => String(value).startsWith('{"a":{"at":'))).toBe(true)
+  })
+
+  it('leaves out the sessions of the row’s own day, and compares none then', async () => {
+    stand({ id: 'a', start: at(3), byHand: true })
+    const { from, held } = await handed([planned(3, 18)])
+
+    expect(from.size).toBe(0)
+    expect(held).toBeNull()
+  })
+
+  it('reads the days in UTC for a series without a zone', async () => {
+    stand({ id: 'a', start: at(3, 23) })
+    const extra = { current: { timeZone: null } }
+
+    expect((await handed([planned(3, 1)], extra)).from.size).toBe(0)
+  })
+})
+
+describe('anySession', () => {
+  it('says whether a session is one of the rows asked for', async () => {
+    expect(await anySession(sql`asked`)).toBe(false)
+    proxy.rows = [['a']]
+    expect(await anySession(sql`asked`)).toBe(true)
+    expect(proxy.calls[0]!.sql).toBe('select "id" from "events" where asked limit $1')
+  })
+})
+
 describe('reachingMoved', () => {
   const WINDOW = { from: NOW, to: at(5, 6) }
   const WEEKLY = { freq: 'weekly', weekdays: [3, 4] } as const
@@ -433,12 +523,13 @@ describe('reachingMoved', () => {
   })
 })
 
-describe('heldOnUpcoming', () => {
+describe('heldWhere', () => {
+  const UPCOMING = gt(events.startAt, NOW)
   const text = (value: unknown): { sql: string; params: unknown[] } =>
     new PgDialect().sqlToQuery(value as SQL)
 
   it('holds each part it sets to the row’s own on an upcoming row alone', () => {
-    const set = heldOnUpcoming({ title: 'Run', visibility: 'public', locationVisible: true }, NOW)
+    const set = heldWhere({ title: 'Run', visibility: 'public', locationVisible: true }, UPCOMING)
 
     expect(Object.keys(set).sort()).toEqual(['locationVisible', 'title', 'visibility'])
     expect(set.title).toBe('Run')
@@ -455,7 +546,7 @@ describe('heldOnUpcoming', () => {
     ['a list', [note('n1', true)], '::jsonb end'],
     ['a list in SQL', sql`stored list`, 'else stored list end'],
   ])('puts in the blocks a row does not share unshared, from %s', (_, details, last) => {
-    const { sql: written } = text(heldOnUpcoming({ details } as never, NOW).details)
+    const { sql: written } = text(heldWhere({ details } as never, UPCOMING).details)
 
     expect(written).toContain(
       `"events"."details" @> jsonb_build_array(jsonb_build_object('id', block -> 'id', 'shared', true))`,
@@ -464,6 +555,6 @@ describe('heldOnUpcoming', () => {
   })
 
   it('leaves out what it does not set', () => {
-    expect(heldOnUpcoming({ title: 'Run' }, NOW)).toEqual({ title: 'Run' })
+    expect(heldWhere({ title: 'Run' }, UPCOMING)).toEqual({ title: 'Run' })
   })
 })

@@ -296,6 +296,31 @@ describe('a Google change never loosens a session the person made stricter', () 
   )
 })
 
+describe('a session set by hand stays marked so through a Google change', () => {
+  it.each(CHANGES)('%s', async (_, changed, shift) => {
+    const { seriesId } = await importShared()
+    const mine = and(eq(events.userId, OWNER), eq(events.seriesId, seriesId))
+    await db.update(events).set({ sharingByHand: false }).where(mine)
+    const marked = await rowAt(seriesId, TIGHTENED_SLOT)
+    await db.update(events).set({ sharingByHand: true }).where(eq(events.id, marked.id))
+    // One written before the mark, and changed since it was made.
+    const unmarked = await rowAt(seriesId, SWITCHED_OFF_SLOT)
+    await db
+      .update(events)
+      .set({ sharingByHand: null, updatedAt: new Date(unmarked.createdAt.getTime() + 1) })
+      .where(eq(events.id, unmarked.id))
+    read.listGoogleEvents.mockResolvedValueOnce(listed([changed], 'token-2'))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    const upcoming = await upcomingOf(seriesId)
+    expect(upcoming.filter((row) => row.sharingByHand !== false).map((row) => row.startAt)).toEqual(
+      [new Date(TIGHTENED_SLOT.getTime() + shift), new Date(SWITCHED_OFF_SLOT.getTime() + shift)],
+    )
+    expect(upcoming.filter((row) => row.madeBesideMoved === true)).toEqual([])
+  })
+})
+
 describe("Google's private flag wins over a looser Cybond level", () => {
   it('a master made private makes its series and every rebuilt session private', async () => {
     const { seriesId } = await importShared()

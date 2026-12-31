@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, lte, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, lte, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { storedBlockShares } from '@/lib/schemas/detail-blocks'
+import { storedBlockShares, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import {
   DEFAULT_TIME_ZONE,
@@ -16,7 +16,9 @@ import {
 import { SHARING_FIELDS } from '@/lib/series-merge'
 import type { SessionPairing } from '@/lib/series-match'
 import { levelOf, stricterLevel, type SharingLevel } from '@/lib/session-sharing'
+import type { SharedParts } from '@/lib/sharing-strictness'
 import { heldTo } from '@/server/core/series-merge-sharing'
+import { setByHand } from '@/server/core/sharing-by-hand'
 import { withBlocksUnshared, withoutSteppedDetails } from '@/server/core/shared-blocks'
 
 // Which sharing the sessions a rule edit plans take from the upcoming ones they
@@ -28,6 +30,11 @@ import { withBlocksUnshared, withoutSteppedDetails } from '@/server/core/shared-
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
 
+/** What a stored session shares, each block by its id. */
+interface StandingShares extends SharedParts {
+  readonly details: readonly Pick<DetailBlock, 'id' | 'shared'>[]
+}
+
 /** An upcoming session as it stands before the save. */
 interface StandingSession {
   readonly id: string
@@ -37,6 +44,9 @@ interface StandingSession {
   readonly days: ReadonlySet<string>
   /** Whether the save removes it. */
   readonly goes: boolean
+  /** Whether the person set its sharing (`setByHand`). */
+  readonly byHand: boolean
+  readonly shares: StandingShares
   readonly level: SharingLevel
   /** What it shares without the choice made for it alone. */
   readonly base: SharingLevel
@@ -141,6 +151,12 @@ export async function reachingMoved(request: MovedRequest): Promise<MovedReach> 
   const through = added === undefined ? null : localDayEnd(zone, added)
   const to = through ?? end
   return { window: to > window.to ? { from: window.from, to } : window, through }
+}
+
+/** Whether there is any of `rows`. */
+export async function anySession(rows: SQL): Promise<boolean> {
+  const [row] = await db.select({ id: events.id }).from(events).where(rows).limit(1)
+  return row !== undefined
 }
 
 /** The day and time of each session the rule as it was would still have made, up to `last`. */
@@ -254,14 +270,16 @@ function standingAsRead(
     .from(standing)
 }
 
-/**
- * `planned`, no row of it sharing more than the upcoming sessions it stands for
- * (`matchSessions`) do now, whatever their status. A block such a session does
- * not have counts as unshared. A row that stands for none is new, and shares as
- * planned.
- */
-export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPlan> {
-  const { current, planned, bases, counted, removed, removable, now } = request
+/** The planned sessions with the upcoming ones each stands for, and those as read. */
+interface MatchedSessions {
+  readonly sessions: readonly PlannedSession[]
+  /** Each upcoming session as `standingAsRead` compares it, by id. */
+  readonly asRead: Readonly<Record<string, unknown>>
+}
+
+/** Reads the series' upcoming sessions, and which of them each planned one stands for. */
+async function matchedSessions(request: KeepRequest): Promise<MatchedSessions> {
+  const { current, planned, counted, removed, now } = request
   const rows = await db
     .select({
       id: events.id,
@@ -272,6 +290,7 @@ export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPla
       locationVisible: events.locationVisible,
       descriptionVisible: events.descriptionVisible,
       details: events.details,
+      byHand: setByHand(),
       goes: sql<boolean>`${removed}`,
     })
     .from(events)
@@ -286,16 +305,19 @@ export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPla
   const zone = current.timeZone ?? DEFAULT_TIME_ZONE
   const asRead: Record<string, unknown> = {}
   const standing = rows.map((row): StandingSession => {
-    const { id, movedFromAt, goes, seriesSlot, startAt, ...sharing } = row
+    const { id, movedFromAt, goes, byHand, seriesSlot, startAt, ...sharing } = row
     const at = startAt!.getTime()
     asRead[id] = { at, ...sharing }
-    const level = levelOf({ ...sharing, details: storedBlockShares(sharing.details) })
+    const shares = { ...sharing, details: storedBlockShares(sharing.details) }
+    const level = levelOf(shares)
     return {
       id,
       at,
       slot: seriesSlot,
       days: localDayKeys(zone, [at, ...(movedFromAt === null ? [] : [movedFromAt.getTime()])]),
       goes,
+      byHand,
+      shares,
       level,
       base: counted.get(id) ?? level,
     }
@@ -306,11 +328,26 @@ export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPla
     return { row, at, day: day!, slot: row.seriesSlot ?? BASE_SLOT, from: new Set() }
   })
   matchSessions(sessions, standing, request)
+  return { sessions, asRead }
+}
+
+/**
+ * `planned`, no row of it sharing more than the upcoming sessions it stands for
+ * (`matchSessions`) do now, whatever their status, and marked as set by hand
+ * where one of those is. A block such a session does not have counts as
+ * unshared. A row that stands for none is new, and shares as planned.
+ */
+export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPlan> {
+  const { current, bases, removable } = request
+  const { sessions, asRead } = await matchedSessions(request)
   const keptBases = new Map(bases)
   const keptRows = sessions.map(({ row, from }) => {
     if (from.size === 0) return row
     const old = [...from]
-    const held = sharingOnly(row, old.map(({ level }) => level).reduce(stricterLevel, levelOf(row)))
+    const held = {
+      ...sharingOnly(row, old.map(({ level }) => level).reduce(stricterLevel, levelOf(row))),
+      sharingByHand: row.sharingByHand === true || old.some(({ byHand }) => byHand),
+    }
     keptBases.set(
       held,
       old.map(({ base }) => base).reduce(stricterLevel, bases.get(row) ?? levelOf(row)),
@@ -324,17 +361,59 @@ export async function keepUpcomingSharing(request: KeepRequest): Promise<KeptPla
   }
 }
 
+/** An upcoming session a planned one on another day stands for. */
+export interface HandingSession extends Pick<
+  StandingSession,
+  'id' | 'slot' | 'byHand' | 'shares' | 'base'
+> {
+  readonly startAt: Date
+}
+
+export interface HandedSessions {
+  /** The sessions each planned row takes from, but for those of its own day. */
+  readonly from: ReadonlyMap<EventInsert, readonly HandingSession[]>
+  /** Fails the save's batch once one of them is no longer as read here; null for none. */
+  readonly held: BatchItem<'pg'> | null
+}
+
+/**
+ * The upcoming sessions that go, or went to another day, and that a planned row on
+ * another day than theirs stands for (`matchSessions`): what it takes from
+ * the rows of its own day is the caller's already.
+ */
+export async function sessionsHandedOn(request: KeepRequest): Promise<HandedSessions> {
+  const { current, removable } = request
+  const { sessions, asRead } = await matchedSessions(request)
+  const zone = current.timeZone ?? DEFAULT_TIME_ZONE
+  const from = new Map<EventInsert, readonly HandingSession[]>()
+  const read: Record<string, unknown> = {}
+  for (const session of sessions) {
+    const others = [...session.from].filter(({ at }) => !localDayKeys(zone, [at]).has(session.day))
+    if (others.length === 0) continue
+    for (const { id } of others) read[id] = asRead[id]
+    from.set(
+      session.row,
+      others.map(({ at, ...old }) => ({ ...old, startAt: new Date(at) })),
+    )
+  }
+  const ids = Object.keys(read)
+  const held =
+    ids.length === 0
+      ? null
+      : standingAsRead(current.userId, and(removable, inArray(events.id, ids))!, read)
+  return { from, held }
+}
+
 /**
  * `set`, a write to a series' own rows in place, no part of it sharing more on
- * an upcoming row than that row does as the UPDATE finds it. A block the row
+ * a row `which` holds than that row does as the UPDATE finds it. A block the row
  * does not have goes in unshared. Any other row takes `set` as it is.
  */
-export function heldOnUpcoming(
+export function heldWhere(
   set: PgUpdateSetSource<typeof events>,
-  now: Date,
+  which: SQL,
 ): PgUpdateSetSource<typeof events> {
-  const held = (kept: SQL, sent: SQL): SQL =>
-    sql`case when ${gt(events.startAt, now)} then ${kept} else ${sent} end`
+  const held = (kept: SQL, sent: SQL): SQL => sql`case when ${which} then ${kept} else ${sent} end`
   const sentOf = {
     visibility: sql`${set.visibility}::text`,
     locationVisible: sql`${set.locationVisible}::boolean`,

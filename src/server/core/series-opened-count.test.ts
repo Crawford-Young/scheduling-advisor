@@ -209,9 +209,9 @@ describe('countOpenedSessionsFor', () => {
       expect(result).toEqual({ data: { count: 4 } })
       const where = countedWhere()
       expect(where).toContain(
-        '("events"."user_id" = ? and "events"."series_id" = ? and "events"."start_at" > ? and ("events"."id" = ? or "events"."status" = ?) and (',
+        '("events"."user_id" = ? and "events"."series_id" = ? and "events"."start_at" > ? and ("events"."id" = ? or ("events"."status" = ? and not coalesce("events"."sharing_by_hand", "events"."updated_at" is distinct from "events"."created_at"))) and (',
       )
-      expect(where.split('is distinct from').length - 1).toBeGreaterThanOrEqual(3)
+      expect(where.split('is distinct from').length - 1).toBeGreaterThanOrEqual(4)
       // n1 is unshared in the series: any row that does not share it. n2 is
       // shared there: a row that has it unshared keeps it so, but for the event.
       const has = 'not "events"."details" @> ?::jsonb'
@@ -227,7 +227,8 @@ describe('countOpenedSessionsFor', () => {
     it('asks of one part alone when one alone is opened', async () => {
       await countOpenedSessionsFor(USER, { ...FROM, sharedBlockIds: ['n1'] })
 
-      expect(countedWhere()).not.toContain('is distinct from')
+      // But for the mark of a session set by hand.
+      expect(countedWhere().split('is distinct from')).toHaveLength(2)
     })
 
     it('counts none, and no session, when nothing is opened', async () => {

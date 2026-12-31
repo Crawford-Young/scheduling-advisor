@@ -19,6 +19,7 @@ import {
   type SessionSharingChoice,
 } from '@/lib/session-sharing'
 import { isStricter, LOOSEST_FIRST } from '@/lib/sharing-strictness'
+import { markedByHand } from '@/server/core/sharing-by-hand'
 import { RDATE_ETAG } from '@/server/google-import/plan'
 import { SERIES_STAMP } from '@/server/series-stamp'
 
@@ -594,14 +595,20 @@ export interface SessionsSave {
   readonly where: SQL | undefined
   /** The sharing it sends; null when the caller knows none of `ids` is in a series. */
   readonly sent: SentSharing | null
+  /** Whether it changes what a block shares; the other parts are read from `set`. */
+  readonly blocksChanged?: boolean
 }
 
-/** Runs a save of single sessions with what it records, and returns the rows it wrote. */
+/**
+ * Runs a save of single sessions with what it records, marks those it changes the
+ * sharing of as set by hand (`markedByHand`), and returns the rows it wrote.
+ */
 export async function saveSessionsFor(
   userId: string,
-  { ids, set, where, sent }: SessionsSave,
+  { ids, where, sent, blocksChanged, ...save }: SessionsSave,
   now: Date,
 ): Promise<EventRow[]> {
+  const set = { ...save.set, ...markedByHand(save.set, blocksChanged) }
   const writes = sent && (await chosenSharing(userId, ids, sent, now))
   if (writes === null) return db.update(events).set(set).where(where).returning()
   const [, rows] = await db.batch([stampChosenSeries(writes), withChoices(set, where, writes)])

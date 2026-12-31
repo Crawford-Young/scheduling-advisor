@@ -409,7 +409,7 @@ function stored(startAt: Date, level: SharingLevel = OPEN, seriesSlot = 0): Stor
 describe('applyChoices: sharing', () => {
   const rows = [13, 20, 27].map((day) => planned(on(day)))
 
-  it('makes the sessions a choice holds as strict as it, and leaves the others', () => {
+  it('makes the sessions a choice holds as strict as it and set by hand, and leaves the others', () => {
     const applied = applyChoices({ rule: weekly([WE]), choices: [choice()], rows })
 
     expect(applied.rows.map(({ visibility }) => visibility)).toEqual([
@@ -417,7 +417,7 @@ describe('applyChoices: sharing', () => {
       'private',
       'public',
     ])
-    expect(applied.rows[0]).toEqual({ ...rows[0], visibility: 'private' })
+    expect(applied.rows[0]).toEqual({ ...rows[0], visibility: 'private', sharingByHand: true })
     expect(applied.rows[2]).toBe(rows[2])
     expect(applied.mapped).toEqual(new Set([on(13).getTime(), on(20).getTime()]))
   })
@@ -436,6 +436,7 @@ describe('applyChoices: sharing', () => {
       locationVisible: false,
       descriptionVisible: false,
       details: [NOTES[0], { ...NOTES[1], shared: false }],
+      sharingByHand: true,
     })
   })
 
@@ -465,7 +466,7 @@ describe('applyChoices: sharing', () => {
     const one = choice({ visibility: 'friends' })
 
     expect(applyChoices({ rule: weekly([WE]), choices: [one], rows: [closed] }).rows).toEqual([
-      closed,
+      { ...closed, sharingByHand: true },
     ])
   })
 
@@ -483,6 +484,7 @@ describe('applyChoices: sharing', () => {
         locationVisible: false,
         descriptionVisible: false,
         details: [],
+        sharingByHand: true,
       },
       { startAt: null },
       {},
@@ -820,7 +822,7 @@ describe('the last place: keeping it', () => {
       rows: [planned(at)],
     }).rows
 
-    expect(row).toEqual({ ...planned(at), ...hidden })
+    expect(row).toEqual({ ...planned(at), ...hidden, sharingByHand: true })
   })
 })
 

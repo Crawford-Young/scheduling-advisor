@@ -58,11 +58,14 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
-  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
-    op: 'sql',
-    text: strings.join('?'),
-    values,
-  })),
+  sql: Object.assign(
+    vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+      op: 'sql',
+      text: strings.join('?'),
+      values,
+    })),
+    { join: vi.fn((parts: unknown[]) => ({ op: 'join', parts })) },
+  ),
 }))
 
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'

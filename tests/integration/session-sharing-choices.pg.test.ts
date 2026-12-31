@@ -361,10 +361,25 @@ describe('the series page', () => {
     expect(await choices()).toEqual([])
   })
 
-  it('opening the series removes only the records of the sessions it opens', async () => {
+  it('opening the series leaves the sessions set by hand, and their records', async () => {
     await importShared(RULE)
     await hide(FIRST)
     await edit((await rowOn(HIDDEN)).id, { visibility: 'friends' })
+    await saveSeries({ visibility: 'friends' })
+
+    const opened = await saveSeries({ visibility: 'public', upcomingSharing: 'share' })
+    expect(opened).not.toHaveProperty('error')
+
+    expect((await rowOn(HIDDEN)).level).toBe('friends')
+    expect(await choices()).toHaveLength(2)
+  })
+
+  it('opening the series removes only the records of the sessions it opens', async () => {
+    await importShared(RULE)
+    await hide(FIRST)
+    const { id } = await rowOn(HIDDEN)
+    await edit(id, { visibility: 'friends' })
+    await db.update(events).set({ sharingByHand: false }).where(eq(events.id, id))
     expect(await saveSeries({ visibility: 'friends' })).not.toHaveProperty('error')
     expect(await choices()).toHaveLength(2)
 

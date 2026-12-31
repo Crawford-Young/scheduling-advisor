@@ -103,8 +103,9 @@ import {
   withStoredShared,
 } from '@/server/core/shared-blocks'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
-import { heldOnUpcoming } from '@/server/core/series-keep'
+import { heldWhere } from '@/server/core/series-keep'
 import { sharingSetMark } from '@/server/core/series-merge-sharing'
+import { setByHand } from '@/server/core/sharing-by-hand'
 import { openedSharing, sendsOpening, withChoices } from '@/server/core/sharing-choices'
 import {
   CLOCK_CHANGE_REACH_MS,
@@ -1261,9 +1262,8 @@ export async function updateSeriesOccurrencesFor(
   ])
   const editedHeld = merging ? [editedListHeld(eventId, userId, edited.details)] : []
   const loosening = { ...fields, ...(detailsSharedChanged && { detailsSharedChanged }) }
-  const keepsSharing =
-    parsed.data.upcomingSharing !== 'share' &&
-    [seriesSharing, editedSharing].some((before) => loosensSharing(before, loosening))
+  const loosens = [seriesSharing, editedSharing].some((before) => loosensSharing(before, loosening))
+  const keepsSharing = parsed.data.upcomingSharing !== 'share' && loosens
   const filled = {
     ...occurrenceFill(
       fields,
@@ -1276,7 +1276,10 @@ export async function updateSeriesOccurrencesFor(
     ...rearm,
     updatedAt: now,
   }
-  const occurrenceValues = keepsSharing ? heldOnUpcoming(filled, now) : filled
+  // What the save opens leaves the other sessions set by hand as they are.
+  const byHand = sql`(${ne(events.id, eventId)} and ${setByHand()})`
+  const heldRows = keepsSharing ? sql`(${gt(events.startAt, now)} or ${byHand})` : byHand
+  const occurrenceValues = loosens ? heldWhere(filled, heldRows) : filled
   // Held back, the row the save names takes what it really opens, as any other.
   const named = keepsSharing ? {} : { named: { eventId, sent: fields } }
   const choices = sendsOpening(fields)

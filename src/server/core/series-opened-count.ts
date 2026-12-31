@@ -9,6 +9,7 @@ import { countOpenedSessionsSchema } from '@/lib/schemas/series'
 import { openedUpcomingRows, type SeriesRow } from '@/server/core/series'
 import { sharingFill } from '@/server/core/series-edit'
 import { heldTo } from '@/server/core/series-merge-sharing'
+import { notSetByHand } from '@/server/core/sharing-by-hand'
 
 // How many upcoming sessions a series save would open when it shares them too,
 // for the question the forms ask before it. A plain module, never
@@ -53,7 +54,8 @@ function holdsBlock(block: Partial<DetailBlock>): SQL {
 
 /**
  * The rows "All in series", asked from `eventId`, opens: those the write
- * (`sharingFill`) would leave sharing more than they do. Under a series that
+ * (`sharingFill`) would leave sharing more than they do, but for the others set
+ * by hand (`notSetByHand`). Under a series that
  * shows details, a share switched on counts on the rows whose own level then
  * shows them (`openedUpcomingRows`).
  */
@@ -96,7 +98,7 @@ function openedFromEvent(
       eq(events.userId, series.userId),
       eq(events.seriesId, series.id),
       gt(events.startAt, now),
-      or(edited, eq(events.status, 'pending')),
+      or(edited, and(eq(events.status, 'pending'), notSetByHand())),
       opens,
     )
   )

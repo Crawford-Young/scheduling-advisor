@@ -10,8 +10,11 @@ import { ROOT, allFiles, descendants, parse } from './support/source-scan'
 // `...name` stands for values the function is given. A new writer, or one that
 // starts to write another part, fails here until its entry says which it is.
 
-/** What a write of `events` can change that a choice is about. */
-const PARTS = ['visibility', 'locationVisible', 'descriptionVisible', 'details', 'startAt']
+/** What a write of `events` can change that a choice is about, and the mark of one made by hand. */
+const PARTS = [
+  ...['visibility', 'locationVisible', 'descriptionVisible', 'details', 'startAt'],
+  'sharingByHand',
+]
 
 /** The top-level function or constant `node` stands in. */
 function nameOf(node: ts.Node): string {
@@ -170,7 +173,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
   },
   'src/server/actions/event-bulk.ts editEvents': { writes: ['...patch'], why: RECORDS },
   'src/server/core/series-edit.ts updateSeriesOccurrencesFor': {
-    writes: ['...heldOnOtherFixed()', '...heldOnUpcoming()', '...occurrenceFill()', 'startAt'],
+    writes: ['...heldOnOtherFixed()', '...heldWhere()', '...occurrenceFill()', 'startAt'],
     why: `${RECORDS}: loosens only, as the series row carries a stricter level`,
   },
   'src/server/core/series.ts openingCarry': {
@@ -182,8 +185,8 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: `${RECORDS}: the statement the paths above give their UPDATE to`,
   },
   'src/server/core/sharing-choices.ts saveSessionsFor': {
-    writes: ['...set'],
-    why: `${RECORDS}: the save the two single-session paths run`,
+    writes: ['...markedByHand()', '...save.set'],
+    why: `${RECORDS}: the save the two single-session paths run, which marks them set by hand`,
   },
   'src/server/event-moves.ts moveEventRows': {
     writes: ['startAt'],

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as SeriesKeep from '@/server/core/series-keep'
 
 // "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to its
 // weekday alone, written as that weekday's variant. The core runs over a real
@@ -24,6 +25,12 @@ const proxy = vi.hoisted(() => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // Plans edited by hand are edited-plans.test.ts's and the real-Postgres tests'.
+// Whether a rebuild replaces sessions that share less, or were set by hand, is asked
+// in real Postgres (tests/integration/session-sharing-by-hand.pg.test.ts): none here.
+vi.mock('@/server/core/series-keep', async (original) => ({
+  ...(await original<typeof SeriesKeep>()),
+  anySession: async () => false,
+}))
 vi.mock('@/server/core/edited-plans', () => ({
   reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
@@ -927,6 +934,45 @@ describe('updateSeriesDayFor: a time change', () => {
       expect(await updateSeriesDayFor(USER, { eventId: EVENT, ...target })).toHaveProperty('data')
 
       expect(planOptions()).toHaveLength(1)
+    })
+
+    describe('the edited row’s new day, once saved', () => {
+      const wednesday = '2026-01-14T08:00:00.000Z'
+      const over = { startAt: '2026-01-05T08:00:00.000Z' }
+
+      it.each<[string, boolean, Partial<Upcoming>]>([
+        ['moved there and done', true, { movedFromAt: wednesday, status: 'completed' }],
+        ['moved there and checked in', true, { movedFromAt: wednesday, checkedIn: true }],
+        ['moved there and begun', true, { movedFromAt: '2025-12-31T08:00:00.000Z', ...over }],
+        ['moved there and still to come', false, { movedFromAt: wednesday }],
+        ['done and never moved', false, { status: 'completed' }],
+      ])('beside one %s, has a session of its own: %s', async (_name, own, row) => {
+        const target = row.startAt
+          ? { startAt: '2026-01-05T10:00:00.000Z', endAt: '2026-01-05T10:30:00.000Z' }
+          : MOVED
+        const end = '2026-01-05T08:30:00.000Z'
+        proxy.respond = storedAs({
+          event: row.startAt ? { startAt: row.startAt, endAt: end } : {},
+          upcoming: [{ id: EVENT, startAt: MONDAY_START, ...row }],
+        })
+        vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
+          rows: [{ ...PLANNED_ROWS[0]!, startAt: new Date(target.startAt) }],
+          generatedThrough: PLANNED_MARK,
+        })
+
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...target })
+
+        const inserted = writes().filter((call) => call.sql.startsWith('insert into "events"'))
+        expect(inserted.some(({ params }) => params.includes(target.startAt))).toBe(own)
+      })
+
+      it('is read for one that has begun as well', async () => {
+        await updateSeriesDayFor(USER, { eventId: EVENT, ...MOVED })
+
+        expect(shape(read().sql)).toContain(
+          'or ("events"."id" = ? and "events"."moved_from_at" is not null)',
+        )
+      })
     })
 
     it('leaves a session moved onto the weekday beside the day’s own', async () => {

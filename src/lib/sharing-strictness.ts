@@ -101,6 +101,49 @@ interface SharingChange extends Partial<SharedParts> {
   readonly detailsSharedChanged?: readonly string[]
 }
 
+/** `planned`, sharing no part that `standing` does not. Blocks are matched by id. */
+export function noLooserThan<T extends SharedParts>(planned: T, standing: SharedParts): T {
+  const unshared = new Set(standing.details.filter((block) => !block.shared).map(({ id }) => id))
+  return {
+    ...planned,
+    visibility: stricterOf(planned.visibility, standing.visibility),
+    locationVisible: planned.locationVisible && standing.locationVisible,
+    descriptionVisible: planned.descriptionVisible && standing.descriptionVisible,
+    details: planned.details.map((block) =>
+      unshared.has(block.id) ? { ...block, shared: false } : block,
+    ),
+  }
+}
+
+/** What the sessions standing at one start share, by the start in epoch milliseconds. */
+export type SharedByStart = ReadonlyMap<number, readonly SharedParts[]>
+
+/** A session about to be written, as `heldBeside` reads and marks it. */
+interface PlannedRow {
+  readonly startAt?: Date | null
+  readonly madeBesideMoved?: boolean | null
+}
+
+/**
+ * `rows`, each sharing no more than the sessions of `beside` that stand at its
+ * very start, and marked as made there after them (`madeBesideMoved`).
+ */
+export function heldBeside<Row extends PlannedRow>(
+  rows: readonly Row[],
+  beside: SharedByStart = new Map(),
+): Row[] {
+  if (beside.size === 0) return [...rows]
+  return rows.map((row) => {
+    // Non-null and complete: a planned row always has its start and its sharing.
+    const standing = beside.get(row.startAt!.getTime())
+    if (standing === undefined) return row
+    return standing.reduce<Row>((held, each) => noLooserThan(held as Row & Sharing, each), {
+      ...row,
+      madeBesideMoved: true,
+    })
+  })
+}
+
 /**
  * What `change` shares more than `before` did, or null for nothing. A block only
  * one of the two has is not opened: there is nothing to compare it with. A
