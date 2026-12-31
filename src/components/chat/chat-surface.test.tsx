@@ -1,3 +1,4 @@
+import type { CarriedProposal } from '@/lib/chat/pending-proposals'
 import * as React from 'react'
 import { forgetOpenCards } from '@/lib/chat/open-cards'
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react'
@@ -72,6 +73,7 @@ let capturedTransportOptions: TransportOptions | undefined
 vi.mock('ai', async (importOriginal) => ({
   APICallError: (await importOriginal<typeof import('ai')>()).APICallError,
   isToolUIPart: (await importOriginal<typeof import('ai')>()).isToolUIPart,
+  getToolName: (await importOriginal<typeof import('ai')>()).getToolName,
   DefaultChatTransport: class {
     constructor(options: TransportOptions) {
       capturedTransportOptions = options
@@ -1542,5 +1544,114 @@ describe('ChatSurface', () => {
       press(FIRST)
       expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith({ text: FIRST })
     })
+  })
+})
+
+describe('ChatSurface — says a reply has arrived', () => {
+  const replied = 'Cy replied.'
+  const waiting = 'Cy replied. Confirm or deny is waiting.'
+  const proposal = {
+    type: 'tool-proposeEvent',
+    toolCallId: 't1',
+    state: 'output-available',
+    input: {},
+    output: { title: 'Lunch swim', date: '2027-02-18', start: '12:00', end: '13:00' },
+  } as UIMessage['parts'][number]
+
+  function announced(): string {
+    return screen
+      .queryAllByRole('status')
+      .map((node) => node.textContent)
+      .join('')
+  }
+
+  async function finish(options: FinishOptions): Promise<void> {
+    await act(async () => {
+      await capturedOnFinish?.(options)
+    })
+  }
+
+  beforeEach(() => {
+    useChatMessages = []
+    useChatError = undefined
+    useChatStatus = 'ready'
+  })
+
+  it('says nothing about the messages a chat opens with', () => {
+    useChatMessages = [uiMessage('a1', 'assistant', 'Earlier answer')]
+    renderSurface()
+    expect(announced()).not.toContain(replied)
+  })
+
+  it('says once that the reply arrived, and drops it at the next send', async () => {
+    renderSurface()
+    await finish({ messages: [uiMessage('a1', 'assistant', 'Here')], finishReason: 'stop' })
+    expect(announced()).toBe(replied)
+    fireEvent.change(screen.getByLabelText('chat input'), { target: { value: 'More' } })
+    await act(async () => {
+      await capturedPanelSubmit?.()
+    })
+    expect(announced()).not.toContain(replied)
+  })
+
+  it('says that a card waits for Confirm or Deny', async () => {
+    renderSurface()
+    await finish({
+      messages: [{ id: 'a1', role: 'assistant', parts: [proposal] }],
+      finishReason: 'stop',
+    })
+    expect(announced()).toBe(waiting)
+  })
+
+  it('says nothing for a failed or refused reply', async () => {
+    renderSurface()
+    const messages = [uiMessage('a1', 'assistant', 'Half')]
+    await finish({ messages, isError: true })
+    await finish({ messages, finishReason: 'content-filter' })
+    expect(announced()).not.toContain(replied)
+  })
+
+  it('says the reply arrived when the page waited for it', () => {
+    const stored: ConversationMessage[] = [{ id: 'u1', role: 'user', content: 'Plan' }]
+    const view = renderSurface({ initialMessages: stored, awaitingReply: true })
+    view.rerender(
+      <ChatSurface
+        conversation={existingConversation}
+        initialMessages={[...stored, { id: 'a1', role: 'assistant', content: 'Done' }]}
+        initialTokenBalance={50}
+        awaitingReply={false}
+      />,
+    )
+    expect(announced()).toContain(replied)
+  })
+
+  it.each([
+    ['open', undefined, waiting],
+    ['already confirmed', 'confirmed' as const, replied],
+  ])('says whether an %s card waits when the page waited for the reply', (_, outcome, note) => {
+    forgetOpenCards()
+    const stored: ConversationMessage[] = [{ id: 'u1', role: 'user', content: 'Plan' }]
+    const card: CarriedProposal = {
+      toolCallId: 't1',
+      title: 'Lunch swim',
+      date: '2027-02-18',
+      start: '12:00',
+      end: '13:00',
+      questionId: 'u1',
+      unfinished: true,
+      ...(outcome && { outcome }),
+    }
+    const draw = (awaitingReply: boolean, messages = stored): React.JSX.Element => (
+      <ChatSurface
+        conversation={existingConversation}
+        initialMessages={messages}
+        initialTokenBalance={50}
+        awaitingReply={awaitingReply}
+        carriedProposals={[card]}
+      />
+    )
+    const view = render(draw(true))
+    view.rerender(draw(false, [...stored, { id: 'a1', role: 'assistant', content: 'Done' }]))
+    expect(announced()).toBe(note)
   })
 })

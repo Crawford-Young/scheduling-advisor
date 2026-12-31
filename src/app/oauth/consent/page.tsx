@@ -3,11 +3,13 @@ import { cookies } from 'next/headers'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 
-import { auth } from '@/auth'
+import { auth, signOut } from '@/auth'
 import { ConsentScreen } from '@/components/oauth/consent-screen'
 import { env } from '@/env'
+import { ownAccountName } from '@/server/oauth/account-name'
+import { switchAccountPath } from '@/server/oauth/authorize'
 import { checkConsent, consentView } from '@/server/oauth/consent'
-import { CONSENT_COOKIE, consentKey } from '@/server/oauth/consent-cookie'
+import { CONSENT_COOKIE, CONSENT_COOKIE_OPTIONS, consentKey } from '@/server/oauth/consent-cookie'
 import { mayConnect } from '@/server/oauth/first-party-clients'
 
 // The consent page (cybond-specs#37, design note §2.3, §5, §11). The request
@@ -60,12 +62,35 @@ export default async function ConsentPage(): Promise<React.JSX.Element> {
     nowSeconds: nowSeconds(),
   })
   if (!checked.ok) return <ProblemView />
+  // Nobody is asked to allow anything for an account the page cannot name.
+  const signedInAs = await ownAccountName(userId)
+  if (signedInAs === null) return <ProblemView />
 
   const { ticket, client } = checked
   const view = consentView(ticket, client, mayConnect(client.id, session.user.plan))
+  const signInPath = switchAccountPath(ticket)
+
+  // It takes no input: it ends whichever session this browser holds, and Next
+  // seals the address it goes to. It drops the request with the session, and
+  // authorize opens it again, with a new nonce, for whoever signs in. When the
+  // direct Auth.js route signs out instead (this one failed, was slow or was
+  // never tried), the cookie may stay: it is bound to this person and expires
+  // in 10 minutes.
+  async function switchAccount(): Promise<void> {
+    'use server'
+    const jar = await cookies()
+    jar.set(CONSENT_COOKIE, '', { ...CONSENT_COOKIE_OPTIONS, maxAge: 0 })
+    await signOut({ redirectTo: signInPath })
+  }
+
   return (
     <main className={PAGE_CLASS}>
-      <ConsentScreen {...view} />
+      <ConsentScreen
+        {...view}
+        signedInAs={signedInAs}
+        switchAccount={switchAccount}
+        switchAccountPath={signInPath}
+      />
     </main>
   )
 }

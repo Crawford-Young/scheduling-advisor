@@ -13,6 +13,8 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
 - `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
   never from the week. The Cy tab is still empty.
+- `src/features/friends/`: the friends, their requests and one friend's week, opened over the tabs
+  from Me. See "Friends".
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
   differ).
@@ -199,3 +201,16 @@ pre-commit tasks; `just phone` checks them.
 - `storage/kept-move.ts` keeps a move on the phone from before the request goes out until it is known to be saved or the person closed what was said of it. The next start checks it the same way, and counts the 31 s from the time of sending kept with it. A record that makes no sense is removed, one the phone could not read stays for the next start. Signing out removes it, and so does a sign-in that ends by itself. The demo keeps none, because it starts afresh.
 - What is told of a move waits until the Calendar tab is in front and nothing else is open there.
 - A tap on an empty place of the grid is a `Pressable` behind the events, hidden from screen readers: they have the "Add event" button. `useSwipe` drops the press a browser sends at the end of a mouse swipe.
+
+## Friends
+
+- `data/friends.ts` holds the hooks: `useFriends`, `useFriendWeek` and `useFriendWrites`. **The list and a friend's week are other people's data: in memory only, never on the phone's storage, and gone at sign-out.** `keep-loaded.ts` must not learn their keys (`data/friends.test.tsx` holds this).
+- Accept, decline and remove need a connection and nothing is queued. A 404 to remove counts as done, since the first answer can have been lost. A 404 to decline counts as done only after an earlier decline got no answer and the fresh list doesn't show the person as a friend. A 404 to accept means that the request is gone, and the screen says so. Each write changes the loaded list and then loads it again.
+- A fresh list without a friend drops their weeks.
+- Running and failed sends of an answer to a request are held in `['friend-sends', mode]`. So a row stays busy after you leave the screen.
+- A 404 on one week drops all the weeks held of that friend and loads the list again. The screen says "This week can't be shown." and never guesses why. Between two people this is all the app may say.
+- A friend without a username has no week, because the server answers 404. The screen says it can't be shown, and the friend stays in the list.
+- `friendDays` in `pure/friends.ts` puts the events on the seven days through `partsByDay`, as in the Calendar, so one that began before the week or runs past it shows only its parts inside. A busy event has no id: its key is its place in the answer, and there is nothing to press.
+- All that a friend typed is shown as text. A link opens on a tap only, shows its address and must be https. `components/Avatar` loads a picture over https only and shows the initials when it fails.
+- `useFriendWeek` stays `gone` once it was, until the screen is opened again. The question before removing a friend is a `Sheet`, since `Alert` does nothing in the browser version.
+- `describeStays` takes `friends` and `friendWeek`: then all loads once first, because the phone never has them from before.

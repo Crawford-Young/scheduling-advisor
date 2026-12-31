@@ -1,9 +1,12 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
 import { redirectToLoginAt } from '@/server/login-redirect'
 import { getFriends, getIncomingRequests, getOutgoingRequests } from '@/server/queries/friends'
 import { FriendsTabs } from '@/components/friends/friends-tabs'
+
+export const metadata: Metadata = { title: 'Friends | Cybond' }
 
 export default async function FriendsPage(): Promise<React.JSX.Element> {
   const session = await auth()

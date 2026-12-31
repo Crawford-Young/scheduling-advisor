@@ -126,7 +126,9 @@ describe('friends surfaces accessibility', () => {
 
   for (const view of ['none', 'outgoing', 'incoming', 'friends'] as const) {
     it(`FriendButton in the ${view} state has no violations in either theme`, async () => {
-      renderInMain(<FriendButton profileUserId="u-9" view={view} friendshipId="f-9" />)
+      renderInMain(
+        <FriendButton profileUserId="u-9" profileName="Sam" view={view} friendshipId="f-9" />,
+      )
       await expectNoViolationsInBothThemes()
     })
   }

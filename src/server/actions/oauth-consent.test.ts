@@ -209,6 +209,20 @@ describe('decideAuthorization: consent CSRF and cookie checks', () => {
     expect(mockIssueCode).not.toHaveBeenCalled()
   })
 
+  // A tab left open on the first person's page, after the browser changed hands.
+  it.each([
+    ['their request is not opened again', () => sealConsent(ticket, KEY)],
+    ['the same request is open for them', () => sealConsent(freshTicket('user-2'), KEY)],
+  ])('refuses Allow on a page shown to the person before: %s', async (_name, cookie) => {
+    const shownToFirst = ticket.nonce
+    withCookie(cookie())
+    vi.mocked(auth).mockResolvedValueOnce({ user: { id: 'user-2', plan: 'starter' } } as never)
+
+    expect(await allow(['cybond.write'], shownToFirst)).toEqual(INVALID)
+    expect(mockUpsertGrant).not.toHaveBeenCalled()
+    expect(mockIssueCode).not.toHaveBeenCalled()
+  })
+
   it('refuses a tampered cookie (cookie tamper)', async () => {
     const [body, mac] = sealConsent(ticket, KEY).split('.')
     const forged = Buffer.from(

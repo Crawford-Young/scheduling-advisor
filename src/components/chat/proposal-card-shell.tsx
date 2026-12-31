@@ -101,6 +101,7 @@ export function ProposalCardShell<T>({
 }: ProposalCardShellProps<T>): React.JSX.Element {
   const [choice, setState] = React.useState<CardState>(outcome ?? 'pending')
   const [reason, setReason] = React.useState('')
+  const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
   const { save, update: updateSave, elsewhere } = useCardSaveState(cardKey, { keepSaved: false })
   const { saving: submitting = false, saved, failure } = save
   const refusedForGood = failure?.refused !== undefined
@@ -171,7 +172,9 @@ export function ProposalCardShell<T>({
     onConfirmed(save.data as T)
   }, [saved, elsewhere, save.data, onConfirmed])
 
-  function handleDenyClick(): void {
+  function handleDenyClick(event: React.MouseEvent): void {
+    // A keyboard's click counts no presses.
+    setDenyByKeyboard(event.detail === 0)
     setState('denying')
   }
 
@@ -342,6 +345,7 @@ export function ProposalCardShell<T>({
 
           {state === 'denying' && (
             <DenyReasonForm
+              takesFocus={denyByKeyboard}
               reason={reason}
               onReasonChange={setReason}
               onCancel={handleCancel}

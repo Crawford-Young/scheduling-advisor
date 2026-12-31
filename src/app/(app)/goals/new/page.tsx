@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import Link from 'next/link'
@@ -12,6 +13,8 @@ import { getMeasureList, getUnitPrefs } from '@/server/queries/goals'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { Button } from '@/lib/ui'
 import { GoalBuilder } from '@/components/goals/goal-builder'
+
+export const metadata: Metadata = { title: 'New goal | Cybond' }
 
 /**
  * The keys of the owner's gear and nothing else about it, for the habits that

@@ -12,6 +12,7 @@ import { daysBetween } from '@/pure/zone'
 
 import { invalid, notFound, ok, refused } from './demo-answers'
 import { createDemoData, type DemoEvent } from './demo-data'
+import { createDemoFriends } from './demo-friends'
 import { createDemoWrites, shown } from './demo-writes'
 
 // The server's limits (docs/api/api-v1.schema.json and the save itself).
@@ -135,6 +136,9 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
     [...events.values()].sort((a, b) => a.startAt.localeCompare(b.startAt))
 
   return {
+    // Friends.
+    ...createDemoFriends(now, zone),
+
     getProfile: async () => ok(data.profile),
 
     async getSchedule({ from, to, timeZone = zone }) {

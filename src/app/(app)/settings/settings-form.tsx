@@ -337,6 +337,11 @@ export function SettingsForm({
       onKeyDownCapture={holdRepeat}
       onKeyUp={keepInView}
     >
+      {/* Mounted before the bar, so its words are read once each time it appears.
+        First: a hidden line placed last can change the spacing above it. */}
+      <p role="status" data-unsaved-announcer="" className="sr-only">
+        {dirty ? 'You have unsaved changes.' : ''}
+      </p>
       {/* While the save bar shows, a control reached by Tab scrolls clear of it. */}
       <StaggerReveal className="space-y-6 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mb-[calc(var(--sticky-action-bar-height,0px)+--spacing(2))]">
         <ProfileSection

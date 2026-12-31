@@ -30,7 +30,8 @@ interface FactProps {
   readonly children: ReactNode
 }
 
-function Fact({ Icon, testID, children }: FactProps): ReactElement {
+/** A line about an event, after the picture of what it says. */
+export function Fact({ Icon, testID, children }: FactProps): ReactElement {
   const { color } = useTheme()
 
   return (
@@ -43,7 +44,7 @@ function Fact({ Icon, testID, children }: FactProps): ReactElement {
   )
 }
 
-function Line({ text }: { readonly text: string }): ReactElement {
+export function Line({ text }: { readonly text: string }): ReactElement {
   return (
     <Text selectable className="font-sans text-base leading-6 text-foreground">
       {text}

@@ -1,3 +1,4 @@
+import type { Metadata } from 'next'
 import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
@@ -9,6 +10,8 @@ import { NewConversationButton } from '@/components/reflections/new-conversation
 import { StaggerReveal } from '@/lib/ui'
 import { CheckInHashRedirect } from '@/components/reflections/check-in-hash-redirect'
 import { MemberAd } from '@/components/ads/member-ad'
+
+export const metadata: Metadata = { title: 'Reflections | Cybond' }
 
 type ConversationType = ConversationRow['type']
 

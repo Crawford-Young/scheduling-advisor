@@ -15,6 +15,10 @@ import { isSameOriginPath } from '@/lib/same-origin-path'
 
 export const DEFAULT_LOGIN_REDIRECT = '/'
 export const LOGIN_PATH = '/login'
+/** The login page's parameter for what became of the account that was signed in here. */
+export const LOGIN_ACCOUNT_PARAM = 'account'
+/** Its value after "Not you?": sign-in has Google ask which account to use. */
+export const CHOOSE_ACCOUNT = 'choose'
 /** What the proxy answers a signed-out API call with (`src/proxy.ts`). */
 export const HTTP_UNAUTHORIZED = 401
 

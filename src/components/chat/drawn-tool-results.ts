@@ -58,3 +58,8 @@ export function rendersToolResult(toolName: string, result?: unknown): boolean {
   if (REFUSABLE_PROPOSAL_TOOL_NAMES.has(toolName) && isToolError(result)) return false
   return DRAWN_TOOL_NAMES.has(toolName)
 }
+
+/** Every proposal is a card that waits for Confirm or Deny. */
+export function isProposalCard(toolName: string, result?: unknown): boolean {
+  return toolName.startsWith('propose') && rendersToolResult(toolName, result)
+}

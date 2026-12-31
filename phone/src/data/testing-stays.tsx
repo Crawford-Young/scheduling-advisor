@@ -8,7 +8,7 @@ import type { ReactElement } from 'react'
 import { AppState } from 'react-native'
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context'
 
-import type { Habits, Profile } from '@/pure/types'
+import type { Friends, FriendWeek, Habits, Profile } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
@@ -51,9 +51,17 @@ export const PROFILE: Profile = {
   use24h: false,
 }
 
-type Part = 'week' | 'profile' | 'habits'
+type Part = 'week' | 'profile' | 'habits' | FriendPart
+/** Held in memory only: the phone never has them from before. */
+type FriendPart = 'friends' | 'friendWeek'
 
-const CALL_OF = { week: 'getSchedule', profile: 'getProfile', habits: 'getHabits' } as const
+const CALL_OF = {
+  week: 'getSchedule',
+  profile: 'getProfile',
+  habits: 'getHabits',
+  friends: 'getFriends',
+  friendWeek: 'getFriendWeek',
+} as const
 
 /** What the calls to the source come to. */
 interface Trouble {
@@ -127,12 +135,41 @@ const TROUBLES: readonly Trouble[] = [
   },
 ]
 
+/** Only for screens that are given friends: no other asks for them. */
+const FRIEND_TROUBLES: readonly Trouble[] = [
+  {
+    name: 'only the friends fail',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'friends',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+  {
+    name: "only a friend's week fails",
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'friendWeek',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+]
+
+const isInMemory = ({ friends, friendWeek }: StaysOptions['saved']): boolean =>
+  friends !== undefined || friendWeek !== undefined
+
+function troublesFor(saved: StaysOptions['saved']): readonly Trouble[] {
+  if (!isInMemory(saved)) return TROUBLES
+  // What is in memory only is gone after a restart, as it should be.
+  return [...TROUBLES.filter(({ restarts }) => restarts !== true), ...FRIEND_TROUBLES]
+}
+
 /** A source that answers with the saved data again, and refuses what there is none of. */
 function answersWith({
   week,
   profile,
   habits,
-}: StaysOptions['saved']): Pick<CybondSource, 'getSchedule' | 'getProfile' | 'getHabits'> {
+  friends,
+  friendWeek,
+}: StaysOptions['saved']): Pick<CybondSource, (typeof CALL_OF)[Part]> {
   const give = <T,>(data: T | undefined): Promise<ApiResult<T>> =>
     Promise.resolve(
       data === undefined ? { ok: false, error: { kind: 'server' } } : { ok: true, data },
@@ -146,6 +183,8 @@ function answersWith({
     },
     getProfile: () => give(profile),
     getHabits: () => give(habits),
+    getFriends: () => give(friends),
+    getFriendWeek: () => give(friendWeek),
   }
 }
 
@@ -153,11 +192,16 @@ export interface StaysOptions {
   /** What the tests are called after, such as "Habits". */
   readonly name: string
   readonly screen: ReactElement
-  /** What the phone holds from before. Leave out what it doesn't have. */
+  /**
+   * What the phone holds from before. Leave out what it doesn't have. With `friends` or
+   * `friendWeek`, which it never keeps, everything loads once before the trouble begins.
+   */
   readonly saved: {
     readonly week?: KeptWeek
     readonly profile?: Profile
     readonly habits?: Habits
+    readonly friends?: Friends
+    readonly friendWeek?: FriendWeek
   }
   /** When that was loaded: at least a minute before `nowMs`. */
   readonly savedAtMs: number
@@ -217,14 +261,21 @@ export function describeStays(options: StaysOptions): void {
       jest.useRealTimers()
     })
 
-    it.each(TROUBLES)('when $name', async (trouble) => {
+    it.each(troublesFor(saved))('when $name', async (trouble) => {
       const { answer, only, restarts = false, hangs = false } = trouble
       const { offersToTryAgain, endsItsCalls } = trouble
       const isFresh = freshWhen.includes(trouble.name)
+      const inMemory = isInMemory(saved)
+      let hasFailed = false
       const ask = jest.fn(answer)
       const good = answersWith(saved)
       const loads = jest.fn()
       const loading: CybondSource = {
+        getFriends: () => (loads(), good.getFriends()),
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: (id, query) => (loads(), good.getFriendWeek(id, query)),
         getSchedule: (query) => (loads(), good.getSchedule(query)),
         getProfile: () => (loads(), good.getProfile()),
         getHabits: () => (loads(), good.getHabits()),
@@ -236,6 +287,11 @@ export function describeStays(options: StaysOptions): void {
         getSeriesDeletePreview: ask,
       }
       const failing: CybondSource = {
+        getFriends: ask,
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: ask,
         getSchedule: ask,
         getProfile: ask,
         getHabits: ask,
@@ -256,10 +312,13 @@ export function describeStays(options: StaysOptions): void {
       }
 
       async function look(step: string, isAsked: boolean): Promise<void> {
-        for (const ms of LOOKS_MS) {
+        for (const [index, ms] of LOOKS_MS.entries()) {
           await act(() => jest.advanceTimersByTimeAsync(ms))
+          // Loaded since the app opened, it owes its age only once a newer load has failed.
+          hasFailed ||= endsItsCalls && index === LOOKS_MS.length - 1
+          const owesAge = !isFresh && (!inMemory || hasFailed)
           // The step is part of what is compared, so that a failure names it.
-          expect({ step, ms, wrong: wrongNow(stays, isFresh) }).toEqual({ step, ms, wrong: [] })
+          expect({ step, ms, wrong: wrongNow(stays, !owesAge) }).toEqual({ step, ms, wrong: [] })
         }
         const asked = ask.mock.calls.length + (hangs || isFresh ? loads.mock.calls.length : 0) > 0
         expect({ step, asked }).toEqual({ step, asked: isAsked })
@@ -284,7 +343,15 @@ export function describeStays(options: StaysOptions): void {
         ask.mockClear()
         loads.mockClear()
       }
-      await open(source)
+      if (inMemory) {
+        const switched = { ...loading }
+        await open(switched)
+        await act(() => jest.advanceTimersByTimeAsync(AWAY_MS))
+        loads.mockClear()
+        Object.assign(switched, source)
+        await appGoes('background')
+        await appGoes('active')
+      } else await open(source)
       await look('at rest', true)
 
       await act(pull)
