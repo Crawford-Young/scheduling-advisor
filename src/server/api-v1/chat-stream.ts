@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { CHAT_WAITING_SECONDS, type ApiChatStreamLine } from '@/lib/api-v1/contract'
+import { unwrapQueryError } from '@/lib/db-errors'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
 import type { NewChatCard } from '@/server/api-v1/chat-cards'
-import { safeLogError } from '@/server/chat-settle'
 import type { TurnEnd, TurnEvent } from '@/server/chat-turn-answer'
 
 // A turn of Cy as the lines the app reads (docs/agents/api-v1.md, "Chats"). A
@@ -41,7 +43,10 @@ async function relay(
       }
     }
   } catch (error) {
-    safeLogError('Failed to stream a chat turn to the app', error)
+    logger.error(
+      { errorName: errorName(unwrapQueryError(error)) },
+      'Failed to stream a chat turn to the app',
+    )
   }
   return 'failed'
 }

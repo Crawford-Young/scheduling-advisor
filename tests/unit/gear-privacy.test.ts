@@ -609,8 +609,16 @@ describe("gear privacy: the gear of a turn's person", () => {
     ['getMyGearFor', ['src/lib/chat/gear-summary.ts', 'src/server/queries/gear.ts']],
     ['readTurnInputs', ['src/server/chat-turn-inputs.ts', 'src/server/chat-turn.ts']],
     // A route that runs a turn for the person it authenticated is added here on purpose.
-    ['runChatTurn', ['src/app/api/chat/route.ts', 'src/server/chat-turn.ts']],
-  ])('%s is named only by its module and its one caller', (word, files) => {
+    [
+      'runChatTurn',
+      [
+        'src/app/api/chat/route.ts',
+        // The phone app's turn routes: the person its access token names (`serveWrite`).
+        'src/server/api-v1/chat-turns.ts',
+        'src/server/chat-turn.ts',
+      ],
+    ],
+  ])('%s is named only by its module and its known callers', (word, files) => {
     expect(filesWith(word)).toEqual(files)
   })
 })
