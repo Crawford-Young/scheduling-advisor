@@ -7,6 +7,11 @@ import type { z } from 'zod'
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
 
 import {
+  acceptFriendResponseSchema,
+  declineFriendResponseSchema,
+  friendsSchema,
+  friendWeekSchema,
+  removeFriendResponseSchema,
   createEventResponseSchema,
   deleteEventResponseSchema,
   editEventResponseSchema,
@@ -134,7 +139,29 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
 
   const eventPath = (eventId: string): string => `/events/${encodeURIComponent(eventId)}`
 
+  const friendPath = (id: string): string => `/friends/${encodeURIComponent(id)}`
+
   return {
+    // Friends.
+    getFriends: () => request(() => ({ method: 'GET', path: '/friends' }), friendsSchema),
+    acceptFriendRequest: (id) =>
+      request(
+        () => ({ method: 'POST', path: `${friendPath(id)}/accept` }),
+        acceptFriendResponseSchema,
+      ),
+    declineFriendRequest: (id) =>
+      request(
+        () => ({ method: 'POST', path: `${friendPath(id)}/decline` }),
+        declineFriendResponseSchema,
+      ),
+    removeFriend: (id) =>
+      request(() => ({ method: 'DELETE', path: friendPath(id) }), removeFriendResponseSchema),
+    getFriendWeek: (id, query) =>
+      request(
+        () => ({ method: 'GET', path: withQuery(`${friendPath(id)}/week`, query) }),
+        friendWeekSchema,
+      ),
+
     getProfile: () => request(() => ({ method: 'GET', path: '/profile' }), profileSchema),
     getSchedule: (query) =>
       request(() => ({ method: 'GET', path: withQuery('/schedule', query) }), scheduleSchema),

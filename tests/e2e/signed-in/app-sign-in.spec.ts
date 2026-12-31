@@ -122,7 +122,7 @@ test.describe('Phone app sign-in', () => {
     const state = randomUUID()
 
     await openConsent(page, challenge, state)
-    const scope = page.getByRole('checkbox', { name: 'See your calendar and log check-ins.' })
+    const scope = page.getByRole('checkbox', { name: 'Use your calendar, check-ins and friends.' })
     await expect(scope).toBeChecked()
     await expect(scope).toBeDisabled()
     await waitForHydration(page, 'main button')
