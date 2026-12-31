@@ -622,7 +622,7 @@ const MONTH_FILL_CLASS = cn(
   '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
 )
 
-/** The Add menu trigger's name, and its tooltip while the word is not shown. */
+/** The Add button's name, and its tooltip while the word is not shown. */
 const ADD_LABEL = 'Add'
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
@@ -1719,7 +1719,7 @@ export function CalendarClient({
 
   // The new-event form's submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
-  // along on either. "Repeat on…" days (cybond-specs#19) make one independent
+  // along on either. "Copy to other days" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
   // refreshAndResync(), so the new rows appear once the refresh lands. A save
   // that is refused, has no answer or comes from an older build (#49) opens the

@@ -58,7 +58,7 @@ const FORM_OPENERS = [
   { path: '/events', button: 'New event' },
 ] as const
 const FORM_VIEWPORTS = [
-  { width: 1280, height: 800 },
+  { width: 1512, height: 749 },
   { width: 390, height: 844 },
 ] as const
 
