@@ -189,6 +189,8 @@ export interface TargetEvent {
   readonly visibility?: Visibility
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
+  /** Whether the person set that sharing themselves (`setByHand()`). */
+  readonly byHand?: boolean
   /** The stored detail blocks, read loosely: only each block's `id` and `shared` count. */
   readonly details?: unknown
 }
@@ -197,7 +199,8 @@ export interface TargetEvent {
  * The strictest sharing of the loose rows a rebuild's clear removes at one time
  * of one local day (`dayTimeKey`): the row generation writes there again shows no more than they
  * did. The level is the strictest of theirs; location, description and a
- * block are shown only where every one of them showed it.
+ * block are shown only where every one of them showed it. The row counts as set
+ * by hand where any of them did.
  */
 export interface SharingFloor {
   readonly visibility: Visibility
@@ -205,6 +208,8 @@ export interface SharingFloor {
   readonly descriptionVisible: boolean
   /** The ids of the blocks every one of them shared. */
   readonly sharedBlockIds: ReadonlySet<string>
+  /** Whether the person set the sharing of one of them themselves. */
+  readonly byHand: boolean
 }
 
 /** An upcoming row a rebuild's floors are made of, and the day and time each holds it under. */
@@ -691,6 +696,7 @@ function floorOf(row: TargetEvent): SharingFloor | null {
     locationVisible: row.locationVisible === true,
     descriptionVisible: row.descriptionVisible === true,
     sharedBlockIds: sharedBlockIds(row.details),
+    byHand: row.byHand === true,
   }
 }
 
@@ -701,10 +707,11 @@ function stricterFloor(a: SharingFloor, b: SharingFloor): SharingFloor {
     locationVisible: a.locationVisible && b.locationVisible,
     descriptionVisible: a.descriptionVisible && b.descriptionVisible,
     sharedBlockIds: new Set([...a.sharedBlockIds].filter((id) => b.sharedBlockIds.has(id))),
+    byHand: a.byHand || b.byHand,
   }
 }
 
-/** A generated row, shown no more than `floor` allows. */
+/** A generated row, shown no more than `floor` allows, and marked set by hand where it is. */
 function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
   return {
     ...row,
@@ -714,6 +721,7 @@ function withinFloor(row: EventInsert, floor: SharingFloor): EventInsert {
     details: (row.details ?? []).map((block) =>
       block.shared && !floor.sharedBlockIds.has(block.id) ? { ...block, shared: false } : block,
     ),
+    ...(floor.byHand && { sharingByHand: true }),
   }
 }
 
@@ -836,14 +844,23 @@ function holdFloor(floors: Map<string, SharingFloor>, key: string, floor: Sharin
   floors.set(key, prior ? stricterFloor(prior, floor) : floor)
 }
 
-/** The floors with each row at what it counts as; one read no more counts as it stood. */
+/**
+ * The floors with each row at what it counts as; one read no more counts as it
+ * stood. One a choice holds beside its own session counts as set by nobody.
+ */
 function countedFloors(floorRows: readonly FloorRow[], { rows }: SeriesSharing): DayFloors {
-  const levels = new Map(rows.map(({ eventId, level }) => [eventId, level]))
+  const counts = new Map(rows.map((row) => [row.eventId, row]))
   const stored = new Map<string, SharingFloor>()
   const newZone = new Map<string, SharingFloor>()
   for (const { eventId, floor, storedKey, newZoneKey } of floorRows) {
-    const level = levels.get(eventId)
-    const counted = level ? { ...level, sharedBlockIds: new Set(level.sharedBlockIds) } : floor
+    const { level, heldBy } = counts.get(eventId) ?? {}
+    const counted = level
+      ? {
+          ...level,
+          sharedBlockIds: new Set(level.sharedBlockIds),
+          byHand: floor.byHand && !heldBy?.length,
+        }
+      : floor
     holdFloor(stored, storedKey, counted)
     holdFloor(newZone, newZoneKey, counted)
   }
@@ -1761,6 +1778,8 @@ export function planSync(input: SyncState): SyncPlan {
       visibility: 'private',
       locationVisible: false,
       descriptionVisible: false,
+      sharingByHand: false,
+      madeBesideMoved: false,
       // A new override or RDATE row joins the check-in of a series the person tracks (#798).
       tracked: seriesId !== null && (state.series.get(seriesId)?.tracked ?? false),
       weeklyTarget: null,

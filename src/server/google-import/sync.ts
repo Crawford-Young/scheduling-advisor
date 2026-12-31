@@ -81,6 +81,7 @@ import {
 } from '@/server/google-import/plan'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
+import { setByHand } from '@/server/core/sharing-by-hand'
 import { allDaySpan, startsOrLastsPast } from '@/server/google-import/released-starts'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { lockPerson } from '@/server/person-lock'
@@ -1012,6 +1013,7 @@ const occurrenceColumns = {
   visibility: events.visibility,
   locationVisible: events.locationVisible,
   descriptionVisible: events.descriptionVisible,
+  byHand: setByHand(),
   details: events.details,
 }
 

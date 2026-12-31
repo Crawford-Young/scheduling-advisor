@@ -2217,7 +2217,7 @@ describe('a Google update never loosens a session', () => {
   it('floors each upcoming local day of a rebuilt series at the strictest row that stood there', () => {
     const [generation] = rebuilt().generations
     expect(generation).toMatchObject({ rebuild: true, series: { id: 's1' } })
-    const open = { ...shared, sharedBlockIds: new Set<string>() }
+    const open = { ...shared, sharedBlockIds: new Set<string>(), byHand: false }
     expect(generation!.floors).toEqual(
       new Map([
         [
@@ -2227,6 +2227,7 @@ describe('a Google update never loosens a session', () => {
             locationVisible: false,
             descriptionVisible: false,
             sharedBlockIds: new Set(['n1']),
+            byHand: false,
           },
         ],
         // The completed, checked-in and fixed rows the clear keeps count too.
@@ -2383,6 +2384,59 @@ describe('a Google update never loosens a session', () => {
     ])
   })
 
+  it('counts a rebuilt row as set by hand where a row it stands for was', () => {
+    const plan = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...GYM, etag: '"new"' }],
+        links: map<LinkRow>([['gym0001', master]]),
+        series: map([['s1', seriesRow('s1')]]),
+        events: new Map([
+          s1('hand', '2027-01-11T12:00:00Z', { ...shared, visibility: 'friends', byHand: true }),
+          s1('beside', '2027-01-11T20:00:00Z', { ...shared, byHand: false }),
+          s1('plain', '2027-01-13T12:00:00Z', { ...shared, byHand: false }),
+        ]),
+      }),
+    )
+    const row = (iso: string) => ({
+      userId: 'u1',
+      seriesId: 's1',
+      seriesSlot: 0,
+      title: 'Gym',
+      startAt: at(iso),
+      endAt: at(iso),
+      ...shared,
+      sharingByHand: false,
+      details: [],
+    })
+    const rows = [
+      row('2027-01-11T13:00:00Z'),
+      row('2027-01-13T13:00:00Z'),
+      // No removed row stood that day: it takes the strictest one's sharing, mark included.
+      row('2027-01-15T13:00:00Z'),
+    ]
+    const out = withGenerations(
+      plan,
+      new Map([['s1', { rows, generatedThrough: at('2027-03-02T00:00:00Z') }]]),
+    )
+    expect(
+      out.eventInserts
+        .slice(plan.eventInserts.length)
+        .map(({ visibility, sharingByHand }) => [visibility, sharingByHand]),
+    ).toEqual([
+      ['friends', true],
+      ['public', false],
+      ['friends', true],
+    ])
+  })
+
+  it('marks a row it makes for a Google item as set by nobody and beside nothing', () => {
+    const plan = planSync(state({ items: [DENTIST] }))
+    expect(plan.eventInserts).toEqual([
+      expect.objectContaining({ sharingByHand: false, madeBesideMoved: false }),
+    ])
+  })
+
   it('takes the stricter row whichever one the read lists first', () => {
     const generation = (first: TargetEvent, second: TargetEvent) =>
       planSync(
@@ -2408,6 +2462,7 @@ describe('a Google update never loosens a session', () => {
       locationVisible: false,
       descriptionVisible: false,
       sharedBlockIds: new Set(),
+      byHand: false,
     }
     const day = dayOf('2027-01-12T12:00:00Z')
     expect(generation(open, hidden).floors).toEqual(new Map([[day, floor]]))
@@ -2439,15 +2494,21 @@ describe('a Google update never loosens a session', () => {
       expect(generation!.series.timeZone).toBe(TZ)
       expect(generation!.floors).toEqual(
         new Map([
-          [utcDay(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }],
-          [utcDay(checked), { ...shared, sharedBlockIds: new Set() }],
+          [
+            utcDay(late),
+            { ...shared, visibility: 'private', sharedBlockIds: new Set(), byHand: false },
+          ],
+          [utcDay(checked), { ...shared, sharedBlockIds: new Set(), byHand: false }],
         ]),
       )
       expect(generation!.storedTimeZone).toBe(timeZone)
       expect(generation!.newZoneFloors).toEqual(
         new Map([
-          [dayOf(late), { ...shared, visibility: 'private', sharedBlockIds: new Set() }],
-          [dayOf(checked), { ...shared, sharedBlockIds: new Set() }],
+          [
+            dayOf(late),
+            { ...shared, visibility: 'private', sharedBlockIds: new Set(), byHand: false },
+          ],
+          [dayOf(checked), { ...shared, sharedBlockIds: new Set(), byHand: false }],
         ]),
       )
       expect(generation!.newZoneKeptSlots).toEqual([{ startAt: at(checked), slot: 0 }])
@@ -6888,6 +6949,20 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
       },
     ])
     expect(out.summary.heldNearby).toBe(1)
+  })
+
+  it('marks a day no row stood on as set by hand only where a session of its own was', () => {
+    const [heldId, held] = stored('held', MONDAY, PRIVATE)
+    const [openId, open] = stored('open', WEDNESDAY, OPEN)
+    const plan = planned([heldId, { ...held, byHand: true }], [openId, open])
+    const marks = (heldBy: readonly string[]) =>
+      run(plan, [MONDAY, WEDNESDAY, NEXT_WEDNESDAY], {
+        choices: [choice()],
+        rows: [counted('held', MONDAY, OPEN, heldBy), counted('open', WEDNESDAY, OPEN)],
+      }).eventInserts.map((row) => row.sharingByHand === true)
+
+    expect(marks(['c1'])).toEqual([true, false, false])
+    expect(marks([])).toEqual([true, false, true])
   })
 
   it('adds the date to those a choice settled in the same run', () => {
