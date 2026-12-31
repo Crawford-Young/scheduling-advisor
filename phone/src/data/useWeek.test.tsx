@@ -4,6 +4,7 @@ import type { ReactElement, ReactNode } from 'react'
 import type { Habits, Profile, Schedule, ScheduleEvent } from '@/pure/types'
 import { buildDay } from '@/pure/today'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
 import { DataProvider, useData } from './DataProvider'
@@ -266,6 +267,48 @@ describe('a first load', () => {
       from: '2027-01-02',
       events: [LATE, LUNCH],
     })
+  })
+
+  it('knows when the held days before came, however often their call failed since', async () => {
+    const { result } = await openAndSettle()
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('refused') : good(schedule(query, [LUNCH])),
+    )
+    for (const minutes of [1, 2]) {
+      await pass(NOW + minutes * MINUTE - Date.now())
+      await act(() => ready(result.current).refresh())
+      await pass(0)
+      const { week } = await createWeekCache(store, 'live').read()
+      expect(week?.loadedAtMs).toBeGreaterThanOrEqual(NOW + minutes * MINUTE)
+      expect(week?.data).toMatchObject({
+        incomplete: true,
+        earlierAtMs: expect.any(Number) as number,
+      })
+      expect(week!.data.earlierAtMs).toBeLessThan(NOW + MINUTE)
+    }
+  })
+
+  it.each([
+    ['the week', false],
+    ['the days before', true],
+  ])('goes on saying that %s was cut short: %s', async (part, isStill) => {
+    calls.getSchedule.mockImplementation(async (query) =>
+      good(schedule(query, [], isDayBefore(query) === (part === 'the days before'))),
+    )
+    const { result, unmount } = await openAndSettle()
+    expect(ready(result.current).truncated).toBe(true)
+    await unmount()
+
+    // Whole now, but the call for the days before fails: twice, over a restart.
+    calls.getSchedule.mockImplementation(async (query) =>
+      isDayBefore(query) ? bad('refused') : good(schedule(query, [])),
+    )
+    await pass(MINUTE)
+    const again = await openAndSettle()
+    expect(ready(again.result.current)).toMatchObject({ incomplete: true, truncated: isStill })
+    await act(() => ready(again.result.current).refresh())
+    await pass(0)
+    expect(ready(again.result.current).truncated).toBe(isStill)
   })
 
   const spanning = (id: string, from: string, to: string, allDay = false): ScheduleEvent => ({
@@ -665,6 +708,7 @@ describe('the week kept on the phone', () => {
         data: {
           ...schedule({ from: '2027-01-02', to: '2027-01-09' }, [LATE, LUNCH]),
           incomplete: false,
+          earlierTruncated: false,
           askedAtMs: NOW,
         },
         loadedAtMs: NOW,
@@ -757,6 +801,37 @@ describe('time and place', () => {
       to: '2027-01-16',
       timeZone: ZONE,
     })
+  })
+
+  it('loads a week it already has once, when that begins', async () => {
+    jest.setSystemTime(Date.parse('2027-01-10T06:00:30.000Z'))
+    await openAndSettle()
+    jest.setSystemTime(Date.parse('2027-01-10T05:58:30.000Z'))
+    await pass(MINUTE)
+    calls.getSchedule.mockClear()
+    await pass(MINUTE)
+    const ofNewWeek = calls.getSchedule.mock.calls.filter(([{ from }]) => from === '2027-01-10')
+    expect(ofNewWeek).toHaveLength(1)
+  })
+
+  it('removes a session left without a check-in long ago when the app starts', async () => {
+    const [old, recent] = ['old', 'recent'].map((id) => runKeyOf('live', id, null)) as [
+      string,
+      string,
+    ]
+    await keepRun(store, old, JSON.stringify({ savedAtMs: NOW - 31 * 24 * 60 * MINUTE }))
+    await keepRun(store, recent, JSON.stringify({ savedAtMs: NOW - MINUTE }))
+    await openAndSettle()
+    expect(await store.getItem(old)).toBeNull()
+    expect(await store.getItem(recent)).not.toBeNull()
+  })
+
+  it('loads a new week once, when it begins', async () => {
+    jest.setSystemTime(Date.parse('2027-01-10T05:59:30.000Z'))
+    await open()
+    await pass(30_000)
+    const ofNewWeek = calls.getSchedule.mock.calls.filter(([{ from }]) => from === '2027-01-10')
+    expect(ofNewWeek).toHaveLength(1)
   })
 
   it('follows the phone to another zone', async () => {

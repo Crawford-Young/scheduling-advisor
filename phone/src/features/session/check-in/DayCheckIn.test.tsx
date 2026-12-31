@@ -95,4 +95,19 @@ describe('DayCheckIn', () => {
     expect(Alert.alert).toHaveBeenCalledTimes(1)
     expect(onBack).not.toHaveBeenCalled()
   })
+
+  it('says that a save is on its way before it leaves during one', async () => {
+    onSave.mockReturnValue(new Promise(() => undefined))
+    await show()
+    await user.press(screen.getByRole('radio', { name: 'Did it' }))
+    await save()
+
+    await user.press(screen.getByRole('button', { name: 'Back' }))
+
+    const [title, , buttons] = jest.mocked(Alert.alert).mock.calls[0]!
+    expect(title).toBe('Still saving')
+    expect(onBack).not.toHaveBeenCalled()
+    buttons?.find(({ text }) => text === 'Leave')?.onPress?.()
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
 })

@@ -101,6 +101,8 @@ export interface LoadedSchedule extends Schedule {
   readonly incomplete: boolean
   /** When incomplete: when the days before the week, held from an earlier load, were loaded. */
   readonly earlierAtMs?: number | undefined
+  /** Whether the days before the week were cut short, whatever the week itself was. */
+  readonly earlierTruncated?: boolean | undefined
   /** Read from the phone, and not loaded since. */
   readonly kept?: boolean
 }
@@ -191,8 +193,8 @@ export async function loadWeek(
   source: CybondSource,
   weekStart: string,
   timeZone: string,
-  previous?: Schedule,
-): Promise<Schedule & Pick<LoadedSchedule, 'incomplete'>> {
+  previous?: Schedule & Pick<LoadedSchedule, 'earlierTruncated'>,
+): Promise<Schedule & Pick<LoadedSchedule, 'incomplete' | 'earlierTruncated'>> {
   const dayBefore = addDays(weekStart, -1)
   // Two calls, because one answers seven days at most.
   // The API picks by start date, so what started over seven days before the week is not found.
@@ -208,7 +210,8 @@ export async function loadWeek(
     earlier = { events, truncated: before.data.truncated }
   } else if (previous?.from === dayBefore && previous.timeZone === timeZone) {
     const events = previous.events.filter((event) => event.localDate < weekStart)
-    earlier = { events, truncated: previous.truncated }
+    // A copy from before the two were told apart only knows it of both together.
+    earlier = { events, truncated: previous.earlierTruncated ?? previous.truncated }
   } else return { ...week, incomplete: true }
   // An event moved into the week between the two answers is in both.
   const inWeek = new Set(week.events.map(({ id }) => id))
@@ -217,6 +220,7 @@ export async function loadWeek(
     from: dayBefore,
     events: [...earlier.events.filter(({ id }) => !inWeek.has(id)), ...week.events],
     truncated: earlier.truncated || week.truncated,
+    earlierTruncated: earlier.truncated,
     incomplete: !before.ok,
   }
 }
@@ -231,6 +235,26 @@ export function wouldBring(week: LoadedSchedule, event: ScheduleEvent): boolean 
     !week.incomplete &&
     localDate >= addDays(weekStart, -DAYS_PER_WEEK) &&
     reaches(event, addDays(weekStart, -1), week.timeZone)
+  )
+}
+
+/** A week as a query holds it, loaded or not. */
+export interface HeldWeek {
+  readonly data: LoadedSchedule | undefined
+  readonly dataUpdatedAt: number
+}
+
+/**
+ * Whether one week, or two in a row, may lack events of the days before. The first week has the
+ * days the second one missed, but only when it is whole, and as new as the second one.
+ */
+export function mayMissEarlier([first, second]: readonly [HeldWeek, HeldWeek?]): boolean {
+  if (first.data?.incomplete) return true
+  if (!second?.data?.incomplete) return false
+  return (
+    first.data === undefined ||
+    first.data.truncated ||
+    second.data.askedAtMs - first.dataUpdatedAt >= STALE_MS
   )
 }
 

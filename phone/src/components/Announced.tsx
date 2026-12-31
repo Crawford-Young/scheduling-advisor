@@ -10,7 +10,9 @@ export interface AnnouncedProps {
 export function Announced({ text, className }: AnnouncedProps): ReactElement {
   useEffect(() => {
     // Android says it from the live region below; iOS has none.
-    if (Platform.OS === 'ios') AccessibilityInfo.announceForAccessibility(text)
+    if (Platform.OS !== 'ios') return
+    // After what is being said, and not over it: several lines can come up at once.
+    AccessibilityInfo.announceForAccessibilityWithOptions(text, { queue: true })
   }, [text])
 
   return (

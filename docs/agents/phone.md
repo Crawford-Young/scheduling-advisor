@@ -30,6 +30,12 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only
   `data/keep-loaded.ts` writes to the copy, as each load comes in; `clear()` removes all of it and
   rejects when something stays behind.
+- A storage call the phone doesn't answer fails after `ANSWER_LIMIT_MS` (`storage/key-value.ts`, the
+  one limit, also around the sign-in's restore), so no later write, leaving the demo or restart
+  waits for it for ever. The call itself can't be stopped: when a write lands after its limit and a
+  newer change of the same key was made since, the newest one is written again, so an old list of
+  check-ins never takes back a newer one. Phone storage goes through `createAsyncStorageStore`,
+  never through AsyncStorage itself.
 - **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
   another screen's state never hides it; a small line says it is old or that the refresh failed.
   Only what was never loaded shows the loading shape or the error, and that includes today when its
@@ -162,7 +168,7 @@ pre-commit tasks; `just phone` checks them.
 - `/session/[eventId]` is one route (`features/session/SessionScreen.tsx`). The exercises, the check-in, the done screen and a refusal are phases inside it, so nothing typed travels in a URL. An event without a plan starts at the day check-in. From the check-in on, the event is the one the form was opened with: a reload never changes a form that is being filled in, and an event on the screen stays there when a reload fails.
 - `features/session/` holds the exercises and the run, `features/session/check-in/` the forms, the done screen and the refusal, `pure/after-check-in.ts` what the done screen says.
 - **Saving a check-in has one seam: `data/useSaveCheckIn.ts`.** No screen calls `source.saveCheckIn` itself. Signed in, every save goes through the queue, which owns the `checkedInAt`; the demo saves straight to its source. It answers `sent`, `waiting` (no final answer, or none within 4 seconds), refused, or not kept when the phone couldn't store it.
-- A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before.
+- A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before. A run left without a check-in goes 30 days after it was last written (`data/old-runs.ts`, at the start, once the queue is read): never one of a waiting or refused check-in, none at all while a check-in on the phone can't be read, and one whose age can't be read counts from when that was first seen.
 - `setDone`, `markDone`, `skip` and `startOver` say what they were tapped on, and the run ignores one that comes too late. `useSessionRun` also takes two such taps within 400 ms for one (`src/pure/double-tap.ts`), because another button can take the first one's place. A test leaves time between its presses.
 - `gestureEnabled` is off from the check-in on, because the iPhone's swipe can't ask before it leaves. A new way out of a form goes through `useGuardedBack`.
 

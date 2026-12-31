@@ -2,7 +2,6 @@ import type { ReactElement } from 'react'
 import { View } from 'react-native'
 import { Button } from '@/components/Button'
 import { LEFT_OUT, Notice, olderCountsText, StaleNotice } from '@/components/StaleNotice'
-import { countsOlderThan } from '@/data/older-habits'
 import type { WeekState } from '@/data/week-state'
 
 type ReadyWeek = Extract<WeekState, { readonly status: 'ready' }>
@@ -16,7 +15,8 @@ export interface NoticesProps {
 /** Why what is shown may be old or not all of it. Nothing for a fresh, whole week. */
 export function Notices({ week, showsCounts }: NoticesProps): ReactElement | null {
   const { stale, refresh } = week
-  const olderCounts = showsCounts ? countsOlderThan(week.loadedAtMs, week.olderHabits) : null
+  // Always older than the week too, which never comes in before it was asked for.
+  const olderCounts = showsCounts ? week.olderHabits : null
   const mayMiss = week.truncated || week.incomplete
   if (stale === null && olderCounts === null && !mayMiss) return null
   // A failed week has its own button, which loads the counts too.

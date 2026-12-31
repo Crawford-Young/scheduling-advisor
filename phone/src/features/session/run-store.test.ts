@@ -1,6 +1,6 @@
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { freshRun, reduceRun } from './run-state'
-import { createRunSaver, planSignature, readRun } from './run-store'
+import { createRunSaver, planSignature, readRun, savedAtOf } from './run-store'
 import { calfRaise, planOf, twoRoutes, wallSit } from './testing'
 
 const KEY = 'run.demo.event-1'
@@ -18,6 +18,18 @@ async function saved(store: KeyValueStore = createMemoryStore()): Promise<KeyVal
   await createRunSaver(store, KEY, plan)(state, NOW)
   return store
 }
+
+describe('savedAtOf', () => {
+  it('reads when a run was written, also one of another version', async () => {
+    const text = (await (await saved()).getItem(KEY))!
+    expect(savedAtOf(text)).toBe(NOW)
+    expect(savedAtOf(JSON.stringify({ version: 99, savedAtMs: NOW }))).toBe(NOW)
+  })
+
+  it.each(['{oops', 'null', '{}', '{"savedAtMs":"soon"}'])('is null for %s', (text) => {
+    expect(savedAtOf(text)).toBeNull()
+  })
+})
 
 describe('readRun', () => {
   it('gives back what was saved', async () => {
