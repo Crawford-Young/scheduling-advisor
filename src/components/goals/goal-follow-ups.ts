@@ -4,7 +4,12 @@ import { setGoalDoneEvent } from '@/server/actions/goals'
 import { createSeries } from '@/server/actions/series'
 import { habitSeriesInput, needsGear } from '@/lib/goals/compose'
 import type { HabitSuggestion } from '@/lib/goals/templates'
-import { noticeActionError } from '@/lib/action-error-notice'
+import {
+  noticeActionError,
+  noticeUnconfirmed,
+  UNCONFIRMED,
+  UNCONFIRMED_NOTICE,
+} from '@/lib/action-error-notice'
 
 // What a template goal adds after it is saved (cybond-specs#39 slice 3): the
 // race as a one-off event, set as the goal's done event, and the suggested
@@ -57,14 +62,19 @@ interface ActionFailure {
 
 type ActionResult = ActionOk | ActionFailure
 
-/** The created row's id, or null when the action refused or never answered. */
-async function createdId(run: () => Promise<ActionResult>): Promise<string | null> {
+interface CreateOutcome {
+  /** The created row's id; null when none is known. */
+  readonly id: string | null
+  /** No answer came, so the row may be stored. */
+  readonly unconfirmed: boolean
+}
+
+async function created(run: () => Promise<ActionResult>): Promise<CreateOutcome> {
   try {
     const result = await run()
-    return 'error' in result ? null : (result.data as Created).id
+    return { id: 'error' in result ? null : (result.data as Created).id, unconfirmed: false }
   } catch (error) {
-    noticeActionError(error)
-    return null
+    return { id: null, unconfirmed: noticeUnconfirmed(error) === UNCONFIRMED }
   }
 }
 
@@ -77,9 +87,19 @@ async function succeeded(run: () => Promise<ActionResult>): Promise<boolean> {
   }
 }
 
-export interface DoneEventOutcome {
-  /** What was not added, as a phrase for the person; null when the event is created and linked. */
+interface FollowUpOutcome {
+  /** What was not added, as a phrase for the person; null when nothing is known to be missing. */
   readonly missed: string | null
+  /** What got no answer and may be saved, as a phrase for the person; else null. */
+  readonly unconfirmed: string | null
+}
+
+/** A create that made no row: refused, or not answered. */
+function notCreated(name: string, { unconfirmed }: CreateOutcome): FollowUpOutcome {
+  return unconfirmed ? { missed: null, unconfirmed: name } : { missed: name, unconfirmed: null }
+}
+
+export interface DoneEventOutcome extends FollowUpOutcome {
   /** An event created but not linked: a retry links this one rather than creating another. */
   readonly unlinkedId: string | null
 }
@@ -87,7 +107,7 @@ export interface DoneEventOutcome {
 /** Creates the done event and links it to the goal. */
 export async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise<DoneEventOutcome> {
   const name = `the event “${plan.title}”`
-  const eventId = await createdId(() =>
+  const event = await created(() =>
     createEvent({
       title: plan.title,
       startAt: new Date(`${plan.date}${ALL_DAY_START}`).toISOString(),
@@ -96,44 +116,66 @@ export async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise
       visibility: OWNER_ONLY_VISIBILITY,
     }),
   )
-  if (eventId === null) return { missed: name, unlinkedId: null }
+  const eventId = event.id
+  if (eventId === null) return { ...notCreated(name, event), unlinkedId: null }
   const linked = await succeeded(() => setGoalDoneEvent({ goalId, eventId }))
   return linked
-    ? { missed: null, unlinkedId: null }
-    : { missed: `${name}${NOT_LINKED}`, unlinkedId: eventId }
+    ? { missed: null, unconfirmed: null, unlinkedId: null }
+    : { missed: `${name}${NOT_LINKED}`, unconfirmed: null, unlinkedId: eventId }
 }
 
-async function addHabit(goalId: string, plan: HabitPlan): Promise<string | null> {
+async function addHabit(goalId: string, plan: HabitPlan): Promise<FollowUpOutcome> {
   const name = `the habit “${plan.habit.title}”`
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const visibility = needsGear(plan.habit) ? { visibility: OWNER_ONLY_VISIBILITY } : {}
-  const seriesId = await createdId(() =>
+  const series = await created(() =>
     createSeries({ ...habitSeriesInput(plan.habit), ...visibility, timeZone }),
   )
-  if (seriesId === null) return name
+  const seriesId = series.id
+  if (seriesId === null) return notCreated(name, series)
   const { promptMeasureId } = plan
   const linked = await succeeded(() =>
     linkSeries(
       promptMeasureId === undefined ? { goalId, seriesId } : { goalId, seriesId, promptMeasureId },
     ),
   )
-  return linked ? null : `${name}${NOT_LINKED}`
+  return { missed: linked ? null : `${name}${NOT_LINKED}`, unconfirmed: null }
+}
+
+export interface FollowUpResult {
+  /** What was not added. */
+  readonly missed: readonly string[]
+  /** What got no answer and may be saved. */
+  readonly unconfirmed: readonly string[]
+}
+
+function phrases(all: readonly (string | null)[]): string[] {
+  return all.filter((phrase): phrase is string => phrase !== null)
 }
 
 /**
- * Runs the plan one write at a time and returns what was NOT added, each as a
- * phrase for the person ("the habit “Run”"); empty when everything was.
+ * Runs the plan one write at a time and returns what was NOT added and what may
+ * or may not have been, each as a phrase for the person ("the habit “Run”");
+ * both empty when everything was added.
  */
-export async function runFollowUps(plan: FollowUpPlan): Promise<string[]> {
-  const missed: (string | null)[] = []
+export async function runFollowUps(plan: FollowUpPlan): Promise<FollowUpResult> {
+  const outcomes: FollowUpOutcome[] = []
   if (plan.doneEvent !== null) {
-    missed.push((await addDoneEvent(plan.goalId, plan.doneEvent)).missed)
+    outcomes.push(await addDoneEvent(plan.goalId, plan.doneEvent))
   }
-  for (const habit of plan.habits) missed.push(await addHabit(plan.goalId, habit))
-  return missed.filter((phrase): phrase is string => phrase !== null)
+  for (const habit of plan.habits) outcomes.push(await addHabit(plan.goalId, habit))
+  return {
+    missed: phrases(outcomes.map((outcome) => outcome.missed)),
+    unconfirmed: phrases(outcomes.map((outcome) => outcome.unconfirmed)),
+  }
 }
 
 /** One toast line for a saved goal whose follow-ups did not all land. */
 export function missedText(missed: readonly string[]): string {
   return `Your goal is saved, but these were not added: ${missed.join('; ')}.`
+}
+
+/** The line for follow-ups that got no answer, naming them beside the shared words. */
+export function unconfirmedText(unconfirmed: readonly string[]): string {
+  return `Your goal is saved. ${UNCONFIRMED_NOTICE} Not confirmed: ${unconfirmed.join('; ')}.`
 }

@@ -146,6 +146,63 @@ describe('newHabitDefaults', () => {
   })
 })
 
+// Habits are only offered inside waking hours; windows are in hours, Sunday first.
+describe('newHabitDefaults with wake and sleep hours', () => {
+  const week = (wake: number, sleep: number) => Array.from({ length: 7 }, () => ({ wake, sleep }))
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function startAt(now: Date, windows: ReturnType<typeof week>): Date {
+    vi.useFakeTimers()
+    vi.setSystemTime(now)
+    return new Date(newHabitDefaults(windows).startAt!)
+  }
+
+  // Wednesday Jan 7 2026.
+  it('keeps the next full hour while awake', () => {
+    expect(startAt(new Date(2026, 0, 7, 9, 30), week(7, 23))).toEqual(new Date(2026, 0, 7, 10))
+  })
+
+  it('moves to the next day at wake time, its weekday following', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
+
+    expect(newHabitDefaults(week(7, 23))).toMatchObject({
+      startAt: new Date(2026, 0, 8, 7).toISOString(),
+      endAt: new Date(2026, 0, 8, 8).toISOString(),
+      recurrence: { freq: 'weekly', weekdays: [4] },
+    })
+  })
+
+  it('does not offer the bedtime hour itself', () => {
+    expect(startAt(new Date(2026, 0, 7, 22, 10), week(7, 23))).toEqual(new Date(2026, 0, 8, 7))
+  })
+
+  it('waits for the first full hour after a half-hour wake, later the same day', () => {
+    expect(startAt(new Date(2026, 0, 7, 2, 0), week(7.5, 23))).toEqual(new Date(2026, 0, 7, 8))
+  })
+
+  it("uses each weekday's own window", () => {
+    const windows = week(7, 23).map((w, day) => (day === 4 ? { wake: 11, sleep: 23 } : w))
+
+    expect(startAt(new Date(2026, 0, 7, 23, 30), windows)).toEqual(new Date(2026, 0, 8, 11))
+  })
+
+  it('counts the small hours of a window that runs past midnight as awake', () => {
+    expect(startAt(new Date(2026, 0, 7, 0, 10), week(10, 2))).toEqual(new Date(2026, 0, 7, 1))
+    expect(startAt(new Date(2026, 0, 7, 3, 10), week(10, 2))).toEqual(new Date(2026, 0, 7, 10))
+    expect(startAt(new Date(2026, 0, 7, 22, 10), week(10, 2))).toEqual(new Date(2026, 0, 7, 23))
+  })
+
+  it('keeps the next full hour when no window holds one', () => {
+    expect(startAt(new Date(2026, 0, 7, 12, 10), week(9.25, 9.75))).toEqual(
+      new Date(2026, 0, 7, 13),
+    )
+  })
+})
+
 describe('toEventCreateInput', () => {
   it('maps a one-off submit, defaulting optional fields and tracking off', () => {
     expect(

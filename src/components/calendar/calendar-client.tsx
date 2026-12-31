@@ -2065,7 +2065,7 @@ export function CalendarClient({
         <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
           Event
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults())}>
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults(dayWindows))}>
           Habit
         </DropdownMenuItem>
       </DropdownMenuContent>

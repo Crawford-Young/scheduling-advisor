@@ -32,7 +32,11 @@ vi.mock('@/server/actions/first-run', () => ({ completeFirstRun: completeFirstRu
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: vi.fn() }))
-vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => null }))
+vi.mock('@/components/forms/event-form-dialog', () => ({
+  EventFormDialog: (props: { readonly initialValues?: { readonly startAt?: string } }) => (
+    <div data-testid="seed" data-start={props.initialValues?.startAt} />
+  ),
+}))
 // The library TimeInput is a segmented control; a plain input stands in so the
 // step's own wiring (label, value, minutes) is what is tested here.
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -330,6 +334,24 @@ describe('FirstRun step 2: awake hours', () => {
       workingHoursStart: 420,
       workingHoursEnd: 1440,
     })
+  })
+
+  it('offers a first habit inside the hours set here', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await changeWake(user)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(await screen.findByRole('button', { name: /Add a habit/ }))
+    await user.click(screen.getByRole('button', { name: 'Read' }))
+
+    // Up at 06:30, so the first full hour is 07:00 the next day.
+    expect(screen.getByTestId('seed')).toHaveAttribute(
+      'data-start',
+      new Date(2026, 0, 8, 7).toISOString(),
+    )
+    vi.useRealTimers()
   })
 
   it('shows a stored end-of-day wind-down as 00:00', async () => {

@@ -23,6 +23,7 @@ import { useBackGuardSweep } from '@/lib/use-back-closes'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DayWindow } from '@/lib/calendar-windows'
 
 export interface NewSeriesButtonProps {
   /** Display times as 24-hour instead of 12-hour with AM/PM. */
@@ -31,6 +32,8 @@ export interface NewSeriesButtonProps {
   readonly defaultVisibility?: Visibility
   /** Account default (`calendarPrefs.shareDetailsByDefault`) for the Shared toggles. */
   readonly shareDetailsByDefault?: boolean
+  /** Wake and sleep hours, Sunday first: a new habit is offered inside them. */
+  readonly dayWindows?: readonly DayWindow[]
 }
 
 /**
@@ -43,6 +46,7 @@ export function NewSeriesButton({
   use24h,
   defaultVisibility,
   shareDetailsByDefault,
+  dayWindows,
 }: NewSeriesButtonProps): React.JSX.Element {
   const router = useRouter()
   // null = closed; a fresh seed per open (conditional mount — no stale draft).
@@ -57,7 +61,7 @@ export function NewSeriesButton({
   function openDialog(): void {
     returnFocus.remember()
     formRef.current = openCreateForm(undefined, shareDetailsByDefault)
-    setSeed(newHabitDefaults())
+    setSeed(newHabitDefaults(dayWindows))
   }
 
   function handleSubmit(values: EventFormValues): void {

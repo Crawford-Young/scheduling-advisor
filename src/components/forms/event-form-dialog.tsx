@@ -35,6 +35,9 @@ import {
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import { allDaySpanIn } from '@/lib/all-day-span'
+import { localDayDiff } from '@/lib/calendar-shift'
+import { browserTimeZone } from '@/lib/profile-hour-window'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import type { UpcomingSharing } from '@/lib/schemas/upcoming-sharing'
@@ -652,14 +655,35 @@ interface BuiltTime {
   readonly slot: WallClockSlot | null
 }
 
-function buildTime(date: Date, startTime: string, endTime: string, allDay: boolean): BuiltTime {
+/** The days a stored all-day time covers, which a moved date keeps; one for any other. */
+function allDayCount(stored: Partial<EventFormValues> | undefined): number {
+  if (stored?.allDay !== true || !stored.startAt || !stored.endAt) return 1
+  const start = new Date(stored.startAt)
+  const end = new Date(stored.endAt)
+  // Midnight to 23:59 here is counted by its dates: a two-hour clock change adds
+  // or takes more time than `allDaySpanIn` allows a whole day.
+  const firstMidnight = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+  const storedHere =
+    start.getTime() === firstMidnight.getTime() && end.getTime() === lastMinuteOfDay(end).getTime()
+  const span = storedHere ? { start, end } : allDaySpanIn(browserTimeZone(), start, end)
+  return localDayDiff(span.start, span.end) + 1
+}
+
+function buildTime(
+  date: Date,
+  startTime: string,
+  endTime: string,
+  allDay: boolean,
+  allDays = 1,
+): BuiltTime {
   const shownStart = allDay ? ALL_DAY_START_TIME : startTime
   const shownEnd = allDay ? ALL_DAY_END_TIME : endTime
   const startAt = buildIso(date, shownStart)
   const endDate = endsNextDay(startTime, endTime, allDay)
     ? new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
     : date
-  const endAt = allDay ? lastMinuteOfDay(date).toISOString() : buildIso(endDate, shownEnd)
+  const lastDay = new Date(date.getFullYear(), date.getMonth(), date.getDate() + allDays - 1)
+  const endAt = allDay ? lastMinuteOfDay(lastDay).toISOString() : buildIso(endDate, shownEnd)
   return { startAt, endAt, slot: gapSlot(startAt, endAt, shownStart, shownEnd, allDay) }
 }
 
@@ -1043,6 +1067,10 @@ export function EventFormDialog({
   const anchor = taskDate ?? new Date()
 
   const isEdit = mode ? mode === 'edit' : initialValues !== undefined
+  // An edit over several whole days keeps its length; the form has one date.
+  const [allDays] = React.useState(() =>
+    isEdit ? allDayCount(initialValues?.allDay === true ? initialValues : baseline) : 1,
+  )
   const repeatOnShown = showRepeatOn && !isEdit && showRecurrence && freq === 'none'
   const editedThing = editsSeries ? 'series' : 'event'
   const dialogTitle = isEdit
@@ -1164,7 +1192,7 @@ export function EventFormDialog({
     keptTime !== null && endIsStart
       ? localWallClockMinutes(keptTime.startAt, keptTime.endAt)
       : typedLengthMinutes(startTime, endTime)
-  const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay) : null
+  const built = taskDate ? buildTime(taskDate, startTime, endTime, allDay, allDays) : null
   // A series stores a typed slot in a spring-forward gap as typed (#609), but a
   // one-off event is just its instants, which would land up to an hour later
   // than typed (#615): it can't be saved there. Exempt like the order check,
