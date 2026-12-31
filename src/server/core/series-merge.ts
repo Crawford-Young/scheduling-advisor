@@ -53,12 +53,9 @@ import {
 import {
   holdLateSlots,
   markEdited,
-  movedBefore,
   startsBesideMoved,
-  withOnlyMoved,
   type LateSlot,
   type MadeSession,
-  type MovedFirst,
 } from '@/lib/series-merge-late'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import { nextSlotNumber } from '@/lib/series-slots'
@@ -630,7 +627,7 @@ interface UndoneSessions {
   /** What goes back to each source. */
   readonly back: ReadonlyMap<string, HandedBack>
   /** `startsBesideMoved` for all of them, whichever series they came from. */
-  readonly besideMoved: ReadonlyMap<number, MovedFirst>
+  readonly besideMoved: ReadonlySet<number>
 }
 
 /**
@@ -1018,10 +1015,8 @@ export async function undoSeriesMergeFor(
       edited: sql<boolean>`${events.updatedAt} <> ${events.createdAt}`,
       fingerprint: undoFingerprint(userId, target.id),
       fixed: events.fixed,
-      createdAt: events.createdAt,
-      updatedAt: events.updatedAt,
-      endAt: events.endAt,
-      location: events.location,
+      sharingByHand: events.sharingByHand,
+      madeBesideMoved: events.madeBesideMoved,
     })
     .from(events)
     .leftJoin(
@@ -1085,24 +1080,17 @@ export async function undoSeriesMergeFor(
   // The merged series' own events that Undo keeps: every one it moves that the merge did not.
   const reparented = new Set(states.filter((row) => row.kind === 'reparented').map((row) => row.id))
   const kept = [...moves.values()].flat().filter((id) => !reparented.has(id))
-  const standing = withOnlyMoved(
-    states.map((row) => ({ ...row, details: storedBlockShares(row.details) })),
-  )
   const late = await lateSessionsOf(
     merge,
     target,
     undo,
-    standing
+    states
       .filter((row) => !reparented.has(row.id))
-      .map((row) => ({
-        ...row,
-        stricter: false,
-        madeBeside: movedBefore(standing, row),
-      })),
+      .map((row) => ({ ...row, details: storedBlockShares(row.details), stricter: false })),
     {
       now,
       back: new Map([...moves].map(([id, ids]) => [id, handedBack(states, ids, merge.sources)])),
-      besideMoved: startsBesideMoved(standing),
+      besideMoved: startsBesideMoved(states),
     },
   )
   const held = [...kept, ...late.rows.map((row) => row.id)]

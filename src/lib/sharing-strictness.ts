@@ -118,19 +118,30 @@ export function noLooserThan<T extends SharedParts>(planned: T, standing: Shared
 /** What the sessions standing at one start share, by the start in epoch milliseconds. */
 export type SharedByStart = ReadonlyMap<number, readonly SharedParts[]>
 
-/** `rows`, each sharing no more than the sessions of `beside` that stand at its very start. */
-export function heldBeside<Row extends { readonly startAt?: Date | null }>(
+/** A session about to be written, as `heldBeside` reads and marks it. */
+interface PlannedRow {
+  readonly startAt?: Date | null
+  readonly madeBesideMoved?: boolean | null
+}
+
+/**
+ * `rows`, each sharing no more than the sessions of `beside` that stand at its
+ * very start, and marked as made there after them (`madeBesideMoved`).
+ */
+export function heldBeside<Row extends PlannedRow>(
   rows: readonly Row[],
   beside: SharedByStart = new Map(),
 ): Row[] {
   if (beside.size === 0) return [...rows]
-  return rows.map((row) =>
+  return rows.map((row) => {
     // Non-null and complete: a planned row always has its start and its sharing.
-    (beside.get(row.startAt!.getTime()) ?? []).reduce(
-      (held, standing) => noLooserThan(held as Row & Sharing, standing),
-      row,
-    ),
-  )
+    const standing = beside.get(row.startAt!.getTime())
+    if (standing === undefined) return row
+    return standing.reduce<Row>((held, each) => noLooserThan(held as Row & Sharing, each), {
+      ...row,
+      madeBesideMoved: true,
+    })
+  })
 }
 
 /**

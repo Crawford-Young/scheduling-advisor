@@ -464,6 +464,7 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
     const m = await mergePair(push, await seed('Pull', TUESDAY))
     const [beside, moved, ...rest] = m.latePush
     expect(beside).toMatchObject({ startAt: new Date(onto.startAt), visibility: 'busy' })
+    expect([beside!, moved!].map((row) => row.madeBesideMoved)).toEqual([true, false])
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + MS_PER_HOUR })
     await edit(moved!, shiftedBy(moved!, 2 * MS_PER_DAY))
 
@@ -628,5 +629,96 @@ describe('late sessions after Undo on Postgres (cybond-specs#57)', () => {
       ...SHOWN,
       locationVisible: false,
     })
+  })
+})
+
+// Which of two sessions on one start was there first is stored on the one the
+// series made (`madeBesideMoved`), so nothing that happens to either changes it.
+describe('Undo where a moved session stands on a late start (cybond-specs#57)', () => {
+  type Tweak = (row: EventRow) => Promise<void>
+  const read = async ({ id }: EventRow): Promise<EventRow> => {
+    const [row] = await db.select().from(events).where(eq(events.id, id))
+    return row!
+  }
+  const thenBack =
+    (there: UpdateEventInput, back: (row: EventRow) => UpdateEventInput): Tweak =>
+    async (row) => {
+      const before = await read(row)
+      await edit(row, there)
+      hourOn()
+      await edit(row, back(before))
+    }
+  const tweaks: readonly (readonly [string, Tweak])[] = [
+    ['left alone', async () => {}],
+    ['given a reminder', (row) => edit(row, { remindMinutesBefore: 30 })],
+    ['renamed and back', thenBack({ title: 'Legs' }, ({ title }) => ({ title }))],
+    ['done and not', thenBack({ status: 'completed' }, () => ({ status: 'pending' }))],
+    ['fixed and not', thenBack({ fixed: true }, () => ({ fixed: false }))],
+    [
+      'shared less and back',
+      thenBack({ visibility: 'private' }, () => ({ visibility: 'friends' })),
+    ],
+    ['fixed', (row) => edit(row, { fixed: true })],
+    ['renamed', (row) => edit(row, { title: 'Legs' })],
+    ['somewhere else', (row) => edit(row, { location: 'South hall' })],
+    ['done', (row) => edit(row, { status: 'completed' })],
+    [
+      'moved away and back',
+      async (row) => {
+        const there = await read(row)
+        await edit(row, shiftedBy(there, 2 * MS_PER_DAY + MS_PER_HOUR))
+        hourOn()
+        await edit(row, shiftedBy(there, 0))
+      },
+    ],
+    ['moved away', async (row) => edit(row, shiftedBy(await read(row), 2 * MS_PER_DAY))],
+  ]
+
+  function hourOn(): void {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + MS_PER_HOUR })
+  }
+
+  /** The level a public series' late start has after Undo, a friends series' session moved there. */
+  async function levelAfterUndo(order: 'first' | 'after', tweak: Tweak): Promise<string[]> {
+    const pull = await seed('Pull', TUESDAY, { ...SHOWN, visibility: 'friends' })
+    const [taken] = await rowsOf(pull)
+    const m = await mergePair(await seed('Push', MONDAY), pull)
+    const onto = shiftedBy(m.latePush.at(-1)!, DAYS_PER_WEEK * MS_PER_DAY)
+    const slot = { ...taken!, startAt: new Date(onto.startAt) }
+    if (order === 'first') await edit(taken!, onto)
+    weeksOn()
+    await generateEvents(OWNER)
+    hourOn()
+    if (order === 'after') await edit(taken!, onto)
+    hourOn()
+    await tweak(taken!)
+    hourOn()
+    await edit(m.latePush[1]!, shiftedBy(m.latePush[1]!, 2 * MS_PER_DAY))
+    hourOn()
+
+    await undone(m)
+    hourOn()
+    await generateEvents(OWNER)
+    return (await sessionsAt(m.push, slot)).map((row) => row.visibility)
+  }
+
+  it.each(tweaks)('holds the day of one made beside it, once %s', async (_name, tweak) => {
+    expect(await levelAfterUndo('first', tweak)).toEqual(['friends'])
+  })
+
+  it.each(tweaks)(
+    'leaves the day of one there before it its own, once %s',
+    async (_name, tweak) => {
+      expect(await levelAfterUndo('after', tweak)).toEqual(['public'])
+    },
+  )
+
+  it('takes a day without the mark for one made beside it', async () => {
+    const unmark: Tweak = async () => {
+      await db.update(events).set({ madeBesideMoved: null, sharingByHand: null })
+    }
+
+    expect(await levelAfterUndo('first', unmark)).toEqual(['friends'])
+    expect(await levelAfterUndo('after', unmark)).toEqual(['friends'])
   })
 })

@@ -328,7 +328,12 @@ describe('heldBeside', () => {
     ])
 
     expect(heldBeside([row], beside)).toEqual([
-      { ...row, locationVisible: false, details: [note('n1', false), note('n2', true)] },
+      {
+        ...row,
+        locationVisible: false,
+        details: [note('n1', false), note('n2', true)],
+        madeBesideMoved: true,
+      },
     ])
   })
 
@@ -340,13 +345,16 @@ describe('heldBeside', () => {
     }
     const beside = new Map([[START.getTime(), [sharing({ visibility: 'public' })]]])
 
-    expect(heldBeside([closed], beside)).toEqual([closed])
+    expect(heldBeside([closed], beside)).toEqual([{ ...closed, madeBesideMoved: true }])
   })
 
   it('leaves a session at any other start, or with none beside it, as it is', () => {
     const later = new Map([[START.getTime() + 1, [sharing({ visibility: 'private' })]]])
 
     expect(heldBeside([row], later)).toEqual([row])
+    expect(heldBeside([{ ...row, madeBesideMoved: false }], later)).toEqual([
+      { ...row, madeBesideMoved: false },
+    ])
     expect(heldBeside([row])).toEqual([row])
   })
 })

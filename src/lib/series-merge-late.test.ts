@@ -3,15 +3,11 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import {
   holdLateSlots,
   markEdited,
-  movedBefore,
   startsBesideMoved,
-  withOnlyMoved,
   type HeldSlot,
   type LateSlot,
   type MadeSession,
   type MergedSharing,
-  type MovedFirst,
-  type ShapedSession,
   type StandingSession,
 } from '@/lib/series-merge-late'
 
@@ -43,14 +39,19 @@ function slot(title: string, startAt: string, overrides: Partial<LateSlot> = {})
 
 /** The merged series' session for `of`, as it made it, then edited when `changes` are given. */
 function made(of: LateSlot, changes?: Partial<MadeSession>): MadeSession {
-  const marks = { edited: changes !== undefined, stricter: false, madeBeside: [] }
+  const marks = {
+    edited: changes !== undefined,
+    stricter: false,
+    sharingByHand: false,
+    madeBesideMoved: false,
+  }
   return { ...of, seriesSlot: 0, ...marks, ...changes }
 }
 
 /** Every slot is for the series' own time of its day. */
 const baseTime = (): number => 0
 
-const NONE_MOVED: ReadonlyMap<number, MovedFirst> = new Map()
+const NONE_MOVED: ReadonlySet<number> = new Set()
 
 const push = slot('Push', MONDAY)
 const pull = slot('Pull', TUESDAY)
@@ -218,8 +219,7 @@ describe('holdLateSlots', () => {
 })
 
 describe('holdLateSlots where a moved session stands', () => {
-  const beside = (at: string, first: MovedFirst = 'yes'): ReadonlyMap<number, MovedFirst> =>
-    new Map([[Date.parse(at), first]])
+  const beside = (at: string): ReadonlySet<number> => new Set([Date.parse(at)])
   const moved = (changes: Partial<MadeSession> = {}): MadeSession =>
     made(push, { startAt: pull.startAt, ...changes })
   const kept = [made(pull), made(nextPush, { visibility: 'private' }), made(nextPull)]
@@ -262,33 +262,6 @@ describe('holdLateSlots where a moved session stands', () => {
 
     expect(standing(TUESDAY)).toEqual(['private', 'private', 'public'])
     expect(standing('2026-04-07T14:00:00.000Z')).toEqual(['public', 'private', 'public'])
-  })
-
-  it('leaves a day it may have reached later to its own, but for one stricter than the series', () => {
-    const levelsWith = (changes: Partial<MadeSession>): string[] =>
-      levels(
-        holdLateSlots(
-          late,
-          [made(pull), made(nextPush, { visibility: 'busy', ...changes }), made(nextPull)],
-          ZONE,
-          baseTime,
-          beside(TUESDAY, 'unsure'),
-        ),
-      )
-
-    expect(levelsWith({})).toEqual(['public', 'busy', 'public'])
-    expect(levelsWith({ stricter: true })).toEqual(['busy', 'busy', 'public'])
-  })
-
-  it('holds a day it may have reached later to the edited ones on that day', () => {
-    const rows = [moved({ visibility: 'friends' }), ...kept]
-
-    expect(levels(holdLateSlots(slots, rows, ZONE, baseTime, beside(TUESDAY, 'unsure')))).toEqual([
-      'private',
-      'friends',
-      'private',
-      'public',
-    ])
   })
 })
 
@@ -340,16 +313,39 @@ describe('startsBesideMoved', () => {
   const at = (startAt: string | null, changes: Partial<StandingSession> = {}): StandingSession => ({
     startAt: startAt === null ? null : new Date(startAt),
     movedFromAt: null,
-    createdAt: new Date('2026-04-01T09:00:00.000Z'),
-    updatedAt: new Date('2026-04-01T09:00:00.000Z'),
-    onlyMoved: true,
+    madeBesideMoved: null,
     ...changes,
   })
   const from = (start: string): Partial<StandingSession> => ({ movedFromAt: new Date(start) })
+  const starts = (...rows: StandingSession[]): number[] => [...startsBesideMoved(rows)]
 
-  it('tells the starts a moved session has with one of the day’s own, and no other', () => {
-    expect([
-      ...startsBesideMoved([
+  it.each<readonly [string, boolean | null, boolean]>([
+    ['made beside a moved one', true, true],
+    ['made there first', false, false],
+    ['without a mark', null, true],
+  ])('reads a start from the session %s', (_name, madeBesideMoved, first) => {
+    expect(starts(at(MONDAY, { madeBesideMoved }), at(MONDAY, from(TUESDAY)))).toEqual(
+      first ? [Date.parse(MONDAY)] : [],
+    )
+  })
+
+  it('keeps the start of one made beside a moved one that has left it since', () => {
+    expect(starts(at(MONDAY, { madeBesideMoved: true }))).toEqual([Date.parse(MONDAY)])
+    expect(starts(at(TUESDAY, { madeBesideMoved: true, ...from(MONDAY) }))).toEqual([
+      Date.parse(MONDAY),
+    ])
+  })
+
+  it('counts a start for any of the sessions made there', () => {
+    const rows = [at(MONDAY, { madeBesideMoved: false }), at(MONDAY, { madeBesideMoved: true })]
+
+    expect(starts(...rows)).toEqual([Date.parse(MONDAY)])
+    expect(starts(...rows.toReversed())).toEqual([Date.parse(MONDAY)])
+  })
+
+  it('counts, of those without a mark, the ones a moved one stands beside', () => {
+    expect(
+      starts(
         at(MONDAY),
         at(MONDAY),
         at(TUESDAY, from(MONDAY)),
@@ -359,97 +355,14 @@ describe('startsBesideMoved', () => {
         at(NEXT_TUESDAY, from(TUESDAY)),
         at(null, from(MONDAY)),
         at(null),
-      ]).keys(),
-    ]).toEqual([Date.parse(NEXT_MONDAY)])
+      ),
+    ).toEqual([Date.parse(NEXT_MONDAY)])
   })
 
   it('counts one moved back to where it began as the day’s own', () => {
-    const rows = [at(MONDAY, from(MONDAY)), at(MONDAY, from(TUESDAY))]
-
-    expect([...startsBesideMoved(rows).keys()]).toEqual([Date.parse(MONDAY)])
-  })
-
-  const EARLIER = new Date('2026-03-31T09:00:00.000Z')
-  const LATER = new Date('2026-04-02T09:00:00.000Z')
-
-  it.each<readonly [string, Partial<StandingSession>, MovedFirst]>([
-    ['last changed before the other was made', { updatedAt: EARLIER }, 'yes'],
-    ['last changed as the other was made', {}, 'yes'],
-    ['changed since', { updatedAt: LATER }, 'unsure'],
-    ['changed since by more', { updatedAt: LATER, onlyMoved: false }, 'yes'],
-  ])('tells whether the moved one came first: %s', (_name, changes, first) => {
-    const moved = at(MONDAY, { ...from(TUESDAY), ...changes })
-
-    expect(startsBesideMoved([at(MONDAY), moved])).toEqual(new Map([[Date.parse(MONDAY), first]]))
-  })
-
-  it('says a moved one came first when it did for any of the others there', () => {
-    const moved = at(MONDAY, { ...from(TUESDAY), updatedAt: LATER })
-    const later = at(MONDAY, { createdAt: new Date('2026-04-03T09:00:00.000Z') })
-
-    for (const rows of [
-      [moved, later, at(MONDAY)],
-      [moved, at(MONDAY), later],
-    ]) {
-      expect([...startsBesideMoved(rows).values()]).toEqual(['yes'])
-    }
-  })
-
-  it('names the moved sessions one was made beside', () => {
-    const own = at(MONDAY)
-    const first = at(MONDAY, from(TUESDAY))
-    const rows = [
-      own,
-      first,
-      at(MONDAY, { ...from(TUESDAY), updatedAt: LATER }),
-      at(MONDAY, from(MONDAY)),
-      at(TUESDAY, from(MONDAY)),
-    ]
-
-    expect(movedBefore(rows, own)).toEqual([first])
-  })
-})
-
-describe('withOnlyMoved', () => {
-  const row = (changes: Partial<ShapedSession> = {}): ShapedSession => ({
-    ...made(push),
-    endAt: new Date(push.startAt.getTime() + 3_600_000),
-    location: 'North hall',
-    status: 'pending',
-    checkedIn: false,
-    fixed: false,
-    ...changes,
-  })
-  const next = {
-    startAt: nextPush.startAt,
-    endAt: new Date(nextPush.startAt.getTime() + 3_600_000),
-  }
-  const marks = (...rows: ShapedSession[]): boolean[] =>
-    withOnlyMoved(rows).map((each) => each.onlyMoved)
-
-  it('says one is as an unedited one of its time but for where it stands', () => {
-    expect(marks(row(), row({ ...next, edited: true }))).toEqual([true, true])
-  })
-
-  it.each([
-    ['done', { status: 'completed' }],
-    ['checked in', { checkedIn: true }],
-    ['Fixed', { fixed: true }],
-    ['renamed', { title: 'Legs' }],
-    ['described anew', { description: 'Slow' }],
-    ['elsewhere', { location: 'South hall' }],
-    ['longer', { endAt: new Date(next.endAt.getTime() + 60_000) }],
-    ['shared less', { visibility: 'busy' }],
-    ['without its place shown', { locationVisible: false }],
-    ['without its description shown', { descriptionVisible: false }],
-    ['with a block of its own', { details: [note('a', true)] }],
-    ['for another time of the day', { seriesSlot: 1 }],
-  ] as const)('says one %s is not', (_name, changes) => {
-    expect(marks(row(), row({ ...next, edited: true, ...changes }))).toEqual([true, false])
-  })
-
-  it('says none is once every one was edited', () => {
-    expect(marks(row({ edited: true }))).toEqual([false])
+    expect(starts(at(MONDAY, from(MONDAY)), at(MONDAY, from(TUESDAY)))).toEqual([
+      Date.parse(MONDAY),
+    ])
   })
 })
 
@@ -511,23 +424,17 @@ describe('markEdited', () => {
     expect(markEdited([edited, untimed], merged)).toEqual([edited, untimed])
   })
 
-  it.each([
-    ['as much as', 'busy', false],
-    ['less than', 'private', true],
-  ] as const)(
-    'reads one sharing %s the moved one it was made beside',
-    (_name, visibility, edited) => {
-      const beside = { ...tuesday, visibility: 'busy', details: [note('a', false)] } as const
-      const row = { ...beside, visibility, madeBeside: [beside] }
+  it.each<readonly [string, Partial<MadeSession>, boolean]>([
+    ['made beside a moved one and not set by hand', {}, false],
+    ['made beside a moved one and set by hand', { sharingByHand: true }, true],
+    ['made beside a moved one, whoever set it', { sharingByHand: null }, true],
+    ['made beside a moved one and changed since', { edited: true }, true],
+    ['made before any was there', { madeBesideMoved: false }, true],
+    ['without a mark', { madeBesideMoved: null, sharingByHand: null }, true],
+  ])('reads one sharing less than the merged series, %s', (_name, changes, stricter) => {
+    const row = { ...tuesday, visibility: 'busy', madeBesideMoved: true, ...changes } as const
 
-      expect(markEdited([row], merged)).toEqual([{ ...row, edited, stricter: edited }])
-    },
-  )
-
-  it('compares one changed since with the merged series alone', () => {
-    const row = { ...tuesday, visibility: 'busy', edited: true } as const
-
-    expect(markEdited([{ ...row, madeBeside: [row] }], merged)[0]!.stricter).toBe(true)
+    expect(markEdited([row], merged)).toEqual([{ ...row, edited: stricter, stricter }])
   })
 
   it('takes an edited one without a time for a stricter one', () => {

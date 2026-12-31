@@ -1069,9 +1069,9 @@ describe('undoSeriesMergeFor', () => {
 
     expect(await undoSeriesMergeFor(USER, { mergeId: MERGE })).toHaveProperty('data')
 
-    // Place and description, of the one beside it and then of the next.
+    // Place, description and the mark of the one beside it, then those of the next.
     const shown = written()!.params.filter((value) => typeof value === 'boolean')
-    expect(shown).toEqual([false, false, true, true])
+    expect(shown).toEqual([false, false, true, true, true])
   })
 
   it('compares with no events when the merged series had none as read', async () => {

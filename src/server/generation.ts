@@ -642,6 +642,9 @@ function planFromRows(
     startAt: seed.startAt,
     endAt: seed.endAt,
     status: 'pending' as const,
+    sharingByHand: false,
+    // `heldBeside` says where a moved session stands.
+    madeBesideMoved: false,
   }))
   const held = applyChoices({
     rule: series,
