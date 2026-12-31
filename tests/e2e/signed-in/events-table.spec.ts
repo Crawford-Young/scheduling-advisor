@@ -16,8 +16,10 @@ import {
   executeRaw,
   seedEventsTableUser,
   seedMergePair,
+  seedRowPatterns,
   trackedFlags,
   type EventsTableUser,
+  type RowPattern,
 } from '../support/database'
 import {
   E2E_TIMEZONE,
@@ -685,6 +687,272 @@ test('fits ten one-line entries in view at 1512x749', async ({ page, eventsUser 
   const inView = boxes.filter((box) => box.top >= 0 && box.bottom <= LAPTOP.height)
   expect(inView.length).toBeGreaterThanOrEqual(MIN_ROWS_IN_VIEW)
   expect(Math.max(...boxes.map((box) => box.height))).toBeLessThanOrEqual(MAX_ENTRY_PX)
+})
+
+// The slim line: days, first time, length, "+N more" and the zone note are never cut; only
+// the variants and end date after them may end in "…". The rows below are the longest
+// patterns `series-pattern-words.ts` can word. Times are 12-hour, the default.
+const ROW_WIDTHS = [1280, 1366, 1512, 390, 320] as const
+/** From here an entry is one line of columns. */
+const WIDE_PX = 1280
+const MAX_ORDINARY_ROW_PX = 46
+const FAR_ZONE = 'America/Argentina/ComodRivadavia'
+const FAR_ZONE_NOTE = 'ComodRivadavia time'
+const ELEVEN_AM = 11 * 60
+const NOON = 12 * 60
+const NINE_AM = 9 * 60
+const LAST_WEDNESDAY = { freq: 'monthly', nthOrdinal: -1, nthWeekday: 3 } as const
+const SIX_DAYS = [1, 2, 3, 4, 5, 6]
+/** The most times a day a series takes beside its own, half an hour apart. */
+const MANY_SLOTS = Array.from({ length: 12 }, (_, index) => ({
+  slot: index + 1,
+  startMinutes: ELEVEN_AM + (index + 1) * 30,
+  durationMin: 30,
+}))
+const VARIANTS = [2, 4].map((weekday) => ({ weekday, title: 'Other' }))
+const NEXT_YEAR_END = new Date(Date.UTC(new Date().getUTCFullYear() + 1, 11, 30, 12))
+const LAST_YEAR_END = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 11, 30, 12))
+
+interface PatternRow extends RowPattern {
+  /** What the line must show whole, in the order it says them. */
+  readonly parts: readonly string[]
+  /** A short pattern, whose entry stays one line high from `xl`. */
+  readonly ordinary?: boolean
+}
+
+const PATTERN_ROWS: readonly PatternRow[] = [
+  {
+    title: 'Fit ordinary',
+    rule: { freq: 'weekly', weekdays: [1, 3, 5] },
+    startMinutes: NINE_AM,
+    durationMin: 30,
+    parts: ['Mon, Wed, Fri', '9:00 AM', '30m'],
+    ordinary: true,
+  },
+  {
+    title: 'Fit weekdays',
+    rule: { freq: 'weekly', weekdays: [1, 2, 3, 4, 5] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every weekday', '11:00 AM', '30m'],
+    ordinary: true,
+  },
+  {
+    title: 'Fit monthly',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit yearly',
+    rule: { freq: 'yearly', month: 9, dayOfMonth: 30 },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    parts: ['Yearly on September 30', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit four days',
+    rule: { freq: 'weekly', weekdays: [1, 2, 3, 4] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 600,
+    parts: ['Mon, Tue, Wed, Thu', '11:00 AM', '600m'],
+  },
+  {
+    title: 'Fit six days',
+    rule: { freq: 'weekly', weekdays: SIX_DAYS },
+    startMinutes: NOON,
+    durationMin: 1440,
+    parts: ['Mon, Tue, Wed, Thu, Fri, Sat', '12:00 PM', '1440m'],
+  },
+  {
+    title: 'Fit many times',
+    rule: { freq: 'daily', slots: MANY_SLOTS },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every day', '11:00 AM', '30m', '+12 more'],
+  },
+  {
+    title: 'Fit far zone',
+    rule: { freq: 'weekly', weekdays: [3] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    parts: ['Every Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit variants and end',
+    rule: { freq: 'weekly', weekdays: [2, 4] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    dayVariants: VARIANTS,
+    until: NEXT_YEAR_END,
+    parts: ['Tue, Thu', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit all weekly',
+    rule: { freq: 'weekly', weekdays: SIX_DAYS, slots: MANY_SLOTS },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    dayVariants: VARIANTS,
+    until: NEXT_YEAR_END,
+    parts: ['Mon, Tue, Wed, Thu, Fri, Sat', '11:00 AM', '1440m', '+12 more', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit all monthly',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    until: NEXT_YEAR_END,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit ended',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    until: LAST_YEAR_END,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+]
+
+/**
+ * What is wrong with one entry's line: a part that is cut, outside the entry or over another
+ * part, or a line starting with "·". Read from the text's own boxes, whatever elements hold it.
+ */
+async function lineFaults(row: Locator, parts: readonly string[]): Promise<readonly string[]> {
+  return row.evaluate((item, wanted) => {
+    const faults: string[] = []
+    const line = item.querySelector('[data-part="meta"] > div')!
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    const chars: { node: Text; offset: number }[] = []
+    let text = ''
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text
+      if (node.parentElement!.closest('.sr-only')) continue
+      for (let offset = 0; offset < node.length; offset += 1) chars.push({ node, offset })
+      text += node.data.replaceAll('\u00a0', ' ')
+    }
+    const rectsOf = (from: number, to: number): DOMRect[] => {
+      const range = document.createRange()
+      range.setStart(chars[from]!.node, chars[from]!.offset)
+      range.setEnd(chars[to]!.node, chars[to]!.offset + 1)
+      return [...range.getClientRects()].filter((rect) => rect.width > 0)
+    }
+    const outer = item.getBoundingClientRect()
+    const boxes: { owner: string; rect: DOMRect }[] = []
+    let from = 0
+    for (const part of wanted) {
+      const start = text.indexOf(part, from)
+      if (start < 0) {
+        faults.push(`"${part}" is not on the line: "${text}"`)
+        continue
+      }
+      from = start + part.length
+      const rects = rectsOf(start, from - 1)
+      for (
+        let held = chars[start]!.node.parentElement!;
+        held !== item;
+        held = held.parentElement!
+      ) {
+        const style = getComputedStyle(held)
+        if (style.overflowX === 'visible') continue
+        const box = held.getBoundingClientRect()
+        // An ellipsis takes about one letter's height from the end of a cut box.
+        const dots =
+          style.textOverflow === 'ellipsis' && held.scrollWidth > held.clientWidth
+            ? parseFloat(style.fontSize)
+            : 0
+        const over = Math.max(
+          ...rects.map((rect) => Math.max(rect.right - (box.right - dots), box.left - rect.left)),
+        )
+        if (over > 0.5) {
+          faults.push(`"${part}" is cut by ${Math.ceil(over)}px in ${Math.round(box.width)}px`)
+        }
+      }
+      for (const rect of rects) {
+        if (rect.left < outer.left - 0.5 || rect.right > outer.right + 0.5) {
+          faults.push(`"${part}" runs outside the entry`)
+        }
+        boxes.push({ owner: part, rect })
+      }
+    }
+    const others = '[data-part="title"] h3, [data-part="meta"] > p, [data-part="tracking"] > span'
+    const controls = '[data-part="switch"] label, [data-part="actions"] button'
+    for (const element of item.querySelectorAll(`${others}, ${controls}`)) {
+      boxes.push({
+        owner: element.textContent || element.tagName,
+        rect: element.getBoundingClientRect(),
+      })
+    }
+    for (const [index, a] of boxes.entries()) {
+      for (const b of boxes.slice(index + 1)) {
+        const across = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
+        const down = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+        if (a.owner !== b.owner && across > 0.5 && down > 0.5 && wanted.includes(a.owner)) {
+          faults.push(`"${a.owner}" lies over "${b.owner}"`)
+        }
+      }
+    }
+    const glyphs = [...text]
+      .map((letter, index) => ({
+        letter,
+        rect: letter === ' ' ? undefined : rectsOf(index, index)[0],
+      }))
+      .filter((glyph) => glyph.rect !== undefined)
+    for (const { letter, rect } of glyphs) {
+      if (letter !== '·') continue
+      const middle = rect!.top + rect!.height / 2
+      const led = glyphs.some(
+        (glyph) =>
+          glyph.letter !== '·' &&
+          glyph.rect!.left < rect!.left &&
+          glyph.rect!.top < middle &&
+          glyph.rect!.bottom > middle,
+      )
+      if (!led) faults.push('a line starts with "·"')
+    }
+    return faults
+  }, parts)
+}
+
+for (const width of ROW_WIDTHS) {
+  test(`never cuts days, time or length in a slim entry at ${width}px`, async ({
+    page,
+    eventsUser,
+  }) => {
+    await seedRowPatterns(eventsUser.id, PATTERN_ROWS)
+    await page.setViewportSize({ width, height: LAPTOP.height })
+    await openEvents(page, '/events?past=1')
+    await expect(entry(page, 'Fit ended')).toBeVisible()
+    const faults: string[] = []
+    for (const { title, parts, ordinary } of PATTERN_ROWS) {
+      const row = entry(page, title)
+      faults.push(...(await lineFaults(row, parts)).map((fault) => `${title}: ${fault}`))
+      const height = (await row.boundingBox())!.height
+      if (ordinary && width >= WIDE_PX && height > MAX_ORDINARY_ROW_PX) {
+        faults.push(`${title}: ${height}px high`)
+      }
+    }
+    expect(faults).toEqual([])
+    expect(await fitsWidth(page)).toEqual([true, true])
+  })
+}
+
+test('gives a series with nothing next the next date’s column too', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedRowPatterns(eventsUser.id, PATTERN_ROWS)
+  await openEvents(page, '/events?past=1')
+  const spare = await entry(page, 'Fit ended').evaluate((item) => {
+    const meta = item.querySelector('[data-part="meta"]')!
+    return meta.clientWidth - meta.firstElementChild!.getBoundingClientRect().width
+  })
+  expect(spare).toBeLessThanOrEqual(1)
 })
 
 test('keeps every control at 44px on a 390px phone, no sideways scroll', async ({
