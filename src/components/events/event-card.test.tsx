@@ -291,6 +291,14 @@ describe('EventCard — a series', () => {
     }
   })
 
+  it.each([
+    ['nothing next', null, true],
+    ['a next date', '2026-12-09T07:00:00.000Z', false],
+  ])('gives the line the next date’s column with %s', (_, nextStartIso, spans) => {
+    renderCard(seriesTableRow({ nextStartIso }))
+    expect(line().firstElementChild!.classList.contains('xl:col-span-2')).toBe(spans)
+  })
+
   it('counts no variant or end date as another time', () => {
     renderCard(
       seriesTableRow({

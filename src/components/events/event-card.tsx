@@ -306,7 +306,12 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
       }
       meta={
         <>
-          <SeriesPatternLine title={series.title} entry={entry} />
+          <SeriesPatternLine
+            title={series.title}
+            entry={entry}
+            // With nothing next, the line has the next date's column too.
+            className={next === null ? 'xl:col-span-2' : undefined}
+          />
           {next !== null && (
             <p className={NEXT_CLASS} title={next}>
               {shortNext}
