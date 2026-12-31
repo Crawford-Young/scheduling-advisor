@@ -388,15 +388,21 @@ export function SeriesPatternLine({
   const pieces = linePieces(entry)
   const full = [...times, ...(zoneNote === null ? [] : [zoneNote]), ...notes].join(' · ')
   return (
-    <div className={cn('flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm', className)}>
+    <div
+      className={cn(
+        'flex min-w-0 items-center text-xs xl:relative xl:min-h-11 xl:text-sm',
+        className,
+      )}
+    >
       <p className="min-w-0 wrap-anywhere">
-        {/* The name starts with the visible words (label in name). The 44px hit area is the
-            button's own, so the words themselves keep their line's height. */}
+        {/* The name starts with the visible words (label in name). The 44px hit area is laid
+            over the words, which keep their line's height. From xl it is the row's own line:
+            centred on wrapped words it would take presses meant for the row above. */}
         <button
           type="button"
           onClick={entry.openEdit}
           aria-label={`${entry.pattern}: ${title}`}
-          className="focus-visible:ring-ring relative max-w-full cursor-pointer rounded-sm text-left after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 focus-visible:ring-2 focus-visible:outline-none"
+          className="focus-visible:ring-ring relative max-w-full cursor-pointer rounded-sm text-left after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 focus-visible:ring-2 focus-visible:outline-none xl:static xl:after:inset-y-0 xl:after:h-auto xl:after:translate-y-0"
         >
           <span className="underline underline-offset-4">{entry.pattern}</span>
           <span aria-hidden>{TRAILING_DOT}</span>

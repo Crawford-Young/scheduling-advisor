@@ -832,7 +832,7 @@ const PATTERN_ROWS: readonly PatternRow[] = [
 
 /**
  * What is wrong with one entry's line: a part that is cut, outside the entry or over another
- * part, or a line starting with "·". Read from the text's own boxes, whatever elements hold it.
+ * part, a press that another entry takes, or a line starting with "·". Read from the text's own boxes, whatever elements hold it.
  */
 async function lineFaults(row: Locator, parts: readonly string[]): Promise<readonly string[]> {
   return row.evaluate((item, wanted) => {
@@ -872,6 +872,9 @@ async function lineFaults(row: Locator, parts: readonly string[]): Promise<reado
         const style = getComputedStyle(held)
         if (style.overflowX === 'visible') continue
         const box = held.getBoundingClientRect()
+        if (rects.some((rect) => rect.bottom > box.bottom + rect.height / 2)) {
+          faults.push(`"${part}" is cut below`)
+        }
         // An ellipsis takes about one letter's height from the end of a cut box.
         const dots =
           style.textOverflow === 'ellipsis' && held.scrollWidth > held.clientWidth
@@ -908,6 +911,19 @@ async function lineFaults(row: Locator, parts: readonly string[]): Promise<reado
         }
       }
     }
+    // A press on any letter belongs to this entry, not to the one above or below.
+    item.scrollIntoView({ block: 'center', behavior: 'instant' })
+    const taken = new Set<string>()
+    for (const [index, letter] of [...text].entries()) {
+      const rect = letter === ' ' ? undefined : rectsOf(index, index)[0]
+      if (rect === undefined) continue
+      for (const y of [rect.top + 1, rect.bottom - 1]) {
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, y)
+        const owner = hit?.closest('[data-group-rows] > li')
+        if (owner && owner !== item) taken.add(owner.querySelector('h3')!.textContent)
+      }
+    }
+    for (const owner of taken) faults.push(`a press on the line lands in "${owner}"`)
     const glyphs = [...text]
       .map((letter, index) => ({
         letter,
