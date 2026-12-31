@@ -3,7 +3,7 @@ import { db } from '@/db'
 import { eventSeries, events } from '@/db/schema'
 import { titleMatches } from '@/lib/chat/event-target'
 import type { SeriesLabelInput } from '@/lib/pattern-label'
-import { notLinked, seriesNotLinked } from '@/server/google-import/skip-slots'
+import { notImported, seriesNotImported } from '@/server/google-import/links'
 
 // What a Retry of a cut-off Cy reply reads (docs/agents/chat.md): what changed
 // since the question, and whether a write it is about to propose is already
@@ -12,7 +12,9 @@ import { notLinked, seriesNotLinked } from '@/server/google-import/skip-slots'
 //
 // `since` is the question's own `createdAt`; a row stamped at that very instant
 // counts. The time window is the only evidence: no row says that Cy wrote it,
-// so the person's own edit since counts too. Imported rows never do.
+// so the person's own edit since counts too. Rows from Google never do, nor does
+// a merged series that holds one and its sessions: `notImported` and
+// `seriesNotImported` are the test Cy's context block leaves rows out by.
 
 export interface ChangedEvent {
   readonly id: string
@@ -107,8 +109,7 @@ async function changedEventsSince(userId: string, since: Date): Promise<readonly
           isNull(events.seriesId),
           and(lt(events.createdAt, since), lt(eventSeries.createdAt, since)),
         ),
-        notLinked(),
-        seriesNotLinked(),
+        notImported(userId),
       ),
     )
     .orderBy(asc(events.startAt), asc(events.id))
@@ -124,7 +125,11 @@ async function newSeriesSince(userId: string, since: Date): Promise<readonly Cha
     .select(SERIES_COLUMNS)
     .from(eventSeries)
     .where(
-      and(eq(eventSeries.userId, userId), gte(eventSeries.createdAt, since), seriesNotLinked()),
+      and(
+        eq(eventSeries.userId, userId),
+        gte(eventSeries.createdAt, since),
+        seriesNotImported(userId),
+      ),
     )
     .orderBy(asc(eventSeries.createdAt), asc(eventSeries.id))
 }
@@ -160,8 +165,7 @@ export async function savedEventSince(
         eq(events.userId, userId),
         gte(events.createdAt, since),
         eq(events.startAt, wanted.startAt),
-        notLinked(),
-        seriesNotLinked(),
+        notImported(userId),
       ),
     )
     .orderBy(asc(events.createdAt), asc(events.id))
@@ -191,7 +195,7 @@ export async function savedSeriesSince(
         eq(eventSeries.startMinutes, wanted.startMinutes),
         eq(eventSeries.startsAt, wanted.startsAt),
         wanted.dayOfMonth === null ? undefined : eq(eventSeries.dayOfMonth, wanted.dayOfMonth),
-        seriesNotLinked(),
+        seriesNotImported(userId),
       ),
     )
     .orderBy(asc(eventSeries.createdAt), asc(eventSeries.id))

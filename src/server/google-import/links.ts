@@ -224,28 +224,51 @@ export interface ImportedRowIds {
 }
 
 /**
- * Every event and series of `userId` that any import link points at (#429), so
- * Cy's context block can leave them out. Wider than `importedTargets` on
- * purpose: a kept (detached), past, completed or fixed row still holds Google's
- * text, so no state, kind, status or time narrows it. An occurrence usually has
- * no link of its own; it is imported when its series is. A merged series has no
- * link: it counts through its merge records (`mergedImportRows`). A row whose link is
- * gone cannot be told from the person's own (docs/agents/google-import.md,
- * "Cy's context block"). One statement.
+ * THE test of what came from Google (cybond-specs#90), as rows of `event_id`
+ * and `series_id`: every event and series of `userId` that an import link of
+ * any kind or state points at, and what counts through a standing merge
+ * (`mergedImportRows`), whose links name its rows no more. Text that goes to Cy
+ * unasked is chosen by this alone, through `importedRowIds`, `notImported` or
+ * `seriesNotImported`: "no link names this row" is another question, the one
+ * the import's own writes ask.
+ */
+function importedRows(userId: string): SQL {
+  return sql`(select ${googleEventLinks.eventId} as event_id, ${googleEventLinks.seriesId} as series_id
+    from ${googleEventLinks} where ${googleEventLinks.userId} = ${userId}
+    union all
+    select event_id, series_id from ${mergedImportRows(userId)} as merged)`
+}
+
+/** The condition of an `event_series` statement that leaves out the series of `importedRows`. */
+export function seriesNotImported(userId: string): SQL {
+  return sql`not exists (select 1 from ${importedRows(userId)} as imported
+    where imported.series_id = ${eventSeries.id})`
+}
+
+/**
+ * The condition of an `events` statement that leaves out the events of
+ * `importedRows` and every occurrence of its series.
+ */
+export function notImported(userId: string): SQL {
+  return sql`not exists (select 1 from ${importedRows(userId)} as imported
+    where imported.event_id = ${events.id} or imported.series_id = ${events.seriesId})`
+}
+
+/**
+ * The ids of `importedRows` (#429), so Cy's context block can leave them out.
+ * Wider than `importedTargets` on purpose: a kept (detached), past, completed or
+ * fixed row still holds Google's text, so no state, kind, status or time narrows
+ * it. An occurrence usually has no link of its own; it is imported when its
+ * series is. A row whose link is gone cannot be told from the person's own
+ * (docs/agents/google-import.md, "Cy's context block"). One statement.
  */
 export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
   const rows = await db
-    .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
-    .from(googleEventLinks)
-    .where(eq(googleEventLinks.userId, userId))
-    .unionAll(
-      db
-        .select({
-          eventId: sql<string | null>`merged.event_id`,
-          seriesId: sql<string | null>`merged.series_id`,
-        })
-        .from(sql`${mergedImportRows(userId)} as merged`),
-    )
+    .select({
+      eventId: sql<string | null>`imported.event_id`,
+      seriesId: sql<string | null>`imported.series_id`,
+    })
+    .from(sql`${importedRows(userId)} as imported`)
   const eventIds = new Set<string>()
   const seriesIds = new Set<string>()
   for (const { eventId, seriesId } of rows) {

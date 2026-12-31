@@ -265,9 +265,11 @@ describe('importedRowIds', () => {
     const columns = selected(proxy.calls[0]!.sql)
     // Two columns, from the links and from the merge records alike.
     expect(columns).toMatch(/^\(?select [^,]+, [^,]+$/)
-    expect(proxy.calls[0]!.sql).toContain(
-      'union all (select merged.event_id, merged.series_id from',
+    const sql = proxy.calls[0]!.sql.replace(/\s+/g, ' ')
+    expect(sql).toContain(
+      '(select "google_event_links"."event_id" as event_id, "google_event_links"."series_id" as series_id from',
     )
+    expect(sql).toContain('union all select event_id, series_id from')
     expect(columns).not.toMatch(/google_event_id|calendar_id|etag|exdates|ical_uid/)
   })
 

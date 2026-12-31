@@ -47,6 +47,7 @@ import {
 } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import { readChangesSince, savedEventSince, savedSeriesSince } from '@/server/queries/chat-retry'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '90000000-0000-4000-8000-000000000090'
@@ -729,5 +730,69 @@ describe('sharing', () => {
     expect((await upcomingOf(seriesId)).every((row) => row.visibility !== 'friends')).toBe(true)
     await undo(mergeId)
     expect(await shape()).toEqual(before)
+  })
+})
+
+describe('what a Retry reads as changed since the question', () => {
+  const HOUR_MS = 3_600_000
+  const question = (): Date => new Date(Date.now() - HOUR_MS)
+  /** Everything there is was made before the question, and changed since. */
+  const madeBefore = async (): Promise<void> => {
+    const createdAt = new Date(Date.now() - 2 * HOUR_MS)
+    await db.update(events).set({ createdAt }).where(eq(events.userId, OWNER))
+    await db.update(eventSeries).set({ createdAt }).where(eq(eventSeries.userId, OWNER))
+  }
+  const changedTitles = async (): Promise<Set<string>> => {
+    const { events: changed, series } = await readChangesSince(OWNER, question())
+    return new Set([...changed, ...series].map(({ title }) => title))
+  }
+  const monthly = item(
+    { id: 'bills0001', summary: 'Bills', recurrence: ['RRULE:FREQ=MONTHLY'] },
+    at(3),
+  )
+  const monthlyId = async (): Promise<string> =>
+    (await standing()).series.find(({ title }) => title === 'Bills')!.id
+
+  it('leaves out each session of a merge that holds one from Google, at any depth', async () => {
+    await sync([...LISTED, monthly])
+    const alone = await ownSeries('Alone')
+    const first = await merge(google, await monthlyId(), own)
+    await madeBefore()
+    expect(await changedTitles()).toEqual(new Set(['Alone']))
+    await merge(first.seriesId, await ownSeries('Other'))
+    await madeBefore()
+    expect(await changedTitles()).toEqual(new Set(['Alone']))
+    expect((await upcomingOf(alone)).length).toBeGreaterThan(0)
+  })
+
+  it('leaves out a merged series made since, and lists the person own series it took in', async () => {
+    await merge(google, own)
+    expect(await changedTitles()).toEqual(new Set(['Stretch']))
+  })
+
+  it('finds no saved copy in it, and still finds the person own', async () => {
+    const alone = await ownSeries('Alone')
+    const { seriesId } = await merge(google, own)
+    await db
+      .update(eventSeries)
+      .set({ startsAt: at(-1) })
+      .where(eq(eventSeries.userId, OWNER))
+    const { rows, series } = await standing()
+    const savedSession = ({ title, startAt }: (typeof rows)[number]) =>
+      savedEventSince(OWNER, question(), { title, startAt: startAt! })
+    const savedRule = (id: string) => {
+      const row = series.find((each) => each.id === id)!
+      return savedSeriesSince(OWNER, question(), {
+        ...row,
+        startsAt: row.startsAt!,
+        dayOfMonth: null,
+      })
+    }
+    const inMerge = rows.filter((row) => row.seriesId === seriesId)
+    expect(inMerge.length).toBeGreaterThan(0)
+    for (const row of inMerge) expect(await savedSession(row)).toBeNull()
+    expect(await savedRule(seriesId)).toBeNull()
+    expect(await savedSession(rows.find((row) => row.seriesId === alone)!)).not.toBeNull()
+    expect((await savedRule(alone))?.id).toBe(alone)
   })
 })

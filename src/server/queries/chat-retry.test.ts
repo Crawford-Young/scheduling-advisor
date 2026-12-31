@@ -21,9 +21,9 @@ const chain = vi.hoisted(() => {
   return { answers, where, select: () => query }
 })
 vi.mock('@/db', () => ({ db: { select: chain.select } }))
-vi.mock('@/server/google-import/skip-slots', () => ({
-  notLinked: () => sql.raw('event_not_linked'),
-  seriesNotLinked: () => sql.raw('series_not_linked'),
+vi.mock('@/server/google-import/links', () => ({
+  notImported: (userId: string) => sql`event_not_imported(${userId})`,
+  seriesNotImported: (userId: string) => sql`series_not_imported(${userId})`,
 }))
 
 import { eventUpdatedAt, readChangesSince, savedEventSince, savedSeriesSince } from './chat-retry'
@@ -52,10 +52,9 @@ describe('readChangesSince', () => {
 
     const [events, series] = conditions()
     expect(events!.sql).toContain('"events"."user_id" = $1')
-    expect(events!.sql).toContain('event_not_linked')
-    expect(events!.sql).toContain('series_not_linked')
+    expect(events!.sql).toContain('event_not_imported')
     expect(series!.sql).toContain('"event_series"."user_id" = $1')
-    expect(series!.sql).toContain('series_not_linked')
+    expect(series!.sql).toContain('series_not_imported')
     for (const condition of [events!, series!]) {
       expect(condition.params[0]).toBe(OWNER)
     }
@@ -93,8 +92,7 @@ describe('savedEventSince', () => {
     )
     const [condition] = conditions()
     expect(condition!.sql).toContain('"events"."user_id" = $1')
-    expect(condition!.sql).toContain('event_not_linked')
-    expect(condition!.sql).toContain('series_not_linked')
+    expect(condition!.sql).toContain('event_not_imported')
   })
 
   it('answers null when no title matches', async () => {
@@ -120,7 +118,7 @@ describe('savedSeriesSince', () => {
 
     expect(await savedSeriesSince(OWNER, SINCE, daily)).toEqual(row)
     expect(conditions()[0]!.sql).toContain('"event_series"."user_id" = $1')
-    expect(conditions()[0]!.sql).toContain('series_not_linked')
+    expect(conditions()[0]!.sql).toContain('series_not_imported')
   })
 
   it('matches the day of the month only when the pattern has one', async () => {
