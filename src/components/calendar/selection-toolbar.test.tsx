@@ -85,6 +85,9 @@ vi.mock('@/lib/ui', async (importOriginal) => {
         <button type="button" onClick={() => onValueChange(new Date(2026, 0, 6, 18))}>
           pick-tue-6
         </button>
+        <button type="button" onClick={() => onValueChange(new Date(2026, 2, 8))}>
+          pick-sun-8-mar
+        </button>
         <button type="button" onClick={() => onValueChange(undefined)}>
           pick-none
         </button>
@@ -162,7 +165,10 @@ beforeEach(() => {
   toastErrorMock.mockReset()
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllEnvs()
+})
 
 describe('SelectionToolbar', () => {
   it('counts the selection and keeps every control at 44px', async () => {
@@ -209,6 +215,31 @@ describe('SelectionToolbar', () => {
       expect(confirmFixed).not.toHaveBeenCalled()
       expect(ctx.clear).toHaveBeenCalledTimes(1)
       expectNoLibraryFanOut(ctx)
+    })
+
+    it('keeps the length of an event whose hour the clocks skip on the new day', async () => {
+      // New York skips 2:00-3:00 on Sun 8 Mar 2026.
+      vi.stubEnv('TZ', 'America/New_York')
+      const early = {
+        ...RUN,
+        start: new Date(2026, 2, 7, 2).toISOString(),
+        end: new Date(2026, 2, 7, 3).toISOString(),
+      }
+      const user = userEvent.setup()
+      const { onChanged } = setup({ events: [early] })
+      await user.click(screen.getByRole('button', { name: 'pick-sun-8-mar' }))
+
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          {
+            id: 'a',
+            startAt: '2026-03-08T07:00:00.000Z',
+            endAt: '2026-03-08T08:00:00.000Z',
+            timeSeen: seen(early),
+          },
+        ],
+      })
     })
 
     it('does nothing when the picked day is the earliest day, or nothing is picked', async () => {
