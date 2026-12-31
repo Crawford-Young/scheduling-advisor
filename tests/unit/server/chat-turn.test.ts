@@ -26,7 +26,15 @@ vi.mock('@/db', () => {
   const from = (table: Table) => {
     const name = getTableName(table)
     const query: Row = {}
-    for (const step of ['innerJoin', 'leftJoin', 'orderBy', 'limit', 'groupBy', 'offset']) {
+    for (const step of [
+      'innerJoin',
+      'leftJoin',
+      'unionAll',
+      'orderBy',
+      'limit',
+      'groupBy',
+      'offset',
+    ]) {
       query[step] = () => query
     }
     query.where = (condition: unknown) => {
