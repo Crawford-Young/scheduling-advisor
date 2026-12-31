@@ -37,12 +37,7 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
-import { formatSeriesTiming } from '@/lib/pattern-label'
-import {
-  describeSeriesPattern,
-  formatSeriesDayLine,
-  seriesRowWords,
-} from '@/lib/series-pattern-words'
+import { formatSeriesDayLine, seriesRowWords } from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
@@ -203,8 +198,9 @@ function whenLine({ series, zoneNote }: MergeCandidate, use24h: boolean): string
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
   return [
-    words?.days ?? describeSeriesPattern(series),
-    ...(words?.pieces ?? [formatSeriesTiming(dated, use24h)]),
+    words.days,
+    ...words.times,
+    ...words.notes,
     ...(zoneNote === null ? [] : [zoneNote]),
   ].join(' · ')
 }

@@ -18,8 +18,7 @@ import {
 import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
 import { startShownIn } from '@/lib/all-day-span'
-import { formatSeriesTiming } from '@/lib/pattern-label'
-import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
+import { seriesRowWords } from '@/lib/series-pattern-words'
 import { ALL_DAY_LABEL } from '@/lib/session-plan-format'
 import { cn } from '@/lib/utils'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
@@ -173,10 +172,12 @@ export interface SeriesEntry extends EntryActions {
   readonly toggleTracked: (next: boolean) => void
   /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
-  /** Time, length and end after the words (`formatSeriesTiming`). */
-  readonly timing: string
-  /** Listed under the words in place of `timing` (`seriesRowWords`); empty for a one-line row. */
-  readonly pieces: readonly string[]
+  /** Each time of the day with its length (`seriesRowWords`). */
+  readonly times: readonly string[]
+  /** The clock the times are on, when that is not the viewer's. */
+  readonly zoneNote: string | null
+  /** The variant count and the end date. */
+  readonly notes: readonly string[]
   /** The delete question is waiting for what it says of the series. */
   readonly isCheckingDelete: boolean
 }
@@ -201,15 +202,15 @@ export function useSeriesEntry(
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
-  const timing = formatSeriesTiming(dated, use24h)
   return {
     tracked,
     toggleTracked,
     isPending,
     isCheckingDelete,
-    pattern: words?.days ?? describeSeriesPattern(series),
-    timing: zoneNote === null ? timing : `${timing} · ${zoneNote}`,
-    pieces: words === null ? [] : [...words.pieces, ...(zoneNote === null ? [] : [zoneNote])],
+    pattern: words.days,
+    times: words.times,
+    zoneNote,
+    notes: words.notes,
     openEdit,
     openDelete,
     dialogs,
@@ -336,18 +337,24 @@ interface SeriesPatternLineProps {
 }
 
 /**
- * "Every weekday · 9:00 AM · 30m" on one line, cut with an ellipsis; a series with
- * several times or variants names the first of its `pieces` and counts the others, which
- * the expander lists. The words open the series in place, as the row's Edit does (a link to
- * `/events?edit=` would drop the list's search, filters and scroll). The name adds the
- * title, so two rows that repeat alike name different buttons.
+ * "Every weekday · 9:00 AM · 30m" on one line: the days, the first time and its length, "+N more"
+ * for the other times, the zone note, the variant count and the end date. "+N more" is never cut,
+ * and a zone note goes to a second line before anything is cut away from it; the tail ends in an
+ * ellipsis. A screen reader gets every time in full instead. The words open the series in
+ * place, as the row's Edit does (a link to `/events?edit=` would drop the list's search, filters
+ * and scroll). The name adds the title, so two rows that repeat alike name different buttons.
  */
 export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): React.JSX.Element {
-  const [firstPiece, ...otherPieces] = entry.pieces
-  const rest = firstPiece === undefined ? entry.timing : entry.pieces.join(' · ')
-  const shown = otherPieces.length > 0 ? `${firstPiece} · +${otherPieces.length} more` : rest
+  const { times, zoneNote, notes } = entry
+  const [firstTime, ...otherTimes] = times
+  const full = [...times, ...(zoneNote === null ? [] : [zoneNote]), ...notes].join(' · ')
   return (
-    <div className="flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm">
+    <div
+      className={cn(
+        'flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm',
+        zoneNote !== null && 'flex-wrap',
+      )}
+    >
       {/* The name starts with the visible words (label in name). The 44px hit area is the
           button's own, so the words themselves keep their line's height. */}
       <button
@@ -358,9 +365,17 @@ export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): Rea
       >
         <span className="block truncate">{entry.pattern}</span>
       </button>
-      <span className="min-w-0 truncate whitespace-pre" title={`${entry.pattern} · ${rest}`}>
-        {` · ${shown}`}
+      <span aria-hidden className="contents" title={`${entry.pattern} · ${full}`}>
+        <span className="min-w-0 truncate whitespace-pre">{` · ${firstTime}`}</span>
+        {otherTimes.length > 0 && (
+          <span className="shrink-0 whitespace-pre">{` · +${otherTimes.length} more`}</span>
+        )}
+        {zoneNote !== null && <span className="shrink-0 whitespace-pre">{` · ${zoneNote}`}</span>}
+        {notes.length > 0 && (
+          <span className="min-w-0 truncate whitespace-pre">{` · ${notes.join(' · ')}`}</span>
+        )}
       </span>
+      <span className="sr-only">{` · ${full}`}</span>
     </div>
   )
 }

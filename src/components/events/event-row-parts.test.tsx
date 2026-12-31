@@ -64,8 +64,9 @@ const SERIES_ENTRY: SeriesEntry = {
   ...ENTRY_BASE,
   isCheckingDelete: false,
   pattern: 'Every weekday',
-  timing: '9:00 AM',
-  pieces: [],
+  times: ['9:00 AM'],
+  zoneNote: null,
+  notes: [],
 }
 const ONE_OFF_ENTRY: OneOffEntry = {
   id: 'e1',

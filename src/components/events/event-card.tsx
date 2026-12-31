@@ -179,12 +179,16 @@ interface SeriesDetailsProps {
 /** What the slim line has no room for, above the series' own events. */
 function SeriesDetails({ row, entry, next }: SeriesDetailsProps): React.JSX.Element {
   const { series } = row
+  const listed = entry.times.length > 1 || (series.dayVariants?.length ?? 0) > 0
+  const pieces = listed
+    ? [...entry.times, ...entry.notes, ...(entry.zoneNote === null ? [] : [entry.zoneNote])]
+    : []
   return (
     <div className="space-y-2">
       <p className="text-sm font-medium wrap-anywhere">{series.title}</p>
-      {entry.pieces.length > 0 && (
+      {pieces.length > 0 && (
         <ul className="text-muted-foreground text-sm wrap-anywhere">
-          {entry.pieces.map((piece) => (
+          {pieces.map((piece) => (
             <li key={piece}>{piece}</li>
           ))}
         </ul>

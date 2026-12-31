@@ -107,6 +107,13 @@ function line(): HTMLElement {
   return card().querySelector('[data-part="meta"]')!
 }
 
+/** The pattern line as it is seen: without what only a screen reader gets. */
+function visibleLine(): string {
+  const shown = line().firstElementChild!.cloneNode(true) as HTMLElement
+  shown.querySelector('.sr-only')!.remove()
+  return shown.textContent ?? ''
+}
+
 afterEach(() => {
   vi.useRealTimers()
 })
@@ -230,7 +237,7 @@ describe('EventCard — a series', () => {
 
   it('names the clock its times are on when that is not the viewer’s', () => {
     renderCard(seriesTableRow({ zoneNote: 'Los Angeles time' }))
-    expect(line()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
+    expect(visibleLine()).toBe('Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
   })
 
   it('names that clock last under a series that lists several times', () => {
@@ -247,9 +254,10 @@ describe('EventCard — a series', () => {
   })
 
   // sa#1173: several times or per-day variants read as short separate pieces.
-  it('names the first time and counts the rest on the line, and lists them all when opened', () => {
+  it('counts only the other times on the line, and lists everything when opened', () => {
     renderOpen(
       seriesTableRow({
+        zoneNote: 'Los Angeles time',
         series: seriesActionsRow({
           slots: [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }],
           dayVariants: [{ weekday: 3, title: 'Drills' }],
@@ -257,11 +265,37 @@ describe('EventCard — a series', () => {
         }),
       }),
     )
-    const all = '7:00 AM · 30m · 6:00 PM · 45m (Mon) · 1 variant · ends 8/1/2026'
-    expect(line()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · +3 more')
-    expect(within(line()).getByTitle(`Mon, Wed, Fri · ${all}`)).toBeInTheDocument()
+    const tail = 'Los Angeles time · 1 variant · ends 8/1/2026'
+    expect(visibleLine()).toBe(`Mon, Wed, Fri · 7:00 AM · 30m · +1 more · ${tail}`)
+    // Never cut: outside any cut part of the line.
+    const more = within(line()).getByText('· +1 more')
+    expect(more).toHaveClass('shrink-0')
+    expect(more.closest('.truncate')).toBeNull()
+    expect(within(line()).getByText('· Los Angeles time')).toHaveClass('shrink-0')
+    // A screen reader hears every time, not the count.
+    const spoken = line().querySelector('span.sr-only')!
+    expect(spoken.textContent).toBe(` · 7:00 AM · 30m · 6:00 PM · 45m (Mon) · ${tail}`)
     const pieces = [...card().querySelectorAll('li')].map((item) => item.textContent)
-    expect(pieces).toEqual(['7:00 AM · 30m', '6:00 PM · 45m (Mon)', '1 variant', 'ends 8/1/2026'])
+    expect(pieces).toEqual([
+      '7:00 AM · 30m',
+      '6:00 PM · 45m (Mon)',
+      '1 variant',
+      'ends 8/1/2026',
+      'Los Angeles time',
+    ])
+  })
+
+  it('counts no variant or end date as another time', () => {
+    renderCard(
+      seriesTableRow({
+        series: seriesActionsRow({
+          dayVariants: [{ weekday: 3, title: 'Drills' }],
+          until: '2026-08-01T12:00:00.000Z',
+        }),
+      }),
+    )
+    expect(visibleLine()).toBe('Mon, Wed, Fri · 7:00 AM · 30m · 1 variant · ends 8/1/2026')
+    expect(line()).not.toHaveTextContent('more')
   })
 
   it('keeps a series with one time and no variants on one line, with no list', () => {
