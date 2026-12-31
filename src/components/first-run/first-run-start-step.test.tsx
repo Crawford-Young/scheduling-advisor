@@ -117,7 +117,7 @@ function renderStep(props: Partial<FirstRunStartStepProps> = {}) {
 }
 
 async function openSuggestion(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(screen.getByRole('button', { name: /Add a habit/ }))
+  await user.click(screen.getByRole('button', { name: /Add something that repeats/ }))
   await user.click(screen.getByRole('button', { name }))
   return screen.getByRole('dialog', { name: 'event-form' })
 }
@@ -138,20 +138,20 @@ afterEach(() => {
 })
 
 describe('FirstRunStartStep: add a habit', () => {
-  it('reveals the suggestions only after Add a habit is pressed', async () => {
+  it('reveals the suggestions only after Add something that repeats is pressed', async () => {
     const { user } = renderStep()
-    const toggle = screen.getByRole('button', { name: /Add a habit/ })
+    const toggle = screen.getByRole('button', { name: /Add something that repeats/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByRole('group', { name: 'Habit suggestions' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Suggestions' })).not.toBeInTheDocument()
     await user.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    const group = screen.getByRole('group', { name: 'Habit suggestions' })
+    const group = screen.getByRole('group', { name: 'Suggestions' })
     for (const name of ['Workout', 'Read', 'Walk', 'Meditate', 'Stretch', 'Something else']) {
       expect(screen.getByRole('button', { name })).toBeInTheDocument()
     }
     expect(group).toBeVisible()
     await user.click(toggle)
-    expect(screen.queryByRole('group', { name: 'Habit suggestions' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Suggestions' })).not.toBeInTheDocument()
   })
 
   it.each(['Workout', 'Read', 'Walk', 'Meditate', 'Stretch'])(
@@ -207,7 +207,7 @@ describe('FirstRunStartStep: add a habit', () => {
     await openSuggestion(user, 'Read')
     await user.click(screen.getByRole('button', { name: 'submit series' }))
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not create the habit. Try again.'),
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not create the event. Try again.'),
     )
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
     expect(finishMock).not.toHaveBeenCalled()
@@ -338,7 +338,7 @@ describe('FirstRunStartStep: connect Google Calendar', () => {
     expect(
       screen.queryByRole('button', { name: /Connect Google Calendar/ }),
     ).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Add a habit/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Add something that repeats/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
   })
 })
@@ -401,7 +401,7 @@ describe('FirstRunStartStep: no tokens', () => {
     expect(screen.getByRole('button', { name: /Add your first event/ })).toHaveTextContent(
       'Add your first eventPut something on your calendar.',
     )
-    expect(screen.getByRole('button', { name: /Add a habit/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Add something that repeats/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Connect Google Calendar/ })).toBeInTheDocument()
   })
 
@@ -467,7 +467,7 @@ describe('FirstRunStartStep: the signup deal (cybond-specs#21)', () => {
 describe('FirstRunStartStep accessibility', () => {
   it('has no axe violations with the suggestions open', async () => {
     const { user, container } = renderStep()
-    await user.click(screen.getByRole('button', { name: /Add a habit/ }))
+    await user.click(screen.getByRole('button', { name: /Add something that repeats/ }))
     expect(await axe(container)).toHaveNoViolations()
   })
 })

@@ -754,9 +754,9 @@ describe('timezone correctness — local wall-clock round-trip', () => {
       })
     })
 
-    // #624: each "Repeat on…" copy keeps the typed time on its own day, so a copy
+    // #624: each "Copy to other days" copy keeps the typed time on its own day, so a copy
     // that lands on the change day (Sunday 2026-03-08) would move an hour later.
-    describe('a "Repeat on…" copy on the change day (#624)', () => {
+    describe('a "Copy to other days" copy on the change day (#624)', () => {
       const SUNDAY_GAP_ERROR = "This time doesn't exist on Sunday."
       // Monday 2026-03-09 02:30–03:00 EDT: exists on Monday, not on Sunday.
       const MONDAY = { startAt: '2026-03-09T06:30:00.000Z', endAt: '2026-03-09T07:00:00.000Z' }
@@ -807,9 +807,9 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         expect(onSubmit).not.toHaveBeenCalled()
       })
 
-      it('points the Repeat on group at the error too', async () => {
+      it('points the copy days group at the error too', async () => {
         const user = renderRepeatOn(MONDAY)
-        const group = screen.getByRole('group', { name: 'Repeat on' })
+        const group = screen.getByRole('group', { name: 'Copy to other days' })
         expect(group.getAttribute('aria-describedby')).not.toContain(' ')
         await user.click(screen.getByRole('button', { name: 'Sunday' }))
         const error = screen.getByText(SUNDAY_GAP_ERROR)
@@ -928,7 +928,7 @@ describe('timezone correctness — local wall-clock round-trip', () => {
         expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
           'Fix the time to save.',
         )
-        const group = screen.getByRole('group', { name: 'Repeat on' })
+        const group = screen.getByRole('group', { name: 'Copy to other days' })
         expect(group.getAttribute('aria-describedby')).not.toContain(' ')
       })
     })
@@ -1508,7 +1508,7 @@ describe('showRecurrence prop', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// "Repeat on…" (cybond-specs#19) — the touch stand-in for Shift+drag across days
+// "Copy to other days" (cybond-specs#19) — the touch stand-in for Shift+drag across days
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('showRepeatOn prop (cybond-specs#19)', () => {
@@ -1518,7 +1518,7 @@ describe('showRepeatOn prop (cybond-specs#19)', () => {
   const createValues = { title: 'Stretch', startAt: START.toISOString(), endAt: END.toISOString() }
 
   function repeatOnGroup(): HTMLElement | null {
-    return screen.queryByRole('group', { name: 'Repeat on' })
+    return screen.queryByRole('group', { name: 'Copy to other days' })
   }
 
   it('is absent without showRepeatOn', () => {
@@ -1650,10 +1650,76 @@ describe('showRepeatOn prop (cybond-specs#19)', () => {
     expect('repeatOn' in payload).toBe(false)
     expect(payload.recurrence).toMatchObject({ freq: 'daily' })
   })
+  // cybond-specs#87: days pressed before "Weekly" are the days of the week meant.
+  describe('days pressed, then Weekly', () => {
+    function renderCreate(onSubmit: (values: EventFormValues) => void = vi.fn()): void {
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            showRepeatOn: true,
+            onSubmit,
+            initialValues: createValues,
+          })}
+        />,
+      )
+    }
+
+    function pressedDays(): (string | null)[] {
+      return within(screen.getByRole('group', { name: 'Repeat days' }))
+        .getAllByRole('button', { pressed: true })
+        .map((button) => button.getAttribute('aria-label') ?? button.textContent)
+    }
+
+    it("carries the copy days, with the date's own, to the weekly days", async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      renderCreate(onSubmit)
+      await user.click(screen.getByRole('button', { name: 'Friday' }))
+      await user.click(screen.getByRole('button', { name: 'Monday' }))
+
+      await selectComboboxOption(user, 'Repeat', 'Weekly')
+      await user.click(screen.getByRole('button', { name: /save/i }))
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+      expect(payload.recurrence).toMatchObject({ freq: 'weekly', weekdays: [1, 3, 5] })
+      expect('repeatOn' in payload).toBe(false)
+    })
+
+    it('brings the copy days back as they were on "Does not repeat"', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      renderCreate(onSubmit)
+      await user.click(screen.getByRole('button', { name: 'Friday' }))
+      await selectComboboxOption(user, 'Repeat', 'Weekly')
+      await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+      await user.click(screen.getByRole('button', { name: /save/i }))
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      expect((onSubmit.mock.calls[0]![0] as EventFormValues).repeatOn).toEqual([5])
+    })
+
+    it('leaves weekly days the person has set, however Repeat is switched', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      renderCreate(onSubmit)
+      await selectComboboxOption(user, 'Repeat', 'Weekly')
+      const days = screen.getByRole('group', { name: 'Repeat days' })
+      await user.click(within(days).getAllByRole('button')[6]!)
+      const chosen = pressedDays()
+
+      await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+      await user.click(screen.getByRole('button', { name: 'Monday' }))
+      await selectComboboxOption(user, 'Repeat', 'Weekly')
+
+      expect(pressedDays()).toEqual(chosen)
+    })
+  })
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Habit tracking — "Track as a habit" + "Weekly target", create mode by default
+// Habit tracking — "Track this series" + "Weekly target", create mode by default
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('habit tracking', () => {
@@ -1691,15 +1757,15 @@ describe('habit tracking', () => {
   it('offers a one-off an off "Track this event" switch, with no weekly target', () => {
     render(<EventFormDialog {...createProps()} />)
     expect(screen.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
-    expect(screen.queryByRole('switch', { name: 'Track as a habit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Track this series' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
   })
 
-  it('turns tracking on with Repeat, as "Track as a habit" with its weekly target', async () => {
+  it('turns tracking on with Repeat, as "Track this series" with its weekly target', async () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps()} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     expect(screen.getByLabelText('Weekly target')).toHaveValue(7)
   })
 
@@ -1721,10 +1787,10 @@ describe('habit tracking', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    await user.click(screen.getByRole('switch', { name: 'Track this series' }))
     await selectComboboxOption(user, 'Repeat', 'Does not repeat')
     await selectComboboxOption(user, 'Repeat', 'Weekly')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Track this series' })).not.toBeChecked()
 
     const payload = await save(onSubmit)
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
@@ -1743,7 +1809,7 @@ describe('habit tracking', () => {
 
     // Repeat on: the switch stays on, now as a habit with its target.
     await selectComboboxOption(user, 'Repeat', 'Weekly')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
   })
 
@@ -1761,13 +1827,14 @@ describe('habit tracking', () => {
     expect(payload).toMatchObject({ tracked: true, weeklyTarget: null })
   })
 
-  it('describes a new habit as a repeating event with a weekly target', () => {
+  it('titles a seeded tracked series "New event", as any other new one', () => {
     render(
       <EventFormDialog
         {...createProps({ initialValues: { startAt: START_AT, endAt: END_AT, tracked: true } })}
       />,
     )
-    expect(screen.getByText('A repeating event with a weekly target.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'New event' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription('Create an event.')
   })
 
   it('submits a one-off seeded tracked as tracked, with no weekly target', async () => {
@@ -1805,7 +1872,7 @@ describe('habit tracking', () => {
       />,
     )
     await selectComboboxOption(user, 'Repeat', 'Weekly')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Track this series' })).not.toBeChecked()
     expect(await save(onSubmit)).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
@@ -1854,7 +1921,7 @@ describe('habit tracking', () => {
     expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
   })
 
-  it('seeds tracking on with weekly recurrence and titles the dialog "New habit"', async () => {
+  it('seeds tracking on with weekly recurrence and keeps the title "New event"', async () => {
     const onSubmit = vi.fn()
     render(
       <EventFormDialog
@@ -1870,8 +1937,9 @@ describe('habit tracking', () => {
         })}
       />,
     )
-    expect(screen.getByRole('heading', { name: 'New habit' })).toBeInTheDocument()
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(screen.getByRole('heading', { name: 'New event' })).toBeInTheDocument()
+    expect(screen.getByText('Create an event.')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
 
     const payload = await save(onSubmit)
@@ -1885,7 +1953,7 @@ describe('habit tracking', () => {
   it('hides tracking in edit mode and omits both keys from the payload', async () => {
     const onSubmit = vi.fn()
     render(<EventFormDialog {...createProps({ onSubmit, mode: 'edit' })} />)
-    expect(screen.queryByRole('switch', { name: 'Track as a habit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Track this series' })).not.toBeInTheDocument()
     const payload = await save(onSubmit)
     expect('tracked' in payload).toBe(false)
     expect('weeklyTarget' in payload).toBe(false)
@@ -1944,7 +2012,7 @@ describe('habit tracking', () => {
         })}
       />,
     )
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    await user.click(screen.getByRole('switch', { name: 'Track this series' }))
     const payload = await save(onSubmit)
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
   })
@@ -3182,7 +3250,7 @@ describe('fixed switch', () => {
       expect(labelledText(screen.getByRole('switch', { name: 'All day' }))).toBe('All day')
     })
 
-    it('names the Track as a habit switch by aria-labelledby on its visible label', () => {
+    it('names the Track this series switch by aria-labelledby on its visible label', () => {
       render(
         <EventFormDialog
           {...makeProps({
@@ -3191,8 +3259,8 @@ describe('fixed switch', () => {
           })}
         />,
       )
-      const tracked = screen.getByRole('switch', { name: 'Track as a habit' })
-      expect(labelledText(tracked)).toBe('Track as a habit')
+      const tracked = screen.getByRole('switch', { name: 'Track this series' })
+      expect(labelledText(tracked)).toBe('Track this series')
     })
 
     it('names the one-off Track this event switch by its visible label', () => {
@@ -3400,7 +3468,7 @@ describe('fixed switch', () => {
       expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
     })
 
-    it('shows a Repeat on gap day inline, and every id the group names resolves (#624)', async () => {
+    it('shows a copy days gap day inline, and every id the group names resolves (#624)', async () => {
       process.env['TZ'] = 'America/New_York'
       const user = userEvent.setup()
       render(
@@ -3422,7 +3490,7 @@ describe('fixed switch', () => {
       const error = screen.getByText("This time doesn't exist on Sunday.")
       expectDescribedBy(error)
       const ids = screen
-        .getByRole('group', { name: 'Repeat on' })
+        .getByRole('group', { name: 'Copy to other days' })
         .getAttribute('aria-describedby')!
         .split(' ')
       expect(ids).toContain(error.id)
@@ -3637,7 +3705,7 @@ describe('remind me', () => {
     render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
     await selectComboboxOption(user, 'Repeat', 'Daily')
     await selectComboboxOption(user, 'Remind me', '30 min before')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    await user.click(screen.getByRole('switch', { name: 'Track this series' }))
     expect(remindSelect()).not.toBeInTheDocument()
     expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
   })
@@ -3655,7 +3723,7 @@ describe('remind me', () => {
       />,
     )
     await selectComboboxOption(user, 'Remind me', '30 min before')
-    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    await user.click(screen.getByRole('switch', { name: 'Track this series' }))
     expect(remindSelect()).not.toBeInTheDocument()
     expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
   })

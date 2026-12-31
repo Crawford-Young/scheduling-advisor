@@ -24,7 +24,7 @@ import {
 } from '../support/e2e-config'
 
 // The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
-// phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
+// phone's one-row header and the one "+" Add button (company-ops#31 track 1b).
 // Happy-dom has no layout, media queries, contrast or touch, so widths, tap
 // targets, axe, the title's date picker and the library's swipe are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
@@ -610,19 +610,13 @@ test.describe('at 375px', () => {
     })
   }
 
-  test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
+  test('the Add button opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
     const add = page.getByRole('button', { name: 'Add', exact: true })
     await expectTapTarget(add, 'Add')
 
     await add.focus()
-    await page.keyboard.press('Enter')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(page.getByRole('menuitem', { name: 'Habit' })).toBeFocused()
-    await page.keyboard.press('ArrowUp')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
     await page.keyboard.press('Enter')
 
     await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
@@ -633,8 +627,6 @@ test.describe('at 375px', () => {
     await openView(page, '3day')
     const add = page.getByRole('button', { name: 'Add', exact: true })
     await add.focus()
-    await page.keyboard.press('Enter')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
     await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await expect(dialog).toBeVisible()

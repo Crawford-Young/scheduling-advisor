@@ -5,7 +5,7 @@ import { axe } from 'jest-axe'
 import { RepeatOnDays } from './repeat-on-days'
 
 // cybond-specs#19: phones have no Shift+drag, so the create form offers
-// "Repeat on…": one toggle per weekday, the event's own day pressed and
+// "Copy to other days": one toggle per weekday, the event's own day pressed and
 // disabled (it is always created), every other day adds a one-off copy.
 
 afterEach(cleanup)
@@ -15,7 +15,7 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
 describe('RepeatOnDays', () => {
   it('renders a named group of seven day toggles in Sunday-first order', () => {
     render(<RepeatOnDays ownDay={2} value={[]} onChange={vi.fn()} />)
-    const group = screen.getByRole('group', { name: 'Repeat on' })
+    const group = screen.getByRole('group', { name: 'Copy to other days' })
     const buttons = Array.from(group.querySelectorAll('button'))
     expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual(DAY_NAMES)
   })
@@ -49,17 +49,17 @@ describe('RepeatOnDays', () => {
 
   it('uses 44px toggles in a wrapping row (fits a 375px phone)', () => {
     render(<RepeatOnDays ownDay={0} value={[]} onChange={vi.fn()} />)
-    const group = screen.getByRole('group', { name: 'Repeat on' })
+    const group = screen.getByRole('group', { name: 'Copy to other days' })
     expect(group.querySelector('[data-testid="repeat-on-days"]')).toHaveClass('flex-wrap')
     for (const button of group.querySelectorAll('button')) {
       expect(button).toHaveClass('size-11')
     }
   })
 
-  it('describes what a picked day does', () => {
+  it('says the copies are one-time, and where a weekly repeat is set', () => {
     render(<RepeatOnDays ownDay={0} value={[]} onChange={vi.fn()} />)
-    expect(screen.getByRole('group', { name: 'Repeat on' })).toHaveAccessibleDescription(
-      'Each day you pick gets its own copy this week.',
+    expect(screen.getByRole('group', { name: 'Copy to other days' })).toHaveAccessibleDescription(
+      'One-time copies, this week only. For every week, set Repeat to Weekly.',
     )
   })
 
@@ -70,8 +70,8 @@ describe('RepeatOnDays', () => {
         <p id="gap-error">Not on Monday.</p>
       </>,
     )
-    expect(screen.getByRole('group', { name: 'Repeat on' })).toHaveAccessibleDescription(
-      'Each day you pick gets its own copy this week. Not on Monday.',
+    expect(screen.getByRole('group', { name: 'Copy to other days' })).toHaveAccessibleDescription(
+      'One-time copies, this week only. For every week, set Repeat to Weekly. Not on Monday.',
     )
   })
 

@@ -343,7 +343,7 @@ describe('FirstRun step 2: awake hours', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     await changeWake(user)
     await user.click(screen.getByRole('button', { name: 'Next' }))
-    await user.click(await screen.findByRole('button', { name: /Add a habit/ }))
+    await user.click(await screen.findByRole('button', { name: /Add something that repeats/ }))
     await user.click(screen.getByRole('button', { name: 'Read' }))
 
     // Up at 06:30, so the first full hour is 07:00 the next day.

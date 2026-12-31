@@ -25,7 +25,7 @@ export interface RepeatOnDaysProps {
 }
 
 /**
- * "Repeat on…" (cybond-specs#19): the touch stand-in for Shift+drag across
+ * "Copy to other days" (cybond-specs#19): the touch stand-in for Shift+drag across
  * days. Each picked weekday of the event's Sunday-first week gets its own
  * one-off copy at the same time (`toRepeatOnCreateInputs`); nothing repeats.
  * 44px toggles in a wrapping row, so all seven fit a 375px phone.
@@ -52,7 +52,7 @@ export function RepeatOnDays({
       className="flex flex-col gap-1.5"
     >
       <span id={labelId} className="text-sm leading-none font-medium">
-        Repeat on
+        Copy to other days
       </span>
       <div data-testid="repeat-on-days" className="flex flex-wrap gap-1">
         {WEEKDAYS.map((day) => {
@@ -79,7 +79,7 @@ export function RepeatOnDays({
         })}
       </div>
       <p id={hintId} className="text-muted-foreground text-xs">
-        Each day you pick gets its own copy this week.
+        One-time copies, this week only. For every week, set Repeat to Weekly.
       </p>
     </div>
   )

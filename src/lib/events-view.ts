@@ -146,3 +146,12 @@ export function hasActiveFilters(view: EventsView): boolean {
     view.tracking !== DEFAULT_EVENTS_VIEW.tracking
   )
 }
+
+/**
+ * The search that lists `title`: trimmed and cut as the address keeps it, never
+ * through the middle of a character, so it is still a part of the title.
+ */
+export function searchFor(title: string): string {
+  const cut = title.trim().slice(0, MAX_EVENTS_SEARCH_LENGTH)
+  return cut.replace(/[\uD800-\uDBFF]$/, '').trim()
+}

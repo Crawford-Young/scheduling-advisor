@@ -7,7 +7,7 @@ import { toast } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import {
-  newHabitDefaults,
+  repeatingTrackedSeed,
   nextFullHourRange,
   toEventCreateInput,
   toSeriesSubmitInput,
@@ -32,10 +32,7 @@ import {
   UNCONFIRMED,
 } from '@/lib/action-error-notice'
 
-const SAVE_ERROR = {
-  habit: 'Could not create the habit. Try again.',
-  event: 'Could not create the event. Try again.',
-} as const
+const SAVE_ERROR = 'Could not create the event. Try again.'
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const OPTION_CLASS =
   'border-border hover:bg-surface-raised focus-visible:ring-ring flex min-h-14 w-full items-start gap-3 rounded-lg border p-3 text-left focus-visible:ring-2 focus-visible:outline-none'
@@ -47,7 +44,7 @@ export interface FirstRunStartStepProps {
   readonly use24h: boolean
   readonly defaultVisibility: Visibility
   readonly shareDetailsByDefault: boolean
-  /** Wake and sleep hours, Sunday first: a first habit is offered inside them. */
+  /** Wake and sleep hours, Sunday first: a first series is offered inside them. */
   readonly dayWindows?: readonly DayWindow[]
   /** Cy needs tokens: without any, adding a first event takes Ask Cy's place. */
   readonly hasTokens: boolean
@@ -55,20 +52,19 @@ export interface FirstRunStartStepProps {
   readonly signupDeal: SignupDeal | null
 }
 
-/** The open create dialog: what it makes (for the error) and its seed. */
+/** The open create dialog and its seed. */
 interface CreateSeed {
-  readonly kind: keyof typeof SAVE_ERROR
   readonly values: Partial<EventFormValues>
   /** One per open dialog, so saving again sends the same ids. */
   readonly form: CreateForm
 }
 
 /**
- * Step 3 of the first run: one first action (add a habit from a suggestion,
+ * Step 3 of the first run: one first action (add something that repeats, from a suggestion,
  * connect Google Calendar, and either ask Cy to plan the week or, with no
  * tokens for Cy, add a first event). Connect and Ask Cy stamp the first run
  * done first and stop if that fails, so it never shows again whatever happens
- * next. A habit or event is created first and the stamp follows only on
+ * next. It is created first and the stamp follows only on
  * success: a failed save keeps the dialog and stamps nothing (once it exists,
  * its event alone ends the first run).
  */
@@ -87,11 +83,11 @@ export function FirstRunStartStep({
   const [seed, setSeed] = useState<CreateSeed | null>(null)
   const [isPending, startTransition] = useTransition()
 
-  function openDialog(kind: CreateSeed['kind'], values: CreateSeed['values']): void {
-    setSeed({ kind, values, form: openCreateForm(undefined, shareDetailsByDefault) })
+  function openDialog(values: CreateSeed['values']): void {
+    setSeed({ values, form: openCreateForm(undefined, shareDetailsByDefault) })
   }
 
-  function handleCreateSubmit({ kind, form }: CreateSeed, values: EventFormValues): void {
+  function handleCreateSubmit({ form }: CreateSeed, values: EventFormValues): void {
     startTransition(async () => {
       const save = (): Promise<object> =>
         values.recurrence
@@ -102,7 +98,7 @@ export function FirstRunStartStep({
       // No refresh: the dialog stays up, and saving again sends the same ids.
       if (result === NOTICED || result === UNCONFIRMED) return
       if ('error' in result) {
-        noticeNotCreated(result, form, SAVE_ERROR[kind], use24h)
+        noticeNotCreated(result, form, SAVE_ERROR, use24h)
         return
       }
       setSeed(null)
@@ -156,7 +152,7 @@ export function FirstRunStartStep({
       >
         <Repeat className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
         <span className="flex flex-col">
-          <span className="text-foreground font-medium">Add a habit</span>
+          <span className="text-foreground font-medium">Add something that repeats</span>
           <span className="text-muted-foreground text-sm">Pick a suggestion or name your own.</span>
         </span>
       </button>
@@ -164,7 +160,7 @@ export function FirstRunStartStep({
         <div
           id="first-run-habit-suggestions"
           role="group"
-          aria-label="Habit suggestions"
+          aria-label="Suggestions"
           className="flex flex-wrap gap-2 pl-1"
         >
           {[...HABIT_SUGGESTIONS, null].map((title) => (
@@ -175,7 +171,7 @@ export function FirstRunStartStep({
               className="min-h-11"
               busy={isPending}
               onClick={() =>
-                openDialog('habit', { ...newHabitDefaults(dayWindows), title: title ?? '' })
+                openDialog({ ...repeatingTrackedSeed(dayWindows), title: title ?? '' })
               }
             >
               {title ?? 'Something else'}
@@ -206,7 +202,7 @@ export function FirstRunStartStep({
         <button
           type="button"
           className={OPTION_CLASS}
-          {...held(() => openDialog('event', { ...nextFullHourRange(), allDay: false }))}
+          {...held(() => openDialog({ ...nextFullHourRange(), allDay: false }))}
         >
           <CalendarCheck className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <span className="flex flex-col">

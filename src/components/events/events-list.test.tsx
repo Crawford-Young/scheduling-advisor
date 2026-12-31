@@ -20,6 +20,7 @@ import {
   type EventsListProps,
 } from './events-list'
 import { forgetSentView, replaceView } from './sent-view'
+import { showRow } from './show-row'
 import { deleteEvent, updateEvent } from '@/server/actions/events'
 import { deleteSeries } from '@/server/actions/series'
 
@@ -556,6 +557,7 @@ describe('EventsList — empty', () => {
     render(<EventsList {...props({ groups: { upcoming: none, recurring: none, past: none } })} />)
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText('No events yet')).toBeInTheDocument()
+    expect(screen.getByText('Add an event or ask Cy to plan your week.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Plan with Cy' })).toBeInTheDocument()
   })
 
@@ -1189,5 +1191,129 @@ describe('EventsList — deleting from a row', () => {
     expect(first).toHaveAttribute('data-no-match-announcer')
     expect(first).toHaveAttribute('role', 'status')
     expect(first).toHaveClass('sr-only')
+  })
+})
+
+// cybond-specs#87: "Show it" ends with the new row on screen, whatever was set.
+describe('EventsList — showing a row just added', () => {
+  const scrolled = vi.fn()
+  const LAST = 'event-evt-e12'
+
+  beforeEach(() => {
+    scrolled.mockClear()
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      scrolled(this.querySelector('h3')?.textContent)
+    })
+  })
+
+  function upcoming(n: number): EventGroupsData {
+    return groups({ upcoming: { rows: errands(n), count: n } })
+  }
+
+  function expectOnScreen(title: string): void {
+    const heading = screen.getByRole('heading', { level: 3, name: title })
+    expect(heading).toBeVisible()
+    expect(scrolled).toHaveBeenLastCalledWith(title)
+    expect(heading.closest('li')).toContainElement(document.activeElement as HTMLElement)
+  }
+
+  it('opens the rows behind "Show N more" when the row is one of them', () => {
+    render(<EventsList {...props({ groups: upcoming(12) }, { q: 'Errand', past: true })} />)
+
+    act(() => showRow({ key: LAST, q: 'Errand' }))
+
+    expectOnScreen('Errand 12')
+  })
+
+  it('leaves the rest behind the button when the row is in the first ones', () => {
+    render(<EventsList {...props({ groups: upcoming(12) }, { q: 'Errand' })} />)
+
+    act(() => showRow({ key: 'event-evt-e02', q: 'Errand' }))
+
+    expectOnScreen('Errand 02')
+    expect(screen.getByRole('button', { name: 'Show 2 more' })).toBeInTheDocument()
+  })
+
+  it('waits for the view to be the search before moving anything', () => {
+    const { rerender } = render(<EventsList {...props({ groups: upcoming(12) })} />)
+
+    act(() => showRow({ key: LAST, q: 'Errand' }))
+    expect(scrolled).not.toHaveBeenCalled()
+
+    rerender(<EventsList {...props({ groups: upcoming(12) }, { q: 'Errand' })} />)
+    expectOnScreen('Errand 12')
+  })
+
+  it('waits for the row when the rows are not read yet', () => {
+    const view = { q: 'Errand' }
+    const { rerender } = render(<EventsList {...props({ groups: upcoming(2) }, view)} />)
+
+    act(() => showRow({ key: LAST, q: 'Errand' }))
+    expect(scrolled).not.toHaveBeenCalled()
+
+    rerender(<EventsList {...props({ groups: upcoming(12) }, view)} />)
+    expectOnScreen('Errand 12')
+  })
+
+  it('opens a folded group for it without changing what this device remembers', async () => {
+    const user = userEvent.setup()
+    const key = `${EVENT_GROUP_STORAGE_PREFIX}upcoming`
+    window.localStorage.setItem(key, 'closed')
+    const view = { q: 'Errand' }
+    const { rerender } = render(<EventsList {...props({ groups: upcoming(3) }, view)} />)
+
+    act(() => showRow({ key: 'event-evt-e03', q: 'Errand' }))
+
+    expectOnScreen('Errand 03')
+    expect(window.localStorage.getItem(key)).toBe('closed')
+    // Still open after a refresh of the same search, folded again after it.
+    rerender(<EventsList {...props({ groups: upcoming(3) }, view)} />)
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
+    rerender(<EventsList {...props({ groups: upcoming(3) })} />)
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle(/^Upcoming/))
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('folds a group it opened at one press, as any open group', async () => {
+    const user = userEvent.setup()
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}upcoming`, 'closed')
+    render(<EventsList {...props({ groups: upcoming(3) }, { q: 'Errand' })} />)
+    act(() => showRow({ key: 'event-evt-e03', q: 'Errand' }))
+
+    await user.click(toggle(/^Upcoming/))
+
+    expect(toggle(/^Upcoming/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('finds a series in a folded Recurring group', () => {
+    window.localStorage.setItem(`${EVENT_GROUP_STORAGE_PREFIX}recurring`, 'closed')
+    const row = seriesTableRow()
+    if (row.kind !== 'series') throw new Error('not a series row')
+    render(<EventsList {...props({}, { q: 'run' })} />)
+
+    act(() => showRow({ key: `series-${row.series.id}`, q: 'run' }))
+
+    expectOnScreen('Morning run')
+  })
+
+  it('finds one that has ended under an open Past', () => {
+    const past = { rows: errands(1), count: 1 }
+    const data = groups({ upcoming: { rows: [], count: 0 }, past })
+    render(<EventsList {...props({ groups: data }, { q: 'Errand', past: true })} />)
+
+    act(() => showRow({ key: 'event-evt-e01', q: 'Errand' }))
+
+    expectOnScreen('Errand 01')
+  })
+
+  it('moves once: a later refresh leaves the page where it is', () => {
+    const view = { q: 'Errand' }
+    const { rerender } = render(<EventsList {...props({ groups: upcoming(3) }, view)} />)
+    act(() => showRow({ key: 'event-evt-e03', q: 'Errand' }))
+
+    rerender(<EventsList {...props({ groups: upcoming(4) }, view)} />)
+
+    expect(scrolled).toHaveBeenCalledOnce()
   })
 })

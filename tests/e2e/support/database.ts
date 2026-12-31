@@ -3108,3 +3108,14 @@ export async function seedRowPatterns(
     })
   }
 }
+
+/** The rule days and tracking of the user's series with this title. */
+export async function seriesDaysAndTracking(
+  userId: string,
+  title: string,
+): Promise<readonly { readonly weekdays: readonly number[] | null; readonly tracked: boolean }[]> {
+  return db
+    .select({ weekdays: schema.eventSeries.weekdays, tracked: schema.eventSeries.tracked })
+    .from(schema.eventSeries)
+    .where(and(eq(schema.eventSeries.userId, userId), eq(schema.eventSeries.title, title)))
+}
