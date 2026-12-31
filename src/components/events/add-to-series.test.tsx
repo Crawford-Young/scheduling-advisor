@@ -39,8 +39,21 @@ const MERGE_ID = '00000000-0000-4000-8000-0000000000bb'
 
 const CHOICES: AddChoices = {
   events: [
-    { id: PARK, title: 'Park loop', startAt: new Date('2026-03-06T09:00:00.000Z') },
-    { id: HILL, title: 'Hill loop', startAt: new Date('2026-03-07T17:30:00.000Z') },
+    {
+      id: PARK,
+      title: 'Park loop',
+      startAt: new Date('2026-03-06T09:00:00.000Z'),
+      endAt: null,
+      allDay: false,
+    },
+    {
+      id: HILL,
+      title: 'Hill loop',
+      // The 7th in Auckland: an all-day event keeps its own day in the page's zone.
+      startAt: new Date('2026-03-06T11:00:00.000Z'),
+      endAt: new Date('2026-03-07T10:59:00.000Z'),
+      allDay: true,
+    },
   ],
   series: [
     { id: RUN, title: 'Run', hasTarget: true },
@@ -144,7 +157,9 @@ describe('from the header', () => {
     await user.click(
       within(dialog()).getByRole('checkbox', { name: /Park loop\s+Mar 6, 10:00 AM/ }),
     )
-    await user.click(within(dialog()).getByRole('checkbox', { name: /Hill loop/ }))
+    await user.click(
+      within(dialog()).getByRole('checkbox', { name: /Hill loop\s+Mar 7 · All day/ }),
+    )
     await user.click(within(dialog()).getByRole('checkbox', { name: /Hill loop/ }))
     await user.click(within(dialog()).getByRole('checkbox', { name: /Hill loop/ }))
     await user.click(next)

@@ -18,6 +18,8 @@ export interface AddableEvent {
   readonly id: string
   readonly title: string
   readonly startAt: Date
+  readonly endAt: Date | null
+  readonly allDay: boolean
 }
 
 /** A series that events can be added to. */
@@ -49,6 +51,8 @@ export async function getAddChoices(now: Date): Promise<AddChoices> {
         title: events.title,
         // Never null here: the condition below takes only a start after now.
         startAt: sql<Date>`${events.startAt}`.mapWith(events.startAt),
+        endAt: events.endAt,
+        allDay: events.allDay,
       })
       .from(events)
       .where(

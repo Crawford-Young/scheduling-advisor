@@ -109,7 +109,7 @@ function SessionSurface({
 }): React.JSX.Element {
   return (
     <main>
-      <SessionBreadcrumb startAt={START} title="Strength" />
+      <SessionBreadcrumb startAt={START} endAt={END} allDay={false} title="Strength" />
       <SessionWhen startAt={START} endAt={END} allDay={false} use24h />
       <h1>Strength</h1>
       <SessionPlanView

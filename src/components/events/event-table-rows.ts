@@ -23,6 +23,8 @@ export interface SeriesListRowData {
   readonly series: SeriesActionsRow
   /** Earliest future occurrence (ISO), or null when none is scheduled. */
   readonly nextStartIso: string | null
+  /** That occurrence's end (ISO) when it is all-day, else null. */
+  readonly nextAllDayEndIso: string | null
   /** Whose clock the series' times are on ('Los Angeles time'), when not the viewer's; else null. */
   readonly zoneNote: string | null
   /** Sessions it holds now that are not over (or have no time), as its expanded list counts. */
@@ -204,6 +206,7 @@ export function toEventGroups(
       kind: 'series',
       series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(entry.nextStart),
+      nextAllDayEndIso: toIso(entry.nextAllDayEnd),
       zoneNote: seriesZoneNote(series.timeZone, data.weekZone, entry.nextStart ?? now),
       upcomingCount: sessions.get(series.id)?.upcoming ?? 0,
       pastCount: sessions.get(series.id)?.past ?? 0,

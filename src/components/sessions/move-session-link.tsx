@@ -3,12 +3,10 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useIsClient } from '@/hooks/use-is-client'
-import { weekParamFromDate } from '@/lib/calendar-week-param'
+import { sessionDayParam, type SessionTime } from './session-start'
 
-interface MoveSessionLinkProps {
+interface MoveSessionLinkProps extends SessionTime {
   readonly eventId: string
-  /** ISO instant. */
-  readonly startAt: string
 }
 
 /**
@@ -17,10 +15,10 @@ interface MoveSessionLinkProps {
  * names none, like the breadcrumb. The negative margin keeps the 44px target
  * from making the line it sits on taller.
  */
-export function MoveSessionLink({ eventId, startAt }: MoveSessionLinkProps): React.JSX.Element {
+export function MoveSessionLink({ eventId, ...time }: MoveSessionLinkProps): React.JSX.Element {
   const isClient = useIsClient()
   const params = new URLSearchParams()
-  if (isClient) params.set('date', weekParamFromDate(new Date(startAt)))
+  if (isClient) params.set('date', sessionDayParam(time))
   params.set('event', eventId)
   return (
     <Link
