@@ -1,10 +1,14 @@
+import 'react-native-gesture-handler/jestSetup'
 import { act, fireEvent, screen } from '@testing-library/react-native'
+import { router } from 'expo-router'
 import { renderRouter } from 'expo-router/testing-library'
+import { createGestureController } from 'react-native-gesture-handler/jest-utils'
 
 import { createSessionStore, type Session } from '@/data/session-store'
 import type { SignedIn } from '@/data/signed-in'
 import { createFakePhone, type FakePhone } from '@/data/testing'
-import { at, makeEvent } from '@/features/calendar/testing'
+import { SIZES } from '@/features/calendar/sizes'
+import { at, makeEvent, TODAY } from '@/features/calendar/testing'
 
 let mockApp: SignedIn
 let mockSession: ReturnType<typeof createSessionStore>
@@ -27,6 +31,7 @@ jest.mock('@/data/session-store', () => ({
 // The router's test library puts an empty module in its place. Nothing moves here.
 Object.assign(jest.requireMock<object>('react-native-reanimated'), {
   useReducedMotion: () => true,
+  isSharedValue: () => false,
 })
 jest
   .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
@@ -136,4 +141,52 @@ it.each(['a new event', 'an event'])('signs out with the form of %s open', async
   expect(screen.getByRole('button', { name: 'Sign in with Cybond' })).toBeOnTheScreen()
   expect(screen.queryByLabelText('Title')).toBeNull()
   expect(phone.writes).toEqual([])
+})
+
+describe('an event that is dragged', () => {
+  const NOT_SAVED = 'The move of “Swim” was not saved'
+
+  /** Two hours down, from the middle of a tap that is held. */
+  async function drag(): Promise<void> {
+    const down = { x: 20, y: 5, absoluteX: 200, absoluteY: 300, numberOfPointers: 1 }
+    const by = 2 * SIZES.day.hour
+    const there = { ...down, y: 5 + by, absoluteY: 300 + by }
+    await act(async () => {
+      const gesture = createGestureController(`drag Swim ${TODAY}`)
+      gesture.begin(down)
+      gesture.activate(down)
+      gesture.update(there)
+      gesture.end(there)
+    })
+    await settle()
+  }
+
+  it.each([
+    ['another tab', () => press(/^Today, tab/), () => press(/^Calendar, tab/)],
+    ['a session', () => act(() => router.push('/session/Swim')), () => act(() => router.back())],
+  ])('goes on behind %s, and its answer is told back on the calendar', async (_name, go, back) => {
+    // On the website, say.
+    await act(() => mockApp.openData().source.deleteEvent('Swim', { scope: 'event' }))
+    const release = phone.holdApi()
+    await drag()
+    await go()
+    await settle()
+    release()
+    await settle()
+    expect(phone.writes.map(({ method }) => method)).toEqual(['DELETE', 'PATCH'])
+    expect(screen.queryByText(NOT_SAVED, { includeHiddenElements: true })).toBeNull()
+
+    await back()
+    await settle()
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
+  })
+
+  it('leaves nothing of it on the phone after signing out', async () => {
+    phone.holdApi()
+    await drag()
+    expect(phone.store.entries.has('cybond.move.live')).toBe(true)
+    await act(() => mockSession.getState().signOut())
+    await settle()
+    expect(phone.store.entries.has('cybond.move.live')).toBe(false)
+  })
 })

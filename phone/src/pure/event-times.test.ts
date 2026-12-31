@@ -3,7 +3,7 @@ import {
   allDayFrom,
   allDayOn,
   instantOf,
-  lengthOf,
+  movedBy,
   nextFreeStart,
   slotOf,
   snapped,
@@ -15,9 +15,6 @@ const at = (instant: string | null): string => {
   const { date, hour, minute } = zonedTime(instant!, CHICAGO)
   return `${date} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
-/** An event that starts somewhere else, as long as it was. */
-const movedTo = (time: { startAt: string; endAt: string }, day: string, minute: number) =>
-  timedAt({ day, minute }, CHICAGO, lengthOf(time.startAt, time.endAt, CHICAGO))
 const span = (time: { startAt: string | null; endAt: string | null }) => [
   at(time.startAt),
   at(time.endAt),
@@ -62,34 +59,59 @@ describe('allDayOn', () => {
   })
 })
 
-describe('the length of an event', () => {
+describe('movedBy', () => {
   const lunch = timedAt({ day: '2027-01-05', minute: 720 }, CHICAGO, 90)
 
-  it('is counted on the wall clock over a night that changes the clocks', () => {
+  it('keeps the length, and snaps the start to a quarter of an hour', () => {
+    const moved = movedBy(lunch, { day: '2027-01-07', minute: 608 }, CHICAGO)
+    expect(span(moved)).toEqual(['2027-01-07 10:15', '2027-01-07 11:45'])
+    expect(moved.allDay).toBe(false)
+  })
+
+  it('keeps the length on the wall clock over a night that changes the clocks', () => {
     const night = timedAt({ day: '2027-01-05', minute: 1320 }, CHICAGO, 480)
-    expect(span(movedTo(night, '2027-03-13', 1320))).toEqual([
+    expect(span(movedBy(night, { day: '2027-03-13', minute: 1320 }, CHICAGO))).toEqual([
       '2027-03-13 22:00',
       '2027-03-14 06:00',
     ])
   })
 
-  it('is the real one when the clock went back within the event', () => {
+  it('takes the real length when the clock went back within the event', () => {
     // 1:45 before the clocks go back to 1:15 after it.
     const time = {
       startAt: '2027-11-07T06:45:00.000Z',
       endAt: '2027-11-07T07:15:00.000Z',
       allDay: false,
     }
-    expect(span(movedTo(time, '2027-11-09', 60))).toEqual(['2027-11-09 01:00', '2027-11-09 01:30'])
+    expect(span(movedBy(time, { day: '2027-11-09', minute: 60 }, CHICAGO))).toEqual([
+      '2027-11-09 01:00',
+      '2027-11-09 01:30',
+    ])
   })
 
-  it('is never nothing', () => {
+  it('never ends an event when it starts', () => {
     const { startAt } = lunch
     const moment = { startAt, endAt: startAt, allDay: false }
-    expect(span(movedTo(moment, '2027-01-06', 60))).toEqual([
+    expect(span(movedBy(moment, { day: '2027-01-06', minute: 60 }, CHICAGO))).toEqual([
       '2027-01-06 01:00',
       '2027-01-06 01:01',
     ])
+  })
+
+  it.each([
+    ['no end', { ...lunch, endAt: null }],
+    ['no time', { startAt: null, endAt: null, allDay: false }],
+  ])('gives an event with %s 45 minutes', (_, time) => {
+    expect(span(movedBy(time, { day: '2027-01-06', minute: 60 }, CHICAGO))).toEqual([
+      '2027-01-06 01:00',
+      '2027-01-06 01:45',
+    ])
+  })
+
+  it('moves an all-day event by days alone', () => {
+    const trip = allDayOn('2027-01-05', '2027-01-07', CHICAGO)
+    const moved = movedBy(trip, { day: '2027-03-13', minute: 600 }, CHICAGO)
+    expect(moved).toEqual(allDayFrom(trip, '2027-03-13', CHICAGO))
   })
 })
 
@@ -115,23 +137,44 @@ describe('allDayFrom', () => {
 })
 
 describe('in the hour the clocks show twice', () => {
+  /** 1:30 to 2:00 on the second pass, 30 minutes. */
+  const second = {
+    startAt: '2027-11-07T07:30:00.000Z',
+    endAt: '2027-11-07T08:00:00.000Z',
+    allDay: false,
+  }
   const minutes = ({ startAt, endAt }: { startAt: string; endAt: string }): number =>
     (Date.parse(endAt) - Date.parse(startAt)) / 60_000
+
+  it('changes nothing for a move onto its own slot', () => {
+    expect(movedBy(second, slotOf(second.startAt, CHICAGO), CHICAGO)).toEqual(second)
+    expect(movedBy(second, { day: '2027-11-07', minute: 92 }, CHICAGO)).toEqual(second)
+  })
+
+  it('changes nothing for a start off the quarter', () => {
+    const off = { ...timedAt({ day: '2027-01-05', minute: 605 }, CHICAGO), extra: 1 }
+    const { startAt, endAt, allDay } = off
+    expect(movedBy(off, { day: '2027-01-05', minute: 605 }, CHICAGO)).toEqual({
+      startAt,
+      endAt,
+      allDay,
+    })
+  })
 
   it.each([
     [30, 90],
     [60, 60],
     [90, 90],
-  ])('keeps %i minutes long from minute %i', (length, minute) => {
+  ])('keeps %i minutes long a move to minute %i', (length, minute) => {
     const event = timedAt({ day: '2027-01-05', minute: 600 }, CHICAGO, length)
-    const moved = movedTo(event, '2027-11-07', minute)
+    const moved = movedBy(event, { day: '2027-11-07', minute }, CHICAGO)
     expect(minutes(moved)).toBe(length)
-    expect(minutes(movedTo(moved, '2027-11-09', minute))).toBe(length)
+    expect(minutes(movedBy(moved, { day: '2027-11-09', minute }, CHICAGO))).toBe(length)
   })
 
   it('still counts a night over the change on the wall clock', () => {
     const night = timedAt({ day: '2027-01-05', minute: 1320 }, CHICAGO, 480)
-    expect(minutes(movedTo(night, '2027-11-06', 1320))).toBe(540)
+    expect(minutes(movedBy(night, { day: '2027-11-06', minute: 1320 }, CHICAGO))).toBe(540)
   })
 
   it.each([

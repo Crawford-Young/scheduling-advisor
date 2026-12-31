@@ -9,6 +9,8 @@ import type { TappedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { createGate } from '@/features/check-in-queue/testing'
 import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
+import { createKeptMove } from '@/storage/kept-move'
+import { at, makeEvent } from '@/features/calendar/testing'
 
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
 import { createFakePhone, PROFILE, type FakePhone } from './testing'
@@ -106,6 +108,21 @@ it('empties the week after a save that had begun', async () => {
   finish()
   await Promise.all([saved, cleared])
   expect(phone.store.entries.size).toBe(0)
+})
+
+it('leaves no kept move to the next person, nor one saved after signing out', async () => {
+  const { phone, app, data } = await signedInPhone()
+  const move = {
+    event: makeEvent('Swim', at('13:00'), at('14:00')),
+    time: { startAt: at('17:00'), endAt: at('18:00'), allDay: false },
+  }
+  await createKeptMove(data.store, 'live').save(move)
+  expect(phone.store.entries.has('cybond.move.live')).toBe(true)
+  await signOut(app)
+  await createKeptMove(data.store, 'live').save(move)
+  await signIn(app)
+
+  expect(await createKeptMove(app.openData().store, 'live').read()).toBeNull()
 })
 
 it('says so when the week cannot be emptied', async () => {
