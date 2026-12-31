@@ -79,3 +79,14 @@ it('tells the end only after the turn has ended', async () => {
   expect(await end).toEqual({ type: 'end', how: 'done' })
   expect((await reader.read()).done).toBe(true)
 })
+
+// A caller of its own (the phone API) has no line for a capped reply yet.
+it('a reply the output cap cut with nothing to show ends as failed', async () => {
+  const capped = { type: 'finish', finishReason: 'length' } as StreamPart
+  const turn: RunningTurn = {
+    read: () => convertArrayToReadableStream([capped]),
+    endedOrWaitOver: async () => undefined,
+  }
+
+  expect(await eventsOf(turn)).toEqual([{ type: 'end', how: 'failed' }])
+})

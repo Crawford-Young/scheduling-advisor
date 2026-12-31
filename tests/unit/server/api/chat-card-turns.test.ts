@@ -224,7 +224,7 @@ import { bumpConversationExpiryForUser } from '@/server/queries/conversation-exp
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { deleteChatEvent } from '@/server/chat-event-writes'
 import { logger } from '@/lib/logger'
-import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { CHAT_STREAM_ERROR_MESSAGE, CHAT_TOO_LARGE_MESSAGE } from '@/lib/chat/stream-error'
 import { ratelimit } from '@/lib/redis'
 import {
   actionCardSummary,
@@ -1037,18 +1037,16 @@ describe('POST /api/chat: a turn whose last step was cut short (cybond-specs#60)
   })
 
   it.each([
-    ['the cap cut its last step mid tool call', CAPPED],
-    ['its last step said nothing', BLANK],
+    ['the cap cut its last step mid tool call', CAPPED, CHAT_TOO_LARGE_MESSAGE],
+    ['its last step said nothing', BLANK, CHAT_STREAM_ERROR_MESSAGE],
   ])(
-    'a read, then %s: failed, not stored or charged, and the browser offers Retry',
-    async (_, last) => {
+    'a read, then %s: failed, not stored or charged, and the browser gets its error chunk',
+    async (_, last, errorText) => {
       model.plan = [READ, last]
       const answer = await send(PLAN_WEEK)
       expect(model.calls).toBe(2)
       expect(answer.status).toBe(200)
-      expect(answer.body).toContain(
-        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
-      )
+      expect(answer.body).toContain(JSON.stringify({ type: 'error', errorText }))
       expect(charges).not.toHaveBeenCalled()
       expect(stored()).toEqual([{ role: 'user', content: PLAN_WEEK }])
       expect(logger.info).toHaveBeenCalledWith(

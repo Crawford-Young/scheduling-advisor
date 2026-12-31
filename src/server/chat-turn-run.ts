@@ -44,16 +44,16 @@ export type StreamPart = TextStreamPart<ToolSet>
 export const INTERRUPTED_FINISH_REASON = 'interrupted'
 // #894 owner ruling, "cap reply length": the output cap of each provider call
 // (one per step; adaptive thinking counts toward it). A scheduling reply runs
-// a few hundred tokens. A step that hits the cap finishes 'length', which ends
-// the turn: the SDK runs none of its tool calls, and stopAfterCappedStep keeps
-// a call it rejected there (bad or cut-off input) from feeding another step.
+// a few hundred tokens; the cap is sized for a large bulk request, many cards
+// in one step. A step that hits it finishes 'length', which ends the turn: the
+// SDK runs none of its tool calls, and stopAfterCappedStep keeps a call it
+// rejected there (bad or cut-off input) from feeding another step.
 // cybond-specs#60: such a turn is failed and uncharged, whatever its earlier
 // steps said, unless it drew a card (answered) or wrote to the calendar
-// (charged, and Cy stopped early): see `turnEnding` below. Sized so a capped
-// turn ends inside the turn deadline: four short tool steps (~1,000 tokens
-// each) plus one capped step is ~8,100 tokens, ~205 s at a conservative 40
-// tokens/s (Opus; Sonnet is faster).
-const MAX_OUTPUT_TOKENS_PER_STEP = 4096
+// (charged, and Cy stopped early): see `turnEnding` below. The cap does not
+// bound a turn's time: the deadline does (CHAT_TURN_DEADLINE_MS), and a turn
+// it cuts stores its own row.
+const MAX_OUTPUT_TOKENS_PER_STEP = 16_000
 // Both tiers run at effort medium, set explicitly: the published 5.6 guidance
 // is to start there, and effort levels do not map one to one onto the older
 // models'. Adaptive thinking counts toward MAX_OUTPUT_TOKENS_PER_STEP, so a
@@ -316,6 +316,7 @@ export function startTurnRun({
         weighted: total,
         tier: tierConfig.tier,
         mode: modeName,
+        finishReason,
         refused,
         failed,
         ...(blank && { blank: true }),
