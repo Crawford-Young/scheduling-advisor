@@ -36,6 +36,8 @@ const AUDITED_OUTSIDE_MAIN: Readonly<Record<string, string>> = {
     'the cut-off announcement: in the popup, whose ChatPanel is fixed, or in main on /chat, which is relative',
   'src/components/feedback/feedback-report-button.tsx':
     'a label span inside a button in the topbar',
+  'src/components/layout/skip-link.tsx':
+    'the skip link, ahead of the shell and so outside main: first on the page where nothing scrolls, and fixed once focused',
   'src/components/cards/life-balance-view.tsx':
     'a data table for screen readers, drawn by the chat tool-result renderer: in the fixed popup, or in main on /chat, which is relative',
 }
