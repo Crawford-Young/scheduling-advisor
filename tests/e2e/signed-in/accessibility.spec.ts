@@ -29,7 +29,7 @@ const THEMES = ['light', 'dark'] as const
 // A first visit to a route the setup does not warm compiles it on the dev server.
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
-// Tall enough that the habit dialog's sticky footer never covers the day pills.
+// Tall enough that the form's sticky footer never covers the day pills.
 const TALL_VIEWPORT = { width: 1280, height: 1100 }
 const PILL_PX = 32
 // The phone shell (tab bar, no sidebar) is its own layout: one sweep per
@@ -50,6 +50,16 @@ const PHONE_ROUTES = [
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/templates', ready: A11Y_TEMPLATE_NAME },
   { path: '/templates/browse', ready: 'Team meeting' },
+] as const
+
+// The two ways to a new event open one form (cybond-specs#87).
+const FORM_OPENERS = [
+  { path: '/calendar', button: 'Add' },
+  { path: '/events', button: 'New event' },
+] as const
+const FORM_VIEWPORTS = [
+  { width: 1280, height: 800 },
+  { width: 390, height: 844 },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.
@@ -186,22 +196,31 @@ for (const theme of THEMES) {
     })
   })
 
-  test(`the open Add form has no WCAG AA axe violations in the ${theme} theme`, async ({
-    page,
-  }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-    await page.goto('/calendar')
-    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-    await page.getByRole('button', { name: 'Add', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: 'New event' })
-    await dialog.getByRole('combobox', { name: 'Repeat' }).click()
-    await page.getByRole('option', { name: 'Weekly' }).click()
-    await expect(dialog.getByRole('switch', { name: 'Track this series' })).toBeChecked()
-    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
-      timeout: SETTLE_TIMEOUT_MS,
-    })
-  })
+  for (const { path, button } of FORM_OPENERS) {
+    for (const viewport of FORM_VIEWPORTS) {
+      test(`the form from ${button} has no WCAG AA axe violations at ${viewport.width} px in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await page.setViewportSize(viewport)
+        await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+        await page.goto(path)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+        const dialog = page.getByRole('dialog', { name: 'New event' })
+        // Retried: a click before hydration opens nothing.
+        await expect(async () => {
+          await page.getByRole('button', { name: button, exact: true }).click()
+          await expect(dialog).toBeVisible({ timeout: 1_000 })
+        }).toPass()
+        await dialog.getByRole('combobox', { name: 'Repeat' }).click()
+        await page.getByRole('option', { name: 'Weekly' }).click()
+        await expect(dialog.getByRole('switch', { name: 'Track this series' })).toBeChecked()
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+    }
+  }
 }
 
 // The weekday pills stay 32px circles; a centred 40px ::after takes the
@@ -210,7 +229,9 @@ for (const theme of THEMES) {
 test('the Repeat day pills take a tap up to 4px outside their circle', async ({ page }) => {
   await page.setViewportSize(TALL_VIEWPORT)
   await page.goto('/events')
-  await page.getByRole('button', { name: 'New habit' }).click()
+  await page.getByRole('button', { name: 'New event' }).click()
+  await page.getByRole('combobox', { name: 'Repeat' }).click()
+  await page.getByRole('option', { name: 'Weekly' }).click()
   const monday = page.getByRole('group', { name: 'Repeat days' }).getByRole('button', {
     name: 'Monday',
   })
