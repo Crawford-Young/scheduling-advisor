@@ -417,6 +417,15 @@ describe('ConsentScreen: whose account', () => {
     expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
   })
 
+  it('looks available again after a decision that was refused', async () => {
+    mockDecide.mockResolvedValue({ error: 'Too many requests' })
+    renderScreen()
+    const wrapper = switchButton().closest('div')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
+    await waitFor(() => expect(wrapper).not.toHaveClass('opacity-50'))
+  })
+
   it('cannot be pressed once a decision is on its way', async () => {
     mockDecide.mockReturnValue(never)
     renderScreen()

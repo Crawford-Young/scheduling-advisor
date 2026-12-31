@@ -72,9 +72,10 @@ export default async function ConsentPage(): Promise<React.JSX.Element> {
 
   // It takes no input: it ends whichever session this browser holds, and Next
   // seals the address it goes to. It drops the request with the session, and
-  // authorize opens it again, with a new nonce, for whoever signs in. Should it
-  // fail and the direct Auth.js route sign out instead, the cookie is not
-  // cleared: it stays bound to this person and expires in 10 minutes.
+  // authorize opens it again, with a new nonce, for whoever signs in. When the
+  // direct Auth.js route signs out instead (this one failed, was slow or was
+  // never tried), the cookie may stay: it is bound to this person and expires
+  // in 10 minutes.
   async function switchAccount(): Promise<void> {
     'use server'
     const jar = await cookies()
