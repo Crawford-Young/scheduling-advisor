@@ -30,6 +30,7 @@ const MINUTES_PER_HOUR = 60
 const ENTER_VALUE = 'Enter a value'
 const NOT_NEGATIVE = 'Enter zero or more'
 const TOO_LARGE = `Enter a number below ${MAX_MEASURE_VALUE.toLocaleString('en-US')}`
+const TOO_LONG = `Enter a duration below ${MAX_MEASURE_VALUE.toLocaleString('en-US')} minutes`
 const ENTER_DATE = 'Enter a date'
 const SAVE_FAILED = 'Could not log the entry. Try again.'
 const EDIT_FAILED = 'Could not save the entry. Try again.'
@@ -199,7 +200,19 @@ export function MeasureLogForm({
     if ('error' in typed) return typed
     const error = rangeError(typed.value)
     if (error === null) return typed
-    return { error, fields: measure.dimension === 'duration' ? ['hours', 'minutes'] : [] }
+    if (measure.dimension !== 'duration') return { error }
+    return { error: TOO_LONG, fields: tooLongBoxes() }
+  }
+
+  /** The box that is too big by itself; both when it takes the two together. */
+  function tooLongBoxes(): readonly DurationField[] {
+    const boxes: readonly DurationField[] = ['hours', 'minutes']
+    const alone = {
+      hours: parseDuration(hours, '0') as ParsedValue,
+      minutes: parseDuration('0', minutes) as ParsedValue,
+    }
+    const big = boxes.filter((box) => alone[box].value >= MAX_MEASURE_VALUE)
+    return big.length > 0 ? big : boxes
   }
 
   function read(): Parsed {

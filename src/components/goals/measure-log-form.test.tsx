@@ -709,6 +709,7 @@ describe('MeasureLogForm — a refused value', () => {
 
 describe('MeasureLogForm — a value the server would refuse', () => {
   const BELOW = 'Enter a number below 1,000,000'
+  const TOO_LONG = 'Enter a duration below 1,000,000 minutes'
 
   async function refused(label: string, name = 'Log Weight'): Promise<HTMLElement> {
     const button = form(name).getByRole('button', { name: /^(Log|Save)$/ })
@@ -738,7 +739,10 @@ describe('MeasureLogForm — a value the server would refuse', () => {
     expect(await refused('Value (lb)', 'Edit Weight entry')).toHaveAccessibleDescription(BELOW)
   })
 
-  it('marks both duration boxes when together they are too many minutes', async () => {
+  it.each([
+    ['Hours', 'Minutes', '20000', ''],
+    ['Minutes', 'Hours', '1', '1000000'],
+  ])('marks only the %s box when it alone is too big', async (big, other, hours, minutes) => {
     const user = userEvent.setup()
     render(
       <MeasureLogForm
@@ -746,8 +750,24 @@ describe('MeasureLogForm — a value the server would refuse', () => {
         today={TODAY}
       />,
     )
-    await user.type(form('Log Run').getByLabelText('Hours'), '20000')
-    expect(await refused('Hours', 'Log Run')).toHaveAccessibleDescription(BELOW)
+    const f = form('Log Run')
+    await user.type(f.getByLabelText('Hours'), hours)
+    if (minutes !== '') await user.type(f.getByLabelText('Minutes'), minutes)
+    expect(await refused(big, 'Log Run')).toHaveAccessibleDescription(TOO_LONG)
+    expect(f.getByLabelText(other)).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('marks both duration boxes when only together they are too long', async () => {
+    const user = userEvent.setup()
+    render(
+      <MeasureLogForm
+        measure={measure({ name: 'Run', dimension: 'duration', inputUnit: null })}
+        today={TODAY}
+      />,
+    )
+    await user.type(form('Log Run').getByLabelText('Hours'), '16000')
+    await user.type(form('Log Run').getByLabelText('Minutes'), '60000')
+    expect(await refused('Hours', 'Log Run')).toHaveAccessibleDescription(TOO_LONG)
     expect(form('Log Run').getByLabelText('Minutes')).toHaveAttribute('aria-invalid', 'true')
   })
 

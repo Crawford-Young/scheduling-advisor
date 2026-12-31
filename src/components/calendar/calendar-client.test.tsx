@@ -3203,6 +3203,23 @@ describe('CalendarClient — Add menu Event', () => {
     expect(region).toHaveTextContent(/^Event saved\.$/)
   })
 
+  it.each(['trigger-move', 'trigger-delete'])(
+    'stops saying saved once a later save starts (%s)',
+    async (trigger) => {
+      const user = userEvent.setup()
+      renderClient()
+      const region = document.querySelector('[data-saved-announcer]')!
+      await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+      await waitFor(() => expect(region).toHaveTextContent('Event saved.'))
+
+      await user.click(screen.getByRole('button', { name: trigger }))
+      if (trigger === 'trigger-delete')
+        await user.click(await screen.findByRole('button', { name: 'Delete' }))
+      // An empty string matches any text, so ask for empty text.
+      await waitFor(() => expect(region.textContent).toBe(''))
+    },
+  )
+
   it.each([
     ['one-off', 'trigger-create', createEventMock],
     ['several-day', 'trigger-create-span', createDaySeriesMock],
@@ -3216,7 +3233,7 @@ describe('CalendarClient — Add menu Event', () => {
     create.mockResolvedValueOnce({ error: 'refused' })
     await user.click(screen.getByRole('button', { name: trigger }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
-    expect(region).toHaveTextContent('')
+    expect(region.textContent).toBe('')
   })
 
   // The page's column spaces every child but the last: a hidden line placed

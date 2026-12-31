@@ -971,6 +971,8 @@ export function CalendarClient({
     settle: (result: T) => void,
     keepDraft?: () => void,
   ): void {
+    // The last "saved" is not about this save.
+    announceSaved('')
     startTransition(async () => {
       const result = await save().catch(noticeUnconfirmed)
       if (result === NOTICED || result === UNCONFIRMED) {
@@ -992,8 +994,6 @@ export function CalendarClient({
     failure: string,
     keepDraft: () => void,
   ): void {
-    // The last create's word is not this one's.
-    announceSaved('')
     persist(
       () => sendTry(form, kind, save),
       (result) => {
@@ -1661,7 +1661,6 @@ export function CalendarClient({
     setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
-      announceSaved('')
       persist(
         () =>
           createDaySeries({
