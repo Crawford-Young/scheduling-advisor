@@ -5,12 +5,14 @@ import type { ApiResult } from '@/data/source'
 import { describeStays, PROFILE } from '@/data/testing-stays'
 import type { FriendEvent, FriendPublicEvent, FriendWeek, SharedDetail } from '@/pure/types'
 
+import { FriendsScreen } from './FriendsScreen'
 import { FriendWeekScreen } from './FriendWeekScreen'
 import {
   bad,
   BO,
   BROKEN,
   calls,
+  DEE,
   GONE,
   good,
   never,
@@ -307,6 +309,25 @@ describe('FriendWeekScreen', () => {
     expect(calls.getFriends).toHaveBeenCalledTimes(1)
     await press('Go back')
     expect(mockLeave).toHaveBeenCalledTimes(1)
+  })
+
+  it('says once that the week of a friend without a username can not be shown', async () => {
+    mockId = 'd'
+    calls.getFriends.mockImplementation(async () => good({ ...NOBODY, friends: [DEE] }))
+    calls.getFriendWeek.mockImplementation(async () => bad(GONE))
+    await show(
+      <>
+        <FriendWeekScreen />
+        <FriendsScreen />
+      </>,
+    )
+    await pass(10 * 60_000)
+    expect(screen.getAllByText("This week can't be shown.")).toHaveLength(1)
+    // Still a friend, after the list was loaded again.
+    expect(button('Dee Marsh')).toBeOnTheScreen()
+    expect(screen.queryByText(/no longer|not friends/i)).toBeNull()
+    expect(calls.getFriendWeek).toHaveBeenCalledTimes(1)
+    expect(calls.getFriends).toHaveBeenCalledTimes(2)
   })
 
   it.each([
