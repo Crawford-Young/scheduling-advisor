@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import { firstGrapheme } from '@/lib/first-grapheme'
 import {
   Avatar,
   AvatarFallback,
@@ -258,7 +259,7 @@ export function FirstRun({
                   {...{ [FEEDBACK_WIDGET_ATTR]: '' }}
                 />
                 <AvatarFallback className="bg-surface-raised">
-                  {(name || username || 'U')[0]!.toUpperCase()}
+                  {firstGrapheme(name || username || 'U').toUpperCase()}
                 </AvatarFallback>
               </Avatar>
               {profile.image !== null && (

@@ -5,14 +5,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { BellRing, X } from 'lucide-react'
+import { useUse24h } from '@/components/chat/clock-setting'
 import { Button, Card } from '@/lib/ui'
+import { clockTime } from '@/lib/time-of-day'
 import { dismissReminder, isReminderDismissed } from '@/lib/reminder-dismissals'
 import { dueRemindersSchema, type DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DOCK_TOP_VAR } from '@/lib/tab-bar'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { HTTP_UNAUTHORIZED, SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 
-const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
+const MINUTES_PER_HOUR = 60
 
 /**
  * Coming back to the app fires window `focus` and `visibilitychange` together:
@@ -76,11 +78,12 @@ function sessionHref(reminder: DueReminder): string {
 }
 
 /**
- * "Starts at 10:00" or "Started at 10:00", in the viewer's own zone and locale.
- * `started` is the start timer's word: it wins over a clock read a moment early.
+ * "Starts at 10:00" or "Started at 10:00", in the viewer's own zone and on the
+ * clock their setting names. `started` is the start timer's word: it wins over a clock read a moment early.
  */
-function whenLabel(startAt: string, started: boolean): string {
-  const time = new Date(startAt).toLocaleTimeString([], TIME_FORMAT)
+function whenLabel(startAt: string, started: boolean, use24h: boolean): string {
+  const start = new Date(startAt)
+  const time = clockTime(start.getHours() * MINUTES_PER_HOUR + start.getMinutes(), use24h)
   return started || msUntil(startAt) <= 0 ? `Started at ${time}` : `Starts at ${time}`
 }
 
@@ -157,6 +160,7 @@ function usePublishDockTop(ref: React.RefObject<HTMLDivElement | null>): void {
  */
 export function SessionReminders(): React.JSX.Element {
   const pathname = usePathname()
+  const use24h = useUse24h()
   const [reminders, setReminders] = useState<readonly DueReminder[]>([])
   // Bumped on a dismissal so the list re-reads this device's dismissals.
   const [dismissals, setDismissals] = useState(0)
@@ -304,7 +308,7 @@ export function SessionReminders(): React.JSX.Element {
             <div className="min-w-0 flex-1">
               <p className="text-foreground truncate text-sm font-medium">{current.title}</p>
               <p className="text-muted-foreground text-xs">
-                {whenLabel(current.startAt, startedKey === currentKey)}
+                {whenLabel(current.startAt, startedKey === currentKey, use24h)}
                 {more > 0 && <span> · +{more} more</span>}
               </p>
             </div>

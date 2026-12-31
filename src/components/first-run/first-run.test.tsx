@@ -664,3 +664,10 @@ describe('FirstRun step card and field errors', () => {
     expectUnmarked(screen.getByLabelText('Username'), screen.getByLabelText('Name'))
   })
 })
+
+describe('FirstRun initial for a name that starts with an emoji', () => {
+  it('draws the whole emoji', () => {
+    renderFirstRun({ profile: { ...PROPS.profile, name: '👍🏽 Sam', image: null } })
+    expect(screen.getByText('👍🏽')).toBeInTheDocument()
+  })
+})

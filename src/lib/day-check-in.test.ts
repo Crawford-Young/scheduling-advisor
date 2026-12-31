@@ -51,13 +51,20 @@ describe('labels', () => {
   })
 
   it('formats a timed event’s start with plain spaces', () => {
-    expect(formatEventTime(new Date('2026-12-07T14:30:00Z'), false, 'America/New_York')).toBe(
-      '9:30 AM',
-    )
+    expect(
+      formatEventTime(new Date('2026-12-07T14:30:00Z'), false, 'America/New_York', false),
+    ).toBe('9:30 AM')
+  })
+
+  it('formats it on the 24-hour clock when the viewer chose that', () => {
+    const at = (iso: string): string => formatEventTime(new Date(iso), false, 'UTC', true)
+    expect(at('2026-12-07T15:15:00Z')).toBe('15:15')
+    expect(at('2026-12-07T09:05:00Z')).toBe('09:05')
+    expect(at('2026-12-07T00:05:00Z')).toBe('00:05')
   })
 
   it('reads an all-day event as All day', () => {
-    expect(formatEventTime(new Date('2026-12-07T05:00:00Z'), true, 'America/New_York')).toBe(
+    expect(formatEventTime(new Date('2026-12-07T05:00:00Z'), true, 'America/New_York', false)).toBe(
       'All day',
     )
   })
@@ -257,6 +264,11 @@ describe('buildReflectionPrompt', () => {
 })
 
 describe('toReflectionEvent', () => {
+  it('labels the start on the viewer’s clock', () => {
+    const at = { id: EVENT_A, title: 'Swim', startAt: new Date('2026-12-07T15:15:00Z') }
+    expect(toReflectionEvent({ ...at, allDay: false }, null, 'UTC', true).timeLabel).toBe('15:15')
+  })
+
   const row = {
     id: EVENT_A,
     title: 'Gym',
@@ -267,7 +279,7 @@ describe('toReflectionEvent', () => {
   const zone = 'America/New_York'
 
   it('leaves an event with no check-in unanswered', () => {
-    expect(toReflectionEvent(row, null, zone)).toEqual({
+    expect(toReflectionEvent(row, null, zone, false)).toEqual({
       ...base,
       answer: null,
       note: '',
@@ -278,7 +290,7 @@ describe('toReflectionEvent', () => {
 
   it('reads a day check-in back with its note', () => {
     const checkIn = { routeId: null, results: wholeEventResults('didnt', 'too tired') }
-    expect(toReflectionEvent(row, checkIn, zone)).toEqual({
+    expect(toReflectionEvent(row, checkIn, zone, false)).toEqual({
       ...base,
       answer: 'didnt',
       note: 'too tired',
@@ -289,7 +301,7 @@ describe('toReflectionEvent', () => {
 
   it('marks a session check-in read-only and answers it from its items', () => {
     const checkIn = { routeId: 'main', results: [{ itemId: 'squat', status: 'partial' as const }] }
-    expect(toReflectionEvent(row, checkIn, zone)).toEqual({
+    expect(toReflectionEvent(row, checkIn, zone, false)).toEqual({
       ...base,
       answer: 'did',
       note: '',
@@ -299,7 +311,7 @@ describe('toReflectionEvent', () => {
   })
 
   it('keeps an unreadable session check-in read-only but unanswered', () => {
-    expect(toReflectionEvent(row, { routeId: 'main', results: null }, zone)).toEqual({
+    expect(toReflectionEvent(row, { routeId: 'main', results: null }, zone, false)).toEqual({
       ...base,
       answer: null,
       note: '',
@@ -316,9 +328,16 @@ describe('toReflectionEvent', () => {
       checkedIn: false,
       sessionCheckIn: false,
     }
-    expect(toReflectionEvent(row, { routeId: null, results: null }, zone)).toEqual(unanswered)
+    expect(toReflectionEvent(row, { routeId: null, results: null }, zone, false)).toEqual(
+      unanswered,
+    )
     expect(
-      toReflectionEvent(row, { routeId: null, results: [{ itemId: 'x', status: 'done' }] }, zone),
+      toReflectionEvent(
+        row,
+        { routeId: null, results: [{ itemId: 'x', status: 'done' }] },
+        zone,
+        false,
+      ),
     ).toEqual(unanswered)
   })
 })

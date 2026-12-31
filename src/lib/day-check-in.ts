@@ -97,11 +97,21 @@ export function formatDayLabel(now: Date, timeZone: string): string {
   })
 }
 
-/** "9:30 AM" in the viewer's zone, or "All day". */
-export function formatEventTime(startAt: Date, allDay: boolean, timeZone: string): string {
+/** "9:30 AM" (or "09:30" on the 24-hour clock) in the viewer's zone, or "All day". */
+export function formatEventTime(
+  startAt: Date,
+  allDay: boolean,
+  timeZone: string,
+  use24h: boolean,
+): string {
   if (allDay) return 'All day'
   return plainSpaces(
-    startAt.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }),
+    startAt.toLocaleTimeString('en-US', {
+      timeZone,
+      hour: 'numeric',
+      minute: '2-digit',
+      hourCycle: use24h ? 'h23' : 'h12',
+    }),
   )
 }
 
@@ -197,11 +207,12 @@ export function toReflectionEvent(
   row: DayEventRow,
   checkIn: StoredCheckIn | null,
   timeZone: string,
+  use24h: boolean,
 ): DayReflectionEvent {
   const base = {
     id: row.id,
     title: row.title,
-    timeLabel: formatEventTime(row.startAt, row.allDay, timeZone),
+    timeLabel: formatEventTime(row.startAt, row.allDay, timeZone, use24h),
   }
   if (checkIn === null) return { ...base, ...UNANSWERED, sessionCheckIn: false }
   if (checkIn.routeId !== null) {

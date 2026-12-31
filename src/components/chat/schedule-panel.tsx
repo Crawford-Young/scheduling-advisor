@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
+import { useUse24h } from '@/components/chat/clock-setting'
 
 export interface ScheduleState {
   readonly visible: boolean
@@ -22,6 +23,7 @@ export interface SchedulePanelProps {
 }
 
 export function SchedulePanel({ state, resyncToken }: SchedulePanelProps): React.JSX.Element {
+  const use24h = useUse24h()
   return (
     <div className="border-border flex h-full w-full flex-col overflow-hidden border-l">
       <div className="min-h-0 w-full flex-1 overflow-auto">
@@ -30,6 +32,7 @@ export function SchedulePanel({ state, resyncToken }: SchedulePanelProps): React
           defaultWeekStart={state.weekStart}
           events={state.events}
           resyncToken={resyncToken}
+          use24h={use24h}
         />
       </div>
     </div>

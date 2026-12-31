@@ -542,3 +542,12 @@ describe('AppLayout intro splash (#128)', () => {
     expect(document.querySelector('[data-intro-cover]')).toBeNull()
   })
 })
+
+describe('AppLayout sidebar initial', () => {
+  it('draws the whole first grapheme of the name', async () => {
+    authMock.mockResolvedValue({ user: { id: 'user-1', name: '🌻 Sunny', image: null } })
+    render(await AppLayout({ children: null }))
+    const sidebar = within(screen.getByLabelText('Main sidebar'))
+    expect(sidebar.getAllByText('🌻').length).toBeGreaterThan(0)
+  })
+})
