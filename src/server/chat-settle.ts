@@ -1,8 +1,8 @@
-// The chat route's settle helpers and its cancelled-turn settle (#530), moved
-// out of src/app/api/chat/route.ts so they are counted in coverage and can be
-// driven directly. Plain server-only, never 'use server' and never
-// client-reachable: the chat route is its one importer
-// (tests/unit/server/chat-settle.test.ts holds that).
+// The chat turn's settle helpers and its cancelled-turn settle (#530), apart
+// from the turn so they can be driven directly. Plain server-only, never
+// 'use server' and never client-reachable: only the shared turn's modules
+// (src/server/chat-turn*.ts) import it (tests/unit/server/chat-settle.test.ts
+// holds that).
 import { after } from 'next/server'
 import type { LanguageModelUsage } from 'ai'
 import { REFUSED_FINISH_REASON } from '@/lib/chat/finish-reason'

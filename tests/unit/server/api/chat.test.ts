@@ -517,11 +517,7 @@ describe('POST /api/chat', () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
-    expect(buildContextBlock).toHaveBeenCalledWith(
-      expect.any(String),
-      'Asia/Tokyo',
-      expect.any(Object),
-    )
+    expect(buildContextBlock).toHaveBeenCalledWith('u1', 'Asia/Tokyo', expect.any(Object))
     expect(buildChatTools).toHaveBeenCalledWith(
       'u1',
       'Asia/Tokyo',

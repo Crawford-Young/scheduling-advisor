@@ -323,6 +323,73 @@ describe('a turn for a caller with no session', () => {
     expect(events.at(-1)).toEqual({ type: 'end', how: 'done' })
   })
 
+  it('runs the walk-through of its own session, with both its cards', async () => {
+    const items = ['Squat', 'Jog'].map((name) => ({
+      id: name.toLowerCase(),
+      name,
+      dose: { kind: 'duration', minutes: 20 },
+      cues: [],
+    }))
+    const plan = { routes: [{ id: 'main', name: 'Main', items }] }
+    fake.tables.conversations = [{ model: 'sonnet', sessionEventId: EVENT_ID }]
+    fake.tables.events![0] = {
+      ...fake.tables.events![0],
+      seriesId: null,
+      checkInId: null,
+      details: [{ id: 'ex', kind: 'exercise', plan, shared: false }],
+    }
+    fake.plan.push(
+      callTools([
+        ['proposeCheckIn', { items: ['i1', 'i2'].map((item) => ({ item, status: 'done' })) }],
+        ['proposePlanChange', { order: ['i2', 'i1'] }],
+      ]),
+    )
+    const events = await eventsOf(await started())
+
+    expect(events).toMatchObject([
+      { type: 'tool', toolName: 'proposeCheckIn', output: { eventId: EVENT_ID } },
+      { type: 'tool', toolName: 'proposePlanChange', output: { eventId: EVENT_ID } },
+      { type: 'end', how: 'done' },
+    ])
+    const [asked] = fake.calls as Array<{ prompt: unknown }>
+    expect(JSON.stringify(asked!.prompt)).toContain('Squat')
+    const reads = fake.params.filter(({ table }) => table === 'events')
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every(({ params }) => params.includes(OWNER))).toBe(true)
+    expect(auth).not.toHaveBeenCalled()
+    expect(storeChargedReply).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs a Retry, which reads what its person saved since the question', async () => {
+    const asked = new Date('2031-01-06T09:00:00Z')
+    vi.mocked(readResentTurn).mockResolvedValue('stored')
+    vi.mocked(readReplayHistory).mockResolvedValue([
+      { role: 'user', content: 'Plan my week', createdAt: asked },
+    ] as never)
+    const swim = { title: 'Swim', date: '2031-01-08', start: '09:00', end: '10:00' }
+    fake.plan.push(callTools([['proposeEvent', swim]]))
+    const { request } = turnOf()
+    const events = await eventsOf(
+      await started(turnOf({ request: { ...request, trigger: 'regenerate-message' } })),
+    )
+
+    expect(events).toMatchObject([
+      { type: 'tool', toolName: 'proposeEvent', output: { title: 'Swim' } },
+      { type: 'end', how: 'done' },
+    ])
+    const prompt = JSON.stringify((fake.calls[0] as { prompt: unknown }).prompt)
+    expect(prompt).toContain('This is a second try at the newest message')
+    // Every read of what was saved since the question names the person.
+    const since = fake.params.filter(({ params }) => params.includes(asked.toISOString()))
+    expect(new Set(since.map(({ table }) => table))).toEqual(
+      new Set(['events', 'event_series', 'measure_entries']),
+    )
+    expect(since.every(({ params }) => params.includes(OWNER))).toBe(true)
+    expect(storeUserTurn).not.toHaveBeenCalled()
+    expect(auth).not.toHaveBeenCalled()
+    expect(storeChargedReply).toHaveBeenCalledTimes(1)
+  })
+
   it('stores, charges and asks the model the same as the website does', async () => {
     fake.plan.push(say('Done.'))
     await eventsOf(await started())
