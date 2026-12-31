@@ -740,6 +740,7 @@ describe('a new session at the very start a moved one stands on', () => {
         id: twice,
         visibility: 'public',
         durationMin: 45,
+        upcomingSharing: 'share',
       })
       expect(saved).toHaveProperty('data')
       expect(await levelsBeside(evening, at(NEW_FRI, 9))).toEqual(['private'])

@@ -422,6 +422,28 @@ describe('a rule change and the sessions it replaces', () => {
       expect(inserted!.params).toContain('private')
     })
 
+    it('settles by what a session of another day it stands for shares without the choice', async () => {
+      const cut = ['private', true, true, [note(true)]]
+      const held = [date(new Date(STANDING_START).toISOString(), LEVEL)]
+      proxy.apart = true
+      proxy.respond = withChoice(choiceRow('private', false, held), (call) => {
+        if (call.sql.startsWith('select "events"."id", "events"."series_id",'))
+          return [[STANDING_ID, SERIES, STANDING_START, null, null, 0, ...cut]]
+        if (call.sql.startsWith('select "id", "start_at", "moved_from_at"'))
+          return [[STANDING_ID, STANDING_START, null, 0, ...cut, true, true]]
+        return answers([])(call)
+      })
+
+      expect(await updateSeriesFor(USER, TO_WEDNESDAY)).toHaveProperty('data')
+
+      const [stored, inserted] = proxy.calls.slice(-2)
+      const [{ heldDates }] = JSON.parse(stored!.params[0] as string) as [{ heldDates: unknown }]
+      // The session itself is private: what it counts as is what the choice leaves behind.
+      expect(heldDates).toContainEqual(date(NEXT_DAY.toISOString(), LEVEL))
+      expect(inserted!.params).toContain('private')
+      expect(inserted!.params).not.toContain('friends')
+    })
+
     it('a save that opens the choice writes its new parts and the dates it holds at once', async () => {
       const row = [STANDING_ID, SERIES, CHOSEN_START, null, 0, null, null, true]
       const shares = [true, [note(true)]]
