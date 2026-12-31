@@ -179,7 +179,11 @@ export async function deleteEvents(input: unknown): Promise<Result<{ readonly co
   const rows = await ownedRows(userId, ids, allowFixed)
   if ('error' in rows) return rows
 
-  const deleted = await deleteSessions(userId, writableRows(userId, ids, allowFixed))
+  const deleted = await deleteSessions(
+    userId,
+    ids,
+    everyRowWritable({ userId, ids, allowFixed: allowFixed === true }),
+  )
   if (deleted.length !== ids.length) return writeRefusal(userId, ids, allowFixed)
 
   revalidateCalendar()

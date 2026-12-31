@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { and, eq, inArray } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The days of imported sessions a person deletes (cybond-specs#90), as the SQL
@@ -37,7 +37,6 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { events } from '@/db/schema'
 import { deleteSessions, noteDeleted } from '@/server/delete-sessions'
 
 const USER = 'user-a'
@@ -57,12 +56,12 @@ beforeEach(() => {
 })
 
 describe('deleteSessions', () => {
-  const where = and(eq(events.userId, USER), inArray(events.id, ['e1', 'e2']))
+  const ids = ['e1', 'e2']
 
   it('locks the series, then deletes and notes in one batch, and answers what went', async () => {
     proxy.rows.push([], [['e1']])
 
-    expect(await deleteSessions(USER, where)).toEqual([{ id: 'e1' }])
+    expect(await deleteSessions(USER, ids)).toEqual([{ id: 'e1' }])
 
     expect(proxy.calls).toHaveLength(3)
     const [batch, lock, write] = proxy.calls
@@ -73,8 +72,16 @@ describe('deleteSessions', () => {
     expect(write!.sql).toContain('update "event_series" set')
   })
 
+  it('holds the delete to the caller’s condition, and never locks a session before the series', async () => {
+    await deleteSessions(USER, ids, sql`(select count(*) from locked) = 2`)
+
+    const [, lock, write] = proxy.calls
+    expect(lock!.sql).not.toContain('locked')
+    expect(write!.sql).toContain('(select count(*) from locked) = 2) returning')
+  })
+
   it('names the person in every part', async () => {
-    await deleteSessions(USER, where)
+    await deleteSessions(USER, ids)
 
     const [, lock, write] = proxy.calls
     expect(lock!.sql.match(/"user_id" = \$/g)).toHaveLength(2)

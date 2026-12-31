@@ -1231,6 +1231,18 @@ interface BaseFill {
   readonly besides: readonly WeekdaySlot[]
 }
 
+/**
+ * Whether a save gives a day of the rule a time it did not have. A day in
+ * `import_skips` was noted when no session of it was left, so before that time
+ * was there: nobody deleted its session (cybond-specs#90).
+ */
+function addsTime(before: readonly SeriesSlot[], after: readonly SeriesSlot[]): boolean {
+  return after.some((time) => {
+    const known = before.find(({ slot }) => slot === time.slot)
+    return known === undefined || !isDeepStrictEqual(known.weekdays, time.weekdays)
+  })
+}
+
 /** Some of a series' times of the day: the slots listed, or every slot but those. */
 interface RowsOfSlots {
   readonly in: readonly number[]
@@ -3503,6 +3515,7 @@ export async function updateSeriesFor(
       until: merged.until ?? null,
       dayVariants: merged.dayVariants,
       slots: merged.slots,
+      ...(addsTime(current.slots, merged.slots) && { importSkips: null }),
     }
     const values = { ...fillValues, ...ruleValues }
     const edited = await editRule(

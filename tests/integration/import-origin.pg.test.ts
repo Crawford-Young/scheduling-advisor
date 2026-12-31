@@ -18,7 +18,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { eventSeries, events } from '@/db/schema'
+import { eventSeries, events, googleEventLinks } from '@/db/schema'
 import { deleteEvents } from '@/server/actions/event-bulk'
 import { deleteEvent } from '@/server/actions/events'
 import { deleteChatEvent } from '@/server/chat-event-writes'
@@ -52,6 +52,7 @@ import {
   WEEKS,
 } from './support/google-origin'
 import { migrationStatements, runStatements } from './support/migrations'
+import { holdAfter, restoreFetch } from './support/race'
 
 const OWNER = '90000000-0000-4000-8000-000000000001'
 const OTHER = '90000000-0000-4000-8000-000000000002'
@@ -80,6 +81,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  restoreFetch()
   read.listGoogleEvents.mockReset()
   read.listGoogleInstances.mockReset()
 })
@@ -397,6 +399,71 @@ describe('two sessions of a series on one day', () => {
       await sync([both()])
       expect(await starts(OWNER)).toEqual(without([1]))
     }
+  })
+})
+
+/** A second time of the day a person adds, on `weekdays` alone when named. */
+const TWO = 14 * 60
+const added = (weekdays?: [number, ...number[]]) => [
+  { slot: 1, startMinutes: TWO, durationMin: 30, ...(weekdays && { weekdays }) },
+]
+
+describe('a time the person adds to a series no Google series writes any more', () => {
+  /** Mondays and Tuesdays, `gone` deleted, its link gone. */
+  async function carriedOn(gone: Date): Promise<string> {
+    await sync([weekly('gym01', week(0), '', { recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=MO,TU'] })])
+    await remove(gone)
+    const id = await linkedSeries(OWNER, 'gym01')
+    await db.update(googleEventLinks).set({ state: 'detached' })
+    return id
+  }
+  const save = async (id: string, fields: object) =>
+    expect(await updateSeriesFor(OWNER, { id, ...fields })).not.toHaveProperty('error')
+  const tuesday = (n: number, minutes = NINE) => at(n * 7 + 1, minutes)
+
+  it('stands on every day, the one of a deleted session too', async () => {
+    const id = await carriedOn(week(1))
+    await save(id, { slots: added(), expectedSlots: [] })
+    expect(await starts(OWNER)).toEqual(expect.arrayContaining(weeks(0, WEEKS, TWO)))
+  })
+
+  it('stands on a weekday it is given later, the one of a deleted session too', async () => {
+    const id = await carriedOn(tuesday(6))
+    await save(id, { slots: added([1]), expectedSlots: [] })
+    await remove(tuesday(1))
+    expect(await skips(OWNER)).toEqual([[`${dayOf(tuesday(1))} gym01`]])
+    await save(id, { slots: added([1, 2]), expectedSlots: added([1]) })
+    expect(await starts(OWNER)).toContain(tuesday(1, TWO).toISOString())
+  })
+
+  it('stays away with the rest of a day deleted since', async () => {
+    const id = await carriedOn(week(1))
+    await save(id, { slots: added(), expectedSlots: [] })
+    await remove(week(2))
+    await remove(week(2, TWO))
+    await save(id, { slots: added(), expectedSlots: added(), startMinutes: TEN })
+    const days = (await starts(OWNER)).map((start) => start.slice(0, 10))
+    expect(days).not.toContain(dayOf(week(2)))
+    expect(days).toContain(dayOf(week(3)))
+  })
+})
+
+describe('a bulk delete beside a rebuild of the same series', () => {
+  it('waits for it, and neither is refused', async () => {
+    await sync([weekly('gym01', week(0))])
+    const id = await linkedSeries(OWNER, 'gym01')
+    const session = await sessionAt(OWNER, week(1))
+    // A rebuild takes its series first, its sessions after.
+    const { sent, refused } = holdAfter('update "event_series"', () => true)
+    const rebuild = db.batch([
+      db.update(eventSeries).set({ title: 'Gym' }).where(eq(eventSeries.id, id)),
+      db.update(events).set({ color: 'blue' }).where(eq(events.seriesId, id)),
+    ])
+    const [, answer] = await Promise.all([rebuild, deleteEvents({ ids: [session.id] })])
+    expect(sent()).toBe(true)
+    expect(refused).toEqual([])
+    expect(answer).toEqual({ data: { count: 1 } })
+    expect(await skips(OWNER)).toEqual([[`${dayOf(week(1))} gym01`]])
   })
 })
 

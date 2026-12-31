@@ -1,7 +1,7 @@
 // The days of imported sessions a person deletes, kept so that no rebuild brings
 // them back (cybond-specs#90, docs/agents/google-import.md). Plain and
 // server-only: the caller derives `userId` from `auth()` or a token.
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { unwrapQueryError } from '@/lib/db-errors'
@@ -75,15 +75,27 @@ function noting(userId: string, gone: SQL) {
 }
 
 /**
- * Deletes the rows of `userId` that `where` names, and notes their days in the
- * same statement, so neither happens without the other. The ids that went.
+ * Deletes the sessions `ids` of `userId`, and notes their days in the same
+ * statement, so neither happens without the other. The ids that went: none
+ * unless `allowed` holds. The series are found by the ids alone: `allowed` may
+ * lock sessions, and a rebuild locks its series first.
  */
 export async function deleteSessions(
   userId: string,
-  where: SQL | undefined,
+  ids: readonly string[],
+  allowed?: SQL,
 ): Promise<readonly { readonly id: string }[]> {
-  const deleted = db.$with('deleted').as(db.delete(events).where(where).returning(DELETED_COLUMNS))
-  const going = db.select({ importKeys: events.importKeys }).from(events).where(where)
+  const named = [eq(events.userId, userId), inArray(events.id, [...ids])]
+  const deleted = db.$with('deleted').as(
+    db
+      .delete(events)
+      .where(and(...named, allowed))
+      .returning(DELETED_COLUMNS),
+  )
+  const going = db
+    .select({ importKeys: events.importKeys })
+    .from(events)
+    .where(and(...named))
   const [, gone] = await db.batch([
     lockSeries(userId, sql`(${going})`),
     db

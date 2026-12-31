@@ -12,6 +12,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
+import { restoreImport } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import * as google from '@/server/services/impl/google-calendar-read'
 import { resetDatabase } from '../e2e/support/database'
@@ -312,6 +313,16 @@ export async function show(date: string, zone: string = NEW_YORK): Promise<void>
 export async function remove(date: string, zone: string = NEW_YORK): Promise<void> {
   const { id } = await rowOn(date, zone)
   expect(await at(() => deleteEventFor(OWNER, { id }))).not.toHaveProperty('error')
+}
+
+/** The dates of every session still to come, in `zone`. */
+export async function dates(zone: string = NEW_YORK): Promise<string[]> {
+  return (await upcoming()).map((row) => dateIn(zone, row.at))
+}
+
+/** Restore in Settings: the sessions the person deleted are back. */
+export async function restoreDeleted(): Promise<void> {
+  await at(() => restoreImport(OWNER, CAL, new Date(clock.now)))
 }
 
 export async function seriesRow(): Promise<typeof eventSeries.$inferSelect> {
