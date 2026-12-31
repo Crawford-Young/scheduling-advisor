@@ -1311,7 +1311,7 @@
         "friends": {
           "type": "array",
           "items": { "$ref": "#/$defs/Friend" },
-          "description": "By name, or by username for a person without one, letter case ignored; equal ones by `friendshipId`"
+          "description": "By name, or by username for a person without one, letter case ignored; one with neither comes first, equal ones by `friendshipId`"
         },
         "incoming": {
           "type": "array",
@@ -1422,7 +1422,7 @@
         "events": {
           "type": "array",
           "items": { "$ref": "#/$defs/FriendEvent" },
-          "description": "What the friend shares of that week, in start order. An empty list says nothing about what else is on it."
+          "description": "What the friend shares of that week, in start order. Any event, a `busy` one too, may begin before the week or end after it. An empty list says nothing about what else is on it."
         }
       },
       "required": ["friend", "timeZone", "weekStart", "weekEnd", "events"]
@@ -1443,7 +1443,7 @@
         "endAt": { "$ref": "#/$defs/Instant" },
         "allDay": {
           "type": "boolean",
-          "description": "When true, `startAt` is 00:00 of its first day and `endAt` 23:59 of its last, both in the `timeZone` of the answer. It may begin before the week or end after it."
+          "description": "When true, `startAt` is 00:00 of its first day and `endAt` 23:59 of its last, both in the `timeZone` of the answer"
         },
         "color": {
           "description": "Its colour by name (blue, violet, indigo, teal, cyan, sky, green, lime, amber, orange, red, rose, pink, fuchsia); when null, or a name the client does not know, draw the default colour",
