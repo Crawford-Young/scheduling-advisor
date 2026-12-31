@@ -325,15 +325,17 @@ function useCatchUp(startTransition: React.TransitionStartFunction): () => void 
   return useRefreshWhenReachable(() => startTransition(() => router.refresh()))
 }
 
+interface OwnDaysRow {
+  readonly ownDays: ReturnType<typeof ownDaysOf>
+  readonly shown: EventActionsRow
+}
+
 /**
  * The event as its row shows it, an all-day one on its own dates in this zone:
  * the dialog and its messages work with that, and `ownDays` names the stored
  * time behind it to the server.
  */
-function ownDaysRow(event: EventActionsRow): {
-  readonly ownDays: ReturnType<typeof ownDaysOf>
-  readonly shown: EventActionsRow
-} {
+function ownDaysRow(event: EventActionsRow): OwnDaysRow {
   const { id, startAt, endAt, allDay } = event
   const timed = startAt === null || endAt === null
   const ownDays = ownDaysOf(timed ? [] : [{ id, start: startAt, end: endAt, allDay }])
