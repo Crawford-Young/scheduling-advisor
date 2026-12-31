@@ -76,10 +76,10 @@ vi.mock('@/components/habits/use-row-actions', () => ({
   }),
 }))
 
-function renderCard(row: EventsListRowData): { readonly container: HTMLElement } {
+function renderCard(row: EventsListRowData, timeZone = 'UTC'): { readonly container: HTMLElement } {
   return render(
     <ul>
-      <EventCard row={row} use24h={false} shareDetailsByDefault timeZone="UTC" />
+      <EventCard row={row} use24h={false} shareDetailsByDefault timeZone={timeZone} />
     </ul>,
   )
 }
@@ -110,6 +110,19 @@ describe('EventCard — a series', () => {
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
     expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  it('an all-day series is next on its own day, wherever it is read', () => {
+    // Made in Denver: midnight there is 11 PM the day before in Los Angeles.
+    renderCard(
+      seriesTableRow({
+        nextStartIso: '2027-01-05T07:00:00.000Z',
+        nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
+      }),
+      'America/Los_Angeles',
+    )
+    expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
+    expect(card()).not.toHaveTextContent('Jan 4')
   })
 
   it('says how many sessions the series has, upcoming and past', () => {
@@ -415,6 +428,21 @@ describe('EventCard — a one-off event', () => {
     expect(within(card()).getByRole('heading')).toHaveAccessibleName('Dentist')
     expect(card()).toHaveTextContent('completed')
     expect(within(card()).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('dates an all-day event by its own first day, with no clock time', () => {
+    renderCard(
+      eventTableRow({
+        // New York's 5 March, read in a zone west of it.
+        event: eventActionsRow({
+          startAt: '2026-03-05T05:00:00.000Z',
+          endAt: '2026-03-06T04:59:00.000Z',
+          allDay: true,
+        }),
+      }),
+      'America/Chicago',
+    )
+    expect(card()).toHaveTextContent('Mar 5 · All day')
   })
 
   it('shows "Not done" for a tracked one-off still pending, and no streak', () => {

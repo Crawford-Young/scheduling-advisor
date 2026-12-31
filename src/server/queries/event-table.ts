@@ -21,6 +21,8 @@ export interface SeriesTableEntry {
   readonly kind: 'series'
   readonly series: SeriesRowDb
   readonly nextStart: Date | null
+  /** The end of the next occurrence when it is all-day (its start when it has none); else null. */
+  readonly nextAllDayEnd: Date | null
 }
 
 /** A one-off: an event with no series, and added to none. */
@@ -250,6 +252,8 @@ export async function getEventTable(
   // to-do has no "past", so it stays here too.
   const upcoming = sql`(${events.status} <> ${COMPLETED} and (${events.startAt} is null or coalesce(${events.endAt}, ${events.startAt}) > ${nowAt}))`
   const nextStart = sql<Date | null>`(select min((select min("e"."start_at") ${memberOccurrence} and "e"."start_at" > ${nowAt})) from ${family})`
+  // Read like `nextStart`: the first occurrence after now of each series of the family.
+  const nextAllDayEnd = sql<Date | null>`(select case when "n"."all_day" then coalesce("n"."end_at", "n"."start_at") end from ${family} cross join lateral (select "e"."start_at", "e"."end_at", "e"."all_day" ${memberOccurrence} and "e"."start_at" > ${nowAt} order by "e"."start_at" limit 1) as "n" order by "n"."start_at" limit 1)`
   // A past series has nothing ahead, so its latest occurrence is its last one.
   const lastStart = sql<Date | null>`(select max((select max("e"."start_at") ${memberOccurrence})) from ${family})`
 
@@ -281,11 +285,12 @@ export async function getEventTable(
         sql`${events.id} asc`,
       )
       .limit(EVENTS_GROUP_LIMIT)
-  const recurringRows = (): Promise<{ series: SeriesRowDb; nextStart: Date | null }[]> =>
+  const recurringRows = (): Promise<Omit<SeriesTableEntry, 'kind'>[]> =>
     db
       .select({
         series: eventSeries,
         nextStart: nextStart.mapWith(events.startAt).as('next_start'),
+        nextAllDayEnd: nextAllDayEnd.mapWith(events.endAt).as('next_all_day_end'),
       })
       .from(eventSeries)
       .where(and(seriesWhere, recurring))
@@ -369,7 +374,7 @@ export async function getEventTable(
   const pastEntries = pastFound.flatMap((key): EventTableEntry[] => {
     if (key.kind === 'series') {
       const series = seriesById.get(key.id)
-      return series ? [{ kind: 'series', series, nextStart: null }] : []
+      return series ? [{ kind: 'series', series, nextStart: null, nextAllDayEnd: null }] : []
     }
     const event = eventById.get(key.id)
     return event ? [{ kind: 'event', event }] : []
@@ -381,11 +386,7 @@ export async function getEventTable(
       count: eventCount[0]?.upcoming ?? 0,
     },
     recurring: {
-      entries: recurringFound.map(({ series, nextStart: next }) => ({
-        kind: 'series',
-        series,
-        nextStart: next,
-      })),
+      entries: recurringFound.map((row) => ({ kind: 'series', ...row })),
       count: seriesCount[0]?.recurring ?? 0,
     },
     past: {

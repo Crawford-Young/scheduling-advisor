@@ -62,6 +62,8 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
       id: events.id,
       title: events.title,
       startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
       location: events.location,
       place:
         sql<number>`row_number() over (partition by coalesce(${events.seriesId}, ${events.id}) order by ${untimed}, ${past}, ${distance})`.as(
@@ -88,6 +90,8 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
         id: matches.id,
         title: matches.title,
         startAt: matches.startAt,
+        endAt: matches.endAt,
+        allDay: matches.allDay,
         location: matches.location,
       })
       .from(matches)

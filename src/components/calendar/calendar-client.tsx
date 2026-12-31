@@ -46,6 +46,7 @@ import { scopeSharing } from '@/components/calendar/scope-sharing'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
+import { ownDaysOf } from '@/components/calendar/own-days'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -125,6 +126,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
+import { browserTimeZone } from '@/lib/profile-hour-window'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import {
@@ -755,7 +757,7 @@ function focusAddButton(): void {
 export function CalendarClient({
   view,
   date,
-  events,
+  events: storedEvents,
   wakeHour,
   sleepHour,
   dayWindows,
@@ -772,6 +774,10 @@ export function CalendarClient({
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
+  // `events` are the rows as shown: an all-day one on its own days in this zone.
+  // A save names the stored time behind the shown one (`ownDays`).
+  const ownDays = React.useMemo(() => ownDaysOf(storedEvents), [storedEvents])
+  const events = ownDays.rows
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
   const hourCount = showFullDay ? 24 : sleepHour - wakeHour
@@ -1105,6 +1111,11 @@ export function CalendarClient({
     if (text !== null) toast.info(text)
   }
 
+  // The zone core shifts the event's series in; without a link, this browser's.
+  function seriesZoneOf(id: string): string {
+    return seriesLinkByEvent.get(id)?.timeZone ?? browserTimeZone()
+  }
+
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
@@ -1133,8 +1144,15 @@ export function CalendarClient({
           if (edit.timed === undefined) return updateSeriesOccurrences(input, seriesId)
           return saveOnSeenTime({
             ...edit.timed,
-            send: (typed, timeSeen) =>
-              updateSeriesOccurrences({ ...input, ...seriesScopeTime(typed), timeSeen }, seriesId),
+            send: ownDays.savingInSeries(
+              input.eventId,
+              seriesZoneOf(input.eventId),
+              (typed, timeSeen) =>
+                updateSeriesOccurrences(
+                  { ...input, ...seriesScopeTime(typed), timeSeen },
+                  seriesId,
+                ),
+            ),
           })
         }),
       (result) => {
@@ -1174,13 +1192,13 @@ export function CalendarClient({
           kept = edit.keepPrivate === true
           return saveOnCurrentTime({
             ...edit.timed,
-            send: (typed, timeSeen) => {
+            send: ownDays.saving(input.eventId, (typed, timeSeen) => {
               written = typed
               // No allDay: the weekday's write keeps the timed row timed.
               const { startAt, endAt, wallClockSlot } = seriesScopeTime(typed) ?? {}
               const time = startAt === undefined ? {} : { startAt, endAt, wallClockSlot }
               return updateSeriesDay({ ...sent, ...time, timeSeen })
-            },
+            }),
           })
         }),
       (result) => {
@@ -1218,11 +1236,17 @@ export function CalendarClient({
     )
   }
 
+  // The weekday the stored start behind a shown time falls on in `zone`.
+  function storedWeekday(zone: string, id: string, shown: EventTime): number {
+    return weekdayIn(zone, ownDays.stored(id, shown).startAt!)
+  }
+
   // The weekday and time "Every <Weekday>, <time>" names (it adds the choice to
   // the question), else undefined: offered only when the series has per-day
   // variants or several times a day ("All in series" then moves them all), the
   // edit `fits` the series' zone, and the series runs the edited row's own time
-  // (`seriesSlot`) on its weekday, read in that zone as core reads it.
+  // (`seriesSlot`) on its weekday, read in that zone from the stored time, as
+  // core reads it (`storedWeekday`).
   function scopeWeekday(
     row: AppCalendarEvent,
     fits: (zone: string) => boolean,
@@ -1230,7 +1254,7 @@ export function CalendarClient({
     const link = seriesLinkByEvent.get(row.id)
     if (link === undefined || !fits(link.timeZone)) return undefined
     if (!link.hasVariants && link.times.every(({ slot }) => slot === BASE_SLOT)) return undefined
-    const day = weekdayIn(link.timeZone, row.start)
+    const day = storedWeekday(link.timeZone, row.id, timeOf(row))
     const time = link.times.find(
       ({ weekday, slot }) => weekday === day && slot === (row.seriesSlot ?? BASE_SLOT),
     )
@@ -1334,7 +1358,7 @@ export function CalendarClient({
         else if (scope === 'day') {
           // Offered only for an occurrence with a link (`scopeWeekday`).
           const zone = seriesLinkByEvent.get(target.id)!.timeZone
-          const asked = weekdayIn(zone, opening.start)
+          const asked = storedWeekday(zone, target.id, seen)
           saveSeriesDay(
             { eventId: target.id, ...fields, ...allowFixed },
             {
@@ -1342,7 +1366,8 @@ export function CalendarClient({
               timed: {
                 values: retimed ? values : {},
                 opening: seen,
-                fits: (current, time) => weekdayStillFits(zone, asked, current, time),
+                fits: (current, time) =>
+                  weekdayStillFits(zone, asked, ownDays.stored(target.id, current), time),
               },
             },
             EDIT_FAILED,
@@ -1394,7 +1419,11 @@ export function CalendarClient({
       async () =>
         time.startAt === undefined || opening === undefined
           ? await send(time)
-          : await saveOnCurrentTime({ values: time, opening: timeOf(opening), send }),
+          : await saveOnCurrentTime({
+              values: time,
+              opening: timeOf(opening),
+              send: ownDays.saving(target.id, send),
+            }),
       (result) => {
         if (refusedForTime(result, false, keepDraft)) return
         if (!('error' in result)) return
@@ -1507,14 +1536,14 @@ export function CalendarClient({
         () =>
           saveMovesOnCurrentTime({
             moves,
-            send: (sent) => {
+            send: ownDays.moving((sent) => {
               written = sent.map(({ startAt, endAt, timeSeen }) => ({
                 startAt,
                 endAt,
                 allDay: timeSeen?.allDay === true,
               }))
               return moveEvents({ moves: sent, ...allowFixed })
-            },
+            }),
           }),
         (result) => {
           // A group moves whole or not at all, so its refusal names no one time.
@@ -1544,18 +1573,20 @@ export function CalendarClient({
       else if (scope === 'day') {
         // Offered only for an occurrence with a link (`scopeWeekday`).
         const zone = seriesLinkByEvent.get(only!.id)!.timeZone
-        const asked = weekdayIn(zone, row.start)
+        const asked = storedWeekday(zone, row.id, opening)
         const fits = (current: EventTime, time: TypedTime): boolean =>
-          weekdayStillFits(zone, asked, current, time)
+          weekdayStillFits(zone, asked, ownDays.stored(row.id, current), time)
         saveSeriesDay(
           { eventId: only!.id, ...allowFixed },
           { timed: { values: { startAt, endAt }, opening, fits }, dropped: { startAt, endAt } },
           MOVE_FAILED,
         )
       } else {
+        const dropped = { startAt, endAt, allDay: row.allDay }
+        const moved = ownDays.inSeries(row.id, seriesZoneOf(row.id), dropped, opening)
         saveAllInSeries(
           seriesId,
-          { eventId: only!.id, startAt, endAt, ...allowFixed },
+          { eventId: only!.id, startAt: moved.startAt, endAt: moved.endAt, ...allowFixed },
           { timed: { values: {}, opening } },
           MOVE_FAILED,
         )
@@ -1929,6 +1960,7 @@ export function CalendarClient({
                 ctx={ctx}
                 confirmFixed={fixed.confirm}
                 onChanged={refreshAndResync}
+                ownDays={ownDays}
               />
             )}
             createRequest={duplicate?.request}
@@ -2107,7 +2139,10 @@ export function CalendarClient({
           imported={
             editedEvent === undefined
               ? undefined
-              : importNoteApplies(editedEvent.imported, editedEvent.start)
+              : importNoteApplies(
+                  editedEvent.imported,
+                  ownDays.stored(editedEvent.id, timeOf(editedEvent)).startAt!,
+                )
           }
           importLinked={editedEvent?.importLinked}
           offerKeepPrivate={editDraft?.keepPrivate !== false && editedEvent?.offerKeepPrivate}

@@ -25,6 +25,8 @@ vi.mock('@/db/schema', () => ({
     description: 'events.description',
     location: 'events.location',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    allDay: 'events.allDay',
     seriesId: 'events.seriesId',
   },
   eventSeries: {
@@ -72,7 +74,14 @@ import { isUnusedWalk } from '@/server/queries/walk-chats'
 import { eq, ilike, isNull, isNotNull, gt, not } from 'drizzle-orm'
 
 const EVENT_ROWS = [
-  { id: 'ev-1', title: 'Dinner', startAt: new Date('2026-07-25T00:00:00Z'), location: null },
+  {
+    id: 'ev-1',
+    title: 'Dinner',
+    startAt: new Date('2026-07-25T00:00:00Z'),
+    endAt: new Date('2026-07-25T01:00:00Z'),
+    allDay: false,
+    location: null,
+  },
 ]
 const HABIT_ROWS = [{ id: 'ser-1', title: 'Dinner prep' }]
 const REFLECTION_ROWS = [{ id: 'conv-1', title: 'Weekly review' }]
@@ -126,6 +135,15 @@ describe('globalSearch', () => {
     expect(vi.mocked(eq)).toHaveBeenCalledWith('conversations.userId', 'user-123')
     expect(mockLimit).toHaveBeenCalledTimes(3)
     expect(mockLimit).toHaveBeenCalledWith(8)
+  })
+
+  it('reads what an all-day event needs to be shown on its own day', async () => {
+    await globalSearch({ query: 'dinner' })
+    expect(mockSelect.mock.calls.flat()[0]).toMatchObject({
+      startAt: 'events.startAt',
+      endAt: 'events.endAt',
+      allDay: 'events.allDay',
+    })
   })
 
   it('searches only tracked series (habits) by title or description', async () => {

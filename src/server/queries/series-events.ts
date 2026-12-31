@@ -19,6 +19,7 @@ export interface SeriesEventItem {
   readonly id: string
   readonly title: string
   readonly startAt: Date | null
+  readonly endAt: Date | null
   readonly allDay: boolean
   readonly status: 'pending' | 'completed'
   /** What its check-in (day or session) answers; null with none. */
@@ -87,6 +88,7 @@ export async function getSeriesEvents(
     allDay: events.allDay,
     status: events.status,
     ownSeriesId: events.seriesId,
+    endAt: events.endAt,
   }
 
   const [owned, counts, upcomingRows, pastRows] = await Promise.all([
@@ -153,6 +155,7 @@ export async function getSeriesEvents(
     id: row.id,
     title: row.title,
     startAt: row.startAt,
+    endAt: row.endAt,
     allDay: row.allDay,
     status: row.status,
     checkIn: answers.get(row.id) ?? null,

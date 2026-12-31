@@ -28,7 +28,7 @@ import { useReturnFocus } from '@/lib/use-return-focus'
 import { addToSeries, undoAddToSeries } from '@/server/actions/series-added'
 import type { AddChoices, AddableEvent, AddTarget } from '@/server/queries/series-added'
 import { AddToSeriesContext, useAddToSeries, type AddToSeriesValue } from './add-to-series-context'
-import { formatDateTime } from './event-row-parts'
+import { formatEventStart } from './event-row-parts'
 import { sectionId } from './events-list'
 import { focusFell } from './focus-fell'
 
@@ -75,7 +75,15 @@ function EventStep({
             >
               {event.title}{' '}
               <span className="text-muted-foreground text-xs font-normal">
-                {formatDateTime(event.startAt.toISOString(), use24h, timeZone)}
+                {formatEventStart(
+                  {
+                    startAt: event.startAt.toISOString(),
+                    endAt: event.endAt?.toISOString() ?? null,
+                    allDay: event.allDay,
+                  },
+                  use24h,
+                  timeZone,
+                )}
               </span>
             </Label>
           </div>
