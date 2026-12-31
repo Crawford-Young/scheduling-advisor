@@ -191,7 +191,10 @@ async function storeOldRows(): Promise<void> {
     ['part 3', 'parts01_R20270201T033000Z_R20270301', '2027-03-01'],
   ] as const
   for (const [title, googleId, day] of parts) {
-    const part = await series(expectSeries(title, [{ key: 'parts01' }]), { wasImported: true })
+    const part = await series(expectSeries(title, [{ key: 'parts01' }]), {
+      wasImported: true,
+      startMinutes: 12 * 60,
+    })
     await link(googleId, 'series', { seriesId: part, state: 'detached' })
     const at = new Date(`${day}T17:00:00Z`).toISOString()
     await session(expectSession(`${title}, made`, ['parts01'], day), at, { seriesId: part })
@@ -293,8 +296,52 @@ async function storeOldRows(): Promise<void> {
     seriesId: sameDay,
   })
 
+  // A day the row doesn't settle stays open: the session gets its series alone.
+  const daily = await series(expectSeries('daily, a day later', [{ key: 'daily01' }]), {
+    freq: 'daily',
+    weekdays: null,
+    startMinutes: 9 * 60,
+    importOffsetMin: 24 * 60,
+  })
+  await link('daily01', 'series', { seriesId: daily })
+  await session(expectSession('daily, a day later, made', ['daily01'], null), at(12, '14:00'), {
+    seriesId: daily,
+  })
+  const both = await series(expectSeries('two days, a day later', [{ key: 'both01' }]), {
+    weekdays: [1, 2],
+    startMinutes: 9 * 60,
+    importOffsetMin: 24 * 60,
+  })
+  await link('both01', 'series', { seriesId: both })
+  await session(expectSession('two days, settled', ['both01'], '2027-01-11'), at(12, '14:00'), {
+    seriesId: both,
+  })
+  await session(expectSession('two days, unsettled', ['both01'], null), at(11, '14:00'), {
+    seriesId: both,
+  })
+  const edited = await series(expectSeries('moved, then a new rule', [{ key: 'edited01' }]), {
+    startMinutes: 180,
+    importOffsetMin: 180,
+    weekdays: [2],
+    startsAt: new Date(at(5, '06:00')),
+  })
+  await link('edited01', 'series', { seriesId: edited })
+  await session(expectSession('moved, then a new rule', ['edited01'], null), at(12, '08:00'), {
+    seriesId: edited,
+  })
+  // Moved by hand before the start it came from was kept.
+  await session(expectSession('plain, moved long ago', ['plain01'], null), at(14, '17:00'), {
+    seriesId: plain,
+  })
+  await session(expectSession('plain, on another day', ['plain01'], null), at(15, '03:30'), {
+    seriesId: plain,
+  })
+
   // No zone means UTC, for the series and for its overrides alike.
-  const noZone = await series(expectSeries('no zone', [{ key: 'nozone01' }]), { timeZone: null })
+  const noZone = await series(expectSeries('no zone', [{ key: 'nozone01' }]), {
+    timeZone: null,
+    startMinutes: 23 * 60 + 30,
+  })
   await link('nozone01', 'series', { seriesId: noZone })
   await session(expectSession('no zone, made', ['nozone01'], '2027-01-04'), at(4, '23:30'), {
     seriesId: noZone,

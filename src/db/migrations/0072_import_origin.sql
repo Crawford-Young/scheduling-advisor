@@ -81,29 +81,43 @@ END $$;--> statement-breakpoint
 -- and makes no series). `import_offset_min` is how far "All in series" moved the
 -- series since Google last wrote it: `days` is what that carried over midnight. A
 -- session still at Google's own time was not moved with it, so it keeps its day.
+-- Where the row doesn't settle which of the two it is, the day stays null.
 DO $$ BEGIN
 	SET LOCAL lock_timeout = '5s';
 	UPDATE "events" e SET "import_keys" = d."keys", "import_day" = d."day"
 	FROM (
 		SELECT o."id",
 			ARRAY(SELECT x->>'key' FROM jsonb_array_elements(s."import_from") x) AS "keys",
-			CASE WHEN s."import_from" <> '[]'::jsonb THEN w."stood"::date + CASE
-				WHEN extract(hour FROM w."stood") * 60 + extract(minute FROM w."stood") = g."minutes"
-					AND (g."minutes" <> s."start_minutes" OR (s."freq" = 'weekly'
-						AND NOT s."weekdays" @> to_jsonb(extract(dow FROM w."stood")::int)))
-				THEN 0 ELSE g."days" END
+			CASE
+				WHEN s."import_from" = '[]'::jsonb THEN NULL
+				WHEN s."import_offset_min" <> 0 AND w."first" <> s."start_minutes" THEN NULL
+				WHEN t."now" AND (g."days" = 0 OR NOT t."google") THEN w."stood"::date + g."days"
+				WHEN t."google" AND NOT t."now" THEN w."stood"::date
 			END AS "day"
 		FROM "events" o
 		JOIN "event_series" s ON s."id" = o."series_id" AND s."user_id" = o."user_id"
 		CROSS JOIN LATERAL (
 			SELECT CASE WHEN coalesce(s."time_zone", 'UTC') IN (SELECT name FROM pg_timezone_names)
-				THEN coalesce(o."moved_from_at", o."start_at") AT TIME ZONE coalesce(s."time_zone", 'UTC')
-				END AS "stood"
+				THEN coalesce(s."time_zone", 'UTC') END AS "zone"
+		) z
+		CROSS JOIN LATERAL (
+			SELECT coalesce(o."moved_from_at", o."start_at") AT TIME ZONE z."zone" AS "stood",
+				extract(hour FROM s."starts_at" AT TIME ZONE z."zone") * 60
+					+ extract(minute FROM s."starts_at" AT TIME ZONE z."zone") AS "first"
 		) w
 		CROSS JOIN LATERAL (
 			SELECT floor((s."start_minutes" - s."import_offset_min") / 1440.0)::int AS "days",
-				((s."start_minutes" - s."import_offset_min") % 1440 + 1440) % 1440 AS "minutes"
+				((s."start_minutes" - s."import_offset_min") % 1440 + 1440) % 1440 AS "minutes",
+				extract(hour FROM w."stood") * 60 + extract(minute FROM w."stood") AS "at",
+				extract(dow FROM w."stood")::int AS "dow"
 		) g
+		-- Whether it stands where the rule does now, and where Google's own rule did.
+		CROSS JOIN LATERAL (
+			SELECT g."at" = s."start_minutes"
+					AND (s."freq" <> 'weekly' OR s."weekdays" @> to_jsonb(g."dow")) AS "now",
+				g."at" = g."minutes" AND (s."freq" <> 'weekly'
+					OR s."weekdays" @> to_jsonb(((g."dow" - g."days") % 7 + 7) % 7)) AS "google"
+		) t
 		WHERE s."import_from" IS NOT NULL AND o."import_keys" IS NULL
 			AND NOT EXISTS (SELECT 1 FROM "series_merges" r
 				WHERE r."target_series_id" = s."id" AND r."target_created")
