@@ -7,6 +7,8 @@ import { getSignedIn, type SignedIn } from '@/data/signed-in'
 import { SignedInContext } from '@/data/signed-in-context'
 import { createDemoSource } from '@/demo/demo-source'
 import { SignOutDialog } from '@/features/check-in-queue/SignOutDialog'
+import { OpenedReminder } from '@/features/reminders/OpenedReminder'
+import { ReminderSync } from '@/features/reminders/ReminderSync'
 import { RefusedCheckIns } from '@/features/session/check-in/RefusedCheckIns'
 import { SayWaiting } from '@/features/session/ScreenHeader'
 
@@ -28,6 +30,8 @@ function LiveApp({ phone }: { readonly phone: SignedIn }): ReactElement {
         <SayWaiting />
         <RefusedCheckIns />
         <SignOutDialog queue={queue} />
+        <ReminderSync />
+        <OpenedReminder />
       </DataProvider>
     </SignedInContext>
   )
@@ -39,7 +43,11 @@ export default function AppLayout(): ReactElement | null {
   if (mode === 'demo') {
     return (
       <DataProvider key="demo" mode="demo" makeSource={createDemoSource}>
-        <Screens />
+        <UnderOverlays>
+          <Screens />
+        </UnderOverlays>
+        <ReminderSync />
+        <OpenedReminder />
       </DataProvider>
     )
   }

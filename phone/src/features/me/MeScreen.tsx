@@ -8,6 +8,7 @@ import { useSignedInData } from '@/data/signed-in-context'
 import { useProfile } from '@/data/useProfile'
 import { UNREADABLE_TEXT, waitingText } from '@/features/check-in-queue/left-text'
 import { useCheckInQueue } from '@/features/check-in-queue/useCheckInQueue'
+import { RemindersRow } from './RemindersRow'
 
 function Demo(): ReactElement {
   const leave = useSession((session) => session.leaveDemo)
@@ -66,6 +67,7 @@ export function MeScreen(): ReactElement {
 
   return (
     <NotHereYet title="Me" line="Your account and settings will show here.">
+      <RemindersRow />
       {signedIn ? <Account /> : <Demo />}
       {version ? (
         <Text className="pt-4 font-sans text-sm text-muted-foreground">{`Version ${version}`}</Text>

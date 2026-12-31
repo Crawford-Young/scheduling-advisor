@@ -222,6 +222,11 @@ interface EventFields {
   readonly color: string | null
   /** The colour of the calendar it was imported from, as `#rrggbb`. Drawn first when set. */
   readonly colorHex: string | null
+  /**
+   * How long before the start to remind of it: 0 is at the start, null is never. Missing from a
+   * server that does not say.
+   */
+  readonly remindMinutesBefore?: number | null | undefined
 }
 
 export interface ScheduleEvent extends EventFields {
@@ -271,6 +276,8 @@ export interface Profile {
   readonly massUnit: 'kg' | 'lb'
   readonly distanceUnit: 'km' | 'mi'
   readonly use24h: boolean
+  /** Reminders of the browser version. Missing from a server that has no reminders. */
+  readonly remindersEnabled?: boolean | undefined
 }
 
 /** The time of an event as the person saw it before a change. */

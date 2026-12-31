@@ -7,6 +7,7 @@ import { useSession } from '@/data/session-store'
 import { useCalendarRange } from '@/data/useCalendarRange'
 import { useEvent } from '@/data/useEvent'
 import { useOpenedEvent } from '@/data/useOpenedEvent'
+import { setEventToOpen, useEventToOpen } from '@/features/reminders/event-to-open'
 import { openSession } from '@/features/session/way-in'
 import { datesFor, isViewName, rangeLabel, type CalendarViewName } from '@/pure/calendar'
 import { localDateOf } from '@/pure/days'
@@ -149,6 +150,17 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   )
 
   const isFocused = useIsFocused()
+  // Of a tapped reminder. Only the calendar in front takes it, on its first drawing too.
+  const toOpen = useEventToOpen(({ event }) => event)
+  useEffect(() => {
+    if (toOpen === null || !isFocused) return
+    setEventToOpen(null)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setPicking(false)
+    onDateChange(toOpen.localDate)
+    open(toOpen)
+  }, [toOpen, isFocused, onDateChange, open])
+
   const move = useMove(loaded)
   const { placed, isLocked, sign, unsure } = move
   const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
@@ -185,7 +197,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   }
 
   function sheet(): ReactElement | null {
-    if (picking) {
+    if (picking && isFocused) {
       const stopPicking = (): void => setPicking(false)
       return <MonthPicker date={date} today={today} onPick={pickDate} onClose={stopPicking} />
     }
@@ -203,7 +215,8 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     if (isOnShow(deleting.stage)) {
       return <ChangeSheet {...clock} questions={deleting} onCancel={deleting.dismiss} />
     }
-    if (opened !== null) {
+    // A modal would lie over the session that a tapped reminder opened.
+    if (opened !== null && isFocused) {
       return (
         <Opened
           {...clock}

@@ -14,6 +14,7 @@
     "android": {
       "package": "dev.crawfordyoung.cybond",
       "allowBackup": false,
+      "permissions": ["android.permission.USE_EXACT_ALARM"],
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -37,7 +38,8 @@
           "dark": { "image": "./assets/adaptive-icon.png", "backgroundColor": "#09090b" }
         }
       ],
-      ["expo-secure-store", { "faceIDPermission": false }]
+      ["expo-secure-store", { "faceIDPermission": false }],
+      ["expo-notifications", { "enableRemoteNotifications": false }]
     ],
     "experiments": { "typedRoutes": true }
   }

@@ -173,6 +173,7 @@ const eventFields = {
   checkIn: checkInSchema.nullable(),
   color: z.string().nullable(),
   colorHex: z.string().nullable(),
+  remindMinutesBefore: z.number().nullable().optional(),
 }
 
 export const profileSchema = z.object({
@@ -182,6 +183,7 @@ export const profileSchema = z.object({
   massUnit: z.enum(['kg', 'lb']),
   distanceUnit: z.enum(['km', 'mi']),
   use24h: z.boolean(),
+  remindersEnabled: flag,
 })
 
 export const scheduleSchema = z.object({

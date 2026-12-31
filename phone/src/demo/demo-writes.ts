@@ -168,6 +168,7 @@ export function createDemoWrites({ events, series, now, zone }: DemoState): Writ
         hasPlan: false,
         checkIn: null,
         colorHex: null,
+        remindMinutesBefore: null,
       }
       put(event)
       return ok({ event })
