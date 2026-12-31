@@ -28,6 +28,10 @@ vi.mock('next/server', async (importOriginal) => ({
   after: vi.fn(),
 }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/server/chat-turn-lock', () => ({
+  acquireChatTurnLock: async () => ({ status: 'held', release: async () => undefined }),
+  getChatTurnInFlight: async () => null,
+}))
 vi.mock('@/lib/redis', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/redis')>()
   const open = {
@@ -40,7 +44,8 @@ vi.mock('@/lib/redis', async (importOriginal) => {
   )
 })
 
-import { eq } from 'drizzle-orm'
+import { randomUUID } from 'node:crypto'
+import { eq, sql } from 'drizzle-orm'
 import { PUT as putCheckIn } from '@/app/api/v1/events/[eventId]/check-in/route'
 import {
   DELETE as deleteEvent,
@@ -55,8 +60,17 @@ import { GET as getSchedule } from '@/app/api/v1/schedule/route'
 import { GET as getBlockedSites } from '@/app/api/site-blocking/route'
 import { GET as authorize } from '@/app/oauth/authorize/route'
 import { auth } from '@/auth'
+import { POST as confirmCards } from '@/app/api/v1/chats/[chatId]/cards/confirm/route'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, oauthGrants, oauthTokens, users } from '@/db/schema'
+import {
+  checkIns,
+  conversations,
+  events,
+  eventSeries,
+  oauthGrants,
+  oauthTokens,
+  users,
+} from '@/db/schema'
 import type { API_ROUTES } from '@/lib/api-v1/contract'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import { revokeConnection } from '@/server/actions/oauth-connections'
@@ -251,6 +265,20 @@ const ASK: Readonly<Record<keyof typeof API_ROUTES, AskRoute>> = {
     getDeletePreview(apiRequest(`/events/${eventId}/series-delete-preview`, token), {
       params: Promise.resolve({ eventId }),
     }),
+  // The chat is one of the event's owner.
+  confirmChatCards: async (token, eventId) => {
+    const chatId = randomUUID()
+    const owner = db.select({ id: events.userId }).from(events).where(eq(events.id, eventId))
+    await db.insert(conversations).values({ id: chatId, userId: sql`(${owner})` })
+    const card = { id: randomUUID(), kind: 'add_event', proposal: {} }
+    return confirmCards(
+      apiRequest(`/chats/${chatId}/cards/confirm`, token, {
+        method: 'POST',
+        body: JSON.stringify({ cards: [card] }),
+      }),
+      { params: Promise.resolve({ chatId }) },
+    )
+  },
 }
 
 function askMcp(token: string): Promise<Response> {

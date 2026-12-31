@@ -5,103 +5,24 @@ import { Button } from '@/lib/ui'
 import { createSeries } from '@/server/actions/series'
 import { useProposalWhen } from '@/components/chat/clock-setting'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
-import {
-  fixedWarning,
-  formatWeekdays,
-  minutesSinceMidnight,
-  seriesSlotFields,
-  seriesUntil,
-  type SeriesSlotFields,
-} from '@/components/chat/proposal-series'
+import { browserZone, fixedWarning } from '@/components/chat/proposal-series'
 import { useWeekEvents, type DayLookup } from '@/components/chat/use-day-events'
 import { MEDICAL_LINE, ReadOnlyPlan } from '@/components/sessions/read-only-plan'
 import { habitCardSummary } from '@/lib/chat/card-signal'
 import { localDayRange } from '@/lib/chat/day-range'
 import { summarizeDetailBlock } from '@/lib/chat/detail-summary'
 import type { HabitProposal, HabitProposalSession } from '@/lib/chat/habit-proposal'
+import { habitSeriesInput } from '@/lib/chat/habit-series'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
-import { WEEKDAY_ORDER, type DayOfWeek } from '@/lib/chat/weekdays'
-import { findExerciseBlock, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { formatWeekdays } from '@/lib/chat/proposal-series'
+import type { DayOfWeek } from '@/lib/chat/weekdays'
+import { findExerciseBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { cn } from '@/lib/utils'
 
 const CHECKING_WEEK_TEXT = 'Checking your week…'
 const SHOW_PLAN_TEXT = 'Show plan'
-
-interface HabitDayVariant {
-  readonly weekday: number
-  readonly title?: string
-  readonly startMinutes?: number
-  readonly durationMin?: number
-  readonly details?: readonly DetailBlock[]
-}
-
-interface HabitSeriesInput extends SeriesSlotFields {
-  readonly id: string
-  readonly title: string
-  readonly description?: string
-  readonly tracked: true
-  readonly weeklyTarget: number
-  readonly freq: 'weekly'
-  readonly weekdays: readonly number[]
-  readonly details?: readonly DetailBlock[]
-  readonly dayVariants?: readonly HabitDayVariant[]
-  readonly detailsFollowSetting: boolean
-  readonly until: Date | null
-}
-
-function weekdayOf(session: HabitProposalSession): number {
-  return WEEKDAY_ORDER.indexOf(session.day)
-}
-
-/** What `session` does differently from the first one, or null when nothing. */
-function dayVariant(
-  session: HabitProposalSession,
-  base: HabitProposalSession,
-): HabitDayVariant | null {
-  const details = session.details ?? []
-  const differs = {
-    // The series keeps the habit's title, so a session's own always goes with its day.
-    ...(session.title !== undefined && { title: session.title }),
-    ...(session.start !== base.start && { startMinutes: minutesSinceMidnight(session.start) }),
-    ...(session.minutes !== base.minutes && { durationMin: session.minutes }),
-    // An empty list says "none": a day that leaves the key out gets the first day's blocks.
-    ...(JSON.stringify(details) !== JSON.stringify(base.details ?? []) && { details }),
-  }
-  return Object.keys(differs).length === 0 ? null : { weekday: weekdayOf(session), ...differs }
-}
-
-/**
- * The tracked series the habit becomes. No `visibility`: the action falls back
- * to the account default, and it does the same for the blocks unless their
- * sharing was asked for. In one time zone the same proposal and id always give
- * the same input, which is what lets the server answer a repeated Confirm with
- * the stored series. After a move to another zone a repeat is refused instead;
- * it never makes a second habit.
- */
-function habitSeriesInput(proposal: HabitProposal, id: string): HabitSeriesInput {
-  const { title, description, weeks, weeklyTarget, sharingAsked, sessions } = proposal
-  const base = sessions[0]!
-  const variants = sessions
-    .map((session) => dayVariant(session, base))
-    .filter((variant) => variant !== null)
-    .sort((a, b) => a.weekday - b.weekday)
-  return {
-    id,
-    title,
-    ...(description !== undefined && { description }),
-    tracked: true,
-    weeklyTarget,
-    freq: 'weekly',
-    weekdays: sessions.map(weekdayOf).sort((a, b) => a - b),
-    ...(base.details !== undefined && { details: base.details }),
-    ...(variants.length > 0 && { dayVariants: variants }),
-    detailsFollowSetting: !sharingAsked,
-    ...seriesSlotFields(base.date, base.start, base.minutes),
-    until: seriesUntil(base.date, 'weekly', weeks),
-  }
-}
 
 /** The fixed events any session of the first week meets, each title once. */
 function weekWarning(sessions: HabitProposal['sessions'], lookup: DayLookup): string | null {
@@ -220,7 +141,7 @@ export function HabitProposalCard({
       failureText="Couldn't create the habit. Try again."
       outcome={outcome}
       cardKey={seriesId}
-      write={() => createSeries(habitSeriesInput(proposal, seriesId))}
+      write={() => createSeries(habitSeriesInput(proposal, seriesId, browserZone()))}
       onConfirmed={onConfirmed}
       onDenied={onDenied}
       append={append}

@@ -6,6 +6,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { measureEntries, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { occurredAt } from '@/lib/entry-instant'
 import { logger } from '@/lib/logger'
 import { NOTHING_SAVED } from '@/lib/refusals'
 import { localDateKey } from '@/lib/check-in-prompt'
@@ -21,7 +22,7 @@ import {
   measureEntryChangesSchema,
 } from '@/lib/schemas/goals'
 import type { MeasureDimension } from '@/lib/units'
-import { wallClockToUtc } from '@/lib/series-generation'
+import { logMeasureEntryFor } from '@/server/core/measure-entries'
 import { deleteUnusedMeasure } from '@/server/goal-writes'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
@@ -53,7 +54,6 @@ const DELETE_FAILED = { error: ENTRY_DELETE_FAILED } as const
 const NOT_WRITTEN = { error: NOTHING_SAVED } as const
 const NOT_THERE = { error: ENTRY_GONE } as const
 const DELETE_MEASURE_FAILED = { error: 'Failed to delete measure' } as const
-const NOON_HOUR = 12
 
 async function signedInUser(): Promise<SignedIn | Failure> {
   const session = await auth()
@@ -62,13 +62,6 @@ async function signedInUser(): Promise<SignedIn | Failure> {
   const limit = await checkRateLimit(session.user.id)
   if (limit === 'limited') return RATE_LIMITED
   return { userId: session.user.id }
-}
-
-/** Now for today; 12:00 in the viewer zone for a backfilled day (orders it within that day). */
-function occurredAt(date: string, today: string, zone: string, now: Date): Date {
-  if (date === today) return now
-  const [year, month, day] = date.split('-').map(Number) as [number, number, number]
-  return wallClockToUtc(zone, year, month - 1, day, NOON_HOUR, 0, 0, 0)
 }
 
 /** Logs a value for one of the caller's measures on a day in the backfill window. */
@@ -83,7 +76,6 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
   if ('error' in caller) return caller
   const parsed = logMeasureEntrySchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { measureId, value, unit, date, note, source } = parsed.data
   let zone: string
   try {
     zone = await getViewerTimeZone()
@@ -91,54 +83,15 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     logger.error({ error }, 'logMeasureEntry viewer zone failed')
     return NOT_WRITTEN
   }
-  const now = new Date()
-  const today = localDateKey(now, zone)
-  const dateError = entryDateError(date, today)
-  if (dateError !== null) return { error: dateError }
-
-  let measure: { readonly dimension: MeasureDimension } | undefined
-  try {
-    ;[measure] = await db
-      .select({ dimension: measures.dimension })
-      .from(measures)
-      .where(and(eq(measures.id, measureId), eq(measures.userId, caller.userId)))
-      .limit(1)
-  } catch (error) {
-    logger.error({ error }, 'logMeasureEntry measure read failed')
-    return NOT_WRITTEN
-  }
-  if (!measure) return { error: 'Measure not found' }
-  const canonical = canonicalEntryValue(measure.dimension, value, unit)
-  if ('error' in canonical) return { error: canonical.error }
-
-  let savedId: string
-  try {
-    const [row] = await db
-      .insert(measureEntries)
-      .values({
-        userId: caller.userId,
-        measureId,
-        value: canonical.value,
-        localDate: date,
-        occurredAt: occurredAt(date, today, zone, now),
-        source,
-        note: note ?? null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning({ id: measureEntries.id })
-    savedId = (row as { id: string }).id
-  } catch (error) {
-    logger.error({ error }, 'logMeasureEntry failed')
-    return SAVE_FAILED
-  }
+  const logged = await logMeasureEntryFor(caller.userId, parsed.data, { timeZone: zone })
+  if ('error' in logged) return logged
   // The row is committed: a cache failure must not answer "failed" (Retry would duplicate it).
   try {
     revalidatePath('/goals', 'layout')
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry revalidate failed')
   }
-  return { data: { id: savedId } }
+  return logged
 }
 
 /**
