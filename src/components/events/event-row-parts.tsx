@@ -35,6 +35,7 @@ const WEEKDAY_NAMED_DAYS = 7
 /** About 11 months: a start further ahead names its year, or its month reads as this year's. */
 const YEAR_NAMED_AFTER_DAYS = 335
 const NO_TIME_SET = 'No time set'
+const ALL_DAY_SUFFIX = ', all day'
 const NO_EVENTS_YET = 'No events yet'
 const SINGLE_WEEK = 1
 
@@ -287,7 +288,8 @@ function dayNumberIn(instant: Date, timeZone: string): number {
 
 /**
  * A start as the slim line has room for: "Thu 10:00 AM" within the coming week
- * ("Thu" all day), else its date and time ("Mar 5, 10:00 AM"; "Mar 5" all day).
+ * ("Thu, all day"), else its date and time ("Mar 5, 10:00 AM"; "Mar 5, all day").
+ * A timed start already past, earlier today included, is a date, never a bare weekday.
  * The year is named for an earlier year, or a start about 11 months or more ahead.
  */
 function shortStartLabel(event: RowEvent, use24h: boolean, timeZone: string): string {
@@ -302,21 +304,25 @@ function shortStartLabel(event: RowEvent, use24h: boolean, timeZone: string): st
   const time: Intl.DateTimeFormatOptions = event.allDay
     ? {}
     : { hour: 'numeric', minute: '2-digit', hour12: !use24h }
-  if (away >= 0 && away < WEEKDAY_NAMED_DAYS) {
+  const allDay = event.allDay ? ALL_DAY_SUFFIX : ''
+  // An all-day start is its midnight, so today's counts as still to come.
+  const ahead = event.allDay ? away >= 0 : start >= now
+  if (ahead && away < WEEKDAY_NAMED_DAYS) {
     const weekday = start.toLocaleDateString('en-US', { weekday: 'short', timeZone })
     return event.allDay
-      ? weekday
+      ? `${weekday}${allDay}`
       : `${weekday} ${start.toLocaleTimeString('en-US', { ...time, timeZone })}`
   }
   const namesYear =
     away > YEAR_NAMED_AFTER_DAYS || Number(yearIn(start, timeZone)) < Number(yearIn(now, timeZone))
-  return start.toLocaleString('en-US', {
+  const date = start.toLocaleString('en-US', {
     year: namesYear ? 'numeric' : undefined,
     month: 'short',
     day: 'numeric',
     ...time,
     timeZone,
   })
+  return `${date}${allDay}`
 }
 
 /** "Next <start>" as `shortStartLabel` prints it, or null when none is scheduled. */

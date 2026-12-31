@@ -54,6 +54,8 @@ interface CardShellProps {
   readonly title: string
   readonly color: string | null
   readonly suffix: React.ReactNode
+  /** The title in full on as many lines as it takes: a one-off has no expander to hold it. */
+  readonly wrapTitle?: boolean
   /** A series' expander; a one-off has nothing behind one. */
   readonly expander?: React.ReactNode
   readonly trackSwitch: React.ReactNode
@@ -74,6 +76,7 @@ function CardShell({
   title,
   color,
   suffix,
+  wrapTitle = false,
   expander,
   trackSwitch,
   meta,
@@ -99,7 +102,10 @@ function CardShell({
         )}
       >
         <ColorDot color={color} />
-        <h3 className="min-w-0 truncate text-sm font-medium" title={title}>
+        <h3
+          className={cn('min-w-0 text-sm font-medium', wrapTitle ? 'wrap-anywhere' : 'truncate')}
+          title={title}
+        >
           {title}
         </h3>
         {suffix}
@@ -320,6 +326,7 @@ function OneOffCard({
       title={event.title}
       color={event.color}
       suffix={<OneOffTitleSuffix fixed={event.fixed} isCompleted={entry.isCompleted} />}
+      wrapTitle
       trackSwitch={
         <TrackSwitch
           title={event.title}

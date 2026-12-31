@@ -162,19 +162,19 @@ describe('EventCard — a series', () => {
       nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
     })
     renderOpen(row, 'America/Los_Angeles')
-    expect(line()).toHaveTextContent('Next Jan 5')
+    expect(line()).toHaveTextContent('Next Jan 5, all day')
     expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
     expect(card()).not.toHaveTextContent('Jan 4')
   })
 
-  it('names only the weekday of an all-day start within a week', () => {
+  it('names the weekday of an all-day start within a week, and that it is all day', () => {
     renderCard(
       seriesTableRow({
         nextStartIso: '2026-12-09T00:00:00.000Z',
         nextAllDayEndIso: '2026-12-09T23:59:00.000Z',
       }),
     )
-    expect(within(line()).getByText('Next Wed')).toBeInTheDocument()
+    expect(within(line()).getByText('Next Wed, all day')).toBeInTheDocument()
   })
 
   it('keeps the session counts and the full next start behind the expander', () => {
@@ -533,6 +533,15 @@ describe('EventCard — a one-off event', () => {
     expect(card()).not.toHaveTextContent('Not tracked')
   })
 
+  // Nothing opens behind a one-off, so the line is the only place its title has.
+  it('wraps a long title in full instead of cutting it', () => {
+    const title = 'A very long one-off title that cannot fit on one line of the list'
+    renderCard(eventTableRow({ event: eventActionsRow({ title }) }))
+    const heading = within(card()).getByRole('heading', { name: title })
+    expect(heading).toHaveClass('wrap-anywhere', 'min-w-0')
+    expect(heading).not.toHaveClass('truncate')
+  })
+
   it('says when an event has no time, and badges a completed, fixed one', () => {
     renderCard(
       eventTableRow({
@@ -558,7 +567,7 @@ describe('EventCard — a one-off event', () => {
       }),
       'America/Chicago',
     )
-    expect(within(line()).getByText('Mar 5')).toHaveAttribute('title', 'Mar 5 · All day')
+    expect(within(line()).getByText('Mar 5, all day')).toHaveAttribute('title', 'Mar 5 · All day')
   })
 
   it('shows "Not done" for a tracked one-off still pending, and no streak', () => {
@@ -694,7 +703,7 @@ describe('EventCard — fitting a phone', () => {
     const { container } = renderCard(row)
     expect(container.innerHTML).not.toMatch(/\[\d+px\]/)
     const title = within(card()).getByRole('heading')
-    expect(title).toHaveClass('min-w-0', 'truncate')
+    expect(title).toHaveClass('min-w-0', 'wrap-anywhere')
   })
 
   it('keeps the switch and every action from shrinking off the card', () => {
@@ -827,7 +836,33 @@ describe('EventCard — the short start in the viewer zone', () => {
     expect(within(line()).getByText(short)).toHaveAttribute('title', full)
   })
 
-  it('shortens an all-day one-off to its day alone', () => {
+  // Now is Monday, December 7, 2026, at noon.
+  it.each([
+    ['2026-12-07T09:00:00.000Z', 'Dec 7, 9:00 AM'],
+    ['2026-12-07T12:00:00.000Z', 'Mon 12:00 PM'],
+    ['2026-12-07T15:00:00.000Z', 'Mon 3:00 PM'],
+  ])('gives a one-off begun earlier today its date: %s reads "%s"', (startAt, short) => {
+    renderCard(eventTableRow({ event: eventActionsRow({ startAt, endAt: null }) }))
+    expect(within(line()).getByText(short)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['2026-12-07', 'Mon, all day'],
+    ['2026-12-06', 'Dec 6, all day'],
+  ])('names an all-day one-off on %s as "%s"', (day, short) => {
+    renderCard(
+      eventTableRow({
+        event: eventActionsRow({
+          startAt: `${day}T00:00:00.000Z`,
+          endAt: `${day}T23:59:00.000Z`,
+          allDay: true,
+        }),
+      }),
+    )
+    expect(within(line()).getByText(short)).toBeInTheDocument()
+  })
+
+  it('shortens an all-day one-off to its day, and says all day', () => {
     renderCard(
       eventTableRow({
         event: eventActionsRow({
@@ -837,6 +872,6 @@ describe('EventCard — the short start in the viewer zone', () => {
         }),
       }),
     )
-    expect(within(line()).getByText('Fri')).toHaveAttribute('title', 'Dec 11 · All day')
+    expect(within(line()).getByText('Fri, all day')).toHaveAttribute('title', 'Dec 11 · All day')
   })
 })
