@@ -486,6 +486,27 @@ describe('changing one event', () => {
   })
 })
 
+describe('the reminder lead time in a write answer', () => {
+  it.each([null, 0, 15])('is the stored one, which the write leaves: %s', async (lead) => {
+    const id = await seedEvent({ remindMinutesBefore: lead })
+    const answer = await patch(id, EDIT)
+    expect(answer.status).toBe(200)
+    expect(await answer.json()).toMatchObject({ event: { remindMinutesBefore: lead } })
+    const stale = await patch(id, { ...MOVE, timeSeen: { ...FIRST_TIME, ...LATER } })
+    expect(await stale.json()).toMatchObject({ event: { remindMinutesBefore: lead } })
+    expect(await rowOf(id)).toMatchObject({ remindMinutesBefore: lead })
+  })
+
+  it('refuses a write that sends it, or the switch', async () => {
+    const id = await seedEvent({})
+    const before = await everything()
+    for (const extra of [{ remindMinutesBefore: 5 }, { remindersEnabled: true }]) {
+      await refused(await patch(id, { ...EDIT, ...extra }), 400, 'invalid_request')
+    }
+    expect(await everything()).toEqual(before)
+  })
+})
+
 describe('changing all in series', () => {
   const inSeries = (id: string, body: EditEventRequest): EditEventRequest => ({
     ...body,
