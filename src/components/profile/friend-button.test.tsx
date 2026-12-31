@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { FriendButton, type FriendshipView } from './friend-button'
 import {
   sendFriendRequest,
@@ -12,7 +12,8 @@ import {
 
 const refreshMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
@@ -27,6 +28,60 @@ vi.mock('@/server/actions/friends', () => ({
 const PROFILE_USER_ID = 'user-2'
 const FRIENDSHIP_ID = 'friendship-1'
 const ERROR_MESSAGE = 'Something went wrong. Try again.'
+
+describe('FriendButton with no answer, and on a new press', () => {
+  const button = (view: FriendshipView): React.JSX.Element => (
+    <FriendButton
+      profileUserId={PROFILE_USER_ID}
+      profileName="Sam"
+      view={view}
+      friendshipId={FRIENDSHIP_ID}
+    />
+  )
+  beforeEach(() => {
+    vi.mocked(sendFriendRequest).mockReset()
+    vi.mocked(cancelFriendRequest).mockReset()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('focuses the control that replaced the pressed one, and announces nothing', async () => {
+    const user = userEvent.setup()
+    vi.mocked(sendFriendRequest).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rerender } = render(button('none'))
+    const add = screen.getByRole('button', { name: 'Add friend' })
+
+    await user.click(add)
+    await vi.waitFor(() => expect(add).not.toHaveAttribute('aria-disabled', 'true'))
+    rerender(button('outgoing'))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Cancel request' })).toHaveFocus(),
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
+  it('clears what the last press said', async () => {
+    const user = userEvent.setup()
+    vi.mocked(sendFriendRequest).mockResolvedValue({ data: {} as never })
+    // Settled at the end: React holds every transition while one never settles.
+    let settle: () => void = () => undefined
+    vi.mocked(cancelFriendRequest).mockReturnValue(
+      new Promise((resolve) => (settle = () => resolve({ data: {} as never }))),
+    )
+    const { rerender } = render(button('none'))
+    await user.click(screen.getByRole('button', { name: 'Add friend' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Friend request sent.'),
+    )
+    rerender(button('outgoing'))
+
+    await user.click(screen.getByRole('button', { name: 'Cancel request' }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    await act(async () => settle())
+  })
+})
 
 describe('FriendButton', () => {
   beforeEach(() => {

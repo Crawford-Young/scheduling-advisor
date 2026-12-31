@@ -15,8 +15,13 @@ interface RowFocus {
   readonly listRef: React.RefObject<HTMLDivElement | null>
   /** For the list's live region, which must be mounted before this has text. */
   readonly announcement: React.JSX.Element | null
-  /** Call when a row's action was answered such that the refresh takes the row away. */
-  readonly leaving: (id: string, announcement: string) => void
+  /** Call on a row's press: what the last one said goes. */
+  readonly pressed: () => void
+  /**
+   * Call when a row is about to go, or may be. No `announcement` when the
+   * action got no answer.
+   */
+  readonly leaving: (id: string, announcement?: string) => void
 }
 
 /**
@@ -39,10 +44,14 @@ export function useRowFocus(ids: readonly string[], onEmptied?: () => void): Row
     else controls[Math.min(gone.index, controls.length - 1)]!.focus()
   })
 
-  function leaving(id: string, message: string): void {
-    leavingRef.current = { id, index: ids.indexOf(id) }
-    announce(message)
+  function pressed(): void {
+    announce('')
   }
 
-  return { listRef, announcement, leaving }
+  function leaving(id: string, message?: string): void {
+    leavingRef.current = { id, index: ids.indexOf(id) }
+    if (message !== undefined) announce(message)
+  }
+
+  return { listRef, announcement, pressed, leaving }
 }

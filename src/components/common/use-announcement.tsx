@@ -9,7 +9,7 @@ interface Announcement {
   readonly retract: (text: string) => void
 }
 
-/** Text for a live region, as a new node each time so that a repeat is read out again. */
+/** Text for a live region, as a new node each time so that a repeat is read out again; '' clears it. */
 export function useAnnouncement(): Announcement {
   const [said, setSaid] = React.useState({ id: 0, text: '' })
   const announce = React.useCallback(
@@ -21,7 +21,7 @@ export function useAnnouncement(): Announcement {
     [],
   )
   return {
-    announcement: said.id === 0 ? null : <span key={said.id}>{said.text}</span>,
+    announcement: said.text === '' ? null : <span key={said.id}>{said.text}</span>,
     announce,
     retract,
   }

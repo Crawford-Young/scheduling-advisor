@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { IncomingRequestsList, OutgoingRequestsList } from './request-lists'
 import {
   acceptFriendRequest,
@@ -10,7 +10,8 @@ import {
 
 const refreshMock = vi.fn()
 
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
@@ -346,5 +347,60 @@ describe('request rows that leave', () => {
 
     expect(onEmptied).toHaveBeenCalledOnce()
     expect(screen.getByRole('status')).toBe(status)
+  })
+})
+
+describe('request rows with no answer, and on a new press', () => {
+  const TWO = [
+    makeRequest(),
+    makeRequest({ friendshipId: 'friendship-2', userId: 'user-2', username: 'bo', name: 'Bo' }),
+  ]
+  const CASES = [
+    { name: 'Accept', List: IncomingRequestsList, press: /^Accept/, send: acceptFriendRequest },
+    { name: 'Decline', List: IncomingRequestsList, press: /^Decline/, send: declineFriendRequest },
+    {
+      name: 'Cancel request',
+      List: OutgoingRequestsList,
+      press: /^Cancel request/,
+      send: cancelFriendRequest,
+    },
+  ]
+  beforeEach(() => {
+    for (const { send } of CASES) vi.mocked(send).mockReset()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(CASES)('$name: focuses the next row, saying nothing', async ({ List, press, send }) => {
+    const user = userEvent.setup()
+    vi.mocked(send).mockRejectedValue(new TypeError('Failed to fetch'))
+    const { rerender } = render(<List requests={TWO} isFiltered={false} />)
+    const pressed = screen.getAllByRole('button', { name: press })[0]!
+    await user.click(pressed)
+    await vi.waitFor(() => expect(pressed).not.toHaveAttribute('aria-disabled', 'true'))
+
+    rerender(<List requests={[TWO[1]!]} isFiltered={false} />)
+
+    expect(document.querySelector('[data-row-control]')).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+  })
+
+  it.each(CASES)('$name: clears what the last press said', async ({ List, press, send }) => {
+    const user = userEvent.setup()
+    let settle: () => void = () => undefined
+    vi.mocked(send as typeof acceptFriendRequest)
+      .mockResolvedValueOnce({ data: {} as never })
+      .mockReturnValueOnce(
+        new Promise((resolve) => (settle = () => resolve({ data: {} as never }))),
+      )
+    const { rerender } = render(<List requests={TWO} isFiltered={false} />)
+    await user.click(screen.getAllByRole('button', { name: press })[0]!)
+    await vi.waitFor(() => expect(screen.getByRole('status')).not.toHaveTextContent(/^$/))
+    rerender(<List requests={[TWO[1]!]} isFiltered={false} />)
+
+    await user.click(screen.getByRole('button', { name: press }))
+
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    await act(async () => settle())
   })
 })

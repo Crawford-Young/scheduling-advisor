@@ -44,7 +44,7 @@ export function FriendButton({
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
   const controlsRef = React.useRef<HTMLDivElement>(null)
-  // The view an answered press was made on: its control is about to be replaced.
+  // The view a press that may have worked was made on: its control may be replaced.
   const pressedViewRef = React.useRef<FriendshipView | null>(null)
 
   function focusControl(): void {
@@ -58,6 +58,7 @@ export function FriendButton({
   })
 
   function perform(action: () => Promise<FriendActionResult>, message: string): void {
+    announce('')
     const controlLeaving = (): void => {
       pressedViewRef.current = view
     }
@@ -68,6 +69,7 @@ export function FriendButton({
       },
       // The alert below stays and says why.
       onOutOfDate: controlLeaving,
+      onUnconfirmed: controlLeaving,
     })
   }
 
