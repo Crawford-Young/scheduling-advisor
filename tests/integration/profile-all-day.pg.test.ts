@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The profile week's all-day window against a real Postgres: which rows the
-// WHERE reads around a week. The days themselves are worked out after it
+// The profile week's edges against a real Postgres: which all-day, timed and busy
+// rows the WHERE reads around a week. All-day days are worked out after it
 // (`src/lib/all-day-span.test.ts`, `src/server/queries/profile-all-day.test.ts`).
 
 vi.mock('server-only', () => ({}))
@@ -65,18 +65,27 @@ describe('all-day rows around a profile week', () => {
   it('reads the ones shown in full into the week their days fall in', async () => {
     const seen = await getProfileWeekEvents(FRIEND, OWNER, WEEK, ZONE)
 
-    expect(titles(seen)).toEqual(['friends', 'public'])
-    for (const event of seen) expect(event).toMatchObject(LONDON_SUNDAY)
-    expect(titles(await getProfileWeekEvents(STRANGER, OWNER, WEEK, ZONE))).toEqual(['public'])
+    expect(titles(seen)).toEqual(['Busy', 'friends', 'public', 'timed'])
+    for (const event of seen) {
+      const inFull = event.kind === 'public' && event.allDay
+      expect(event).toMatchObject(inFull ? LONDON_SUNDAY : PARIS_SUNDAY)
+    }
+    expect(titles(await getProfileWeekEvents(STRANGER, OWNER, WEEK, ZONE))).toEqual([
+      'Busy',
+      'Busy',
+      'public',
+      'timed',
+    ])
     expect(titles(await getProfileWeekEvents(OWNER, OWNER, WEEK, ZONE))).toEqual([
       'busy',
       'friends',
       'private',
       'public',
+      'timed',
     ])
   })
 
-  it('keeps timed and busy rows in the week of their stored start', async () => {
+  it('keeps timed and busy rows in the week of their stored start too', async () => {
     const seen = await getProfileWeekEvents(FRIEND, OWNER, WEEK_BEFORE, ZONE)
 
     expect(titles(seen)).toEqual(['Busy', 'timed'])
@@ -111,3 +120,41 @@ it('reads a stay that covers the whole week from days before it', async () => {
     }),
   ])
 })
+
+describe.each(['public', 'friends', 'busy', 'private'] as const)(
+  'a timed %s row at the start of a profile week',
+  (level) => {
+    const WEEK_START = new Date('2026-01-18T00:00:00Z')
+    const RUNS_IN = {
+      startAt: new Date('2026-01-17T22:00:00Z'),
+      endAt: new Date('2026-01-18T07:00:00Z'),
+    }
+    const inFull = expect.objectContaining({ kind: 'public', title: level, ...RUNS_IN })
+    // Exactly these fields, so no title.
+    const busy = { kind: 'busy', id: expect.any(String), ...RUNS_IN }
+    const seenBy = {
+      public: { friend: [inFull], stranger: [inFull] },
+      friends: { friend: [inFull], stranger: [busy] },
+      busy: { friend: [busy], stranger: [busy] },
+      private: { friend: [], stranger: [] },
+    }[level]
+
+    it('is read when it runs in from the week before', async () => {
+      await addRow(level, { allDay: false, ...RUNS_IN })
+
+      expect(await getProfileWeekEvents(OWNER, OWNER, WEEK, ZONE)).toEqual([inFull])
+      expect(await getProfileWeekEvents(FRIEND, OWNER, WEEK, ZONE)).toEqual(seenBy.friend)
+      expect(await getFriendPreviewWeekEvents(OWNER, WEEK, ZONE)).toEqual(seenBy.friend)
+      expect(await getProfileWeekEvents(STRANGER, OWNER, WEEK, ZONE)).toEqual(seenBy.stranger)
+    })
+
+    it('is left out when it ends exactly as the week starts', async () => {
+      await addRow(level, { allDay: false, ...RUNS_IN, endAt: WEEK_START })
+
+      for (const viewer of [OWNER, FRIEND, STRANGER]) {
+        expect(await getProfileWeekEvents(viewer, OWNER, WEEK, ZONE)).toEqual([])
+      }
+      expect(await getFriendPreviewWeekEvents(OWNER, WEEK, ZONE)).toEqual([])
+    })
+  },
+)

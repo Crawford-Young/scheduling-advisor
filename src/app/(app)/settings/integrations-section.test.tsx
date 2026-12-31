@@ -89,6 +89,8 @@ describe('IntegrationsSection', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
       await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(notice, expect.anything()))
       expect(mockToastError).toHaveBeenCalledTimes(1)
+      // Put away: while it shows, the signed-out notice follows every dialog that opens.
+      mockToastError.mock.lastCall?.[1].onDismiss?.()
       expect(mockRefresh).not.toHaveBeenCalled()
     },
   )

@@ -70,7 +70,9 @@ describe('noticeStaleBuild', () => {
   })
 
   it('names the update and the reload in plain words', () => {
-    expect(STALE_BUILD_NOTICE).toBe('Cybond has been updated. Reload the page to keep going.')
+    expect(STALE_BUILD_NOTICE).toBe(
+      'Cybond has been updated. Reload the page to keep going. Copy anything you typed first.',
+    )
     expect(RELOAD_LABEL).toBe('Reload')
   })
 

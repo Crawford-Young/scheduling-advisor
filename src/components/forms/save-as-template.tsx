@@ -133,7 +133,8 @@ export function SaveAsTemplate({ onSave, defaultName }: SaveAsTemplateProps): Re
             </p>
           ) : (
             <p id={hintId} className="text-muted-foreground text-sm">
-              Keeps the saved title, length, color and details.
+              Keeps the saved title, length, color, notes, checklists and links. Exercises, location
+              and description aren&apos;t kept.
             </p>
           )}
         </div>
