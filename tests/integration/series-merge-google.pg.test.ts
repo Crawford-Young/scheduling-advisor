@@ -36,6 +36,7 @@ import {
 import { importedRowIds } from '@/server/google-import/links'
 import { MERGED_ETAG } from '@/lib/google-import'
 import { updateEventFor } from '@/server/core/events'
+import { countOpenedSessionsFor } from '@/server/core/series-opened-count'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import {
   mergeSeriesFor,
@@ -938,5 +939,97 @@ describe('what a chat turn is built from on its own', () => {
     }
     expect(await card(google, 'Walk')).toContain('Google')
     expect(await card(await nested(), 'Walk, stretch and other')).not.toContain('Google')
+  })
+})
+
+describe('a private session a Google link names', () => {
+  const SHARED = { visibility: 'friends', upcomingSharing: 'share' } as const
+  const farId = async (): Promise<string> =>
+    (await standing()).rows.find(({ title }) => title === 'Walk far')!.id
+  const row = async (id: string) => {
+    const [found] = await db.select().from(events).where(eq(events.id, id))
+    return found!
+  }
+  const levels = async (seriesId: string): Promise<Set<string>> =>
+    new Set(
+      (await upcomingOf(seriesId))
+        .filter(({ title }) => title !== 'Walk far')
+        .map(({ visibility }) => visibility),
+    )
+  const openedCount = async (seriesId: string): Promise<number> => {
+    const result = await countOpenedSessionsFor(OWNER, { seriesId, visibility: 'friends' })
+    if (!('data' in result)) throw new Error(JSON.stringify(result))
+    return result.data.count
+  }
+  const open = async (id: string): Promise<void> => {
+    expect(await updateSeriesFor(OWNER, { id, ...SHARED })).toHaveProperty('data')
+  }
+  let far: string
+
+  beforeEach(async () => {
+    far = await farId()
+    await db.update(eventSeries).set({ visibility: 'busy' }).where(eq(eventSeries.userId, OWNER))
+    await db
+      .update(events)
+      .set({ visibility: 'busy', sharingByHand: false })
+      .where(eq(events.userId, OWNER))
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, far))
+  })
+
+  it('stays as it is when the merged series is opened, once or twice merged', async () => {
+    const first = await merge(google, own)
+    expect(await openedCount(first.seriesId)).toBe((await upcomingOf(first.seriesId)).length - 1)
+    await open(first.seriesId)
+    expect((await row(far)).visibility).toBe('private')
+    expect(await levels(first.seriesId)).toEqual(new Set(['friends']))
+    const second = await merge(first.seriesId, await ownSeries('Other'))
+    await open(second.seriesId)
+    expect((await row(far)).visibility).toBe('private')
+  })
+
+  it.each([null, false, true])('has its mark from before after Undo: %s', async (mark) => {
+    await db.update(events).set({ sharingByHand: mark }).where(eq(events.id, far))
+    const before = await row(far)
+    const first = await merge(google, own)
+    const second = await merge(first.seriesId, await ownSeries('Other'))
+    expect((await row(far)).sharingByHand).toBe(true)
+    await undo(second.mergeId)
+    expect((await row(far)).sharingByHand).toBe(true)
+    await undo(first.mergeId)
+    expect(await row(far)).toEqual(before)
+  })
+
+  it('keeps the mark after Undo when it was edited since', async () => {
+    const { mergeId } = await merge(google, own)
+    await updateEventFor(OWNER, { id: far, visibility: 'private', title: 'Walk farther' })
+    await undo(mergeId)
+    expect(await row(far)).toMatchObject({ visibility: 'private', sharingByHand: true })
+  })
+
+  it('marks no other session', async () => {
+    const { seriesId } = await merge(google, own)
+    const marked = (await upcomingOf(seriesId)).filter(({ sharingByHand }) => sharingByHand)
+    expect(marked.map(({ id }) => id)).toEqual([far])
+  })
+
+  it('hands its level on when a save makes the sessions anew', async () => {
+    const { seriesId } = await merge(google, own)
+    const [series] = (await standing()).series.filter(({ id }) => id === seriesId)
+    const save = { id: seriesId, durationMin: series!.durationMin + 5, ...SHARED }
+    expect(await updateSeriesFor(OWNER, save)).toHaveProperty('data')
+    const thatDay = (await upcomingOf(seriesId)).filter(
+      ({ startAt }) => startAt! >= at(6, -6 * HOUR) && startAt! < at(6, 10 * HOUR),
+    )
+    expect(thatDay.map(({ visibility }) => visibility)).toContain('private')
+    expect(thatDay.map(({ visibility }) => visibility)).not.toContain('friends')
+  })
+
+  it('is still there to be made private with the rest', async () => {
+    const { seriesId } = await merge(google, own)
+    await open(seriesId)
+    const save = { id: seriesId, visibility: 'private', upcomingSharing: 'share' }
+    expect(await updateSeriesFor(OWNER, save)).toHaveProperty('data')
+    expect(await levels(seriesId)).toEqual(new Set(['private']))
+    expect((await row(far)).visibility).toBe('private')
   })
 })

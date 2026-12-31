@@ -22,6 +22,7 @@ import {
 } from '@/db/schema'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { type SHARING_FIELDS, VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+import { linked } from '@/server/google-import/skip-slots'
 import { addedTo, addRecordsOf } from '@/server/queries/added-events'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 
@@ -74,17 +75,31 @@ export function mergedValues(sharing: MergedSharing): Record<SharingField, SQL> 
   }
 }
 
-/** The sharing and stamp of the events `where` selects, as a record keeps them for Undo. */
-export function sharingRecord(where: SQL | undefined): SQL {
+/**
+ * The sharing and stamp of the events `where` selects, as a record keeps them
+ * for Undo. One that `marked` holds for is about to be marked as set by hand: it
+ * keeps its mark from before as `handBefore`.
+ */
+export function sharingRecord(where: SQL | undefined, marked: SQL = sql`false`): SQL {
   return sql`coalesce((select jsonb_agg(jsonb_build_object(
       'eventId', ${events.id},
       'visibility', ${events.visibility},
       'locationVisible', ${events.locationVisible},
       'descriptionVisible', ${events.descriptionVisible},
-      'updatedAt', ${events.updatedAt}) order by ${events.id})
+      'updatedAt', ${events.updatedAt})
+      || case when ${marked} then jsonb_build_object('handBefore', ${events.sharingByHand}) else '{}'::jsonb end
+      order by ${events.id})
     from ${events}
     where ${where}), '[]'::jsonb)`
 }
+
+/**
+ * A private event a Google link names, which no opening of its series reaches
+ * (`openable`, series.ts). The merge takes the link off, so it marks the event as
+ * set by hand, which holds it the same way; one marked before is left as it is.
+ */
+const heldByImport = (): SQL =>
+  sql`(${events.visibility} = 'private' and ${events.sharingByHand} is not true and ${linked()})`
 
 /** Where a merge moves its events: the merged series, and each one's number there. */
 interface MoveTarget {
@@ -100,7 +115,8 @@ interface MoveTarget {
  * the events locked, so none is reshared in between; each one's sharing and
  * stamp kept in its source's entry of the merge record (`sharingBefore`),
  * which Undo restores from; the move, which leaves `updated_at` alone, so an
- * event with its recorded stamp is one nobody has edited since.
+ * event with its recorded stamp is one nobody has edited since. The caller takes
+ * the import's links off after it, never before (`heldByImport`).
  */
 export function moveWithSharing(
   userId: string,
@@ -111,6 +127,7 @@ export function moveWithSharing(
   const moved = recordedEvents(userId, mergeId)
   const before = sharingRecord(
     and(moved, sql`${events.seriesId} = (source.entry ->> 'seriesId')::uuid`),
+    heldByImport(),
   )
   return [
     db.select({ id: events.id }).from(events).where(moved).orderBy(asc(events.id)).for('update'),
@@ -122,7 +139,11 @@ export function moveWithSharing(
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
       .update(events)
-      .set({ ...target, ...heldTo(mergedValues(sharing)) })
+      .set({
+        ...target,
+        ...heldTo(mergedValues(sharing)),
+        sharingByHand: sql`(${heldByImport()} or ${events.sharingByHand})`,
+      })
       .where(moved),
   ]
 }
@@ -191,7 +212,8 @@ export function hasSharingRecord(sources: readonly SeriesMergeSource[]): boolean
  * Undo's events, still where the record `mergeId` put them (`still`): each gets
  * its recorded sharing back. One edited since (its stamp moved on) keeps the
  * stricter of that and what it has now, as whatever it holds was written under
- * that. `held`, over `before`, names more that keep the stricter.
+ * that. The mark the merge itself set goes again with it, unless the event was
+ * edited since: the mark may then be the person's. `held`, over `before`, names more that keep the stricter.
  */
 export function eventSharingBack(
   userId: string,
@@ -204,12 +226,14 @@ export function eventSharingBack(
       (item.entry ->> 'locationVisible')::boolean as location_visible,
       (item.entry ->> 'descriptionVisible')::boolean as description_visible,
       item.entry -> 'updatedAt' as updated_at,
+      item.entry -> 'handBefore' as hand_before,
       source.entry -> 'sharingSet' is not null as sharing_set
     from ${seriesMerges},
       jsonb_array_elements(${seriesMerges.sources}) as source (entry),
       jsonb_array_elements(source.entry -> 'sharingBefore') as item (entry)
     where ${and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))}) as before`
-  const untouched = sql`(to_jsonb(${events.updatedAt}) = before.updated_at and not ${held})`
+  const unedited = sql`to_jsonb(${events.updatedAt}) = before.updated_at`
+  const untouched = sql`(${unedited} and not ${held})`
   const shown = (column: AnyColumn, recorded: SQL): SQL =>
     sql`${recorded} and (${untouched} or ${column})`
   return db
@@ -218,6 +242,8 @@ export function eventSharingBack(
       visibility: sql`case when ${untouched} then before.visibility else ${stricter(events.visibility, sql`before.visibility`)} end`,
       locationVisible: shown(events.locationVisible, sql`before.location_visible`),
       descriptionVisible: shown(events.descriptionVisible, sql`before.description_visible`),
+      sharingByHand: sql`case when before.hand_before is not null and ${unedited}
+        then (before.hand_before #>> '{}')::boolean else ${events.sharingByHand} end`,
     })
     .from(before)
     .where(and(eq(events.userId, userId), still, sql`${events.id} = before.event_id`))

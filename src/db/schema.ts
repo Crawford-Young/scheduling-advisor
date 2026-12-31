@@ -859,6 +859,8 @@ export interface MovedEventSharing {
   readonly locationVisible: boolean
   readonly descriptionVisible: boolean
   readonly updatedAt: string
+  /** Only where the merge marked the event as set by hand: `sharing_by_hand` before that. */
+  readonly handBefore?: boolean | null
 }
 
 /**
