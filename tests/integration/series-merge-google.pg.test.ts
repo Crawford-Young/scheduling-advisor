@@ -8,6 +8,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
 const read = vi.hoisted(() => ({
   getGoogleEvent: vi.fn(),
   listGoogleCalendars: vi.fn(),
@@ -21,12 +22,14 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import {
   checkIns,
+  conversations,
   events,
   eventSeries,
   goals,
   goalSeriesLinks,
   googleEventLinks,
   googleImportCalendars,
+  messages,
   seriesMerges,
   users,
 } from '@/db/schema'
@@ -47,6 +50,10 @@ import {
 } from '@/server/google-import/manage'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import { createTurnRefs } from '@/lib/chat/turn-refs'
+import { savedProposal } from '@/server/chat-retry-guard'
+import { proposeChatSeriesChanges } from '@/server/chat-series-changes'
+import { readTurnInputs } from '@/server/chat-turn-inputs'
 import { readChangesSince, savedEventSince, savedSeriesSince } from '@/server/queries/chat-retry'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -824,5 +831,112 @@ describe('which later part goes by a merge', () => {
   it('still is the one with the id of the merged series', async () => {
     await merge(google, own)
     expect(await comesIn(`${MASTER}_R20990101`, 'any@vendor.example')).toBe(false)
+  })
+})
+
+describe('what a chat turn is built from on its own', () => {
+  const HOUR_MS = 3_600_000
+  const GOOGLE_TITLES = /Walk|Bills/
+  const agoBy = (hours: number): Date => new Date(Date.now() - hours * HOUR_MS)
+  const monthly = item(
+    { id: 'bills0001', summary: 'Bills', recurrence: ['RRULE:FREQ=MONTHLY'] },
+    at(3),
+  )
+
+  /** Moved, listed and generated sessions of a merge in a merge, and rows of the person's own. */
+  async function nested(): Promise<string> {
+    await sync([...LISTED, monthly])
+    await ownSeries('Reading')
+    await db.insert(events).values({ userId: OWNER, title: 'Dentist', startAt: at(0, 60) })
+    const billsId = (await standing()).series.find(({ title }) => title === 'Bills')!.id
+    const first = await mergeSeriesFor(OWNER, {
+      seriesIds: [google, billsId, own],
+      title: 'Walk and stretch',
+    })
+    if (!('data' in first)) throw new Error(JSON.stringify(first))
+    const top = await mergeSeriesFor(OWNER, {
+      seriesIds: [first.data.seriesId, await ownSeries('Other')],
+      title: 'Walk, stretch and other',
+    })
+    if (!('data' in top)) throw new Error(JSON.stringify(top))
+    const { rows } = await standing()
+    const upcoming = rows.filter((row) => row.startAt! > new Date())
+    expect(upcoming.some((row) => row.title === 'Bills' && row.seriesId === null)).toBe(true)
+    expect(upcoming.some((row) => row.seriesId === top.data.seriesId)).toBe(true)
+    // One the sweep makes later stands in the merged series, with no record of its own.
+    await db.insert(events).values({
+      userId: OWNER,
+      title: 'Walk',
+      seriesId: top.data.seriesId,
+      startAt: at(0, 90),
+      endAt: at(0, 120),
+    })
+    return top.data.seriesId
+  }
+
+  /** The messages and the system prompt of a Retry of a question asked `hours` ago. */
+  async function turnText(hours: number): Promise<string> {
+    const [chat] = await db.insert(conversations).values({ userId: OWNER }).returning()
+    const message = 'Plan my week'
+    await db.insert(messages).values({
+      conversationId: chat!.id,
+      role: 'user',
+      content: message,
+      createdAt: agoBy(hours),
+    })
+    const inputs = await readTurnInputs({
+      userId: OWNER,
+      conversationId: chat!.id,
+      sessionEventId: null,
+      message,
+      retrying: true,
+      requestStartedAt: Date.now(),
+      readTimeZone: async () => 'UTC',
+    })
+    return JSON.stringify([inputs.messages, inputs.instructions])
+  }
+
+  it.each([
+    ['made', 1, 0],
+    ['changed', 1, 2],
+  ])('names only rows of the person own: all %s since the question', async (_, asked, made) => {
+    await nested()
+    const createdAt = agoBy(made)
+    await db.update(events).set({ createdAt }).where(eq(events.userId, OWNER))
+    await db.update(eventSeries).set({ createdAt }).where(eq(eventSeries.userId, OWNER))
+
+    const text = await turnText(asked)
+    expect(text).toContain('Changed on the calendar since this question')
+    expect(text).toContain('Dentist')
+    expect(text).toContain('Reading')
+    expect(text).not.toMatch(GOOGLE_TITLES)
+  })
+
+  it('answers no proposal with a row of the merge, and still with one of the person own', async () => {
+    await nested()
+    const turn = { userId: OWNER, since: agoBy(1), timeZone: 'UTC', refs: createTurnRefs() }
+    const asked = ({ title, startAt }: { title: string; startAt: Date | null }) => {
+      const [date, time] = startAt!.toISOString().split('T')
+      return savedProposal(turn, { title, date: date!, start: time!.slice(0, 5) })
+    }
+    const { rows } = await standing()
+    const fromGoogle = rows.filter(({ title }) => GOOGLE_TITLES.test(title))
+    expect(fromGoogle.length).toBeGreaterThan(2)
+    for (const row of fromGoogle) expect(await asked(row)).toBeNull()
+    const dentist = rows.find(({ title }) => title === 'Dentist')!
+    expect(JSON.stringify(await asked(dentist))).toContain('Already on the calendar')
+  })
+
+  it('puts no note about the import on a card for the merged series', async () => {
+    const card = async (id: string, expectedTitle: string): Promise<string> => {
+      const refs = createTurnRefs()
+      const changes = [{ ref: refs.series.refFor(id), expectedTitle, title: 'Evening' }]
+      const options = { refs, timeZone: 'UTC', now: new Date(), confirmed: [], drawn: new Set('') }
+      const proposal = await proposeChatSeriesChanges(OWNER, { changes }, options)
+      expect(proposal).toHaveProperty('cards')
+      return JSON.stringify(proposal)
+    }
+    expect(await card(google, 'Walk')).toContain('Google')
+    expect(await card(await nested(), 'Walk, stretch and other')).not.toContain('Google')
   })
 })
