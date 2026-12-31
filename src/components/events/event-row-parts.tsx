@@ -337,13 +337,15 @@ interface SeriesPatternLineProps {
 
 /**
  * "Every weekday · 9:00 AM · 30m" on one line, cut with an ellipsis; a series with
- * several times or variants runs its `pieces` after the days. The words open the series
- * in place, as the row's Edit does (a link to `/events?edit=` would drop the list's
- * search, filters and scroll). The name adds the title, so two rows that repeat alike
- * name different buttons.
+ * several times or variants names the first of its `pieces` and counts the others, which
+ * the expander lists. The words open the series in place, as the row's Edit does (a link to
+ * `/events?edit=` would drop the list's search, filters and scroll). The name adds the
+ * title, so two rows that repeat alike name different buttons.
  */
 export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): React.JSX.Element {
-  const rest = entry.pieces.length > 0 ? entry.pieces.join(' · ') : entry.timing
+  const [firstPiece, ...otherPieces] = entry.pieces
+  const rest = firstPiece === undefined ? entry.timing : entry.pieces.join(' · ')
+  const shown = otherPieces.length > 0 ? `${firstPiece} · +${otherPieces.length} more` : rest
   return (
     <div className="flex min-w-0 items-center text-xs xl:min-h-11 xl:text-sm">
       {/* The name starts with the visible words (label in name). The 44px hit area is the
@@ -357,7 +359,7 @@ export function SeriesPatternLine({ title, entry }: SeriesPatternLineProps): Rea
         <span className="block truncate">{entry.pattern}</span>
       </button>
       <span className="min-w-0 truncate whitespace-pre" title={`${entry.pattern} · ${rest}`}>
-        {` · ${rest}`}
+        {` · ${shown}`}
       </span>
     </div>
   )

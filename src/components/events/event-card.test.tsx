@@ -247,7 +247,7 @@ describe('EventCard — a series', () => {
   })
 
   // sa#1173: several times or per-day variants read as short separate pieces.
-  it('runs the times, variants and end on the line, and lists them when opened', () => {
+  it('names the first time and counts the rest on the line, and lists them all when opened', () => {
     renderOpen(
       seriesTableRow({
         series: seriesActionsRow({
@@ -258,7 +258,7 @@ describe('EventCard — a series', () => {
       }),
     )
     const all = '7:00 AM · 30m · 6:00 PM · 45m (Mon) · 1 variant · ends 8/1/2026'
-    expect(line()).toHaveTextContent(`Mon, Wed, Fri · ${all}`)
+    expect(line()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · +3 more')
     expect(within(line()).getByTitle(`Mon, Wed, Fri · ${all}`)).toBeInTheDocument()
     const pieces = [...card().querySelectorAll('li')].map((item) => item.textContent)
     expect(pieces).toEqual(['7:00 AM · 30m', '6:00 PM · 45m (Mon)', '1 variant', 'ends 8/1/2026'])
