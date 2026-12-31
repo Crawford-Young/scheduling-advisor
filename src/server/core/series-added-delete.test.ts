@@ -102,15 +102,16 @@ describe('deleteWithAdded', () => {
       addedRemoved: 1,
       removed: [{ id: SERIES }],
     })
-    expect(proxy.calls.map((call) => call.sql.split(/ (?:where|\()/)[0])).toEqual([
+    expect(proxy.calls.map((call) => call.sql.trim().split(/ (?:where|\()/)[0])).toEqual([
       'select "id" from "users"',
       'select "id" from "event_series"',
       'delete from "events"',
       'delete from "events"',
+      'insert into "google_event_links" as standing',
       'delete from "series_merges"',
       'delete from "event_series"',
     ])
-    const [, , , added, records] = proxy.calls
+    const [, , , added, days, records] = proxy.calls
     const goes = 'exists (select "id" from "event_series" where "event_series"."id" = '
     expect(added!.sql).toContain(
       '"events"."status" = $6 and "events"."start_at" > $7 and "events"."fixed" = $8 and not exists',
@@ -119,6 +120,8 @@ describe('deleteWithAdded', () => {
     expect(added!.params).toEqual(
       expect.arrayContaining([USER, SERIES, 'pending', NOW.toISOString(), false]),
     )
+    expect(days!.sql).toContain(goes)
+    expect(days!.params).toEqual(expect.arrayContaining([USER, SERIES, 'listed', 'merged']))
     expect(records!.sql).toContain('not "series_merges"."target_created"')
     expect(records!.sql).toContain(goes)
   })

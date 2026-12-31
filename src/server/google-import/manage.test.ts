@@ -141,7 +141,7 @@ describe('disconnectImport', () => {
     expect(deleteRows!.sql).toContain('"events"."fixed" = $3')
     expect(deleteRows!.sql).toContain('"events"."start_at" > $4')
     expect(deleteRows!.sql).toContain(
-      '"events"."id" in (select "event_id" from "google_event_links" where ("google_event_links"."user_id" = $5 and ("google_event_links"."state" in ($6, $7) and "google_event_links"."etag" <> $8))',
+      '"events"."id" in (select "event_id" from "google_event_links" where ("google_event_links"."user_id" = $5 and ("google_event_links"."state" in ($6, $7) and "google_event_links"."etag" <> $8) and "google_event_links"."etag" <> $9)',
     )
     expect(deleteRows!.sql).toContain(
       '"events"."series_id" in (select "series_id" from "google_event_links"',
