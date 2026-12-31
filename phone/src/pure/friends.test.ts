@@ -147,6 +147,21 @@ it('has only the parts on its own seven days of what runs in from Saturday or ou
   ])
 })
 
+const DAY = '2027-01-05'
+const lineOf = (event: FriendEvent): string =>
+  friendDays(weekOf([event]), '2027-01-20', false).find(({ date }) => date === DAY)!.rows[0]!.line
+
+it.each([
+  ['to 11:59 PM', `${DAY}T00:00:00.000Z`, `${DAY}T23:59:00.000Z`, 'All day'],
+  ['to the next midnight', `${DAY}T00:00:00.000Z`, '2027-01-06T00:00:00.000Z', 'All day'],
+  ['into the next day', `${DAY}T00:00:00.000Z`, '2027-01-06T09:00:00.000Z', 'All day'],
+  ['from the day before', '2027-01-04T09:00:00.000Z', `${DAY}T23:59:00.000Z`, 'All day'],
+  ['to 11:58 PM', `${DAY}T00:00:00.000Z`, `${DAY}T23:58:00.000Z`, '12:00 AM to 11:58 PM'],
+  ['from 12:01 AM', `${DAY}T00:01:00.000Z`, `${DAY}T23:59:00.000Z`, '12:01 AM to 11:59 PM'],
+])('says of busy time %s', (_name, startAt, endAt, line) => {
+  expect(lineOf({ kind: 'busy', startAt, endAt })).toBe(line)
+})
+
 it('goes by the days of the zone in the answer', () => {
   // Saturday 11 PM to Sunday 1 AM in New York, all of it Sunday in UTC.
   const late = { startAt: '2027-01-03T04:00:00.000Z', endAt: '2027-01-03T06:00:00.000Z' }
@@ -156,6 +171,7 @@ it('goes by the days of the zone in the answer', () => {
 
 it('says which week it is, with the year when that is another one', () => {
   expect(weekLabel('2027-01-03', '2027-01-05')).toBe('Jan 3 to Jan 9')
-  expect(weekLabel('2026-12-27', '2027-01-05')).toBe('Dec 27 to Jan 2, 2027')
+  expect(weekLabel('2026-12-27', '2027-01-05')).toBe('Dec 27, 2026 to Jan 2, 2027')
+  expect(weekLabel('2026-12-27', '2026-12-30')).toBe('Dec 27, 2026 to Jan 2, 2027')
   expect(weekLabel('2028-01-02', '2027-01-05')).toBe('Jan 2 to Jan 8, 2028')
 })

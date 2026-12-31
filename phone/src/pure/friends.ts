@@ -2,12 +2,20 @@
 
 import { yearOf } from './calendar'
 import { capitalized, titlesOf } from './calendar-agenda'
-import { partsByDay, partTime, type DayPart, type PlacedEvent } from './calendar-parts'
+import {
+  MINUTES_PER_DAY,
+  partsByDay,
+  partTime,
+  type DayPart,
+  type PlacedEvent,
+} from './calendar-parts'
 import { formatDayTitle, weekDates } from './days'
 import type { Friend, FriendEvent, Friends, FriendWeek } from './types'
 
 const INITIALS = 2
 const NO_NAME = 'Someone without a name'
+/** 11:59 PM: busy from midnight to here is busy all day. */
+const LAST_MINUTE = MINUTES_PER_DAY - 1
 
 type Named = Pick<Friend, 'name' | 'username'>
 
@@ -81,8 +89,9 @@ export function friendDays(week: FriendWeek, today: string, use24h: boolean): Fr
 
   function rowOf(part: DayPart<Placed>): FriendRow {
     const { shared, place } = part.event
-    const time = capitalized(partTime(part, timeZone, use24h))
     const isPublic = shared.kind === 'public'
+    const isWholeDay = !isPublic && part.startMinute === 0 && part.endMinute >= LAST_MINUTE
+    const time = isWholeDay ? 'All day' : capitalized(partTime(part, timeZone, use24h))
     return {
       // A busy one has no id, so all go by their place in the answer.
       key: String(place),
@@ -103,11 +112,11 @@ export function friendDays(week: FriendWeek, today: string, use24h: boolean): Fr
 
 const shortDate = (date: string): string => formatDayTitle(date).split(', ')[1]!
 
-/** "Jan 3 to Jan 9", with the year when it is not all in today's. */
+/** "Jan 3 to Jan 9", with the year when it is not all in today's, and both across New Year. */
 export function weekLabel(weekStart: string, today: string): string {
-  const dates = weekDates(weekStart)
-  const last = dates.at(-1)!
-  const isThisYear = [weekStart, last].every((date) => yearOf(date) === yearOf(today))
-  const label = `${shortDate(weekStart)} to ${shortDate(last)}`
-  return isThisYear ? label : `${label}, ${yearOf(last)}`
+  const last = weekDates(weekStart).at(-1)!
+  const [from, to] = [shortDate(weekStart), shortDate(last)]
+  const year = yearOf(last)
+  if (yearOf(weekStart) !== year) return `${from}, ${yearOf(weekStart)} to ${to}, ${year}`
+  return year === yearOf(today) ? `${from} to ${to}` : `${from} to ${to}, ${year}`
 }

@@ -87,7 +87,7 @@ export function createQueryClient(): QueryClient {
   })
   // What was read from the phone or loaded stays until a screen asks, however late that is.
   // A week no screen asks for is also how the app knows that one is kept (`offline-week`).
-  for (const part of ['week', 'profile', 'habits', 'friends', 'friend-week']) {
+  for (const part of ['week', 'profile', 'habits', 'friends', 'friend-week', 'friend-sends']) {
     client.setQueryDefaults([part], { gcTime: Infinity })
   }
   return client

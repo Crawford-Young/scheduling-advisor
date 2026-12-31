@@ -21,6 +21,25 @@ it('shows the picture, and the initials when it does not load', async () => {
   expect(picture()).not.toBeNull()
 })
 
+it('hides the initials behind a picture that loaded, until it is another or breaks', async () => {
+  await render(<Avatar person={person('https://pictures.example/bo.png')} />)
+  expect(screen.getByText('BL', HIDDEN)).toBeOnTheScreen()
+  await fireEvent(picture()!, 'load')
+  expect(screen.queryByText('BL', HIDDEN)).toBeNull()
+
+  await screen.rerender(<Avatar person={person('https://pictures.example/bo-2.png')} />)
+  expect(screen.getByText('BL', HIDDEN)).toBeOnTheScreen()
+  await fireEvent(picture()!, 'load')
+  await fireEvent(picture()!, 'error')
+  expect(screen.getByText('BL', HIDDEN)).toBeOnTheScreen()
+})
+
+it('hides the shape of someone without a name behind a picture too', async () => {
+  await render(<Avatar person={person('https://pictures.example/n.png', null)} />)
+  await fireEvent(picture()!, 'load')
+  expect(screen.queryByTestId('avatar-nobody', HIDDEN)).toBeNull()
+})
+
 it.each([null, '', 'http://pictures.example/bo.png', 'file:///bo.png', 'data:image/png;base64,AA'])(
   'loads nothing from %j',
   async (image) => {

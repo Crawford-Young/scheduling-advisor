@@ -3,6 +3,7 @@
  * the phone, and gone with the sign-in.
  */
 import {
+  skipToken,
   useQuery,
   useQueryClient,
   type FetchQueryOptions,
@@ -33,10 +34,24 @@ export const friendWeekKey = (
 
 const GONE: ApiFailure = { kind: 'refused', status: 404, code: 'not_found' }
 
-/** Takes all that is held of a friend's weeks; one on the screen turns into "not there". */
-function dropWeeks(client: QueryClient, mode: CacheMode, friendshipId: string): void {
+/**
+ * Takes all that is held of a friend's weeks; one on the screen turns into "not there". `asking` is
+ * the week whose own load found that out: it ends by itself.
+ */
+async function dropWeeks(
+  client: QueryClient,
+  mode: CacheMode,
+  friendshipId: string,
+  asking?: string,
+): Promise<void> {
+  const queryKey = friendWeekKey(mode, friendshipId)
+  // Before anything is taken: a late answer would put its week back.
+  await client.cancelQueries(
+    { queryKey, predicate: (query) => query.queryKey[3] !== asking },
+    { silent: true },
+  )
   const cache = client.getQueryCache()
-  for (const query of cache.findAll({ queryKey: friendWeekKey(mode, friendshipId) })) {
+  for (const query of cache.findAll({ queryKey })) {
     if (query.getObserversCount() === 0) cache.remove(query)
     else {
       const error = new LoadError(GONE)
@@ -50,8 +65,27 @@ interface Holder {
   readonly source: CybondSource
 }
 
+/** Everyone who is held as a friend: in the list, or by a week that was loaded. */
+function heldFriends(client: QueryClient, mode: CacheMode): readonly string[] {
+  const listed = client.getQueryData<Friends>(friendsKey(mode))?.friends ?? []
+  const weeks = client.getQueriesData<FriendWeek>({ queryKey: ['friend-week', mode] })
+  const ofWeeks = weeks.flatMap(([, week]) => (week === undefined ? [] : [week.friend]))
+  return [...new Set([...listed, ...ofWeeks].map(({ friendshipId }) => friendshipId))]
+}
+
 function friendsQuery({ mode, source }: Holder): FetchQueryOptions<Friends> {
-  return { queryKey: friendsKey(mode), queryFn: () => dataOf(source.getFriends()) }
+  return {
+    queryKey: friendsKey(mode),
+    queryFn: async ({ client }) => {
+      // Noted before the call: who became a friend while it ran may be missing from its answer.
+      const held = heldFriends(client, mode)
+      const list = await dataOf(source.getFriends())
+      const still = new Set(list.friends.map(({ friendshipId }) => friendshipId))
+      const lost = held.filter((friendshipId) => !still.has(friendshipId))
+      await Promise.all(lost.map((friendshipId) => dropWeeks(client, mode, friendshipId)))
+      return list
+    },
+  }
 }
 
 function friendWeekQuery(
@@ -67,7 +101,7 @@ function friendWeekQuery(
       } catch (error) {
         // One week that may not be seen says that none may.
         if (error instanceof LoadError && error.isGone) {
-          dropWeeks(client, mode, friendshipId)
+          await dropWeeks(client, mode, friendshipId, query.week)
           void client.invalidateQueries({ queryKey: friendsKey(mode) })
         }
         throw error
@@ -174,6 +208,37 @@ export function useFriendWeek(friendshipId: string, chosen: string | null): Frie
 /** `gone`: there is no such request any more. */
 export type FriendWriteResult = 'done' | 'gone' | 'offline' | 'failed'
 
+export type Answer = 'accept' | 'decline'
+
+/** An answer to a request that is on its way, or did not go through. */
+export interface RequestSend {
+  readonly answer: Answer
+  /** Null while it runs. */
+  readonly failure: 'offline' | 'failed' | null
+  /** A decline of it got no answer, so it may have been done. */
+  readonly mayBeDeclined: boolean
+}
+
+type Sends = Readonly<Record<string, RequestSend | undefined>>
+
+const NO_SENDS: Sends = {}
+/** Failures that leave open whether the server did it. */
+const UNANSWERED: readonly ApiFailure['kind'][] = ['offline', 'server']
+
+/** Held with the data, not by a screen: leaving one does not end what it sent. */
+const requestSendsKey = (mode: CacheMode): readonly string[] => ['friend-sends', mode]
+
+export function useRequestSend(friendshipId: string): RequestSend | null {
+  const { mode } = useData()
+  const { data } = useQuery<Sends>({
+    queryKey: requestSendsKey(mode),
+    queryFn: skipToken,
+    initialData: NO_SENDS,
+  })
+  // There from the first render on: it has where to start.
+  return data![friendshipId] ?? null
+}
+
 export interface FriendWrites {
   readonly accept: (friendshipId: string) => Promise<FriendWriteResult>
   readonly decline: (friendshipId: string) => Promise<FriendWriteResult>
@@ -186,11 +251,13 @@ interface Write {
   readonly change: typeof withoutFriend
 }
 
-/** The writes send nothing twice by themselves. Each one sent again reads as done. */
+/** The writes send nothing twice by themselves. */
 export function useFriendWrites(): FriendWrites {
   const client = useQueryClient()
-  const { mode, source } = useData()
+  const data = useData()
+  const { mode, source } = data
   const queryKey: QueryKey = friendsKey(mode)
+  const sendsKey = requestSendsKey(mode)
 
   /** Changes what is loaded, and loads it again: after a lost answer only that can tell. */
   async function show({ answer, friendshipId, change }: Write): Promise<FriendWriteResult> {
@@ -208,23 +275,55 @@ export function useFriendWrites(): FriendWrites {
     return answer.error.kind === 'offline' ? 'offline' : 'failed'
   }
 
-  /** Not being there is what was asked for. */
-  const unlessGone = (result: FriendWriteResult): FriendWriteResult =>
-    result === 'gone' ? 'done' : result
+  /** Whether a list loaded now has them among the friends. False when none loads. */
+  async function isNoFriend(friendshipId: string): Promise<boolean> {
+    try {
+      const list = await client.fetchQuery({ ...friendsQuery(data), staleTime: 0 })
+      return !list.friends.some((friend) => friend.friendshipId === friendshipId)
+    } catch {
+      return false
+    }
+  }
+
+  function hold(friendshipId: string, send: RequestSend | undefined): void {
+    client.setQueryData<Sends>(sendsKey, (sends) => ({ ...sends, [friendshipId]: send }))
+  }
+
+  async function answerRequest(friendshipId: string, answer: Answer): Promise<FriendWriteResult> {
+    const before = client.getQueryData<Sends>(sendsKey)?.[friendshipId]
+    const mayBeDeclined = before?.mayBeDeclined ?? false
+    hold(friendshipId, { answer, failure: null, mayBeDeclined })
+
+    const isAccept = answer === 'accept'
+    const sent = isAccept
+      ? await source.acceptFriendRequest(friendshipId)
+      : await source.declineFriendRequest(friendshipId)
+    const change = isAccept && sent.ok ? withAccepted : withoutRequest
+    let result = await show({ answer: sent, friendshipId, change })
+    // The server declines open requests only, so "not there" is our own doing only after a send
+    // that may have arrived, and not when it was accepted meanwhile.
+    if (!isAccept && result === 'gone' && mayBeDeclined && (await isNoFriend(friendshipId))) {
+      result = 'done'
+    }
+
+    if (result === 'done' || result === 'gone') hold(friendshipId, undefined)
+    else {
+      const isUnanswered = !sent.ok && UNANSWERED.includes(sent.error.kind)
+      const declined = mayBeDeclined || (!isAccept && isUnanswered)
+      hold(friendshipId, { answer, failure: result, mayBeDeclined: declined })
+    }
+    return result
+  }
 
   return {
-    accept: async (friendshipId) => {
-      const answer = await source.acceptFriendRequest(friendshipId)
-      return show({ answer, friendshipId, change: answer.ok ? withAccepted : withoutRequest })
-    },
-    decline: async (friendshipId) => {
-      const answer = await source.declineFriendRequest(friendshipId)
-      return unlessGone(await show({ answer, friendshipId, change: withoutRequest }))
-    },
+    accept: (friendshipId) => answerRequest(friendshipId, 'accept'),
+    decline: (friendshipId) => answerRequest(friendshipId, 'decline'),
     remove: async (friendshipId) => {
       const answer = await source.removeFriend(friendshipId)
-      const result = unlessGone(await show({ answer, friendshipId, change: withoutFriend }))
-      if (result === 'done') dropWeeks(client, mode, friendshipId)
+      const shown = await show({ answer, friendshipId, change: withoutFriend })
+      // Not being there is what was asked for.
+      const result = shown === 'gone' ? 'done' : shown
+      if (result === 'done') await dropWeeks(client, mode, friendshipId)
       return result
     },
   }

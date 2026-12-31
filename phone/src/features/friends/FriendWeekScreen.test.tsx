@@ -243,7 +243,11 @@ describe('FriendWeekScreen', () => {
     await show(<FriendWeekScreen />)
     await press('Remove friend')
     expect(screen.getByRole('header', { name: 'Remove Bo Lake?' })).toBeOnTheScreen()
-    expect(screen.getByText(/They aren't told\.$/)).toBeOnTheScreen()
+    expect(
+      screen.getByText(
+        "Neither of you will see what the other shares with friends. They aren't told.",
+      ),
+    ).toBeOnTheScreen()
     // The question came up under the finger.
     await press('Remove')
     expect(calls.removeFriend).not.toHaveBeenCalled()

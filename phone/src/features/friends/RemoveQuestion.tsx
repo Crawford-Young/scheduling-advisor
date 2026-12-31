@@ -40,7 +40,7 @@ export function RemoveQuestion(props: RemoveQuestionProps): ReactElement {
           {`Remove ${name}?`}
         </Title>
         <Text className="font-sans text-base leading-6 text-foreground">
-          {"You will no longer see what you each share with friends. They aren't told."}
+          {"Neither of you will see what the other shares with friends. They aren't told."}
         </Text>
         {hasFailed ? (
           <Announced

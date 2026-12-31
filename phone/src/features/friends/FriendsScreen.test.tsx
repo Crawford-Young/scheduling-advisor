@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, screen } from '@testing-library/react-native'
 import { router } from 'expo-router'
+import { useState, type ReactElement } from 'react'
 
 import type { ApiResult } from '@/data/source'
 import { describeStays, PROFILE } from '@/data/testing-stays'
@@ -130,7 +131,7 @@ describe('FriendsScreen', () => {
 
     // The first answer was lost, so the server knows of no such request now.
     calls.declineFriendRequest.mockImplementation(async () => bad(GONE))
-    calls.getFriends.mockImplementation(never)
+    calls.getFriends.mockImplementation(async () => good({ ...LIST, incoming: [IVY] }))
     await pass(1_000)
     await press('Try again, Ash Rowan')
     expect(calls.declineFriendRequest).toHaveBeenCalledTimes(2)
@@ -139,13 +140,44 @@ describe('FriendsScreen', () => {
     expect(screen.getByText('You declined the request from Ash Rowan.')).toBeOnTheScreen()
   })
 
-  it('says that a request is gone when there is nothing left to accept', async () => {
-    calls.acceptFriendRequest.mockImplementation(async () => bad(GONE))
+  it.each([
+    ['Accept', 'acceptFriendRequest'],
+    ['Decline', 'declineFriendRequest'],
+  ] as const)('says that a request is gone at the first %s answered 404', async (label, call) => {
+    calls[call].mockImplementation(async () => bad(GONE))
     await show(<FriendsScreen />)
+    calls.getFriends.mockClear()
     calls.getFriends.mockImplementation(never)
-    await press('Accept, Ash Rowan')
+    await press(`${label}, Ash Rowan`)
+    expect(calls.getFriends).toHaveBeenCalledTimes(1)
     expect(screen.getByText('The request from Ash Rowan is no longer there.')).toBeOnTheScreen()
     expect(screen.queryByText('Ash Rowan')).toBeNull()
+  })
+
+  it('keeps a row busy, and then its failure, when the screen is left and opened again', async () => {
+    let answer: (value: ApiResult<never>) => void = () => undefined
+    calls.acceptFriendRequest.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    let leave: (away: boolean) => void = () => undefined
+    function LeftAndBack(): ReactElement | null {
+      const [away, setAway] = useState(false)
+      leave = setAway
+      return away ? null : <FriendsScreen />
+    }
+    await show(<LeftAndBack />)
+    await press('Accept, Ash Rowan')
+    await act(async () => leave(true))
+    await act(async () => leave(false))
+    await pass(1)
+    expect(button('Accept, Ash Rowan')).toBeBusy()
+    expect(button('Decline, Ash Rowan')).toBeDisabled()
+    expect(button('Decline, Ivy Pond')).toBeEnabled()
+
+    await act(async () => leave(true))
+    await act(async () => answer(bad(OFFLINE)))
+    await act(async () => leave(false))
+    await pass(1)
+    expect(screen.getByText("You're offline, so this may not have been sent.")).toBeOnTheScreen()
+    expect(button('Try again, Ash Rowan')).toBeEnabled()
   })
 
   it('takes no second half of a double tap for the row that moved up', async () => {

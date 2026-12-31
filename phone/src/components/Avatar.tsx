@@ -22,6 +22,7 @@ export interface AvatarProps {
 export function Avatar({ person, size = 'regular' }: AvatarProps): ReactElement {
   const { color } = useTheme()
   const [broken, setBroken] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState<string | null>(null)
   const { side, icon, text } = SIZES[size]
   const { image } = person
   const initials = initialsOf(person)
@@ -34,7 +35,8 @@ export function Avatar({ person, size = 'regular' }: AvatarProps): ReactElement 
       className="items-center justify-center overflow-hidden rounded-full border border-border bg-surface-raised"
       style={{ width: side, height: side }}
     >
-      {initials === '' ? (
+      {/* Gone behind a picture that is there: it may let them through. */}
+      {hasPicture && image === loaded ? null : initials === '' ? (
         <View testID="avatar-nobody">
           <UserRound size={icon} color={color('muted-foreground')} />
         </View>
@@ -48,6 +50,7 @@ export function Avatar({ person, size = 'regular' }: AvatarProps): ReactElement 
         <Image
           testID="avatar-picture"
           source={{ uri: image }}
+          onLoad={() => setLoaded(image)}
           onError={() => setBroken(image)}
           className="absolute inset-0"
           style={{ width: side, height: side }}

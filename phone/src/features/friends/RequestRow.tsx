@@ -1,43 +1,24 @@
-import { useState, type ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { View } from 'react-native'
 import { Announced } from '@/components/Announced'
 import { Button } from '@/components/Button'
-import type { FriendWriteResult } from '@/data/friends'
+import { useRequestSend, type Answer } from '@/data/friends'
 import { nameOf } from '@/pure/friends'
 import type { FriendRequest } from '@/pure/types'
 import { NOT_SENT } from './Frame'
 import { Person } from './Person'
 
-export type Answer = 'accept' | 'decline'
-
 export interface RequestRowProps {
   readonly request: FriendRequest
-  /** Null when the press was not meant for this row. */
-  readonly onAnswer: (request: FriendRequest, answer: Answer) => Promise<FriendWriteResult> | null
-}
-
-interface Sent {
-  readonly answer: Answer
-  /** Null while it runs. */
-  readonly failure: keyof typeof NOT_SENT | null
+  readonly onAnswer: (request: FriendRequest, answer: Answer) => void
 }
 
 const LABELS = { accept: 'Accept', decline: 'Decline' } as const
 
 /** A request to answer. What did not go through is said here, and can be sent again as it was. */
 export function RequestRow({ request, onAnswer }: RequestRowProps): ReactElement {
-  const [sent, setSent] = useState<Sent | null>(null)
+  const sent = useRequestSend(request.friendshipId)
   const isRunning = sent !== null && sent.failure === null
-
-  function press(answer: Answer): void {
-    const running = onAnswer(request, answer)
-    if (running === null) return
-    setSent({ answer, failure: null })
-    void running.then((result) => {
-      const isDone = result === 'done' || result === 'gone'
-      setSent(isDone ? null : { answer, failure: result })
-    })
-  }
 
   function answerButton(answer: Answer): ReactElement {
     const isThis = sent?.answer === answer
@@ -49,7 +30,7 @@ export function RequestRow({ request, onAnswer }: RequestRowProps): ReactElement
         busy={isThis && isRunning}
         disabled={isRunning}
         className="grow basis-32"
-        onPress={() => press(answer)}
+        onPress={() => onAnswer(request, answer)}
       />
     )
   }

@@ -6,14 +6,14 @@ import { Announced } from '@/components/Announced'
 import { StaleNotice } from '@/components/StaleNotice'
 import { useLeave } from '@/components/useLeave'
 import { useData } from '@/data/DataProvider'
-import { useFriends, useFriendWrites, type FriendWriteResult } from '@/data/friends'
+import { useFriends, useFriendWrites, type Answer, type FriendWriteResult } from '@/data/friends'
 import { isDoubleTap } from '@/pure/double-tap'
 import { nameOf } from '@/pure/friends'
 import type { Friend, FriendRequest, Friends } from '@/pure/types'
 import { useTheme } from '@/theme/useTheme'
 import { Frame, Instead, Skeleton } from './Frame'
 import { handleOf, Person } from './Person'
-import { RequestRow, type Answer, type RequestRowProps } from './RequestRow'
+import { RequestRow, type RequestRowProps } from './RequestRow'
 
 const CHEVRON_SIZE = 20
 
@@ -130,14 +130,13 @@ export function FriendsScreen(): ReactElement {
   const answeredAtMs = useRef(-Infinity)
 
   /** The row under a request that goes moves up, under the finger that answered it. */
-  const onAnswer = (request: FriendRequest, answer: Answer): Promise<FriendWriteResult> | null => {
-    if (isDoubleTap(answeredAtMs.current, Date.now())) return null
+  const onAnswer = (request: FriendRequest, answer: Answer): void => {
+    if (isDoubleTap(answeredAtMs.current, Date.now())) return
     answeredAtMs.current = Date.now()
     setSaid(null)
-    return writes[answer](request.friendshipId).then((result) => {
-      setSaid(saidOf(nameOf(request), answer, result))
-      return result
-    })
+    void writes[answer](request.friendshipId).then((result) =>
+      setSaid(saidOf(nameOf(request), answer, result)),
+    )
   }
 
   function content(): ReactElement {

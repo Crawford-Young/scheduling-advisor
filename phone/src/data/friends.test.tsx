@@ -233,7 +233,7 @@ describe('an answer to a request', () => {
 
   it.each([
     ['accept', 'acceptFriendRequest', 'gone'],
-    ['decline', 'declineFriendRequest', 'done'],
+    ['decline', 'declineFriendRequest', 'gone'],
   ] as const)('%s of one that is gone takes it away, and is "%s"', async (act_, call, expected) => {
     const { result } = await open()
     calls.getFriends.mockImplementation(() => new Promise(() => undefined))
@@ -262,6 +262,53 @@ describe('an answer to a request', () => {
       expect(calls.getFriends).toHaveBeenCalledTimes(1)
     },
   )
+
+  it.each([
+    ['no network', { kind: 'offline' }, LIST.friends, 'done'],
+    ['a server error', { kind: 'server', status: 500 }, LIST.friends, 'done'],
+    ['no network, and they are friends', { kind: 'offline' }, [BO, CY], 'gone'],
+    ['an answer that refused it', { kind: 'rate_limited', status: 429 }, LIST.friends, 'gone'],
+  ] as const)(
+    'to decline, sent again after %s and answered 404',
+    async (_name, error, friends, expected) => {
+      const { result } = await open()
+      calls.declineFriendRequest.mockImplementation(async () => bad(error))
+      await act(async () => void (await result.current.writes.decline('c')))
+      await pass(1)
+      calls.declineFriendRequest.mockImplementation(async () => bad(GONE))
+      calls.getFriends.mockImplementation(async () => good({ ...LIST, friends, incoming: [] }))
+      let said: unknown
+      await act(async () => void (said = await result.current.writes.decline('c')))
+      await pass(1)
+      expect(said).toBe(expected)
+      expect(names(result.current.list.list).incoming).toEqual([])
+    },
+  )
+
+  it('to decline, sent again and answered 404, is not "done" when the list does not load', async () => {
+    const { result } = await open()
+    calls.declineFriendRequest.mockImplementation(async () => bad({ kind: 'offline' }))
+    await act(async () => void (await result.current.writes.decline('c')))
+    calls.declineFriendRequest.mockImplementation(async () => bad(GONE))
+    calls.getFriends.mockImplementation(async () => bad({ kind: 'offline' }))
+    let said: unknown
+    await act(async () => {
+      const sent = result.current.writes.decline('c')
+      await jest.advanceTimersByTimeAsync(SETTLED)
+      said = await sent
+    })
+    expect(said).toBe('gone')
+  })
+
+  it('to accept that got no answer does not make a 404 to decline "done"', async () => {
+    const { result } = await open()
+    calls.acceptFriendRequest.mockImplementation(async () => bad({ kind: 'offline' }))
+    await act(async () => void (await result.current.writes.accept('c')))
+    calls.declineFriendRequest.mockImplementation(async () => bad(GONE))
+    let said: unknown
+    await act(async () => void (said = await result.current.writes.decline('c')))
+    expect(said).toBe('gone')
+  })
 
   it('is not undone by a load that began before it', async () => {
     const { result } = await open()
@@ -299,8 +346,77 @@ describe('an answer to a request', () => {
     let said: unknown
     await act(async () => void (said = await result.current.writes.decline('c')))
     await pass(1)
-    expect(said).toBe('done')
+    expect(said).toBe('gone')
     expect(result.current.list.list).toBeNull()
+  })
+})
+
+/** Another week is asked for and not answered yet. */
+async function openLoadingWeek() {
+  const opened = await open()
+  let answer: (value: ApiResult<FriendWeek>) => void = () => undefined
+  calls.getFriendWeek.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+  await opened.rerender({ week: '2027-01-10' })
+  await pass(1)
+  return { ...opened, late: () => act(async () => answer(good(weekOf('2027-01-10')))) }
+}
+
+const heldWeeks = (client: QueryClient): unknown[] =>
+  client.getQueriesData({ queryKey: ['friend-week'] }).map(([, data]) => data)
+
+it('a week that was on its way when the friend was removed is not put back', async () => {
+  const { result, late } = await openLoadingWeek()
+  calls.getFriends.mockImplementation(() => new Promise(() => undefined))
+  calls.removeFriend.mockImplementation(async () => good({ outcome: 'removed' }) as never)
+  await act(async () => void (await result.current.writes.remove('b')))
+  await pass(1)
+  await late()
+  await pass(SETTLED)
+  expect(result.current.week).toMatchObject({ status: 'gone', week: null })
+  expect(heldWeeks(result.current.client)).toEqual([undefined])
+})
+
+describe('a fresh list without a friend', () => {
+  const without = async (): Promise<ApiResult<Friends>> => good({ ...LIST, friends: [] })
+
+  it("takes that friend's weeks along", async () => {
+    const { result, rerender } = await open()
+    await rerender({ week: '2027-01-10' })
+    await pass(SETTLED)
+    calls.getFriends.mockImplementation(without)
+    await act(async () => result.current.list.refresh())
+    await pass(SETTLED)
+    expect(result.current.week).toMatchObject({ status: 'gone', week: null })
+    expect(heldWeeks(result.current.client)).toEqual([undefined])
+  })
+
+  it('takes a week along that was still on its way', async () => {
+    const { result, late } = await openLoadingWeek()
+    calls.getFriends.mockImplementation(without)
+    await act(async () => result.current.list.refresh())
+    await pass(SETTLED)
+    await late()
+    await pass(1)
+    expect(result.current.week).toMatchObject({ status: 'gone', week: null })
+    expect(heldWeeks(result.current.client)).toEqual([undefined])
+  })
+
+  it('takes a week along when there was no list before', async () => {
+    calls.getFriends.mockImplementation(async () => bad({ kind: 'offline' }))
+    const { result } = await open()
+    calls.getFriends.mockImplementation(without)
+    await act(async () => result.current.list.refresh())
+    await pass(SETTLED)
+    expect(result.current.week).toMatchObject({ status: 'gone', week: null })
+  })
+
+  it('takes nothing of someone who was not in the list before either', async () => {
+    calls.getFriends.mockImplementation(without)
+    calls.getFriendWeek.mockImplementation(() => new Promise(() => undefined))
+    const { result } = await open()
+    await act(async () => result.current.list.refresh())
+    await pass(SETTLED)
+    expect(result.current.week.status).toBe('loading')
   })
 })
 
