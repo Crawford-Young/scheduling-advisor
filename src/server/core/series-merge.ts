@@ -71,7 +71,9 @@ import {
   followedSeries,
   keepLinks,
   linksMark,
+  markTakenIn,
   takeOffImport,
+  unmarkTakenIn,
 } from '@/server/google-import/merge-links'
 import { lockPerson } from '@/server/person-lock'
 import { guardSelect, isGuardRefusal, isStaleBatch } from '@/server/core/batch-guard'
@@ -635,6 +637,7 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
     ),
     ...(keptIds.length > 0 ? listKept(userId, { targetId, mergeId, listId, keptIds, now }) : []),
     keepLinks(userId, mergeId),
+    markTakenIn(userId, mergeId),
     ...moveWithSharing(
       userId,
       mergeId,
@@ -1310,6 +1313,7 @@ export async function undoSeriesMergeFor(
     ...(late.rows.length > 0 ? [db.insert(events).values(late.rows)] : []),
     ...(recorded && held.length > 0 ? [madeEventsHeld(userId, held)] : []),
     ...backOnImport(userId, merge.id),
+    unmarkTakenIn(userId, merge.id),
     ...goalLinksBack(userId, target.id, sourceIds),
     // Before the delete takes them: the events added to the merged series itself.
     db

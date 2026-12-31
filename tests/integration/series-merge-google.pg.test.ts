@@ -584,6 +584,67 @@ describe('what the merge never does', () => {
   })
 })
 
+describe('Restore through a chain of merges', () => {
+  const deleted = async (id: string): Promise<void> => {
+    expect(await deleteSeriesFor(OWNER, { id, mode: 'deleteFuture' })).toHaveProperty('data')
+  }
+  const upcomingWalks = async () =>
+    (await standing()).rows.filter((row) => row.title === 'Walk' && row.startAt! > new Date())
+  const restored = async () => {
+    await restoreImport(OWNER, CAL, new Date())
+    await sync(LISTED)
+    return upcomingWalks()
+  }
+  /** Google and a series in one, that in another, and so on. */
+  async function chain(levels: number) {
+    const made = [await merge(google, own)]
+    for (let level = 1; level < levels; level += 1) {
+      made.push(await merge(made[level - 1]!.seriesId, await ownSeries(`Other ${level}`)))
+    }
+    return made
+  }
+
+  it.each([2, 3])(
+    'brings the series back once the last of %i merges is deleted',
+    async (levels) => {
+      const made = await chain(levels)
+      await deleted(made.at(-1)!.seriesId)
+      expect(await upcomingWalks()).toEqual([])
+      expect((await restored()).length).toBeGreaterThan(0)
+    },
+  )
+
+  it.each([2, 3])(
+    'leaves everything as it is while the last of %i merges stands',
+    async (levels) => {
+      await chain(levels)
+      const before = await standing()
+      await restored()
+      expect(await standing()).toEqual(before)
+    },
+  )
+
+  it('leaves the merge an undone one gave back', async () => {
+    const made = await chain(3)
+    await undo(made[2]!.mergeId)
+    await undo(made[1]!.mergeId)
+    const before = await standing()
+    await restored()
+    expect(await standing()).toEqual(before)
+  })
+
+  it('goes past an undone merge in the middle', async () => {
+    const [first, second] = await chain(2)
+    await undo(second!.mergeId)
+    const again = await merge(first!.seriesId, await ownSeries('Later'))
+    const before = await standing()
+    await restored()
+    expect(await standing()).toEqual(before)
+    await deleted(again.seriesId)
+    expect((await restored()).length).toBeGreaterThan(0)
+  })
+})
+
 describe('sharing', () => {
   it('keeps a session made private by hand private, through a new time and through Undo', async () => {
     const day = (row: { startAt: Date | null }) => row.startAt!.toISOString().slice(0, 10)

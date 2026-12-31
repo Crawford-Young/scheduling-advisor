@@ -26,7 +26,10 @@ import {
   followedSeries,
   keepLinks,
   linksMark,
+  markTakenIn,
+  standingSources,
   takeOffImport,
+  unmarkTakenIn,
   withoutMergedParts,
 } from '@/server/google-import/merge-links'
 
@@ -126,5 +129,24 @@ describe('withoutMergedParts', () => {
     proxy.rows = rows
     expect(await withoutMergedParts(USER, [first, next])).toEqual(left)
     expect(proxy.params).toContain(USER)
+  })
+})
+
+describe('a merged series another merge takes in', () => {
+  it.each([
+    ['marks', markTakenIn],
+    ['unmarks', unmarkTakenIn],
+  ])("%s the caller's own records only", (_, statement) => {
+    const { sql, params } = sent(statement(USER, MERGE))
+    expect(sql).toContain('update "series_merges" set "sources"')
+    expect(sql).toContain('takenInBy')
+    expect(params.filter((param) => param === USER)).toHaveLength(2)
+  })
+
+  it("reads the caller's own series and records only", () => {
+    const { params } = new PgDialect().sqlToQuery(
+      standingSources(USER, new Date('2099-01-05T00:00:00Z')),
+    )
+    expect(params).toEqual([USER, USER, USER, '2099-01-05T00:00:00.000Z', USER])
   })
 })

@@ -36,6 +36,7 @@ import {
   type ImportDisconnectMode,
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { standingSources } from '@/server/google-import/merge-links'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
@@ -521,11 +522,11 @@ export async function disconnectImport(
 }
 
 /**
- * The links of a merged series that is gone: the person deleted it, so Restore
- * brings its meeting back like any other they deleted (cybond-specs#90). While
- * the series stands, merged or not, they stay.
+ * The links of a merged series that is gone: the person deleted it, or one it
+ * was merged into since, so Restore brings its meeting back like any other they
+ * deleted (cybond-specs#90). While that series stands, they stay.
  */
-function mergedAway(userId: string): SQL {
+function mergedAway(userId: string, now: Date): SQL {
   const master = alias(googleEventLinks, 'merged_master')
   return and(
     eq(googleEventLinks.etag, MERGED_ETAG),
@@ -538,13 +539,7 @@ function mergedAway(userId: string): SQL {
           and(
             eq(master.userId, googleEventLinks.userId),
             eq(master.calendarId, googleEventLinks.calendarId),
-            inArray(
-              master.seriesId,
-              db
-                .select({ id: eventSeries.id })
-                .from(eventSeries)
-                .where(and(eq(eventSeries.userId, userId), isNotNull(eventSeries.mergedIntoId))),
-            ),
+            sql`${master.seriesId} in ${standingSources(userId, now)}`,
             sql`${master.googleEventId} = coalesce(${googleEventLinks.recurringEventId}, ${googleEventLinks.googleEventId})`,
           ),
         ),
@@ -584,7 +579,7 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
               isNull(googleEventLinks.eventId),
               isNull(googleEventLinks.seriesId),
             ),
-            mergedAway(userId),
+            mergedAway(userId, now),
           ),
         ),
       ),

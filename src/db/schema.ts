@@ -892,6 +892,8 @@ export interface SeriesMergeSource {
   readonly firstSlot?: number
   /** The add record that lists its planned sessions, for a source the merged rule cannot run. */
   readonly listedBy?: string
+  /** The merge that took this one's merged series in; null once that merge was undone. */
+  readonly takenInBy?: string | null
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

@@ -36,6 +36,8 @@ vi.mock('@/server/google-import/merge-links', async () => {
     followedSeries: vi.fn(),
     linksMark: () => sql`null`,
     keepLinks: () => Promise.resolve(),
+    markTakenIn: () => Promise.resolve(),
+    unmarkTakenIn: () => Promise.resolve(),
     takeOffImport: () => [],
     backOnImport: () => [],
   }

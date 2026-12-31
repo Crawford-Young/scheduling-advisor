@@ -240,6 +240,57 @@ export async function followedSeries(
   return new Set(rows.map((row) => row.id))
 }
 
+/** The records of the merged series that merge `mergeId` took in. */
+function takenIn(userId: string, mergeId: string): SQL {
+  return sql`${seriesMerges.userId} = ${userId} and ${seriesMerges.targetCreated} and ${seriesMerges.targetSeriesId} in (
+    select (source.entry ->> 'seriesId')::uuid
+    from ${seriesMerges} as made, jsonb_array_elements(made.sources) as source (entry)
+    where made.id = ${mergeId} and made.user_id = ${userId})`
+}
+
+/**
+ * Marks the merged series that merge `mergeId` takes in. Deleting its series
+ * deletes its record as well, and the mark is then what tells a merged series
+ * that went with it from one that stands (`standingSources`).
+ */
+export function markTakenIn(userId: string, mergeId: string): BatchItem<'pg'> {
+  return db
+    .update(seriesMerges)
+    .set({ sources: eachSource(sql`jsonb_build_object('takenInBy', ${mergeId}::text)`) })
+    .where(takenIn(userId, mergeId))
+}
+
+/** Undo of merge `mergeId`: the merged series it took in stand again. */
+export function unmarkTakenIn(userId: string, mergeId: string): BatchItem<'pg'> {
+  return db
+    .update(seriesMerges)
+    .set({ sources: eachSource(sql`'{"takenInBy": null}'::jsonb`) })
+    .where(takenIn(userId, mergeId))
+}
+
+/**
+ * The person's series whose merge stands: each is in a merged series, that one
+ * maybe in another, and so on up to one in none. That last one is gone when
+ * deleting the series it went into left it behind, ended.
+ */
+export function standingSources(userId: string, now: Date): SQL {
+  return sql`(with recursive chain (id, top) as (
+      select id, merged_into_id from ${eventSeries}
+      where user_id = ${userId} and merged_into_id is not null
+      union
+      select chain.id, up.merged_into_id from chain
+      join ${eventSeries} as up on up.id = chain.top and up.user_id = ${userId}
+      where up.merged_into_id is not null)
+    select chain.id from chain
+    join ${eventSeries} as top on top.id = chain.top and top.user_id = ${userId}
+    where top.merged_into_id is null and not (
+      coalesce(top.until <= ${now.toISOString()}::timestamptz, false) and exists (
+        select 1 from ${seriesMerges} as made
+        where made.target_series_id = top.id and made.user_id = ${userId}
+          and made.target_created and made.undone_at is null
+          and made.sources -> 0 ->> 'takenInBy' is not null)))`
+}
+
 // "This and following" in Google ends a series and gives its later part a new
 // id and iCalUID: the first ones with `_R<date or instant>` added, and a cut of
 // a later part may add another. The database strips the same suffixes.

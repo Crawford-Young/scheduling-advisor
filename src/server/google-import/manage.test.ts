@@ -244,10 +244,8 @@ describe('restoreImport', () => {
     expect(clear!.sql).toMatch(
       /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \(\("google_event_links"\."state" in \(\$5, \$6\) and "google_event_links"\."etag" <> \$7\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\) or \("google_event_links"\."etag" = \$9 and "google_event_links"\."kind" in \(\$10, \$11, \$12\) and not exists \(select "id" from "google_event_links" "merged_master" where \(/,
     )
-    // What a merge took off the import comes back only once its master names no merged series.
-    expect(clear!.sql).toMatch(
-      /"event_series"\."user_id" = \$13 and "event_series"\."merged_into_id" is not null\)/,
-    )
+    // What a merge took off the import comes back only once its master's merge no longer stands.
+    expect(clear!.sql).toMatch(/where user_id = \$13 and merged_into_id is not null/)
     expect(clear!.params).toEqual([
       USER,
       CAL,
@@ -261,6 +259,10 @@ describe('restoreImport', () => {
       'series',
       'override',
       'cancelled',
+      USER,
+      USER,
+      USER,
+      NOW.toISOString(),
       USER,
     ])
     // The stored etag is reset too, so the next run re-expands an unchanged
