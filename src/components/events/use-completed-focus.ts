@@ -39,9 +39,17 @@ function shown(element: Element | null | undefined): element is HTMLElement {
 export function useCompletedFocus(
   groups: EventGroupsData,
   listRef: React.RefObject<HTMLDivElement | null>,
+  /** The search and filters shown: what was said under others is dropped. */
+  filters: string,
 ): RowMoveFocus {
   const markedRef = React.useRef<MarkedRow | null>(null)
   const { announcement, announce } = useAnnouncement()
+  const [saidUnder, setSaidUnder] = React.useState(filters)
+  // While drawing, so no frame reads the old line out with the new results.
+  if (saidUnder !== filters) {
+    setSaidUnder(filters)
+    announce('')
+  }
 
   React.useEffect(() => {
     const marked = markedRef.current

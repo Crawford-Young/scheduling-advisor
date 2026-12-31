@@ -20,6 +20,7 @@ import { UnsureLog } from '@/components/goals/unsure-log'
 import { mayBeStored } from '@/lib/may-be-stored'
 import { NOTHING_SAVED } from '@/lib/refusals'
 import { ENTRY_SAVE_FAILED, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
+import { focusInPlace } from '@/lib/focus-in-place'
 import { DenyReasonForm } from '@/components/chat/deny-reason-form'
 
 // Cy's measure-entry proposal (cybond-specs#39 slice 4). Showing the card
@@ -63,12 +64,22 @@ export function MeasureProposalCard({
   const [denyByKeyboard, setDenyByKeyboard] = React.useState(false)
   const cardRef = React.useRef<HTMLDivElement>(null)
   const denyRef = React.useRef<HTMLButtonElement>(null)
-  const declinedRef = React.useRef<HTMLDivElement>(null)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const retryRef = React.useRef<HTMLButtonElement>(null)
+  // What took the buttons' place: a badge, the refusal or the "couldn't tell".
+  const outcomeRef = React.useRef<HTMLElement | null>(null)
+  const setOutcome = React.useCallback((node: HTMLElement | null) => {
+    outcomeRef.current = node
+  }, [])
+  // Set by a press made with focus in the card.
+  const focusOwedRef = React.useRef(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
 
   async function handleConfirm(): Promise<void> {
+    // Read before the buttons are disabled, which drops focus to the body.
+    if (cardRef.current?.contains(document.activeElement)) focusOwedRef.current = true
     setSubmitting(true)
     let result: Awaited<ReturnType<typeof logMeasureEntry>>
     try {
@@ -125,13 +136,23 @@ export function MeasureProposalCard({
     const hadFocus = cardRef.current?.contains(document.activeElement)
     // Drawn at once: the box and the buttons go, and "Declined" takes their focus.
     flushSync(() => setState('denied'))
-    if (hadFocus) declinedRef.current?.focus()
+    if (hadFocus) outcomeRef.current?.focus()
     append?.({
       role: 'user',
       content: denyLine(measureCardSummary(proposal, false), reason),
       reason,
     })
   }
+
+  // Once the answer is in, hand back the focus the press lost, unless the
+  // person has moved it somewhere else since.
+  React.useEffect(() => {
+    if (submitting || !focusOwedRef.current) return
+    focusOwedRef.current = false
+    if (document.activeElement !== document.body) return
+    // Retry comes first: its refusal is an alert, read out without the focus.
+    focusInPlace(retryRef.current ?? outcomeRef.current ?? confirmRef.current)
+  }, [state, submitting])
 
   const summary = `Log ${amount} for ${measureName}`
   const showActions = state === 'pending' || state === 'denying'
@@ -150,6 +171,7 @@ export function MeasureProposalCard({
             {showActions ? (
               <div className="flex shrink-0 items-center gap-3">
                 <Button
+                  ref={confirmRef}
                   variant="ghost"
                   size="icon"
                   aria-label={`Confirm: ${summary}`}
@@ -172,18 +194,21 @@ export function MeasureProposalCard({
                 </Button>
               </div>
             ) : state === 'confirmed' ? (
-              <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
-                Logged
-              </Badge>
-            ) : state === 'denied' ? (
               // The wrapper takes the focus: a focused Badge draws a ring.
-              <div ref={declinedRef} tabIndex={-1} className="flex shrink-0 outline-none">
+              <div ref={setOutcome} tabIndex={-1} className="flex shrink-0 outline-none">
+                <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
+                  Logged
+                </Badge>
+              </div>
+            ) : state === 'denied' ? (
+              <div ref={setOutcome} tabIndex={-1} className="flex shrink-0 outline-none">
                 <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
                   Declined
                 </Badge>
               </div>
             ) : refused || state === 'unsure' ? null : (
               <Button
+                ref={retryRef}
                 variant="outline"
                 size="sm"
                 aria-label="Retry"
@@ -197,13 +222,18 @@ export function MeasureProposalCard({
           </div>
 
           {state === 'error' && (
-            <p role="alert" className="text-destructive-text mt-2 text-sm">
+            <p
+              ref={setOutcome}
+              role="alert"
+              tabIndex={-1}
+              className="text-destructive-text mt-2 text-sm outline-none"
+            >
               {error}
             </p>
           )}
 
           {state === 'unsure' && (
-            <div className="mt-2">
+            <div ref={setOutcome} tabIndex={-1} className="mt-2 outline-none">
               <UnsureLog />
             </div>
           )}

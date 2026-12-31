@@ -399,7 +399,8 @@ export function EventsList({
   const listRef = React.useRef<HTMLDivElement>(null)
 
   useViewLanded(view)
-  const { announcement, completeSaved, deleted } = useCompletedFocus(groups, listRef)
+  const filters = JSON.stringify([view.q, view.type, view.tracking])
+  const { announcement, completeSaved, deleted } = useCompletedFocus(groups, listRef, filters)
 
   React.useEffect(() => {
     if (!scrollToPastRows.current) return
@@ -486,9 +487,7 @@ export function EventsList({
         {announcement}
         {isEmpty && hasActiveFilters(view) && (
           // A new node for each search, so a second empty one is read out too.
-          <span key={JSON.stringify([view.q, view.type, view.tracking])}>
-            {NO_MATCH_ANNOUNCEMENT}
-          </span>
+          <span key={filters}>{NO_MATCH_ANNOUNCEMENT}</span>
         )}
       </p>
       {isEmpty && (

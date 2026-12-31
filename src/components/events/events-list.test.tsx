@@ -1379,6 +1379,23 @@ describe('EventsList — deleting from a row', () => {
     expect(document.activeElement).toContainElement(screen.getByText('No events yet'))
   })
 
+  it.each([
+    ['the search', { q: 'zzz' }],
+    ['the type filter', { type: 'repeating' }],
+    ['the tracking filter', { tracking: 'tracked' }],
+  ] as const)('stops saying what was deleted once %s changes', async (_name, filter) => {
+    const rerender = await remove('Delete event: Dentist')
+    const region = document.querySelector('[data-no-match-announcer]')!
+    const nothing = { upcoming: none, recurring: none, past: none }
+
+    rerender(props({ groups: groups(nothing) }, filter))
+    expect(region.textContent).toBe('No events match.')
+
+    // Nor does it come back with the old view.
+    rerender(props())
+    expect(region.textContent).toBe('')
+  })
+
   it('moves focus on and announces after a series is deleted', async () => {
     const user = userEvent.setup()
     vi.mocked(deleteSeries).mockResolvedValue({ data: {} } as never)
