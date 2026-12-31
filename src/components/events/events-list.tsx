@@ -65,6 +65,8 @@ const GROUP_LABELS: Readonly<Record<GroupKey, string>> = {
   past: 'Past',
 }
 
+const GROUPS: readonly GroupKey[] = ['recurring', 'upcoming', 'past']
+
 /** Upcoming's rows shown before its "Show N more" button. */
 export const FIRST_UPCOMING_ROWS = 10
 
@@ -73,6 +75,17 @@ const FOCUSABLE = 'button, [href], input, [tabindex]:not([tabindex="-1"])'
 /** The id of a group's section: an `#events-<group>` address lands on it. */
 export function sectionId(group: GroupKey): string {
   return `events-${group}`
+}
+
+/**
+ * Takes an old `#events-<group>` address to its group. The browser jumps there
+ * itself, but gives up when the list streams in after the page has loaded; one
+ * that already moved (AppShell's `<main>` is the scroller) is left alone.
+ */
+function landOnGroup(list: HTMLElement | null): void {
+  const group = GROUPS.find((name) => window.location.hash === `#${sectionId(name)}`)
+  if (group === undefined || (list?.closest('main')?.scrollTop ?? 0) > 0) return
+  document.getElementById(sectionId(group))?.scrollIntoView()
 }
 
 /** A press the page handles itself: a new tab or window is the browser's to open. */
@@ -318,6 +331,7 @@ export function EventsList({
   const listRef = React.useRef<HTMLDivElement>(null)
 
   useViewLanded(view)
+  React.useEffect(() => landOnGroup(listRef.current), [])
   const filters = JSON.stringify([view.q, view.type, view.tracking])
   const { announcement, completeSaved, deleted } = useCompletedFocus(groups, listRef, filters)
 

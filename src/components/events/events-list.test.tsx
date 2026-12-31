@@ -417,6 +417,26 @@ describe('EventsList — the Past choice (cybond-specs#89)', () => {
       expect(document.getElementById(name)).toHaveClass('scroll-mt-4')
     }
   })
+
+  it.each([
+    ['takes an old address to its group the browser did not reach', '#events-upcoming', 0, 1],
+    ['leaves a list the browser already moved', '#events-upcoming', 40, 0],
+    ['leaves an address that names no group', '#elsewhere', 0, 0],
+  ])('%s', (_, hash, scrolled, times) => {
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+    const main = document.body.appendChild(document.createElement('main'))
+    main.scrollTop = scrolled
+    window.history.replaceState(null, '', `/events${hash}`)
+    try {
+      render(<EventsList {...props()} />, { container: main })
+      expect(scrollIntoView).toHaveBeenCalledTimes(times)
+      if (times > 0) expect(scrollIntoView.mock.contexts[0]).toHaveAttribute('id', hash.slice(1))
+    } finally {
+      window.history.replaceState(null, '', '/')
+      scrollIntoView.mockRestore()
+      main.remove()
+    }
+  })
 })
 
 describe('EventsList — Upcoming shows its first rows', () => {

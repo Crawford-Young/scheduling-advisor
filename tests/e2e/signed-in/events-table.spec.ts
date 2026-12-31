@@ -120,8 +120,11 @@ const PAST_BY_NAME = [
   EVENTS_TABLE_PAST_TITLES.course,
 ]
 // Made-up titles that wrap to two lines on a laptop-width row, one led by an emoji.
-const LONG_EMOJI_TITLE = '🚲 Pick up the replacement bicycle parts from the shop before it closes'
-const LONG_TITLE = 'Return the borrowed camping stove and the folding chairs to the neighbours'
+// Long enough to wrap whatever width the machine's fonts give it.
+const LONG_EMOJI_TITLE =
+  '🚲 Pick up the replacement bicycle parts from the repair shop before it closes for the weekend'
+const LONG_TITLE =
+  'Return the borrowed camping stove and the folding chairs to the neighbours across the road'
 // Whole-pixel layout can leave a line a pixel off centre; the fault measured 25px above, 16 below.
 const CENTRED_TOLERANCE_PX = 2
 const HOUR_MS = 3_600_000
