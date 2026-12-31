@@ -17,6 +17,7 @@ import { createSeries } from '@/server/actions/series'
 import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 import { HABIT_SUGGESTIONS, PLAN_MY_WEEK_PROMPT } from '@/lib/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DayWindow } from '@/lib/calendar-windows'
 import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { noticeActionError, noticeElse, NOTICED } from '@/lib/action-error-notice'
 
@@ -35,6 +36,8 @@ export interface FirstRunStartStepProps {
   readonly use24h: boolean
   readonly defaultVisibility: Visibility
   readonly shareDetailsByDefault: boolean
+  /** Wake and sleep hours, Sunday first: a first habit is offered inside them. */
+  readonly dayWindows?: readonly DayWindow[]
   /** Cy needs tokens: without any, adding a first event takes Ask Cy's place. */
   readonly hasTokens: boolean
   /** The signup deal this account was given (cybond-specs#21), named above the options; null when none. */
@@ -62,6 +65,7 @@ export function FirstRunStartStep({
   use24h,
   defaultVisibility,
   shareDetailsByDefault,
+  dayWindows,
   hasTokens,
   signupDeal,
 }: FirstRunStartStepProps): React.JSX.Element {
@@ -151,7 +155,10 @@ export function FirstRunStartStep({
               className="min-h-11"
               busy={isPending}
               onClick={() =>
-                setSeed({ kind: 'habit', values: { ...newHabitDefaults(), title: title ?? '' } })
+                setSeed({
+                  kind: 'habit',
+                  values: { ...newHabitDefaults(dayWindows), title: title ?? '' },
+                })
               }
             >
               {title ?? 'Something else'}

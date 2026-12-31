@@ -11,6 +11,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { localDayDiff, shiftLocalDays } from '@/lib/calendar-shift'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import { lastMinuteOfDay } from '@/lib/last-minute-of-day'
+import type { DayWindow } from '@/lib/calendar-windows'
 import { localEndOfDay } from '@/lib/local-end-of-day'
 import { wallClockToUtc } from '@/lib/series-generation'
 import type { EventTime } from '@/lib/time-changed'
@@ -19,6 +20,8 @@ const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 1440
 // Length of the default slot, in wall-clock hours.
 const DEFAULT_SLOT_HOURS = 1
+// A little over a week, so every weekday's window is tried.
+const WAKING_SEARCH_HOURS = 192
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
 // generating occurrences after this local instant. The default slot's cut end
 // (`nextFullHourRange`) is the same day's last hour and minute.
@@ -44,9 +47,18 @@ interface FullHourRange {
  * midnight is cut to the last existing minute of the start's day.
  */
 export function nextFullHourRange(): FullHourRange {
+  return slotFrom(nextFullHour())
+}
+
+function nextFullHour(): Date {
   const start = new Date()
   start.setMinutes(0, 0, 0)
   start.setHours(start.getHours() + 1)
+  return start
+}
+
+/** The default slot starting at `start`, as above. */
+function slotFrom(start: Date): FullHourRange {
   const end = new Date(start.getTime())
   end.setHours(start.getHours() + DEFAULT_SLOT_HOURS)
   // The default slot stays on its own day, so a slot that would end after
@@ -57,12 +69,33 @@ export function nextFullHourRange(): FullHourRange {
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }
 
+/** Whether `at` is inside waking hours; a sleep time at or before wake runs into the next day. */
+function isAwake(at: Date, dayWindows: readonly DayWindow[]): boolean {
+  const hour = at.getHours() + at.getMinutes() / MINUTES_PER_HOUR
+  const { wake, sleep } = dayWindows[at.getDay()]!
+  const before = dayWindows[(at.getDay() + dayWindows.length - 1) % dayWindows.length]!
+  const today = hour >= wake && (sleep <= wake || hour < sleep)
+  return today || (before.sleep <= before.wake && hour < before.sleep)
+}
+
+/** The first full hour from `from` inside waking hours; `from` itself when none is found. */
+function firstWakingHour(from: Date, dayWindows: readonly DayWindow[]): Date {
+  const at = new Date(from.getTime())
+  for (let step = 0; step < WAKING_SEARCH_HOURS; step += 1) {
+    if (isAwake(at, dayWindows)) return at
+    at.setHours(at.getHours() + 1)
+  }
+  return from
+}
+
 /**
- * "New habit" seed: the next full hour, tracking on, repeating weekly on that
- * slot's local weekday.
+ * "New habit" seed: the next full hour, or the first one inside the person's
+ * waking hours when `dayWindows` (hours, Sunday first) are given; tracking on,
+ * repeating weekly on that slot's local weekday.
  */
-export function newHabitDefaults(): Partial<EventFormValues> {
-  const range = nextFullHourRange()
+export function newHabitDefaults(dayWindows?: readonly DayWindow[]): Partial<EventFormValues> {
+  const next = nextFullHour()
+  const range = slotFrom(dayWindows === undefined ? next : firstWakingHour(next, dayWindows))
   return {
     ...range,
     allDay: false,

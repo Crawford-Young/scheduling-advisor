@@ -98,6 +98,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-share-details-by-default={String(props.shareDetailsByDefault)}
         data-tracked={String(props.initialValues?.tracked)}
         data-freq={props.initialValues?.recurrence?.freq}
+        data-start={props.initialValues?.startAt}
       >
         <button type="button" onClick={() => props.onSubmit(SERIES_SUBMIT)}>
           save-series
@@ -122,6 +123,21 @@ describe('NewSeriesButton', () => {
     mountCount = 0
     createEventMock.mockResolvedValue({ data: { id: 'e' } })
     createSeriesMock.mockResolvedValue({ data: { id: 's' } })
+  })
+
+  it("offers the habit inside the person's waking hours", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
+    const user = userEvent.setup()
+    render(<NewSeriesButton dayWindows={Array(7).fill({ wake: 7, sleep: 23 })} />)
+
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+
+    expect(screen.getByRole('dialog')).toHaveAttribute(
+      'data-start',
+      new Date(2026, 0, 8, 7).toISOString(),
+    )
+    vi.useRealTimers()
   })
 
   it('opens a create dialog seeded as a weekly tracked habit', async () => {
