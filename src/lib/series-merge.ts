@@ -225,18 +225,13 @@ export function suggestedMergeName(titles: readonly string[]): string {
   return name !== '' ? name : (titles.find((title) => title.trim() !== '')?.trim() ?? '')
 }
 
-/** A source's weekdays; none for a series that repeats on no set weekdays. */
-function daysOf(row: MergeSourceRow): readonly number[] {
-  return row.weekdays ?? []
-}
-
 /**
  * The sources in the order their days fall, Sunday first, then by their time:
  * the first one is the base. Then by id, so the order, and every number a
  * merge gives from it, is the same however the rows were read.
  */
 export function inWeekOrder<S extends MergeSourceRow>(sources: readonly S[]): S[] {
-  const firstDay = (row: MergeSourceRow): number => Math.min(...daysOf(row))
+  const firstDay = (row: MergeSourceRow): number => Math.min(...ruleWeekdays(row))
   return [...sources].sort(
     (a, b) =>
       firstDay(a) - firstDay(b) || a.startMinutes - b.startMinutes || (a.id < b.id ? -1 : 1),
@@ -343,9 +338,10 @@ export interface MergeRefusalContext {
 
 /**
  * Why these series cannot merge, each in a sentence for the preview; empty
- * when they can. Each source must be a weekly series on set weekdays that has
- * started and not ended, was not merged already and does not come from Google
- * Calendar (the import owns its rule); no two may start together on a weekday,
+ * when they can. Each source must repeat on set weekdays (one that runs every
+ * day is on all seven, cybond-specs#90) and have started and not ended, was not
+ * merged already and does not come from Google Calendar (the import owns its
+ * rule); no two may start together on a weekday,
  * nor need more extra times than a series holds (cybond-specs#58); and they must
  * share a zone and an end, which neither a variant nor an extra time can carry.
  */
@@ -362,7 +358,7 @@ export function mergeRefusals(
       continue
     }
     if (googleLinked.has(row.id)) refusals.push(`${name} comes from Google Calendar.`)
-    if (row.freq !== 'weekly' || daysOf(row).length === 0) {
+    if (ruleWeekdays(row).length === 0) {
       refusals.push(`${name} doesn’t repeat on set weekdays.`)
       continue
     }

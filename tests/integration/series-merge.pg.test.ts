@@ -69,6 +69,7 @@ const DAYS_PER_WEEK = 7
 const WEEKS_GENERATED_BEHIND = 3
 
 interface SeedOptions {
+  /** Empty for a series that runs every day. */
   readonly weekdays: number[]
   readonly hour?: number
   readonly durationMin?: number
@@ -127,8 +128,9 @@ beforeEach(async () => {
 async function seedSeries(title: string, options: SeedOptions): Promise<string> {
   const created = await createSeriesFor(options.userId ?? OWNER, {
     title,
-    freq: 'weekly',
-    weekdays: options.weekdays,
+    ...(options.weekdays.length === 0
+      ? { freq: 'daily' as const }
+      : { freq: 'weekly' as const, weekdays: options.weekdays }),
     startMinutes: (options.hour ?? START_HOUR) * MINUTES_PER_HOUR,
     durationMin: options.durationMin ?? DURATION_MIN,
     timeZone: options.timeZone ?? ZONE,
@@ -416,6 +418,35 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
       .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'inserted')))
     expect(inserted).toHaveLength(behind.length)
     expect(inserted.every((record) => record.from === pull)).toBe(true)
+    expect(await generateEvents(OWNER)).toBe(0)
+  })
+
+  it('takes a series that runs every day as all seven weekdays, and Undo gives it back', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const daily = await seedSeries('Stretch', { weekdays: [], hour: START_HOUR + 3 })
+    const [pushBefore, dailyBefore] = [await eventsOf(push), await eventsOf(daily)]
+    const ruleBefore = await seriesRow(daily)
+    expect(ruleBefore).toMatchObject({ freq: 'daily', weekdays: null })
+
+    const { id, mergeId } = await merged([push, daily])
+
+    expect(await seriesRow(id)).toMatchObject({
+      freq: 'weekly',
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+    })
+    const idsOf = (rows: readonly EventRow[]): string[] => rows.map((row) => row.id).sort()
+    expect(idsOf(await eventsOf(id))).toEqual(idsOf([...pushBefore, ...dailyBefore]))
+    expect(await generateEvents(OWNER)).toBe(0)
+
+    await undone(mergeId)
+    expect(await eventsOf(push)).toEqual(pushBefore)
+    expect(await eventsOf(daily)).toEqual(dailyBefore)
+    expect(await seriesRow(daily)).toMatchObject({
+      freq: 'daily',
+      weekdays: null,
+      until: null,
+      mergedIntoId: null,
+    })
     expect(await generateEvents(OWNER)).toBe(0)
   })
 })

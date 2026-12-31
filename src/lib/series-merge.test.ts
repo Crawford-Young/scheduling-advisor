@@ -145,15 +145,26 @@ describe('mergeRefusals', () => {
     ])
   })
 
-  it('refuses a series that is not weekly, has no weekday, ended or was merged', () => {
+  it('takes a series that runs every day as one on all seven weekdays', () => {
     const daily = source({ id: LEGS, title: 'Stretch', freq: 'daily', weekdays: null })
+    const evening = { ...daily, startMinutes: 21 * 60 }
+    const refuse = (other: MergeSourceRow): string[] =>
+      mergeRefusals([push, other], { now: NOW, googleLinked: none })
+    expect(refuse(evening)).toEqual([])
+    expect(refuse(daily)).toEqual([
+      '“Stretch” and “Gym - push” both start at the same time on Monday.',
+    ])
+  })
+
+  it('refuses a series that is monthly, has no weekday, ended or was merged', () => {
+    const monthly = source({ id: LEGS, title: 'Stretch', freq: 'monthly', weekdays: null })
     const empty = source({ id: LEGS, title: 'Empty', weekdays: [] })
     const unset = source({ id: LEGS, title: 'Unset', weekdays: null })
     const ended = source({ id: LEGS, title: 'Old', weekdays: [FRIDAY], until: NOW })
     const merged = source({ id: LEGS, title: 'Gone', weekdays: [FRIDAY], mergedIntoId: PUSH })
     const refuse = (other: MergeSourceRow): string[] =>
       mergeRefusals([push, other], { now: NOW, googleLinked: none })
-    expect(refuse(daily)).toEqual(['“Stretch” doesn’t repeat on set weekdays.'])
+    expect(refuse(monthly)).toEqual(['“Stretch” doesn’t repeat on set weekdays.'])
     expect(refuse(empty)).toEqual(['“Empty” doesn’t repeat on set weekdays.'])
     expect(refuse(unset)).toEqual(['“Unset” doesn’t repeat on set weekdays.'])
     expect(refuse(ended)).toEqual(['“Old” has ended.', 'The series end on different dates.'])
@@ -331,6 +342,17 @@ describe('planSeriesMerge', () => {
   it('caps the summed weekly target at the largest one allowed', () => {
     const many = source({ weeklyTarget: 50 })
     expect(planSeriesMerge([many, pull], 'Gym').target.weeklyTarget).toBe(50)
+  })
+
+  it('puts a series that runs every day on all seven weekdays, first in week order', () => {
+    const daily = source({ id: LEGS, title: 'Legs', freq: 'daily', weekdays: null })
+    const plan = planSeriesMerge([pull, daily], 'Gym')
+    expect(plan.baseId).toBe(LEGS)
+    expect(plan.target.freq).toBe('weekly')
+    expect(plan.target.weekdays).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(plan.days.filter((day) => day.sourceId === LEGS).map((day) => day.weekday)).toEqual([
+      0, 1, 2, 3, 4, 5, 6,
+    ])
   })
 
   it('reads a weekly series with no weekday list as having no days', () => {
