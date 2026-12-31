@@ -83,7 +83,8 @@ import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 
 const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
@@ -318,6 +319,12 @@ function timeOf({ startAt, endAt, allDay }: EventActionsRow): EventTime {
   return { startAt, endAt, allDay }
 }
 
+/** Reads the page again after a save with no answer, once the server can be reached. */
+function useCatchUp(startTransition: React.TransitionStartFunction): () => void {
+  const router = useRouter()
+  return useRefreshWhenReachable(() => startTransition(() => router.refresh()))
+}
+
 /**
  * The event as its row shows it, an all-day one on its own dates in this zone:
  * the dialog and its messages work with that, and `ownDays` names the stored
@@ -363,6 +370,7 @@ export function useEventActions({
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useCatchUp(startTransition)
   const fixedConfirm = useFixedConfirm()
   const returnFocus = useReturnFocus()
   const { myTemplates, saveEventAsTemplate } = useEventTemplates()
@@ -373,8 +381,11 @@ export function useEventActions({
   function handleComplete(): void {
     startTransition(async () => {
       const nextStatus: EventStatus = isComplete ? 'pending' : 'completed'
-      const result = await updateEvent({ id: event.id, status: nextStatus }).catch(noticeOrThrow)
+      const result = await updateEvent({ id: event.id, status: nextStatus }).catch(
+        noticeUnconfirmed,
+      )
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         toast.error('Could not update event')
         return
@@ -411,8 +422,9 @@ export function useEventActions({
               opening: timeOf(shown),
               send: ownDays.saving(opened.id, send),
             })
-      const result = await save.catch(noticeOrThrow)
+      const result = await save.catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       const refused = timeRefusalOf(result)
       if (refused !== null) {
         // Nothing was written: the dialog shows the time stored now, and the
@@ -448,8 +460,9 @@ export function useEventActions({
 
   function handleConfirmDelete(): void {
     startTransition(async () => {
-      const result = await deleteEvent({ id: event.id }).catch(noticeOrThrow)
+      const result = await deleteEvent({ id: event.id }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         toast.error('Could not delete event')
         return
@@ -1032,6 +1045,7 @@ export function useSeriesActions({
   const reopeningRef = useRef(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const catchUp = useCatchUp(startTransition)
   const returnFocus = useReturnFocus()
   const editedPlans = useEditedPlansConfirm(use24h)
   // Asked each time either dialog opens; zero until the answer lands (#285).
@@ -1231,8 +1245,9 @@ export function useSeriesActions({
   ): void {
     startTransition(async () => {
       const sent = replaceEditedPlans ? { ...input, replaceEditedPlans } : input
-      const result = await updateSeries(sent).catch(noticeOrThrow)
+      const result = await updateSeries(sent).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         const sessions = editedPlansOf(result)
         if (sessions !== null) {
@@ -1267,8 +1282,9 @@ export function useSeriesActions({
         id: series.id,
         mode,
         ...(addedChoice === 'delete' ? { added: addedChoice } : {}),
-      }).catch(noticeOrThrow)
+      }).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) return catchUp()
       if ('error' in result) {
         // A write that threw deleted nothing (#494): say so, and to try again.
         toast.error(
