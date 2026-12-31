@@ -11,11 +11,16 @@ import { ROOT, allFiles, descendants, parse, sourceFiles } from './support/sourc
 // UPDATE to `withChoices` or `saveSessionsFor`. A new site, or one that is gone,
 // fails here until the list says which rows it reaches. SQL migrations are not
 // read. What each writer stores is held by session-sharing-writers.test.ts.
+//
+// Each insert of an event or a series, each update of a series and each delete
+// also says what it does with the marks of an imported session (`ORIGIN`,
+// cybond-specs#90): a new row says whether it is imported, and a delete whether
+// the day stays empty at the next import.
 
 /** The tables whose rows are events, or whose deletes reach events by a foreign key. */
 const OPERATIONS: Readonly<Record<string, readonly string[]>> = {
   events: ['insert', 'update', 'delete'],
-  eventSeries: ['delete'],
+  eventSeries: ['insert', 'update', 'delete'],
   users: ['delete'],
 }
 const SQL_NAMES: Readonly<Record<string, string>> = {
@@ -147,6 +152,7 @@ const NEW_ROWS = 'new rows'
 const IMPORT = 'import only: linked series refused'
 const MERGE = 'merge or its Undo: the rows its record names'
 const STAMP = 'reminder stamp only'
+const SERIES = 'the series row alone: no event'
 
 /** One line for each site of a function's operation, in the order they stand. */
 const SITES: Readonly<Record<string, readonly string[]>> = {
@@ -159,7 +165,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/app-check-in.ts writeCheckIn update events': [SINGLE],
   'src/server/core/create-events.ts createEventsFor insert events': [NEW_ROWS],
   'src/server/actions/event-bulk.ts editEvents saveSessionsFor events': [BY_IDS],
-  'src/server/actions/event-bulk.ts deleteEvents delete events': [BY_IDS],
+  'src/server/delete-sessions.ts deleteSessions delete events': [BY_IDS],
   'src/server/event-moves.ts moveEventRows update events': [BY_IDS],
   'src/server/core/sharing-choices.ts withChoices update events': [
     "the caller's rows: each caller is listed",
@@ -239,13 +245,123 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
 
   // The import: rows and series linked to a Google event, never the person's own.
   'src/server/google-import/sync.ts batchOf delete events': [IMPORT, IMPORT, IMPORT],
-  'src/server/google-import/sync.ts batchOf update events': [IMPORT, IMPORT, IMPORT, IMPORT],
+  'src/server/google-import/sync.ts batchOf update events': [
+    IMPORT,
+    IMPORT,
+    IMPORT,
+    IMPORT,
+    IMPORT,
+  ],
   'src/server/google-import/sync.ts batchOf insert events': [NEW_ROWS],
   'src/server/google-import/manage.ts deleteRemovableRows delete events': [IMPORT],
   'src/server/google-import/manage.ts detachCheckedIn update events': [IMPORT],
 
   'src/server/account-delete/rows.ts deleteAccountRows delete users': ['whole account'],
+
+  // The series rows themselves.
+  'src/server/delete-sessions.ts noting update eventSeries': [SERIES],
+  'src/server/guarded-generation.ts insertStatement update eventSeries': [SERIES],
+  'src/server/guarded-generation.ts markOnlyStatement update eventSeries': [SERIES],
+  'src/server/session-progression.ts progressOnce update eventSeries': [SERIES],
+  'src/server/core/series-edit.ts updateSeriesDayFor update eventSeries': [SERIES],
+  'src/server/core/series-edit.ts updateSeriesOccurrencesFor update eventSeries': [SERIES],
+  'src/server/core/series.ts editRule update eventSeries': [SERIES],
+  'src/server/core/series.ts updateSeriesFor update eventSeries': [SERIES],
+  'src/server/core/series.ts carryToOccurrences update eventSeries': [SERIES],
+  'src/server/core/sharing-choices.ts choiceStatements update eventSeries': [SERIES],
+  'src/server/core/sharing-choices.ts stampChosenSeries update eventSeries': [SERIES],
+  'src/server/core/series-merge.ts mergeSeriesFor insert eventSeries': [SERIES],
+  'src/server/core/series-merge.ts mergeSeriesFor update eventSeries': [SERIES],
+  'src/server/core/series-merge.ts undoSeriesMergeFor update eventSeries': [SERIES],
+  'src/server/core/series-merge-sharing.ts sourceSharingKept update eventSeries': [SERIES],
+  'src/server/google-import/sync.ts batchOf insert eventSeries': [SERIES],
+  'src/server/google-import/sync.ts batchOf update eventSeries': [SERIES],
+  'src/server/google-import/manage.ts removeRows update eventSeries': [SERIES],
+  'src/server/google-import/stop.ts markImported update eventSeries': [SERIES],
+  'src/server/core/series.ts createAndGenerate insert eventSeries': [SERIES],
 }
+
+const IMPORTED = 'marks: the import\u2019s own rows, always'
+const PLANNED =
+  'marks: `planFromRows` gives each row its series\u2019 (null when the person\u2019s own)'
+const OWN = 'no mark: the person\u2019s own, a copy or a template too'
+const KEPT = 'leaves the marks and the deleted days as they are'
+const RECORDED = 'records the day: the person deletes the session itself'
+const NOT_RECORDED = 'does not record the day: '
+const REBUILT = `${NOT_RECORDED}a rebuild, which makes the session again`
+const IMPORTS = `${NOT_RECORDED}the import\u2019s own delete, or Remove`
+const SERIES_GONE = `${NOT_RECORDED}the series goes, and its list with it`
+
+/** What each site does with the marks of an imported session, in the order they stand. */
+const ORIGIN: Readonly<Record<string, readonly string[]>> = {
+  // New rows.
+  'src/server/core/events.ts createEventFor insert events': [OWN],
+  'src/server/core/create-events.ts createEventsFor insert events': [OWN],
+  'src/server/core/series.ts createAndGenerate insert events': [PLANNED],
+  'src/server/core/series.ts createAndGenerate insert eventSeries': [OWN],
+  'src/server/core/series.ts editRule insert events': [PLANNED],
+  'src/server/guarded-generation.ts insertedRows insert events': [PLANNED],
+  'src/server/core/series-merge.ts mergeSeriesFor insert events': [PLANNED],
+  'src/server/core/series-merge.ts undoSeriesMergeFor insert events': [PLANNED],
+  'src/server/core/series-merge.ts mergeSeriesFor insert eventSeries': [
+    'marks: imported when one of its sources is, with no Google event of its own',
+  ],
+  'src/server/google-import/sync.ts batchOf insert events': [IMPORTED],
+  'src/server/google-import/sync.ts batchOf insert eventSeries': [IMPORTED],
+  // A session deleted by the person, and every other delete.
+  'src/server/core/events.ts deleteEventFor delete events': [`${RECORDED}, right after`],
+  'src/server/delete-sessions.ts deleteSessions delete events': [
+    `${RECORDED}, in the same statement`,
+  ],
+  'src/server/actions/event-ttl.ts deleteExpiredEvents delete events': [
+    `${NOT_RECORDED}past days, never made again`,
+  ],
+  'src/server/core/series.ts editRule delete events': [
+    REBUILT,
+    `${NOT_RECORDED}past the series\u2019 end`,
+  ],
+  'src/server/core/series.ts deleteSeriesFor delete events': [SERIES_GONE],
+  'src/server/core/series.ts deleteSeriesFor delete eventSeries': [SERIES_GONE],
+  'src/server/core/series-added-delete.ts deleteWithAdded delete events': [
+    SERIES_GONE,
+    `${NOT_RECORDED}the person\u2019s own events`,
+  ],
+  'src/server/core/series-added-delete.ts deleteWithAdded delete eventSeries': [SERIES_GONE],
+  'src/server/core/series-merge.ts undoSeriesMergeFor delete events': [REBUILT],
+  'src/server/core/series-merge.ts undoSeriesMergeFor delete eventSeries': [SERIES_GONE],
+  'src/server/google-import/sync.ts batchOf delete events': [IMPORTS, IMPORTS, IMPORTS],
+  'src/server/google-import/manage.ts deleteRemovableRows delete events': [IMPORTS],
+  // Series rows.
+  'src/server/delete-sessions.ts noting update eventSeries': ['adds the deleted days to the list'],
+  'src/server/guarded-generation.ts insertStatement update eventSeries': [
+    'leaves them, or for Restore empties the list as it makes the sessions',
+  ],
+  'src/server/google-import/sync.ts batchOf update eventSeries': [
+    'leaves the mark; a new zone keeps only the deleted days it reads alike',
+  ],
+  'src/server/guarded-generation.ts markOnlyStatement update eventSeries': [KEPT],
+  'src/server/session-progression.ts progressOnce update eventSeries': [KEPT],
+  'src/server/core/series-edit.ts updateSeriesDayFor update eventSeries': [KEPT],
+  'src/server/core/series-edit.ts updateSeriesOccurrencesFor update eventSeries': [KEPT],
+  'src/server/core/series.ts editRule update eventSeries': [KEPT],
+  'src/server/core/series.ts updateSeriesFor update eventSeries': [KEPT],
+  'src/server/core/series.ts carryToOccurrences update eventSeries': [KEPT],
+  'src/server/core/sharing-choices.ts choiceStatements update eventSeries': [KEPT],
+  'src/server/core/sharing-choices.ts stampChosenSeries update eventSeries': [KEPT],
+  'src/server/core/series-merge.ts mergeSeriesFor update eventSeries': [KEPT],
+  'src/server/core/series-merge.ts undoSeriesMergeFor update eventSeries': [KEPT],
+  'src/server/core/series-merge-sharing.ts sourceSharingKept update eventSeries': [KEPT],
+  'src/server/google-import/manage.ts removeRows update eventSeries': [KEPT],
+  'src/server/google-import/stop.ts markImported update eventSeries': [KEPT],
+}
+
+/** The sites that must say so. An update of `events` leaves the marks, held below. */
+const answers = (site: string): boolean =>
+  / (?:insert|delete) events$| (?:insert|update|delete) eventSeries$/.test(site)
+
+/** The sites of `found` that do not say what they do with the marks, or not each of them. */
+const unanswered = (found: Readonly<Record<string, number>>): string[] =>
+  Object.keys(found).filter((site) => answers(site) && ORIGIN[site]?.length !== found[site])
 
 const SCANNED = [...allFiles, ...sourceFiles(path.join(ROOT, 'scripts'))]
 
@@ -265,6 +381,18 @@ describe('every statement that writes events', () => {
   it('reads the scripts too, and names every table written', () => {
     expect(SCANNED.some((file) => file.startsWith(path.join(ROOT, 'scripts')))).toBe(true)
     expect(Object.keys(FOUND).filter((site) => site.endsWith(UNKNOWN))).toEqual([])
+  })
+
+  it('says what it does with the marks of an imported session', () => {
+    expect(unanswered(FOUND)).toEqual([])
+    expect(Object.keys(ORIGIN).filter((site) => FOUND[site] === undefined)).toEqual([])
+  })
+
+  it('refuses a new site, or one more in a listed function, that does not', () => {
+    const planted = 'src/server/core/new.ts copy insert events'
+    const listed = 'src/server/core/events.ts deleteEventFor delete events'
+    expect(unanswered({ [planted]: 1, [listed]: 2 })).toEqual([planted, listed])
+    expect(unanswered({ 'src/server/x.ts f delete eventSeries': 1 })).toHaveLength(1)
   })
 
   const fixture = (...lines: string[]): Record<string, number> =>
@@ -328,12 +456,12 @@ describe('every statement that writes events', () => {
   it('leaves out other tables, reads, and the update and delete of other objects', () => {
     expect(
       fixture(
-        "import { events, eventSeries, checkIns } from '@/db/schema'",
+        "import { events, users, checkIns } from '@/db/schema'",
         'function f(seen, hash, key) {',
         '  seen.delete(key)',
         '  hash.update(key)',
         '  db.delete(checkIns)',
-        '  db.update(eventSeries)',
+        '  db.update(users)',
         '  return db.select().from(events).for("update")',
         '}',
       ),
