@@ -10,6 +10,7 @@ import type {
 import type { EventRowDb } from '@/server/queries/events'
 import type { SeriesRowDb } from '@/server/queries/series'
 import type { EventActionsRow, SeriesActionsRow } from '@/components/habits/use-row-actions'
+import { seriesZoneNote } from '@/lib/series-zone-note'
 import { weeklyStreakFromCounts, zonedWeekKey } from '@/lib/weekly-fit'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -22,6 +23,8 @@ export interface SeriesListRowData {
   readonly series: SeriesActionsRow
   /** Earliest future occurrence (ISO), or null when none is scheduled. */
   readonly nextStartIso: string | null
+  /** Whose clock the series' times are on ('Los Angeles time'), when not the viewer's; else null. */
+  readonly zoneNote: string | null
   /** Sessions it holds now that are not over (or have no time), as its expanded list counts. */
   readonly upcomingCount: number
   /** The rest of its sessions, those of series merged into it included. */
@@ -201,6 +204,7 @@ export function toEventGroups(
       kind: 'series',
       series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(entry.nextStart),
+      zoneNote: seriesZoneNote(series.timeZone, data.weekZone, entry.nextStart ?? now),
       upcomingCount: sessions.get(series.id)?.upcoming ?? 0,
       pastCount: sessions.get(series.id)?.past ?? 0,
       completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
