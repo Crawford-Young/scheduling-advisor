@@ -83,7 +83,7 @@ describe('EventsLoading', () => {
         // The entry's own grid: two lines, one line of six columns from xl.
         expect(entry).toHaveClass(
           'grid',
-          'grid-cols-[2.75rem_minmax(0,1fr)_auto_2.75rem]',
+          'grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem]',
           'xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem]',
           'xl:py-0',
           'border-b',

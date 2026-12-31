@@ -31,8 +31,10 @@ import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
 const PERCENT_MAX = 100
 const DAY_MS = 86_400_000
-/** A next start fewer calendar days off than this is named by its weekday. */
+/** A start fewer calendar days ahead than this is named by its weekday. */
 const WEEKDAY_NAMED_DAYS = 7
+/** About 11 months: a start further ahead names its year, or its month reads as this year's. */
+const YEAR_NAMED_AFTER_DAYS = 335
 const NO_TIME_SET = 'No time set'
 const NO_EVENTS_YET = 'No events yet'
 const SINGLE_WEEK = 1
@@ -218,8 +220,10 @@ export interface OneOffEntry extends EntryActions {
   readonly id: string
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
-  /** The start ("No time set" when it has none). */
+  /** The start in full ("No time set" when it has none). */
   readonly when: string
+  /** The start as the slim line has room for (`shortStartLabel`). */
+  readonly shortWhen: string
   readonly isCompleted: boolean
   readonly completeLabel: string
   readonly isPending: boolean
@@ -248,14 +252,13 @@ export function useOneOffEntry(
       onDeleted: (unanswered) =>
         onDeleted?.('event', event.id, unanswered ? undefined : event.title),
     })
+  const timed = event.startAt === null ? null : { ...event, startAt: event.startAt }
   return {
     id: event.id,
     tracked,
     toggleTracked,
-    when:
-      event.startAt === null
-        ? NO_TIME_SET
-        : formatEventStart({ ...event, startAt: event.startAt }, use24h, timeZone),
+    when: timed === null ? NO_TIME_SET : formatEventStart(timed, use24h, timeZone),
+    shortWhen: timed === null ? NO_TIME_SET : shortStartLabel(timed, use24h, timeZone),
     isCompleted: event.status === 'completed',
     completeLabel,
     isPending,
@@ -282,36 +285,44 @@ function dayNumberIn(instant: Date, timeZone: string): number {
 }
 
 /**
- * The next start as the slim line has room for: "Next Thu 10:00 AM" within a
- * week ("Next Thu" all day), else its date alone ("Next Mar 5"). Null when
- * none is scheduled.
+ * A start as the slim line has room for: "Thu 10:00 AM" within the coming week
+ * ("Thu" all day), else its date and time ("Mar 5, 10:00 AM"; "Mar 5" all day).
+ * The year is named for an earlier year, or a start about 11 months or more ahead.
  */
+function shortStartLabel(event: RowEvent, use24h: boolean, timeZone: string): string {
+  const endAt = event.endAt === null ? null : new Date(event.endAt)
+  const start = startShownIn(timeZone, {
+    startAt: new Date(event.startAt),
+    endAt,
+    allDay: event.allDay,
+  })
+  const now = new Date()
+  const away = dayNumberIn(start, timeZone) - dayNumberIn(now, timeZone)
+  const time: Intl.DateTimeFormatOptions = event.allDay
+    ? {}
+    : { hour: 'numeric', minute: '2-digit', hour12: !use24h }
+  if (away >= 0 && away < WEEKDAY_NAMED_DAYS) {
+    const weekday = start.toLocaleDateString('en-US', { weekday: 'short', timeZone })
+    return event.allDay
+      ? weekday
+      : `${weekday} ${start.toLocaleTimeString('en-US', { ...time, timeZone })}`
+  }
+  const namesYear =
+    away > YEAR_NAMED_AFTER_DAYS || Number(yearIn(start, timeZone)) < Number(yearIn(now, timeZone))
+  return start.toLocaleString('en-US', {
+    year: namesYear ? 'numeric' : undefined,
+    month: 'short',
+    day: 'numeric',
+    ...time,
+    timeZone,
+  })
+}
+
+/** "Next <start>" as `shortStartLabel` prints it, or null when none is scheduled. */
 export function shortNextLabel(row: NextStart, use24h: boolean, timeZone: string): string | null {
   const { nextStartIso: startAt, nextAllDayEndIso: endAt } = row
   if (startAt === null) return null
-  const allDay = endAt !== null
-  const start = allDay
-    ? startShownIn(timeZone, { startAt: new Date(startAt), endAt: new Date(endAt), allDay })
-    : new Date(startAt)
-  const away = dayNumberIn(start, timeZone) - dayNumberIn(new Date(), timeZone)
-  if (away >= WEEKDAY_NAMED_DAYS) {
-    const date = start.toLocaleDateString('en-US', {
-      year: yearOption(start, timeZone),
-      month: 'short',
-      day: 'numeric',
-      timeZone,
-    })
-    return `Next ${date}`
-  }
-  const weekday = start.toLocaleDateString('en-US', { weekday: 'short', timeZone })
-  if (allDay) return `Next ${weekday}`
-  const time = start.toLocaleTimeString('en-US', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: !use24h,
-    timeZone,
-  })
-  return `Next ${weekday} ${time}`
+  return `Next ${shortStartLabel({ startAt, endAt, allDay: endAt !== null }, use24h, timeZone)}`
 }
 
 /** "12 upcoming · 34 past": the sessions a series' expanded list holds in each direction. */

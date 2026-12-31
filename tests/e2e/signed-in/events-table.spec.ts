@@ -78,6 +78,8 @@ const MIN_TITLE_PX = 120
 // The laptop width the uneven two-line rows were reported at (cybond-specs#53).
 const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
+/** A phone's dot sits right after the chevron's icon. */
+const MAX_DOT_INSET_PX = 28
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
 const LAYOUT_ROUNDING_PX = 0.01
 const THEMES = ['light', 'dark'] as const
@@ -592,6 +594,83 @@ for (const width of PHONE_WIDTHS) {
           oneOff.getByRole('button', { name: `${name}: ${eventsTableOneOffTitle(1)}` }),
         )
       }
+    })
+  })
+}
+
+/** Where the parts of an entry's lines are: horizontal edges, and each text's vertical middle. */
+async function lineGeometry(row: Locator): Promise<{
+  readonly row: number
+  readonly chevron: number | null
+  readonly dot: number
+  readonly name: number
+  readonly words: number | null
+  readonly week: number | null
+}> {
+  return row.evaluate((item) => {
+    const box = (selector: string): DOMRect | null =>
+      item.querySelector(selector)?.getBoundingClientRect() ?? null
+    const middle = (selector: string): number | null => {
+      const found = box(selector)
+      return found === null ? null : found.top + found.height / 2
+    }
+    return {
+      row: item.getBoundingClientRect().left,
+      chevron: box('[data-part="expander"] svg')?.left ?? null,
+      dot: box('[data-part="title"] > span')!.left,
+      name: box('h3')!.left,
+      words: middle('[data-part="meta"]'),
+      week: middle('[data-part="tracking"] > span'),
+    }
+  })
+}
+
+for (const viewport of [PHONE, LAPTOP]) {
+  test.describe(`the slim line at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('keeps the week’s count level with the rest of its line', async ({ page }) => {
+      await openEvents(page)
+      const row = await lineGeometry(entry(page, EVENTS_TABLE_TITLES.mobility))
+      expect(Math.abs(row.week! - row.words!)).toBeLessThanOrEqual(1)
+    })
+
+    test('starts each line at the left edge below xl, and lines the dots up from xl', async ({
+      page,
+    }) => {
+      await openEvents(page)
+      const series = await lineGeometry(entry(page, EVENTS_TABLE_TITLES.mobility))
+      const oneOff = await lineGeometry(entry(page, eventsTableOneOffTitle(1)))
+      if (viewport === LAPTOP) {
+        expect(oneOff.dot).toBeCloseTo(series.dot, 0)
+        return
+      }
+      expect(series.chevron! - series.row).toBeCloseTo(0, 0)
+      expect(series.dot - series.row).toBeLessThanOrEqual(MAX_DOT_INSET_PX)
+      expect(oneOff.dot - oneOff.row).toBeCloseTo(0, 0)
+      await expectTapTargetInView(page, seriesEventsToggle(page, EVENTS_TABLE_TITLES.mobility))
+    })
+  })
+}
+
+for (const width of [320, 375, 390] as const) {
+  test.describe(`one-off dates on a ${width}px phone`, () => {
+    test.use({ viewport: { width, height: PHONE_HEIGHT } })
+
+    test('read in full beside "Not done"', async ({ page, eventsUser }) => {
+      await executeRaw(
+        `update events set tracked = true where user_id = '${eventsUser.id}' and series_id is null`,
+      )
+      await openEvents(page)
+      await expect(entries(page, 'Upcoming').first().getByText('Not done')).toBeVisible()
+      const cut = await entries(page, 'Upcoming')
+        .locator('[data-part="meta"] p:last-child')
+        .evaluateAll((dates) =>
+          dates
+            .filter((date) => date.scrollWidth > date.clientWidth)
+            .map((date) => date.textContent),
+        )
+      expect(cut).toEqual([])
     })
   })
 }

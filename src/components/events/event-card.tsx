@@ -61,6 +61,11 @@ interface CardShellProps {
   readonly meta: React.ReactNode
   readonly tracking: React.ReactNode
   readonly actions: React.ReactNode
+  /**
+   * Below `xl`, the week's word goes under the words, not beside them: a one-off's
+   * four actions leave no room to print its date beside "Not done".
+   */
+  readonly stacked?: boolean
   /** A full-width region under the rest (a series' details and events). */
   readonly expansion?: React.ReactNode
 }
@@ -74,16 +79,24 @@ function CardShell({
   meta,
   tracking,
   actions,
+  stacked = false,
   expansion,
 }: CardShellProps): React.JSX.Element {
   return (
-    <li className="border-border grid grid-cols-[2.75rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem] xl:py-0">
-      <div data-part="expander" className="col-start-1 row-start-1">
-        {expander}
-      </div>
+    // Below `xl` the first column is only the chevron's icon wide, so names start by the edge.
+    <li className="border-border grid grid-cols-[1rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem] xl:py-0">
+      {expander && (
+        // Above the name, which its 44px target reaches into.
+        <div data-part="expander" className="relative z-10 col-start-1 row-start-1">
+          {expander}
+        </div>
+      )}
       <div
         data-part="title"
-        className="col-span-2 col-start-2 row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-span-1 xl:col-start-2"
+        className={cn(
+          'row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-span-1 xl:col-start-2',
+          expander ? 'col-span-2 col-start-2' : 'col-span-3 col-start-1',
+        )}
       >
         <ColorDot color={color} />
         <h3 className="min-w-0 truncate text-sm font-medium" title={title}>
@@ -92,14 +105,23 @@ function CardShell({
         {suffix}
       </div>
       {/* The second line below `xl`; on the wide line its two parts take their own columns. */}
-      <div className="col-span-2 col-start-1 row-start-2 flex min-h-11 min-w-0 items-center gap-2 max-[22.5rem]:col-span-full xl:contents">
+      <div
+        className={cn(
+          'col-span-2 col-start-1 row-start-2 flex min-h-11 min-w-0 max-[22.5rem]:col-span-full xl:contents',
+          stacked ? 'flex-col justify-center' : 'items-center gap-2',
+        )}
+      >
         <div
           data-part="meta"
-          className="min-w-0 flex-1 xl:col-start-3 xl:row-start-1 xl:grid xl:grid-cols-[minmax(0,1fr)_9.5rem] xl:items-center xl:gap-x-2"
+          className={cn(
+            'min-w-0 xl:col-start-3 xl:row-start-1 xl:grid xl:grid-cols-[minmax(0,1fr)_9.5rem] xl:items-center xl:gap-x-2',
+            !stacked && 'flex-1',
+          )}
         >
           {meta}
         </div>
-        <div data-part="tracking" className="shrink-0 xl:col-start-4 xl:row-start-1">
+        {/* A flex box, so the text is centred on the line, not on a taller line's baseline. */}
+        <div data-part="tracking" className="flex shrink-0 xl:col-start-4 xl:row-start-1">
           {tracking}
         </div>
       </div>
@@ -136,7 +158,8 @@ function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps):
       aria-label={`Events, ${title}`}
       title="Events"
       onClick={slot.onToggle}
-      className="hover:bg-border/60 dark:hover:bg-border focus-visible:ring-ring inline-flex size-11 min-h-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none"
+      // Pulled left below `xl`, so the icon sits at the edge and the target stays 44px.
+      className="hover:bg-border/60 dark:hover:bg-border focus-visible:ring-ring -ml-3.5 inline-flex size-11 min-h-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none xl:ml-0"
     >
       <ChevronDown
         className={cn('size-4 transition-transform', !slot.open && '-rotate-90')}
@@ -206,7 +229,7 @@ function SeriesEventsRegion({
   const loading = slot.open && slot.panel === null
   return (
     <>
-      <div id={regionId} hidden={!slot.open} className="col-span-full space-y-3 py-2 pl-5 xl:pl-13">
+      <div id={regionId} hidden={!slot.open} className="col-span-full space-y-3 py-2 pl-6 xl:pl-13">
         {slot.open && details}
         {slot.open && slot.panel}
       </div>
@@ -214,7 +237,7 @@ function SeriesEventsRegion({
           is out of the grid's flow and adds no row. */}
       <p
         role="status"
-        className="text-muted-foreground col-span-full pb-2 pl-5 text-sm empty:absolute empty:p-0 xl:pl-13"
+        className="text-muted-foreground col-span-full pb-2 pl-6 text-sm empty:absolute empty:p-0 xl:pl-13"
       >
         {loading ? 'Loading events…' : null}
       </p>
@@ -300,12 +323,13 @@ function OneOffCard({
           {/* Below `xl` the date needs the room; the group and the words still name it. */}
           <p className="text-muted-foreground text-sm max-xl:sr-only">{ONE_OFF_TYPE_LABEL}</p>
           <p className={NEXT_CLASS} title={entry.when}>
-            {entry.when}
+            {entry.shortWhen}
           </p>
         </>
       }
       tracking={<OneOffTracking tracked={entry.tracked} isCompleted={entry.isCompleted} />}
       actions={<OneOffActions title={event.title} entry={entry} className="shrink-0" />}
+      stacked
     />
   )
 }

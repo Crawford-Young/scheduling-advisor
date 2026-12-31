@@ -135,8 +135,11 @@ describe('EventCard — a series', () => {
 
   it.each([
     { nextStartIso: '2026-12-13T07:00:00.000Z', short: 'Next Sun 7:00 AM' },
-    { nextStartIso: '2026-12-14T07:00:00.000Z', short: 'Next Dec 14' },
-    { nextStartIso: '2027-01-05T07:00:00.000Z', short: 'Next Jan 5, 2027' },
+    { nextStartIso: '2026-12-14T07:00:00.000Z', short: 'Next Dec 14, 7:00 AM' },
+    // Another year, but under 11 months off: the year goes without saying.
+    { nextStartIso: '2027-01-05T07:00:00.000Z', short: 'Next Jan 5, 7:00 AM' },
+    { nextStartIso: '2027-11-07T07:00:00.000Z', short: 'Next Nov 7, 7:00 AM' },
+    { nextStartIso: '2027-11-08T07:00:00.000Z', short: 'Next Nov 8, 2027, 7:00 AM' },
   ])('shortens the next start to "$short"', ({ nextStartIso, short }) => {
     renderCard(seriesTableRow({ nextStartIso }))
     expect(within(line()).getByText(short)).toHaveAttribute(
@@ -152,7 +155,7 @@ describe('EventCard — a series', () => {
       nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
     })
     renderOpen(row, 'America/Los_Angeles')
-    expect(line()).toHaveTextContent('Next Jan 5, 2027')
+    expect(line()).toHaveTextContent('Next Jan 5')
     expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
     expect(card()).not.toHaveTextContent('Jan 4')
   })
@@ -470,7 +473,7 @@ describe('EventCard — a one-off event', () => {
     renderCard(eventTableRow())
     expect(within(card()).getByRole('heading', { name: 'Dentist' })).toBeInTheDocument()
     expect(line()).toHaveTextContent('One-off')
-    expect(line()).toHaveTextContent(/Dec 9/)
+    expect(line()).toHaveTextContent('Wed 3:00 PM')
     expect(card()).not.toHaveTextContent('Not tracked')
   })
 
@@ -499,7 +502,7 @@ describe('EventCard — a one-off event', () => {
       }),
       'America/Chicago',
     )
-    expect(card()).toHaveTextContent('Mar 5 · All day')
+    expect(within(line()).getByText('Mar 5')).toHaveAttribute('title', 'Mar 5 · All day')
   })
 
   it('shows "Not done" for a tracked one-off still pending, and no streak', () => {
@@ -690,8 +693,9 @@ describe('EventCard — times in the viewer zone', () => {
     const server = serverHtml(eventTableRow())
     process.env.TZ = 'Asia/Kolkata'
     const client = clientText(eventTableRow())
-    expect(server).toContain('Dec 10, 12:00 AM')
-    expect(client).toContain('Dec 10, 12:00 AM')
+    expect(server).toContain('Thu 12:00 AM')
+    expect(client).toContain('Thu 12:00 AM')
+    expect(server).toContain('title="Dec 10, 12:00 AM"')
   })
 
   it("prints a series' next start in the viewer zone on the server and the client alike", () => {
@@ -710,7 +714,7 @@ describe('EventCard — times in the viewer zone', () => {
         <EventCard row={eventTableRow()} use24h shareDetailsByDefault timeZone={TOKYO} />
       </ul>,
     )
-    expect(card()).toHaveTextContent('Dec 10, 00:00')
+    expect(within(line()).getByText('Thu 00:00')).toHaveAttribute('title', 'Dec 10, 00:00')
   })
 
   it('names the year of a start in another year, as the viewer’s zone counts it', () => {
@@ -726,10 +730,57 @@ describe('EventCard — times in the viewer zone', () => {
       </ul>
     )
     const { rerender } = render(row('2026-12-31T15:00:00.000Z'))
-    expect(card()).toHaveTextContent('Jan 1, 2027, 00:00')
+    // The full start, on hover, names it; the short one only when the month could mislead.
+    const full = (title: string): HTMLElement => within(line()).getByTitle(title)
+    expect(full('Jan 1, 2027, 00:00')).toHaveTextContent('Jan 1, 00:00')
     rerender(row('2026-12-31T14:59:00.000Z'))
-    expect(card()).toHaveTextContent('Dec 31, 23:59')
+    expect(full('Dec 31, 23:59')).toHaveTextContent('Dec 31, 23:59')
     rerender(row('2025-03-05T04:30:00.000Z'))
-    expect(card()).toHaveTextContent('Mar 5, 2025, 13:30')
+    expect(full('Mar 5, 2025, 13:30')).toHaveTextContent('Mar 5, 2025, 13:30')
+  })
+})
+
+// The weekday a next start is named by is the viewer's, however late in their day it is.
+describe('EventCard — the short start in the viewer zone', () => {
+  it.each([
+    // Saturday 11:30 PM in Los Angeles is already Sunday in UTC.
+    ['America/Los_Angeles', '2027-01-03T07:30:00.000Z', 'Next Sat 11:30 PM'],
+    // Sunday 12:30 AM in Tokyo is still Saturday in UTC.
+    ['Asia/Tokyo', '2027-01-02T15:30:00.000Z', 'Next Sun 12:30 AM'],
+    // Six days on, late in the evening: still named by its weekday.
+    ['America/Los_Angeles', '2027-01-07T07:30:00.000Z', 'Next Wed 11:30 PM'],
+    // Seven days on: a date, or it would read as today's weekday.
+    ['America/Los_Angeles', '2027-01-08T07:30:00.000Z', 'Next Jan 7, 11:30 PM'],
+  ])('in %s names %s as "%s"', (timeZone, nextStartIso, short) => {
+    // Thursday, December 31, 2026 in both zones.
+    vi.setSystemTime(new Date('2026-12-31T12:00:00.000Z'))
+    renderCard(seriesTableRow({ nextStartIso }), timeZone)
+    expect(within(line()).getByText(short)).toBeInTheDocument()
+  })
+
+  it.each([
+    // Now is Monday, December 7, 2026.
+    ['2026-12-11T15:00:00.000Z', 'Fri 3:00 PM', 'Dec 11, 3:00 PM'],
+    ['2027-01-12T15:00:00.000Z', 'Jan 12, 3:00 PM', 'Jan 12, 2027, 3:00 PM'],
+    ['2027-12-12T15:00:00.000Z', 'Dec 12, 2027, 3:00 PM', 'Dec 12, 2027, 3:00 PM'],
+    // Already past: a weekday would read as the coming one.
+    ['2026-12-04T15:00:00.000Z', 'Dec 4, 3:00 PM', 'Dec 4, 3:00 PM'],
+    ['2025-03-05T15:00:00.000Z', 'Mar 5, 2025, 3:00 PM', 'Mar 5, 2025, 3:00 PM'],
+  ])('shortens a one-off at %s to "%s", in full on hover', (startAt, short, full) => {
+    renderCard(eventTableRow({ event: eventActionsRow({ startAt, endAt: null }) }))
+    expect(within(line()).getByText(short)).toHaveAttribute('title', full)
+  })
+
+  it('shortens an all-day one-off to its day alone', () => {
+    renderCard(
+      eventTableRow({
+        event: eventActionsRow({
+          startAt: '2026-12-11T00:00:00.000Z',
+          endAt: '2026-12-11T23:59:00.000Z',
+          allDay: true,
+        }),
+      }),
+    )
+    expect(within(line()).getByText('Fri')).toHaveAttribute('title', 'Dec 11 · All day')
   })
 })
