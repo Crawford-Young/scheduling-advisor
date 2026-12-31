@@ -1372,6 +1372,41 @@ test('merging the last two running series moves focus to the merged row', async 
   await expect(seriesEventsToggle(page, MERGED_NAME)).toBeFocused()
 })
 
+// With Merge series and the merged row both out of reach, focus still lands somewhere.
+for (const { name, path, folded, lands } of [
+  // Folded, the merged row is hidden: the Past group is the next place on the page.
+  { name: 'with Recurring folded', path: '/events', folded: true, lands: '#events-past' },
+  {
+    name: 'with Past alone and nothing in it',
+    path: '/events?type=past&q=Swim',
+    folded: false,
+    lands: '#events-heading',
+  },
+]) {
+  test(`merging the last two series ${name} keeps focus on the page`, async ({
+    page,
+    eventsUser,
+  }) => {
+    await executeRaw(
+      `delete from events where user_id = '${eventsUser.id}' and series_id is not null`,
+    )
+    await executeRaw(`delete from event_series where user_id = '${eventsUser.id}'`)
+    await seedMergePair(eventsUser.id)
+    if (folded) {
+      await openEvents(page, path)
+      await press(page, 'Recurring', false)
+    } else {
+      // Past alone has no group toggle for `openEvents` to wait on.
+      await page.goto(path)
+      await waitForHydration(page, '[data-merge-series]')
+      await waitForFirstLoadSettled(page, COLD_ROUTE_TIMEOUT_MS)
+    }
+    await mergeSwims(page)
+    await expect(page.getByRole('button', { name: 'Merge series', exact: true })).toHaveCount(0)
+    await expect(page.locator(lands)).toBeFocused()
+  })
+}
+
 test('an opened series lists its days when they differ', async ({ page, eventsUser }) => {
   await seedMergePair(eventsUser.id)
   await openEvents(page)

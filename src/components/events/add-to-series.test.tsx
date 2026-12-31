@@ -100,14 +100,23 @@ interface PageProps {
   readonly choices?: AddChoices
   /** The group the rows sit in; its section is where focus may fall back to. */
   readonly group?: 'recurring' | 'past'
+  /** The refreshed list is empty, so it has no group at all. */
+  readonly emptied?: boolean
 }
 
-function Page({ choices = CHOICES, group = 'recurring' }: PageProps): React.JSX.Element {
+function Page({
+  choices = CHOICES,
+  group = 'recurring',
+  emptied = false,
+}: PageProps): React.JSX.Element {
   return (
     <main>
+      <h1 id="events-heading" tabIndex={-1}>
+        Events
+      </h1>
       <AddToSeriesProvider choices={choices} use24h={false} timeZone="Europe/Berlin">
         <AddToSeriesButton />
-        <Rows choices={choices} group={group} />
+        {!emptied && <Rows choices={choices} group={group} />}
       </AddToSeriesProvider>
     </main>
   )
@@ -258,6 +267,16 @@ describe('from a row', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     rerender(<Page group="past" choices={NOTHING} />)
     expect(screen.getByRole('region', { name: 'past' })).toHaveFocus()
+  })
+
+  it('sends focus to the page’s heading when the list ends up empty', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page group="past" />)
+    await openFromRow(user)
+    await addTo(user, 'Run')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page group="past" choices={NOTHING} emptied />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Events' })).toHaveFocus()
   })
 
   it('leaves focus alone when the list refreshes and it is still somewhere', async () => {

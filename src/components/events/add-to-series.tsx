@@ -3,7 +3,7 @@
 // under a series the person already has. The header's button picks events, then
 // the series; a row's button starts at the series. Undo is in the toast. Focus
 // goes back to the button that opened the dialog, and once the list refreshes
-// without that row, to the header's button or the Recurring group.
+// without that row, to the header's button, a group or the page's heading.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { ListPlus } from 'lucide-react'
@@ -30,7 +30,7 @@ import type { AddChoices, AddableEvent, AddTarget } from '@/server/queries/serie
 import { AddToSeriesContext, useAddToSeries, type AddToSeriesValue } from './add-to-series-context'
 import { formatEventStart } from './event-row-parts'
 import { sectionId } from './events-list'
-import { focusFell } from './focus-fell'
+import { focusFell, focusOrHeading } from './focus-fell'
 
 const ADD_FAILED = 'Could not add to this series.'
 const UNDO_FAILED = 'Could not undo this.'
@@ -282,12 +282,12 @@ export interface AddToSeriesProviderProps extends AddToSeriesChoices {
 }
 
 function focusHeaderButton(): void {
-  const target =
-    document.querySelector<HTMLElement>(`[${HEADER_BUTTON_ATTRIBUTE}]`) ??
+  focusOrHeading(
+    document.querySelector<HTMLElement>(`[${HEADER_BUTTON_ATTRIBUTE}]`),
     // Past chosen alone renders no Recurring group.
-    document.getElementById(sectionId('recurring')) ??
-    document.getElementById(sectionId('past'))
-  target?.focus()
+    document.getElementById(sectionId('recurring')),
+    document.getElementById(sectionId('past')),
+  )
 }
 
 /** Holds the page's one "Add to series" dialog, which its header and its rows open. */
