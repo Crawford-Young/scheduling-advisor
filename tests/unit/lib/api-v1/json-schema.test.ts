@@ -41,6 +41,7 @@ describe('the /api/v1 JSON Schema', () => {
       'SaveDayCheckInRequest',
       'SaveSessionCheckInRequest',
       'HabitsQuery',
+      'FriendWeekQuery',
     ])
   })
 

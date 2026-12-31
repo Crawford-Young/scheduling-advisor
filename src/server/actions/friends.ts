@@ -4,15 +4,16 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { friendships } from '@/db/schema'
-import { and, eq, or } from 'drizzle-orm'
-import {
-  ALREADY_CONNECTED,
-  FRIENDSHIP_NOT_FOUND,
-  REQUEST_NOT_FOUND,
-} from '@/lib/friendship-refusals'
+import { and, eq } from 'drizzle-orm'
+import { ALREADY_CONNECTED, REQUEST_NOT_FOUND } from '@/lib/friendship-refusals'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { sendFriendRequestSchema, friendshipTargetSchema } from '@/lib/schemas/friends'
+import {
+  acceptFriendRequestFor,
+  declineFriendRequestFor,
+  removeFriendFor,
+} from '@/server/core/friends'
 import { getFriendshipBetween, type FriendshipRow } from '@/server/queries/friends'
 
 interface FriendshipSaved {
@@ -32,7 +33,8 @@ const FRIENDS_PATH = '/friends'
 // THREAT MODEL: every export here is a client-callable POST endpoint.
 // Identity ALWAYS derives from auth() inside the function — the only
 // client-supplied ids are the addressee (send) and the friendship row id,
-// and every mutation's SQL predicate re-binds the caller's session id.
+// and every mutation's SQL predicate re-binds the caller's session id
+// (accept, decline and remove in `src/server/core/friends.ts`).
 
 export async function sendFriendRequest(input: unknown): Promise<FriendActionResult> {
   const session = await auth()
@@ -72,20 +74,7 @@ export async function acceptFriendRequest(input: unknown): Promise<FriendActionR
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const [row] = await db
-    .update(friendships)
-    .set({ status: 'accepted', respondedAt: new Date() })
-    .where(
-      and(
-        eq(friendships.id, parsed.data.friendshipId),
-        eq(friendships.addresseeId, session.user.id),
-        eq(friendships.status, 'pending'),
-      ),
-    )
-    .returning()
-  if (row === undefined) return { error: REQUEST_NOT_FOUND }
-  revalidatePath(FRIENDS_PATH)
-  return { data: row }
+  return acceptFriendRequestFor(session.user.id, parsed.data.friendshipId)
 }
 
 export async function declineFriendRequest(input: unknown): Promise<FriendDeleteResult> {
@@ -97,19 +86,7 @@ export async function declineFriendRequest(input: unknown): Promise<FriendDelete
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const [row] = await db
-    .delete(friendships)
-    .where(
-      and(
-        eq(friendships.id, parsed.data.friendshipId),
-        eq(friendships.addresseeId, session.user.id),
-        eq(friendships.status, 'pending'),
-      ),
-    )
-    .returning()
-  if (row === undefined) return { error: REQUEST_NOT_FOUND }
-  revalidatePath(FRIENDS_PATH)
-  return { data: { success: true } }
+  return declineFriendRequestFor(session.user.id, parsed.data.friendshipId)
 }
 
 export async function cancelFriendRequest(input: unknown): Promise<FriendDeleteResult> {
@@ -145,20 +122,5 @@ export async function removeFriend(input: unknown): Promise<FriendDeleteResult> 
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const [row] = await db
-    .delete(friendships)
-    .where(
-      and(
-        eq(friendships.id, parsed.data.friendshipId),
-        eq(friendships.status, 'accepted'),
-        or(
-          eq(friendships.requesterId, session.user.id),
-          eq(friendships.addresseeId, session.user.id),
-        ),
-      ),
-    )
-    .returning()
-  if (row === undefined) return { error: FRIENDSHIP_NOT_FOUND }
-  revalidatePath(FRIENDS_PATH)
-  return { data: { success: true } }
+  return removeFriendFor(session.user.id, parsed.data.friendshipId)
 }

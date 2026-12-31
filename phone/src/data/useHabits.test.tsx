@@ -1,4 +1,5 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { friendsNotAsked } from '@/data/testing'
 import { act, cleanup, renderHook } from '@testing-library/react-native'
 import type { ReactElement, ReactNode } from 'react'
 
@@ -70,6 +71,7 @@ const calls = {
   createEvent: jest.fn(),
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
+  ...friendsNotAsked,
   getSeriesDeletePreview: jest.fn(),
 }
 const makeSource = (): CybondSource => calls

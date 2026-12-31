@@ -330,12 +330,20 @@ describe('ConsentScreen for Cybond’s own phone app', () => {
 
   it('lists what it can do, ticked and locked, and what it never does', () => {
     renderScreen(PHONE_APP)
-    const box = screen.getByRole('checkbox', { name: 'See your calendar and log check-ins.' })
+    const box = screen.getByRole('checkbox', { name: 'Use your calendar, check-ins and friends.' })
     expect(box).toBeChecked()
     expect(box).toBeDisabled()
     expect(box).toHaveAccessibleDescription(/including private ones/)
     const never = screen.getByText('It will never:').closest('p')
-    expect(never).toHaveTextContent(/see your friends.*change your sharing settings/)
+    expect(never).toHaveTextContent(/see your email.*change your sharing settings/)
+  })
+
+  it('says it can use friends, and never promises not to', () => {
+    renderScreen(PHONE_APP)
+    expect(
+      screen.getByText(/See your friends and what they share with you, answer friend requests/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('It will never:').closest('p')).not.toHaveTextContent(/friend/i)
   })
 
   it('has no axe violations', async () => {

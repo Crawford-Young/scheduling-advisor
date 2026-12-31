@@ -263,13 +263,13 @@ describe('ConnectedAppsSection', () => {
       },
     ])
     const row = within(rowOf('Cybond phone app'))
-    expect(row.getByText('See your calendar and log check-ins.')).toBeInTheDocument()
+    expect(row.getByText('Use your calendar, check-ins and friends.')).toBeInTheDocument()
     expect(row.getByText(/^Connected /)).toBeInTheDocument()
     expect(row.queryByText(/dev\.crawfordyoung/)).not.toBeInTheDocument()
     expect(row.queryByText('No activity yet.')).not.toBeInTheDocument()
     await userEvent.setup().click(row.getByRole('button', { name: 'Disconnect Cybond phone app' }))
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'It can no longer see your calendar or log check-ins, on any phone you signed in on.',
+      'It can no longer see or change your calendar, check-ins or friends, on any phone you signed in on.',
     )
   })
 
