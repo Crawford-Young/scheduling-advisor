@@ -14,7 +14,7 @@ describe('APP_NAV', () => {
     expect(APP_NAV.map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
-      ['Cy', '/reflections'],
+      ['Chat', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
     ])
@@ -26,17 +26,17 @@ describe('APP_NAV', () => {
 })
 
 describe('navItemsFor', () => {
-  it('keeps Cy active on Reflections, where it lands, and in every chat', () => {
-    const cy = navItemsFor(null).find((item) => item.label === 'Cy')
-    expect(cy?.activePrefixes).toEqual(['/reflections', '/chat'])
+  it('keeps Chat active on Reflections, where it lands, and in every chat', () => {
+    const chat = navItemsFor(null).find((item) => item.label === 'Chat')
+    expect(chat?.activePrefixes).toEqual(['/reflections', '/chat'])
   })
 
-  it('lights exactly one entry, Cy, on Reflections and on each chat route', () => {
+  it('lights exactly one entry, Chat, on Reflections and on each chat route', () => {
     for (const pathname of ['/reflections', '/chat', '/chat/abc']) {
       const lit = sidebarNavFor('ada').filter((item) =>
         isNavPathActive(pathname, item.activePrefixes),
       )
-      expect(lit.map((item) => item.label)).toEqual(['Cy'])
+      expect(lit.map((item) => item.label)).toEqual(['Chat'])
     }
   })
 
@@ -70,7 +70,7 @@ describe('navItemsFor', () => {
   })
 
   it('matches every other entry on its own route only', () => {
-    const others = navItemsFor('ada').filter((item) => !['Cy', 'Me'].includes(item.label))
+    const others = navItemsFor('ada').filter((item) => !['Chat', 'Me'].includes(item.label))
     for (const item of others) expect(item.activePrefixes).toEqual([item.href])
   })
 })
@@ -83,7 +83,7 @@ describe('sidebarNavFor (cybond-specs#39, #804, #828)', () => {
       ['Templates', '/templates'],
       ['Goals', '/goals'],
       ['Daily check-in', '/check-in'],
-      ['Cy', '/reflections'],
+      ['Chat', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
       ['Settings', '/settings'],

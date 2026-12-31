@@ -10,7 +10,7 @@ import {
 } from '../support/database'
 import { E2E_TIMEZONE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
-// Owner ruling: "cy nav should send to reflections not to chat". The Cy tab
+// Owner ruling: "cy nav should send to reflections not to chat". The Chat tab
 // (tab bar and sidebar) always lands on /reflections, the conversation list
 // (the day check-in has its own page since #804), whatever conversations exist and wherever it is
 // tapped from, and it reads as current there and in every chat. It never opens
@@ -132,7 +132,7 @@ interface StartedChat {
 
 /** Starts a new chat from Reflections and waits for its first exchange to title it. */
 async function startChat(page: Page): Promise<StartedChat> {
-  const message = `Cy tab probe ${Date.now()}`
+  const message = `Chat tab probe ${Date.now()}`
   await fakeTextReply(page, message)
   const id = await openNewChat(page)
   let pressed = false
@@ -153,7 +153,7 @@ async function startChat(page: Page): Promise<StartedChat> {
 }
 
 /**
- * After the Cy tab: the started chat is closed (`expectReflections` finds no
+ * After the Chat tab: the started chat is closed (`expectReflections` finds no
  * composer; the Preview column may quote its reply) and listed on Reflections.
  */
 async function expectListedAfter(page: Page, started: string): Promise<void> {
@@ -172,15 +172,15 @@ async function shot(page: Page, name: string): Promise<void> {
 test.describe('phone', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('the Cy tab lands on Reflections, not a chat or the latest conversation', async ({
+  test('the Chat tab lands on Reflections, not a chat or the latest conversation', async ({
     page,
   }) => {
     await page.goto('/calendar')
     const tabs = page.locator(TAB_BAR).getByRole('link')
-    const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
-    await cyTab.click()
+    const chatTab = page.locator(TAB_BAR).getByRole('link', { name: 'Chat' })
+    await chatTab.click()
     await expectReflections(page)
-    await expect(cyTab).toHaveAttribute('aria-current', 'page')
+    await expect(chatTab).toHaveAttribute('aria-current', 'page')
     await expect(tabs.and(page.locator('[aria-current]'))).toHaveCount(1)
     await shot(page, 'cy-tab-375')
   })
@@ -190,28 +190,30 @@ test.describe('phone', () => {
     await expectReflections(page)
   })
 
-  test('New conversation opens a new chat that keeps the Cy tab lit and resumes nothing', async ({
+  test('New conversation opens a new chat that keeps the Chat tab lit and resumes nothing', async ({
     page,
   }) => {
     await openNewChat(page)
     const tabs = page.locator(TAB_BAR).getByRole('link')
-    await expect(tabs.and(page.locator('[aria-current]'))).toHaveText(['Cy'])
+    await expect(tabs.and(page.locator('[aria-current]'))).toHaveText(['Chat'])
   })
 
-  test('from inside a conversation the Cy tab is lit and goes to Reflections', async ({ page }) => {
+  test('from inside a conversation the Chat tab is lit and goes to Reflections', async ({
+    page,
+  }) => {
     await page.goto('/reflections')
     await page.getByRole('main').getByRole('link', { name: CHAT_FIXTURE_TITLE }).click()
     await expect(page).toHaveURL(new RegExp(`/chat/${CHAT_FIXTURE_ID}$`))
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(CHAT_FIXTURE_TITLE)
-    const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
-    await expect(cyTab).toHaveAttribute('aria-current', 'page')
-    await cyTab.click()
+    const chatTab = page.locator(TAB_BAR).getByRole('link', { name: 'Chat' })
+    await expect(chatTab).toHaveAttribute('aria-current', 'page')
+    await chatTab.click()
     await expectReflections(page)
   })
 
-  test('after a new chat starts, the Cy tab leaves it for Reflections', async ({ page }) => {
+  test('after a new chat starts, the Chat tab leaves it for Reflections', async ({ page }) => {
     const started = await startChat(page)
-    await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+    await page.locator(TAB_BAR).getByRole('link', { name: 'Chat' }).click()
     await expectListedAfter(page, started.title)
   })
 
@@ -230,7 +232,7 @@ test.describe('phone', () => {
     page,
   }) => {
     const started = await startChat(page)
-    await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+    await page.locator(TAB_BAR).getByRole('link', { name: 'Chat' }).click()
     await expectListedAfter(page, started.title)
 
     const expectChatOnScreen = async (): Promise<void> => {
@@ -284,17 +286,17 @@ test.describe('phone', () => {
 test.describe('desktop', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  test('the sidebar Cy link lands on Reflections too', async ({ page }) => {
+  test('the sidebar Chat link lands on Reflections too', async ({ page }) => {
     await page.goto('/calendar')
-    await page.locator(SIDEBAR).getByRole('link', { name: 'Cy' }).click()
+    await page.locator(SIDEBAR).getByRole('link', { name: 'Chat' }).click()
     await expectReflections(page)
   })
 
-  test('after a new chat starts, the sidebar Cy link leaves it for Reflections', async ({
+  test('after a new chat starts, the sidebar Chat link leaves it for Reflections', async ({
     page,
   }) => {
     const started = await startChat(page)
-    await page.locator(SIDEBAR).getByRole('link', { name: 'Cy' }).click()
+    await page.locator(SIDEBAR).getByRole('link', { name: 'Chat' }).click()
     await expectListedAfter(page, started.title)
   })
 })
