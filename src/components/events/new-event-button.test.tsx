@@ -19,12 +19,16 @@ const updateEventMock = vi.fn()
 const createSeriesMock = vi.fn()
 const toastErrorMock = vi.fn()
 const toastSuccessMock = vi.fn()
+const showRowMock = vi.fn()
 const createEventsMock = vi.fn()
 const replaceMock = vi.fn()
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock }),
+}))
+vi.mock('@/components/events/show-row', () => ({
+  showRow: (...args: unknown[]) => showRowMock(...args),
 }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
@@ -180,7 +184,7 @@ describe('NewEventButton', () => {
     expect(dialog).not.toHaveAttribute('data-freq')
   })
 
-  it('offers "Repeat on" and the person\'s own templates, as the calendar does', async () => {
+  it("offers the copy days and the person's own templates, as the calendar does", async () => {
     const user = userEvent.setup()
     const templates = [{ id: 't', name: 'Warm up' }] as unknown as React.ComponentProps<
       typeof NewEventButton
@@ -193,7 +197,7 @@ describe('NewEventButton', () => {
     expect(dialog).toHaveAttribute('data-templates', 'Warm up')
   })
 
-  it('makes one event per "Repeat on" day in one call', async () => {
+  it('makes one event per copied day in one call', async () => {
     oneOff = { ...AHEAD, repeatOn: [5] }
     const user = userEvent.setup()
     render(<NewEventButton />)
@@ -205,9 +209,9 @@ describe('NewEventButton', () => {
     expect(createEventMock).not.toHaveBeenCalled()
   })
 
-  // cybond-specs#87: what was just made is not left to vanish behind a filter.
-  describe('when the list is narrowed', () => {
-    async function save(view: Partial<EventsView>, button = 'save-one-off'): Promise<void> {
+  // cybond-specs#87: what was just made is not left to vanish in the list.
+  describe('the notice after a save', () => {
+    async function save(button: string, view: Partial<EventsView> = {}): Promise<void> {
       const user = userEvent.setup()
       render(<NewEventButton view={{ ...DEFAULT_EVENTS_VIEW, ...view }} />)
       await user.click(screen.getByRole('button', { name: 'New event' }))
@@ -215,44 +219,47 @@ describe('NewEventButton', () => {
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     }
 
-    it('says a one-off is not in this view and shows it on request', async () => {
-      oneOff = AHEAD
-      await save({ type: 'repeating', sort: 'name' })
-
-      expect(toastSuccessMock).toHaveBeenCalledExactlyOnceWith(
-        'Added, but not shown in this view.',
-        { action: { label: 'Show it', onClick: expect.any(Function) } },
-      )
+    function showIt(): void {
+      expect(toastSuccessMock).toHaveBeenCalledExactlyOnceWith('Event added', {
+        action: { label: 'Show it', onClick: expect.any(Function) },
+      })
       const [, options] = toastSuccessMock.mock.calls[0] as [
         string,
         { readonly action: { readonly onClick: () => void } },
       ]
       options.action.onClick()
-      expect(replaceMock).toHaveBeenCalledWith('/events?sort=name', { scroll: false })
-    })
+    }
 
-    it('opens Past for one that has already ended', async () => {
-      await save({})
-
-      const [, options] = toastSuccessMock.mock.calls[0] as [
-        string,
-        { readonly action: { readonly onClick: () => void } },
-      ]
-      options.action.onClick()
-      expect(replaceMock).toHaveBeenCalledWith('/events?past=1', { scroll: false })
-    })
-
-    it('says so for a series the One-off view leaves out', async () => {
-      await save({ type: 'one-off' }, 'save-series')
-
-      expect(toastSuccessMock).toHaveBeenCalledOnce()
-    })
-
-    it('says nothing when the view lists it', async () => {
+    it("searches for a one-off's title, filters off and Past open, and asks for its row", async () => {
       oneOff = AHEAD
-      await save({ type: 'one-off', tracking: 'untracked', q: 'hik' })
+      createEventMock.mockResolvedValueOnce({ data: { id: 'new-1' } })
+      await save('save-one-off', { type: 'repeating', tracking: 'tracked', sort: 'name' })
 
-      expect(toastSuccessMock).not.toHaveBeenCalled()
+      showIt()
+
+      expect(replaceMock).toHaveBeenCalledWith('/events?q=Hike&sort=name&past=1', {
+        scroll: false,
+      })
+      expect(showRowMock).toHaveBeenCalledExactlyOnceWith({ key: 'event-new-1', q: 'Hike' })
+    })
+
+    it("asks for a series' row", async () => {
+      createSeriesMock.mockResolvedValueOnce({ data: { id: 'series-1' } })
+      await save('save-series')
+
+      showIt()
+
+      expect(showRowMock).toHaveBeenCalledExactlyOnceWith({ key: 'series-series-1', q: 'Run' })
+    })
+
+    it('asks for the first of several copies', async () => {
+      oneOff = { ...AHEAD, repeatOn: [5] }
+      createEventsMock.mockResolvedValueOnce({ data: [{ id: 'a' }, { id: 'b' }] })
+      await save('save-one-off')
+
+      showIt()
+
+      expect(showRowMock).toHaveBeenCalledExactlyOnceWith({ key: 'event-a', q: 'Hike' })
     })
   })
 

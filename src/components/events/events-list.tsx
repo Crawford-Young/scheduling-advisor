@@ -31,6 +31,7 @@ import { EventCard, type SeriesEventsSlot } from './event-card'
 import type { EntryDisplayProps } from './event-row-parts'
 import { useCompletedFocus } from './use-completed-focus'
 import { latestView, replaceView, useViewLanded } from './sent-view'
+import { rowShown, useWantedRow } from './show-row'
 
 export interface EventsListProps {
   readonly groups: EventGroupsData
@@ -161,6 +162,8 @@ interface GroupSectionProps
   readonly loading?: boolean
   /** Rows shown before a "Show N more" button; every row when unset. */
   readonly firstRows?: number
+  /** The key of a row to bring on screen, when it is one of this group's. */
+  readonly wanted?: string
   readonly seriesEventsFor: SeriesEventsFor
 }
 
@@ -171,6 +174,7 @@ function GroupSection({
   onToggle,
   loading = false,
   firstRows,
+  wanted,
   seriesEventsFor,
   use24h,
   shareDetailsByDefault,
@@ -185,8 +189,20 @@ function GroupSection({
   const label = GROUP_LABELS[group]
   const listRef = React.useRef<HTMLUListElement>(null)
   const [showAll, setShowAll] = React.useState(false)
+  const wantedAt = data.rows.findIndex((row) => keyOf(row) === wanted)
+  // A wanted row behind the button opens the rest.
+  if (!showAll && firstRows !== undefined && wantedAt >= firstRows) setShowAll(true)
   const shown = showAll || firstRows === undefined ? data.rows : data.rows.slice(0, firstRows)
   const hidden = data.rows.length - shown.length
+
+  const inView = open && wantedAt >= 0 && wantedAt < shown.length
+  React.useEffect(() => {
+    if (!inView) return
+    const entry = listRef.current!.children[wantedAt]!
+    entry.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true })
+    entry.scrollIntoView({ block: 'center' })
+    rowShown()
+  }, [inView, wantedAt])
 
   const showRest = (): void => {
     // Rendered at once, so focus can move into the first row revealed, where
@@ -333,6 +349,22 @@ export function EventsList({
   useViewLanded(view)
   React.useEffect(() => landOnGroup(listRef.current), [])
   const filters = JSON.stringify([view.q, view.type, view.tracking])
+  // "Show it": once the view is its search, the row's group opens for that search
+  // alone. What this device remembers about the group is left as it is.
+  const wantedRow = useWantedRow()
+  const searched = view.q === wantedRow?.q && view.type === 'all' && view.tracking === 'all'
+  const wanted = searched ? wantedRow.key : undefined
+  const [opened, setOpened] = React.useState<{ group: LocalGroup; filters: string } | null>(null)
+  const holds = (['recurring', 'upcoming'] as const).find((group) =>
+    groups[group].rows.some((row) => keyOf(row) === wanted),
+  )
+  if (holds && closed[holds] && (opened?.group !== holds || opened.filters !== filters)) {
+    setOpened({ group: holds, filters })
+  }
+  const isOpen = (group: LocalGroup): boolean =>
+    !closed[group] || (opened?.group === group && opened.filters === filters)
+  // A row still on its way when the list is left is not looked for again.
+  React.useEffect(() => rowShown, [])
   const { announcement, completeSaved, deleted } = useCompletedFocus(groups, listRef, filters)
 
   // Past alone lists no running series, though they were read for "Merge series".
@@ -409,8 +441,12 @@ export function EventsList({
           key={group}
           group={group}
           data={groups[group]}
-          open={!closed[group]}
-          onToggle={() => rememberClosed(group, !closed[group])}
+          open={isOpen(group)}
+          onToggle={() => {
+            rememberClosed(group, isOpen(group))
+            setOpened(null)
+          }}
+          wanted={wanted}
           firstRows={group === 'upcoming' ? FIRST_UPCOMING_ROWS : undefined}
           {...display}
         />
@@ -422,6 +458,7 @@ export function EventsList({
           open={pastOpen}
           onToggle={togglePast}
           loading={pastOpen && groups.past.rows.length === 0}
+          wanted={wanted}
           {...display}
         />
       )}

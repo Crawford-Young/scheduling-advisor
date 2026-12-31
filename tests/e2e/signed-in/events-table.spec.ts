@@ -17,6 +17,7 @@ import {
   seedEventsTableUser,
   seedMergePair,
   seedRowPatterns,
+  seriesDaysAndTracking,
   trackedFlags,
   type EventsTableUser,
   type RowPattern,
@@ -1561,4 +1562,154 @@ for (const theme of THEMES) {
       timeout: SETTLE_TIMEOUT_MS,
     })
   })
+}
+
+// cybond-specs#87: whatever the list was set to, "Show it" on the notice of a
+// new event ends with its row on screen.
+const ADDED = 'Pottery'
+
+/** `count` one-offs under way, so each is listed before one added now. */
+async function addEarlier(userId: string, title: string, count: number): Promise<void> {
+  const from = new Date(Date.now() - HOUR_MS).toISOString()
+  const to = new Date(Date.now() + HOUR_MS / 2).toISOString()
+  await executeRaw(
+    `insert into events (user_id, title, start_at, end_at) select '${userId}', '${title}', '${from}', '${to}' from generate_series(1, ${count})`,
+  )
+}
+
+async function startNewEvent(page: Page, title: string): Promise<Locator> {
+  const dialog = page.getByRole('dialog', { name: 'New event' })
+  // Retried: a press before hydration opens nothing.
+  await expect(async () => {
+    await page.getByRole('button', { name: 'New event', exact: true }).click()
+    await expect(dialog).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+  await dialog.getByLabel('Title').fill(title)
+  return dialog
+}
+
+async function save(page: Page, dialog: Locator): Promise<void> {
+  await dialog.getByRole('button', { name: /save/i }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Event added', { exact: true })).toBeVisible()
+}
+
+/** Presses "Show it" and waits for the row of `title` that holds the focus. */
+async function showIt(page: Page, title: string): Promise<Locator> {
+  await page.getByRole('button', { name: 'Show it' }).click()
+  await expect(page).toHaveURL(new RegExp(`[?&]q=${title}(&|$)`))
+  const row = entry(page, title).filter({ has: page.locator(':focus') })
+  await expect(row).toHaveCount(1)
+  await expect(row).toBeInViewport()
+  return row
+}
+
+test('Show it opens the rows behind "Show more" for one of many with its title', async ({
+  page,
+  eventsUser,
+}) => {
+  const earlier = 12
+  await addEarlier(eventsUser.id, ADDED, earlier)
+  await openEvents(page)
+  await save(page, await startNewEvent(page, ADDED))
+
+  await showIt(page, ADDED)
+
+  await expect(entries(page, 'Upcoming')).toHaveCount(earlier + 1)
+  await expect(entries(page, 'Upcoming').last().locator(':focus')).toHaveCount(1)
+})
+
+test('Show it finds the third of three with one title', async ({ page, eventsUser }) => {
+  await addEarlier(eventsUser.id, ADDED, 2)
+  await openEvents(page)
+  await save(page, await startNewEvent(page, ADDED))
+
+  await showIt(page, ADDED)
+
+  await expect(entries(page, 'Upcoming')).toHaveCount(3)
+  await expect(entries(page, 'Upcoming').last().locator(':focus')).toHaveCount(1)
+})
+
+test('Show it clears the Recurring filter for a one-time event', async ({ page }) => {
+  await openEvents(page, '/events?type=repeating')
+  await save(page, await startNewEvent(page, ADDED))
+
+  await showIt(page, ADDED)
+
+  await expect(page).not.toHaveURL(/type=/)
+})
+
+test('Show it opens a folded Upcoming for now, and it stays folded here', async ({ page }) => {
+  await openEvents(page)
+  await press(page, 'Upcoming', false)
+  await save(page, await startNewEvent(page, ADDED))
+
+  await showIt(page, ADDED)
+  await expect(toggle(page, 'Upcoming')).toHaveAttribute('aria-expanded', 'true')
+
+  await openEvents(page)
+  await expect(toggle(page, 'Upcoming')).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('Show it opens Past for a one-time event that has ended', async ({ page }) => {
+  await openEvents(page)
+  const dialog = await startNewEvent(page, ADDED)
+  // The date's own button reads as the date. The 15th a month before it is over.
+  await dialog.getByRole('button', { name: /^[A-Z][a-z]+ \d{1,2}, \d{4}$/ }).click()
+  await page.getByRole('button', { name: 'Previous month' }).click()
+  await page.getByRole('button', { name: /[A-Z][a-z]+ 15th/ }).click()
+  await save(page, dialog)
+
+  await showIt(page, ADDED)
+
+  await expect(entries(page, 'Past')).toHaveCount(1)
+})
+
+test('copy days pressed, then Weekly, save one tracked series on those days', async ({
+  page,
+  eventsUser,
+}) => {
+  await openEvents(page)
+  const dialog = await startNewEvent(page, ADDED)
+  const copies = dialog.getByRole('group', { name: 'Copy to other days' })
+  // The date's own day is pressed already, and cannot be pressed off. Late at
+  // night the date offered is tomorrow's, so it is read off the form.
+  const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  const own = names.indexOf((await copies.locator(':disabled').getAttribute('aria-label')) ?? '')
+  for (const day of ['Monday', 'Wednesday', 'Friday']) {
+    const button = copies.getByRole('button', { name: day })
+    if (await button.isEnabled()) await button.click()
+  }
+  await dialog.getByRole('combobox', { name: 'Repeat' }).click()
+  await page.getByRole('option', { name: 'Weekly' }).click()
+  await save(page, dialog)
+
+  const days = [...new Set([own, 1, 3, 5])].sort((a, b) => a - b)
+  expect(await seriesDaysAndTracking(eventsUser.id, ADDED)).toEqual([
+    { weekdays: days, tracked: true },
+  ])
+  await showIt(page, ADDED)
+  await expect(entries(page, 'Recurring')).toHaveCount(1)
+})
+
+const NOTICE_VIEWPORTS = [
+  { width: 1512, height: 749 },
+  { width: 390, height: 844 },
+] as const
+
+for (const theme of ['dark', 'light'] as const) {
+  for (const viewport of NOTICE_VIEWPORTS) {
+    test(`the added notice has no axe violations at ${viewport.width} px in the ${theme} theme`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await openEvents(page)
+      await save(page, await startNewEvent(page, ADDED))
+      // Held open while axe reads it: a hovered notice does not time out.
+      await page.getByText('Event added', { exact: true }).hover()
+
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass()
+    })
+  }
 }

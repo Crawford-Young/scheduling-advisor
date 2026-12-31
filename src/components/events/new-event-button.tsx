@@ -11,18 +11,28 @@ import {
   type EventFormDialogProps,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
-import { noticeNotCreated, openCreateForm, sendTry } from '@/components/forms/create-once'
+import {
+  noticeNotCreated,
+  openCreateForm,
+  sendTry,
+  type CreateKind,
+} from '@/components/forms/create-once'
 import { newEventSeed } from '@/components/forms/event-form-submit'
 import { prepareCreate } from '@/components/forms/create-from-form'
 import { latestView, replaceView } from '@/components/events/sent-view'
-import { DEFAULT_EVENTS_VIEW, viewHides, type EventsView } from '@/lib/events-view'
+import { showRow } from '@/components/events/show-row'
+import { DEFAULT_EVENTS_VIEW, searchFor, type EventsView } from '@/lib/events-view'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DayWindow } from '@/lib/calendar-windows'
 
-const HIDDEN_NOTICE = 'Added, but not shown in this view.'
+const ADDED_NOTICE = 'Event added'
+
+interface SavedRow {
+  readonly id: string
+}
 
 export interface NewEventButtonProps {
   /** Display times as 24-hour instead of 12-hour with AM/PM. */
@@ -35,7 +45,7 @@ export interface NewEventButtonProps {
   readonly dayWindows?: readonly DayWindow[]
   /** The person's own templates, for "Add from template". */
   readonly myTemplates?: EventFormDialogProps['myTemplates']
-  /** What the list shows, to say when a new event is not in it. */
+  /** What the list shows: "Show it" keeps its sort. */
   readonly view?: EventsView
 }
 
@@ -68,22 +78,21 @@ export function NewEventButton({
     setSeed(newEventSeed(dayWindows))
   }
 
-  // The list may be narrowed past what was just made: say so, and offer it.
-  function noticeIfHidden(values: EventFormValues): void {
-    const { title, recurrence, tracked, endAt, repeatOn } = values
-    const repeats = Boolean(recurrence)
-    const over = !repeats && !repeatOn && endAt != null && Date.parse(endAt) <= Date.now()
-    const shown = latestView(view)
-    if (!viewHides(shown, { title, repeats, tracked: tracked ?? repeats, over })) return
-    toast.success(HIDDEN_NOTICE, {
+  // Wherever the new row ended up, "Show it" searches for it, with Past open for
+  // one that has ended, and the list brings the row on screen.
+  function noticeAdded(title: string, saved: object, kind: CreateKind): void {
+    const { data } = saved as { readonly data?: SavedRow | readonly SavedRow[] }
+    // Several copies: the first is enough.
+    const row = [data].flat()[0]
+    const q = searchFor(title)
+    toast.success(ADDED_NOTICE, {
       action: {
         label: 'Show it',
-        onClick: () =>
-          replaceView(router, {
-            ...DEFAULT_EVENTS_VIEW,
-            sort: latestView(view).sort,
-            past: over,
-          }),
+        onClick: () => {
+          if (row) showRow({ key: `${kind === 'series' ? 'series' : 'event'}-${row.id}`, q })
+          const { sort } = latestView(view)
+          replaceView(router, { ...DEFAULT_EVENTS_VIEW, q, sort, past: true })
+        },
       },
     })
   }
@@ -105,7 +114,7 @@ export function NewEventButton({
         return
       }
       setSeed(null)
-      noticeIfHidden(values)
+      noticeAdded(values.title, result, kind)
       router.refresh()
     })
   }
