@@ -35,7 +35,10 @@ describe('a phone that does not answer', () => {
   })
 
   function hangOnce(call: 'getItem' | 'setItem' | 'removeItem'): void {
-    const real = AsyncStorage[call].bind(AsyncStorage) as (...args: unknown[]) => Promise<void>
+    // What is under the mock, or a second call that hangs would catch the first one's write.
+    const real = jest.mocked(AsyncStorage[call]).getMockImplementation() as (
+      ...args: unknown[]
+    ) => Promise<void>
     jest.spyOn(AsyncStorage, call).mockImplementationOnce(
       (...args: unknown[]) =>
         new Promise<never>((resolve) => {
@@ -94,6 +97,29 @@ describe('a phone that does not answer', () => {
     expect(await phone.getItem('a')).toBeNull()
   })
 
+  it('writes the newest again when it changed while a late write was being mended', async () => {
+    hangOnce('setItem')
+    const failed = expect(phone.setItem('a', '1')).rejects.toThrow()
+    await jest.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
+    await failed
+    await phone.setItem('a', '2')
+    // The rewrite of 2 is slow as well, and 3 is kept before it lands.
+    hangOnce('setItem')
+    late.shift()!()
+    await jest.advanceTimersByTimeAsync(0)
+    await phone.setItem('a', '3')
+
+    await answerLate()
+    expect(await phone.getItem('a')).toBe('3')
+  })
+
+  it('writes each value once when the phone answers in time', async () => {
+    const write = jest.spyOn(AsyncStorage, 'setItem').mockClear()
+    await Promise.all([phone.setItem('a', '1'), phone.setItem('a', '2')])
+    await jest.advanceTimersByTimeAsync(0)
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
   it('leaves a late write that is still the newest one', async () => {
     hangOnce('setItem')
     const failed = expect(phone.setItem('a', 'only')).rejects.toThrow()
@@ -103,7 +129,7 @@ describe('a phone that does not answer', () => {
     const write = jest.spyOn(AsyncStorage, 'setItem').mockClear()
     await answerLate()
     expect(await phone.getItem('a')).toBe('only')
-    // The late one itself, and none after it.
-    expect(write).toHaveBeenCalledTimes(1)
+    // The late one itself goes past the mock.
+    expect(write).not.toHaveBeenCalled()
   })
 })

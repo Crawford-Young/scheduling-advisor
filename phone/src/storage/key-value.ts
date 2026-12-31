@@ -14,7 +14,7 @@ export const ANSWER_LIMIT_MS = 5_000
  * Fails when the phone doesn't answer in time, so that nothing waits for it for ever. The call
  * itself can't be stopped: it may still be done later.
  */
-export function withinLimit<T>(call: Promise<T>, onLimit?: () => void): Promise<T> {
+function withinLimit<T>(call: Promise<T>, onLimit?: () => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       onLimit?.()
@@ -26,38 +26,50 @@ export function withinLimit<T>(call: Promise<T>, onLimit?: () => void): Promise<
 
 type Change = () => Promise<void>
 
-/** The newest change of each key, from whichever store: they all write to the one phone. */
-const newest = new Map<string, Change>()
+/** Makes one store of the phone answer in time, or fail. All its changes must go through this one. */
+export function createLimitedStore(phone: KeyValueStore): KeyValueStore {
+  /** The newest change of each key. */
+  const newest = new Map<string, Change>()
 
-/**
- * One that is done only after its limit may land on top of a newer one, and take back a check-in
- * that was kept since. The newest one is then written again.
- */
-function apply(key: string, change: Change): Promise<void> {
-  let isLate = false
-  const done = change()
-  const rewriteNewest = async (): Promise<void> => {
-    const last = newest.get(key)!
-    if (isLate && last !== change) await apply(key, last)
+  /**
+   * One that is done only after its limit may land on top of a newer one, and take back a check-in
+   * that was kept since. The newest one is then written again, and so may be late itself.
+   */
+  function apply(key: string, change: Change, isAgain: boolean): Promise<void> {
+    let isLate = isAgain
+    const done = change()
+    const rewriteNewest = async (): Promise<void> => {
+      const last = newest.get(key)!
+      if (isLate && last !== change) await apply(key, last, true)
+    }
+    // Whoever asked hears of a failure from the answer below.
+    done.then(rewriteNewest).catch(() => undefined)
+    return withinLimit(done, () => {
+      isLate = true
+    })
   }
-  // Whoever asked hears of a failure from the answer below.
-  done.then(rewriteNewest).catch(() => undefined)
-  return withinLimit(done, () => {
-    isLate = true
-  })
+
+  function changeItem(key: string, change: Change): Promise<void> {
+    newest.set(key, change)
+    return apply(key, change, false)
+  }
+
+  return {
+    getItem: (key) => withinLimit(phone.getItem(key)),
+    setItem: (key, value) => changeItem(key, () => phone.setItem(key, value)),
+    removeItem: (key) => changeItem(key, () => phone.removeItem(key)),
+  }
 }
 
-function changeItem(key: string, change: Change): Promise<void> {
-  newest.set(key, change)
-  return apply(key, change)
-}
+/** One for the whole app, whoever asks: they all write to the same phone. */
+const asyncStorage = createLimitedStore({
+  getItem: (key) => AsyncStorage.getItem(key),
+  setItem: (key, value) => AsyncStorage.setItem(key, value),
+  removeItem: (key) => AsyncStorage.removeItem(key),
+})
 
 export function createAsyncStorageStore(): KeyValueStore {
-  return {
-    getItem: (key) => withinLimit(AsyncStorage.getItem(key)),
-    setItem: (key, value) => changeItem(key, () => AsyncStorage.setItem(key, value)),
-    removeItem: (key) => changeItem(key, () => AsyncStorage.removeItem(key)),
-  }
+  return asyncStorage
 }
 
 /** Kept only while the app runs: for tests. */

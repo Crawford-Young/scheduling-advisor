@@ -1186,6 +1186,20 @@ describe('a move that nobody answered', () => {
     expect(modals()).toHaveLength(0)
   })
 
+  it('that is settled leaves the next move alone when its look fails after that', async () => {
+    await leaveUnsure()
+    await pass(SECOND_LOOK)
+    const lookUps: ((answer: ApiResult<EventDetail>) => void)[] = []
+    source.getEvent.mockImplementation(() => new Promise((resolve) => lookUps.push(resolve)))
+    put(MOVED)
+    await refresh()
+    await drag('Read', 4)
+    expect(standsAt('Read', '7:00 to 8:00 PM')).toBe(true)
+    await act(async () => lookUps[0]!(OFFLINE))
+
+    expect(standsAt('Read', '7:00 to 8:00 PM')).toBe(true)
+  })
+
   it('lets an event of a reminder wait while its question is open', async () => {
     events = [{ ...SWIM, seriesId: 'S' }, READ]
     await open()
@@ -1334,6 +1348,24 @@ describe('a move the app was closed on', () => {
     expect(keptThen).toContain(at('17:00'))
     expect(unsure()).toBeOnTheScreen()
     expect(await store.getItem(KEY)).toBe(keptThen)
+  })
+
+  it('counts the time from when it went out, not from when the phone began to keep it', async () => {
+    const answers = holdEdits()
+    const store = createMemoryStore()
+    await openLive(store)
+    const keep = store.setItem
+    jest.spyOn(store, 'setItem').mockImplementation(async (key, value) => {
+      if (key === KEY) await new Promise((resolve) => setTimeout(resolve, 4_000))
+      return keep(key, value)
+    })
+    await drag('Swim', 4)
+    await pass(4_000)
+    await answers[0]!(OFFLINE)
+    await pass(27_500)
+    expect(screen.queryByText(NOT_SAVED)).toBeNull()
+    await pass(3_000)
+    expect(screen.getByText(NOT_SAVED)).toBeOnTheScreen()
   })
 
   it('is looked at once when the server was done long before the next start', async () => {

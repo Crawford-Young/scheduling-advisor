@@ -30,9 +30,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only
   `data/keep-loaded.ts` writes to the copy, as each load comes in; `clear()` removes all of it and
   rejects when something stays behind.
-- A storage call the phone doesn't answer fails after `ANSWER_LIMIT_MS` (`storage/key-value.ts`, the
-  one limit, also around the sign-in's restore), so no later write, leaving the demo or restart
-  waits for it for ever. The call itself can't be stopped: when a write lands after its limit and a
+- A storage call the phone doesn't answer fails after `ANSWER_LIMIT_MS` (`createLimitedStore`
+  in `storage/key-value.ts`, for AsyncStorage and the keychain alike), so no later write, new
+  sign-in, leaving the demo or restart waits for it for ever. The call itself can't be stopped: when a write lands after its limit and a
   newer change of the same key was made since, the newest one is written again, so an old list of
   check-ins never takes back a newer one. Phone storage goes through `createAsyncStorageStore`,
   never through AsyncStorage itself.

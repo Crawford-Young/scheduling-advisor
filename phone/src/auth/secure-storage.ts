@@ -1,21 +1,22 @@
 /** The phone's keychain (iOS) or keystore (Android) as a small text store. */
 import * as SecureStore from 'expo-secure-store'
 
-import type { KeyValueStore } from '@/storage/key-value'
+import { createLimitedStore, type KeyValueStore } from '@/storage/key-value'
 
 const INSTALL_KEY = 'cybond.installed'
 
 /**
  * Items stay on this device (no backup, no move to a new phone) and can be read while the screen
  * is locked, once the phone was unlocked after it started. Before that every call rejects.
+ * A call that is never answered rejects too, or each later one would wait behind it for ever.
  */
 export function createKeychainStore(): KeyValueStore {
   const options = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY }
-  return {
+  return createLimitedStore({
     getItem: (key) => SecureStore.getItemAsync(key, options),
     setItem: (key, value) => SecureStore.setItemAsync(key, value, options),
     removeItem: (key) => SecureStore.deleteItemAsync(key, options),
-  }
+  })
 }
 
 export interface InstallBoundOptions {

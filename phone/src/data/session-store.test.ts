@@ -1,4 +1,4 @@
-import { ANSWER_LIMIT_MS, createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -185,22 +185,6 @@ describe('on a phone', () => {
     phone.secure.locked = false
     await session().restore()
     expect(session().mode).toBe('signed-in')
-    await session().restore()
-    expect(session().mode).toBe('signed-in')
-  })
-
-  it('asks again after a keychain that never answers, and can start with the next answer', async () => {
-    const { phone } = await signedIn()
-    const { app, session } = open(phone)
-    jest.spyOn(app.auth.session, 'restore').mockReturnValueOnce(new Promise<never>(() => undefined))
-    jest.useFakeTimers()
-    try {
-      void session().restore()
-      await jest.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
-      expect(session()).toMatchObject({ mode: 'starting', unreadable: 1 })
-    } finally {
-      jest.useRealTimers()
-    }
     await session().restore()
     expect(session().mode).toBe('signed-in')
   })

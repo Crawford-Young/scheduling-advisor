@@ -3,7 +3,7 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type { SignInResult, SignOutResult } from '@/auth/session'
 import { demoReminders } from '@/features/reminders/demo-reminders'
-import { createAsyncStorageStore, withinLimit, type KeyValueStore } from '@/storage/key-value'
+import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -133,11 +133,7 @@ export function createSessionStore(
       const kept = await store.getItem(KEY).catch(() => null)
       if (get().mode !== 'starting') return
       const app = thisPhone()
-      // A keychain that never answers would hold up every later try too.
-      const found =
-        app === null
-          ? 'signed_out'
-          : await withinLimit(app.auth.session.restore()).catch(() => 'unreadable' as const)
+      const found = app === null ? 'signed_out' : await app.auth.session.restore()
       if (get().mode !== 'starting') return
       if (found === 'signed_in') {
         set({ mode: 'signed-in' })

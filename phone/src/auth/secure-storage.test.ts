@@ -1,9 +1,11 @@
 import * as SecureStore from 'expo-secure-store'
 
-import { createMemoryStore } from '@/storage/key-value'
+import { ANSWER_LIMIT_MS, createMemoryStore } from '@/storage/key-value'
 
 import { createInstallBoundStore, createKeychainStore } from './secure-storage'
 import { createBreakableStore } from './testing'
+import { createTokenStore } from './token-store'
+import { createTokens } from './tokens'
 
 jest.mock('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
@@ -21,6 +23,39 @@ it('keeps items on this device only, readable after the first unlock', async () 
   expect(SecureStore.getItemAsync).toHaveBeenCalledWith('a', options)
   await store.removeItem('a')
   expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('a', options)
+})
+
+describe('a keychain that does not answer', () => {
+  const never = (): Promise<never> => new Promise(() => undefined)
+  const TOKENS = { accessToken: 'made-up-a', refreshToken: 'made-up-r', expiresAt: 0 }
+  const makeTokens = () =>
+    createTokens({
+      store: createTokenStore(createKeychainStore()),
+      oauth: { refresh: jest.fn<never, never>() },
+    })
+
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+
+  it('fails that read of the sign-in, and is asked anew by the next one', async () => {
+    jest.mocked(SecureStore.getItemAsync).mockImplementationOnce(never)
+    const tokens = makeTokens()
+    const first = tokens.restore()
+    await jest.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
+    expect(await first).toBe('unreadable')
+
+    const kept = JSON.stringify({ version: 1, ...TOKENS })
+    jest.mocked(SecureStore.getItemAsync).mockResolvedValueOnce(kept)
+    expect(await tokens.restore()).toBe('signed_in')
+  })
+
+  it('does not hold up a new sign-in', async () => {
+    jest.mocked(SecureStore.getItemAsync).mockImplementationOnce(never)
+    jest.mocked(SecureStore.setItemAsync).mockImplementationOnce(never)
+    const ended = makeTokens().adopt(TOKENS)
+    await jest.advanceTimersByTimeAsync(2 * ANSWER_LIMIT_MS)
+    expect(await (await ended).stored).toBe(false)
+  })
 })
 
 describe('bound to the install', () => {

@@ -116,7 +116,7 @@ export function HabitsScreen(props: HabitsProps): ReactElement {
           />
         }
       >
-        <View className="flex-row flex-wrap items-center gap-x-2.5 pt-4">
+        <View className="flex-row flex-wrap items-center gap-x-2.5 pt-3">
           <Text
             accessibilityRole="header"
             className="shrink font-sans-bold text-[22px] leading-[30px] tracking-[-0.44px] text-foreground"

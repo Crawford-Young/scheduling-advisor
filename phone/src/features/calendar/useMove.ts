@@ -129,9 +129,10 @@ export function useMove({ events, loadedAtMs, freshSinceMs }: LoadedEvents): Mov
 
   const questions = useChangeQuestions({
     beforeSend: async () => {
-      const move = sentNow(currentRef.current!.move)
-      go({ ...currentRef.current!, move })
-      await kept?.save(move)
+      const { move } = currentRef.current!
+      await kept?.save(sentNow(move))
+      // Keeping it may have taken a while, and only now it goes out.
+      go({ ...currentRef.current!, move: sentNow(move) })
     },
     onSaved: over,
     onUnknown: () => void check(currentRef.current!.move, false),
