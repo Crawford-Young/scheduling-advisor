@@ -1588,8 +1588,11 @@ describe('the fixed rule in the chat event writes', () => {
 describe('the fixed rule in the chat series changes', () => {
   const CHAT_SERIES_CHANGES = path.join(SRC, 'server', 'chat-series-changes.ts')
 
-  it('calls only the series update, guarded', () => {
-    expect(coreCalls(CHAT_SERIES_CHANGES, read(CHAT_SERIES_CHANGES))).toEqual(['updateSeriesFor'])
+  it('calls only the count of kept sessions and the series update, guarded', () => {
+    expect(coreCalls(CHAT_SERIES_CHANGES, read(CHAT_SERIES_CHANGES))).toEqual([
+      'countKeptOnEditFor',
+      'updateSeriesFor',
+    ])
     expect(unguardedWriteViolations(CHAT_SERIES_CHANGES, read(CHAT_SERIES_CHANGES))).toEqual([])
   })
 

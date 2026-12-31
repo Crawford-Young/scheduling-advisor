@@ -474,7 +474,11 @@ function ProposeActionResult({
       date={result.date}
       time={result.time}
       detail={result.detail}
-      bulk={join === undefined ? undefined : { join, busy: batch?.busy === true }}
+      bulk={
+        join === undefined
+          ? undefined
+          : { join, busy: batch?.busy === true, saving: batch?.saving.has(toolCallId) === true }
+      }
       onConfirm={async () => {
         if (versioned) {
           const outcome = await makeProposedAction(result)

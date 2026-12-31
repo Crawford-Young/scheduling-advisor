@@ -262,6 +262,7 @@ import {
   LIST_MERGE_RETRIES,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
+  countKeptOnEditFor,
   createDaySeriesFor,
   createSeriesFor,
   deleteSeriesFor,
@@ -3963,6 +3964,27 @@ describe('deleteSeriesFor with unlessFixed', () => {
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     // The one select is the occurrences' EXISTS subquery; no statement reads a row.
     expect(mockSelectLimit).not.toHaveBeenCalled()
+  })
+})
+
+describe('countKeptOnEditFor', () => {
+  it('counts for several series at once, by the rule of one, a fixed series aside', async () => {
+    const groupBy = vi.fn().mockResolvedValue([{ seriesId: SERIES_ID, count: 2 }])
+    mockSelectWhere.mockReturnValueOnce({ groupBy })
+
+    const counts = await countKeptOnEditFor(USER_B, [SERIES_ID])
+
+    expect(counts).toEqual(new Map([[SERIES_ID, 2]]))
+    const [where] = mockSelectWhere.mock.calls[0] as [{ args: unknown[] }]
+    expect(where.args[1]).toEqual({
+      op: 'or',
+      args: [{ op: 'eq', col: 'events.fixed', val: true }, LINKED, HAS_CHECK_IN],
+    })
+  })
+
+  it('reads nothing for no series', async () => {
+    expect(await countKeptOnEditFor(USER_B, [])).toEqual(new Map())
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })
 

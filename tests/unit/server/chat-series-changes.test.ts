@@ -12,7 +12,12 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   eq: (col: { name: string }, val: unknown) => ({ col: col.name, val }),
   inArray: (col: { name: string }, val: unknown) => ({ col: col.name, in: val }),
 }))
-vi.mock('@/server/core/series', () => ({ LIST_MERGE_RETRIES: 2, updateSeriesFor: vi.fn() }))
+vi.mock('@/server/core/series', () => ({
+  LIST_MERGE_RETRIES: 2,
+  countKeptOnEditFor: vi.fn(),
+  updateSeriesFor: vi.fn(),
+}))
+vi.mock('@/server/google-import/links', () => ({ importedSeriesAmong: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({ countChatConfirm: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
@@ -36,7 +41,8 @@ import {
   seriesVersion,
   type StoredSeries,
 } from '@/server/chat-series-changes'
-import { updateSeriesFor } from '@/server/core/series'
+import { countKeptOnEditFor, updateSeriesFor } from '@/server/core/series'
+import { importedSeriesAmong } from '@/server/google-import/links'
 
 const KITES = '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f'
 const CHOIR = '6d7e8f90-ab1c-4d2e-9f30-4b5c6d7e8f90'
@@ -86,6 +92,8 @@ beforeEach(() => {
     return stored.filter(({ id }) => conditions[0]!.in!.includes(id))
   })
   vi.mocked(countChatConfirm).mockResolvedValue(true)
+  vi.mocked(countKeptOnEditFor).mockResolvedValue(new Map())
+  vi.mocked(importedSeriesAmong).mockResolvedValue(new Set())
   vi.mocked(updateSeriesFor).mockResolvedValue({ data: {} } as never)
 })
 
@@ -97,6 +105,7 @@ function propose(changes: object[], options: Partial<Options> = {}) {
     timeZone: 'Europe/Berlin',
     now: NOW,
     confirmed: [],
+    drawn: new Set(),
     ...options,
   })
 }
@@ -164,6 +173,48 @@ describe('proposeChatSeriesChanges', () => {
     expect(mockWhere).not.toHaveBeenCalled()
   })
 
+  it('says what the save keeps and what Google may replace, read once for all', async () => {
+    vi.mocked(countKeptOnEditFor).mockResolvedValue(new Map([[TIDES, 2]]))
+    vi.mocked(importedSeriesAmong).mockResolvedValue(new Set([KITES]))
+    const result = await propose([
+      { ...kites, start: '06:30' },
+      { ref: 's3', expectedTitle: 'Tide count', start: '06:30' },
+    ])
+    const upcoming = 'Applies to upcoming sessions.'
+    expect((result as SeriesChangeProposal).cards.map(({ notes }) => notes)).toEqual([
+      [
+        upcoming,
+        'Imported from Google Calendar. A change to it there replaces the title, time and days here.',
+      ],
+      [upcoming, '2 occurrences are kept.', 'Its times are in Los Angeles time.'],
+    ])
+    expect(countKeptOnEditFor).toHaveBeenCalledExactlyOnceWith('u1', [KITES, TIDES])
+    expect(importedSeriesAmong).toHaveBeenCalledExactlyOnceWith('u1', [KITES, TIDES])
+  })
+
+  it('draws no second card for a series an earlier call of the turn drew', async () => {
+    const drawn = new Set<string>()
+    const [first, second] = await Promise.all([
+      propose([{ ...kites, start: '06:30' }], { drawn }),
+      propose(
+        [
+          { ...kites, title: 'Kites' },
+          { ref: 's3', expectedTitle: 'Tide count', start: '06:30' },
+        ],
+        { drawn },
+      ),
+    ])
+    expect(first).toMatchObject({ cards: [{ seriesId: KITES }], leftOut: {} })
+    expect(second).toMatchObject({
+      cards: [{ seriesId: TIDES }],
+      notes: ['Kite practice: Already on a card above.'],
+      leftOut: { s1: 'Already on a card above.' },
+    })
+    expect(await propose([{ ...kites, start: '06:30' }], { drawn })).toEqual({
+      error: 'No card drawn. s1: Already on a card above.',
+    })
+  })
+
   describe('on a Retry', () => {
     const retry = { since: NOW }
     // An hour earlier, confirmed: 08:00 → 07:00, where the series is now.
@@ -219,11 +270,15 @@ describe('seriesVersion', () => {
     expect(seriesVersion(series(KITES, 'Kite practice', extra))).not.toBe(version)
   })
 
-  it("does not change with a day's own plan, which a check-in may step", () => {
+  it("does not change with the steps a check-in takes in a day's own plan, only with a new one", () => {
     const own = { weekday: 1, startMinutes: 500 }
-    expect(seriesVersion(series(KITES, 'k', { dayVariants: [{ ...own, details: [] }] }))).toBe(
-      seriesVersion(series(KITES, 'k', { dayVariants: [own] })),
-    )
+    const plan = (text: string) => [{ id: 'n', kind: 'note' as const, text, shared: false }]
+    const version = (extra: object): string =>
+      seriesVersion(series(KITES, 'k', { dayVariants: [{ ...own, ...extra }] }))
+    expect(version({ details: plan('30 s') })).toBe(version({ details: plan('35 s') }))
+    expect(version({ details: [] })).toBe(version({}))
+    expect(version({ details: plan('30 s') })).not.toBe(version({}))
+    expect(version({ description: 'By the pier' })).not.toBe(version({}))
   })
 })
 

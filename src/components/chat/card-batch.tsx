@@ -26,7 +26,11 @@ export interface CardBatchValue<C, R extends ConfirmRefusal> {
   readonly join: (id: string, card: C, settle: Settle<R>) => () => void
   /** True while "Confirm all" runs; no card takes a click then. */
   readonly busy: boolean
+  /** The cards, by id, that the running "Confirm all" sends; the others only wait. */
+  readonly saving: ReadonlySet<string>
 }
+
+const NONE_SAVING: ReadonlySet<string> = new Set()
 
 export const CONFIRM_ALL_LABEL = 'Confirm all'
 
@@ -72,7 +76,8 @@ export function CardBatch<C, R extends ConfirmRefusal>({
 }: CardBatchProps<C, R>): React.JSX.Element {
   const members = React.useRef(new Map<string, Member<C, R>>())
   const [count, setCount] = React.useState(0)
-  const [busy, setBusy] = React.useState(false)
+  const [saving, setSaving] = React.useState(NONE_SAVING)
+  const busy = saving.size > 0
   const [tally, setTally] = React.useState<Tally | null>(null)
 
   const join = React.useCallback((id: string, card: C, settle: Settle<R>): (() => void) => {
@@ -83,13 +88,14 @@ export function CardBatch<C, R extends ConfirmRefusal>({
       setCount(members.current.size)
     }
   }, [])
-  const value = React.useMemo(() => ({ join, busy }), [join, busy])
+  const value = React.useMemo(() => ({ join, busy, saving }), [join, busy, saving])
 
   async function confirmAll(): Promise<void> {
-    const batch = [...members.current.values()].slice(0, max)
-    setBusy(true)
+    const sent = [...members.current].slice(0, max)
+    const batch = sent.map(([, member]) => member)
+    setSaving(new Set(sent.map(([id]) => id)))
     const outcomes = await makeAll(batch.map(({ card }) => card))
-    setBusy(false)
+    setSaving(NONE_SAVING)
     const done = batch.filter((_, i) => outcomes[i] === 'done')
     if (done.length > 0) {
       append?.({

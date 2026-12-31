@@ -30,6 +30,7 @@ import {
   importedColors,
   importedRowIds,
   importedTargets,
+  importedSeriesAmong,
   isImportedSeries,
 } from '@/server/google-import/links'
 
@@ -317,6 +318,24 @@ describe('googleLinkedSeries (cybond-specs#57, merge)', () => {
     expect(await googleLinkedSeries(USER, [SERIES, FIXED_SERIES])).toEqual(
       new Set([SERIES, FIXED_SERIES]),
     )
+  })
+})
+
+describe('importedSeriesAmong', () => {
+  it('asks once for the active series links of one person among those series', async () => {
+    proxy.rows = [[SERIES]]
+    expect(await importedSeriesAmong(USER, [SERIES, FIXED_SERIES])).toEqual(new Set([SERIES]))
+    expect(proxy.calls).toHaveLength(1)
+    const { sql, params } = proxy.calls[0]!
+    expect(sql).toContain(
+      '("google_event_links"."user_id" = $1 and "google_event_links"."series_id" in ($2, $3) and "google_event_links"."kind" = $4 and "google_event_links"."state" = $5)',
+    )
+    expect(params).toEqual([USER, SERIES, FIXED_SERIES, 'series', 'active'])
+  })
+
+  it('asks nothing for no series', async () => {
+    expect(await importedSeriesAmong(USER, [])).toEqual(new Set())
+    expect(proxy.calls).toHaveLength(0)
   })
 })
 

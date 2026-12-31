@@ -7,7 +7,7 @@
 // a boolean and a colour per row, and the merge's refusal sentence, leave the
 // server, for the owner's own pages and phone app; `importedRowIds`' ids stay on it. Model:
 // docs/agents/google-import.md.
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
@@ -15,6 +15,29 @@ import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
+
+/** `userId`'s links by which the import still writes the series `named` picks. */
+function activeSeriesLinks(userId: string, named: SQL): SQL | undefined {
+  return and(
+    eq(googleEventLinks.userId, userId),
+    named,
+    eq(googleEventLinks.kind, 'series'),
+    eq(googleEventLinks.state, 'active'),
+  )
+}
+
+/** Which of `seriesIds` Google's import still writes, as `isImportedSeries` tells of one. One read. */
+export async function importedSeriesAmong(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<ReadonlySet<string | null>> {
+  if (seriesIds.length === 0) return new Set()
+  const links = await db
+    .select({ seriesId: googleEventLinks.seriesId })
+    .from(googleEventLinks)
+    .where(activeSeriesLinks(userId, inArray(googleEventLinks.seriesId, [...seriesIds])))
+  return new Set(links.map(({ seriesId }) => seriesId))
+}
 
 /**
  * Whether Google's import still writes this series (an `active` `series` link
@@ -26,14 +49,7 @@ export async function isImportedSeries(userId: string, seriesId: string): Promis
   const [link] = await db
     .select({ seriesId: googleEventLinks.seriesId })
     .from(googleEventLinks)
-    .where(
-      and(
-        eq(googleEventLinks.userId, userId),
-        eq(googleEventLinks.seriesId, seriesId),
-        eq(googleEventLinks.kind, 'series'),
-        eq(googleEventLinks.state, 'active'),
-      ),
-    )
+    .where(activeSeriesLinks(userId, eq(googleEventLinks.seriesId, seriesId)))
     .limit(1)
   return link !== undefined
 }

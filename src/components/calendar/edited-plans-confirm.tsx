@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
-import type { EditedPlanSession } from '@/lib/edited-plans'
+import { editedPlansLine, type EditedPlanSession } from '@/lib/edited-plans'
 import { useReturnFocus } from '@/lib/use-return-focus'
 
 // Phone-sized hit area (44px) on both buttons.
@@ -107,9 +107,7 @@ export function useEditedPlansConfirm(use24h = false): EditedPlansConfirm {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>Edited plans would be lost</AlertDialogTitle>
-          <AlertDialogDescription>
-            This change would lose the edited plan on these sessions.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{editedPlansLine(sessions.length)}</AlertDialogDescription>
         </AlertDialogHeader>
         <EditedPlansList sessions={sessions} use24h={use24h} />
         <AlertDialogFooter>

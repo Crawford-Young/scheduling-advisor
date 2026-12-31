@@ -209,7 +209,7 @@ describe('a series card', () => {
 })
 
 describe('a series card that would lose edited plans', () => {
-  const LOST = 'This change would lose the edited plan on these sessions. Nothing was saved.'
+  const LOST = 'This change would lose the edited plan on these 2 sessions. Nothing was saved.'
 
   it('lists the sessions, and "Save anyway" agrees to exactly those', async () => {
     const first = session(1, 'Hill kites')
@@ -231,6 +231,9 @@ describe('a series card that would lose edited plans', () => {
     expect(confirmMock).toHaveBeenLastCalledWith([{ ...KITES_SENT, replaceEditedPlans: agreed }])
     expect(screen.queryByText('Hill kites, Wed, Jun 4')).not.toBeInTheDocument()
     expect(screen.getByText('Night kites, Wed, Jun 4')).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This change would lose the edited plan on this session. Nothing was saved.',
+    )
     // Focus reads the new question; an Enter in haste must not agree to it.
     expect(screen.getByRole('alert')).toHaveFocus()
 
@@ -312,13 +315,22 @@ describe('"Confirm all" for the series cards of one answer', () => {
     expect(vi.mocked(confirmProposedActions)).not.toHaveBeenCalled()
   })
 
-  it('holds "Save anyway" of a card asked before, and says why', async () => {
-    renderCards([KITES, CHOIR, seriesCard(3, 'Chess')])
+  it('holds the cards it does not send, and says "Saving…" on the ones it does alone', async () => {
+    renderCards([KITES, CHOIR, seriesCard(3, 'Chess'), seriesCard(4, 'Darts')])
+    await press('Deny: Darts')
     confirmMock.mockResolvedValueOnce(editedPlans(session(1, 'Hill kites')))
     await press('Confirm: Kite practice')
     confirmMock.mockReturnValue(new Promise(() => {}))
     await press('Confirm all series (2)')
     expect(button('Save anyway: Kite practice')).toBeDisabled()
-    expect(within(cardOf('Kite practice')).getByText('Saving…')).toBeVisible()
+    expect(button('Confirm: Darts')).toBeDisabled()
+    for (const [title, saving] of [
+      ['Kite practice', false],
+      ['Darts', false],
+      ['Choir', true],
+      ['Chess', true],
+    ] as const) {
+      expect(within(cardOf(title)).queryAllByText('Saving…')).toHaveLength(saving ? 1 : 0)
+    }
   })
 })

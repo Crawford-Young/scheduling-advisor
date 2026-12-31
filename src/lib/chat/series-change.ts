@@ -8,13 +8,15 @@ import { replaceEditedPlansSchema, type EditedPlanSession } from '@/lib/edited-p
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { BASE_SLOT, type DayVariant, type SeriesSlot } from '@/lib/schemas/series-variants'
 import { weeklyTargetSchema } from '@/lib/schemas/tracking'
+import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { describeSeriesPattern, type SeriesPatternInput } from '@/lib/series-pattern-words'
 import {
   ALL_WEEKDAYS,
   daySlots,
   ruleWeekdays,
   slotClash,
-  slotsOnRuleDays,
+  slotDays,
+  timesOnRuleDays,
   type SlotRule,
 } from '@/lib/series-slots'
 import { seriesZoneNote } from '@/lib/series-zone-note'
@@ -120,18 +122,40 @@ export const seriesConfirmListSchema = z.array(seriesConfirmSchema).min(1).max(M
 /** Why a confirmed card changed nothing, for the refusals that carry nothing more. */
 export type SeriesChangeRefusal = 'missing' | 'merged' | 'fixed' | 'changed' | 'invalid' | 'failed'
 
+interface SeriesChangeDone {
+  readonly done: true
+}
+
+interface SeriesChangeRefused {
+  readonly refused: SeriesChangeRefusal
+}
+
+/** A fixed session stands where another would go: `message` names it, for the person. */
+interface SeriesChangeBlocked {
+  readonly refused: 'blocked'
+  readonly message: string
+}
+
+/** Sessions whose edited plan would go: "Save anyway" sends back exactly these ids. */
+interface SeriesChangeEditedPlans {
+  readonly refused: 'edited_plans'
+  readonly sessions: readonly EditedPlanSession[]
+}
+
 /** The answer to one confirmed card. */
 export type ConfirmSeriesChangeResult =
-  | { readonly done: true }
-  | { readonly refused: SeriesChangeRefusal }
-  /** A fixed session stands where another would go: `message` names it, for the person. */
-  | { readonly refused: 'blocked'; readonly message: string }
-  /** Sessions whose edited plan would go: "Save anyway" sends back exactly these ids. */
-  | { readonly refused: 'edited_plans'; readonly sessions: readonly EditedPlanSession[] }
+  SeriesChangeDone | SeriesChangeRefused | SeriesChangeBlocked | SeriesChangeEditedPlans
+
+interface SeriesChangesAnswered {
+  readonly results: readonly ConfirmSeriesChangeResult[]
+}
+
+interface SeriesChangesFailed {
+  readonly refused: 'failed'
+}
 
 /** One answer per card, in order, or the whole list's refusal, with nothing written. */
-export type ConfirmSeriesChangesResult =
-  { readonly results: readonly ConfirmSeriesChangeResult[] } | { readonly refused: 'failed' }
+export type ConfirmSeriesChangesResult = SeriesChangesAnswered | SeriesChangesFailed
 
 /** Why a change draws no card. */
 export type SeriesLeftOutReason =
@@ -145,6 +169,7 @@ export type SeriesLeftOutReason =
   | 'target'
   | 'no_target'
   | 'confirmed'
+  | 'drawn'
 
 export const SERIES_LEFT_OUT_NOTES: Readonly<Record<SeriesLeftOutReason, string>> = Object.freeze({
   unchanged: 'Nothing to change.',
@@ -157,6 +182,7 @@ export const SERIES_LEFT_OUT_NOTES: Readonly<Record<SeriesLeftOutReason, string>
   target: 'The weekly target is above its sessions a week.',
   no_target: 'Repeats by month or year, so it takes no weekly target.',
   confirmed: 'A confirmed card in this chat already changed this.',
+  drawn: 'Already on a card above.',
 })
 
 /** The words of one card. `title` is the stored one. */
@@ -197,6 +223,12 @@ const ARROW = ' → '
 const PART_SEPARATOR = ' · '
 const UPCOMING_NOTE = 'Applies to upcoming sessions.'
 const EXTRA_TIMES_NOTE = 'The extra times stay as they are.'
+const OTHER_EXTRA_TIMES_NOTE = 'The other extra times stay as they are.'
+/** The save's `trackedCarry` (src/server/core/series.ts) takes every pending session, past ones too. */
+const TRACKED_NOTE = 'The habit change also reaches past sessions not marked done.'
+const IMPORTED_NOTE =
+  'Imported from Google Calendar. A change to it there replaces the title, time and days here.'
+const AND = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 const OWN_TITLES_NOTE = 'Days or times with their own title keep it.'
 
 function daysText(weekdays: readonly number[]): string {
@@ -216,15 +248,10 @@ function weekCount(rule: SlotRule): number {
   return ruleWeekdays(rule).reduce((sum, day) => sum + daySlots(rule, day).length, 0)
 }
 
-/** `row` once the change's own fields are stored, without what stood on a day it leaves. */
+/** `row` once the change's own fields are stored, without what the save drops with a day. */
 function changedRow(row: SeriesChangeRow, changes: SeriesChanges): SeriesChangeRow {
   const after = { ...row, ...changes }
-  const days = ruleWeekdays(after)
-  return {
-    ...after,
-    slots: slotsOnRuleDays(row.slots, days),
-    dayVariants: row.dayVariants.filter(({ weekday }) => days.includes(weekday)),
-  }
+  return { ...after, ...timesOnRuleDays(row, ruleWeekdays(after)) }
 }
 
 function weekdayChange(
@@ -245,7 +272,7 @@ function habitChange(
 ): SeriesChanges | 'target' | 'no_target' {
   if (habit === undefined) return {}
   const tracked = habit.on === row.tracked ? {} : { tracked: habit.on }
-  if (!habit.on) return tracked
+  if (!habit.on || (row.tracked && habit.weeklyTarget === undefined)) return tracked
   if (after.freq !== 'weekly' && after.freq !== 'daily') {
     return habit.weeklyTarget === undefined ? tracked : 'no_target'
   }
@@ -289,12 +316,71 @@ function ownTimesNote(after: SeriesChangeRow, changes: SeriesChanges): string[] 
   return [`${days.join(', ')} ${days.length === 1 ? 'keeps its' : 'keep their'} own ${what}.`]
 }
 
+/** What one weekday has of its own, over all its times: "time, title and plan". */
+function ownValues(own: readonly DayVariant[]): readonly string[] {
+  const has = (word: string, test: (variant: DayVariant) => boolean): string[] =>
+    own.some(test) ? [word] : []
+  return [
+    ...has('time', ({ startMinutes }) => startMinutes !== undefined),
+    ...has('length', ({ durationMin }) => durationMin !== undefined),
+    ...has('title', ({ title }) => title !== undefined),
+    ...has('description', ({ description }) => Boolean(description)),
+    ...has('plan', ({ details = [] }) => details.length > 0),
+  ]
+}
+
+/** What goes with the days the change leaves, read off what the save keeps (`changedRow`). */
+function droppedNotes(row: SeriesChangeRow, after: SeriesChangeRow): string[] {
+  const gone = row.dayVariants.filter((own) => !after.dayVariants.includes(own))
+  const daysAfter = ruleWeekdays(after)
+  const left = ruleWeekdays(row).filter((day) => !daysAfter.includes(day))
+  const ownNotes = left.flatMap((day) => {
+    const values = ownValues(gone.filter(({ weekday }) => weekday === day))
+    if (values.length === 0) return []
+    return [
+      `${WEEKDAY_ORDER[day]!}'s own ${AND.format(values)} ${values.length === 1 ? 'goes' : 'go'}.`,
+    ]
+  })
+  const timeNotes = droppedTimes(row, after).flatMap(({ slot, startMinutes }) => {
+    const [first, ...rest] = slotDays(row, slot)
+    if (first === undefined) return []
+    const own = rest.length === 0 && daySlots(row, first).find((time) => time.slot === slot)
+    const at = minutesToTimeString(own ? own.startMinutes : startMinutes)
+    const days = AND.format([first, ...rest].map((day) => WEEKDAY_ORDER[day]!))
+    return [`The ${at} extra time ran only on ${days}, so it goes.`]
+  })
+  return [...ownNotes, ...timeNotes]
+}
+
+function droppedTimes(row: SeriesChangeRow, after: SeriesChangeRow): readonly SeriesSlot[] {
+  return row.slots.filter(({ slot }) => !after.slots.some((left) => left.slot === slot))
+}
+
+/** What the notes and the title check need to know beside the series itself. */
+export interface SeriesCardFacts {
+  /** The viewer's zone. */
+  readonly timeZone: string
+  readonly now: Date
+  /** Whether this is a Retry of a cut-off reply. */
+  readonly retry: boolean
+  /** The upcoming sessions a new start, length or set of days leaves as they are. */
+  readonly kept: number
+  /** Whether Google's import still writes the series. */
+  readonly imported: boolean
+}
+
 function cardNotes(
+  row: SeriesChangeRow,
   after: SeriesChangeRow,
   changes: SeriesChanges,
   zone: string | null,
+  { kept, imported }: SeriesCardFacts,
 ): readonly string[] {
   const retimed = changes.startMinutes !== undefined || changes.durationMin !== undefined
+  const rebuilt = retimed || changes.weekdays !== undefined
+  const keptLine = rebuilt ? keptFixedLine(kept) : null
+  const extraTimesNote =
+    droppedTimes(row, after).length > 0 ? OTHER_EXTRA_TIMES_NOTE : EXTRA_TIMES_NOTE
   const ownTitle = [...after.slots, ...after.dayVariants].some(({ title }) => title !== undefined)
   const sessions = weekCount(after)
   const { weeklyTarget } = after
@@ -305,28 +391,48 @@ function cardNotes(
     weeklyTarget > sessions
   return [
     UPCOMING_NOTE,
+    ...(keptLine === null ? [] : [keptLine]),
+    ...droppedNotes(row, after),
     ...ownTimesNote(after, changes),
-    ...(retimed && after.slots.length > 0 ? [EXTRA_TIMES_NOTE] : []),
+    ...(retimed && after.slots.length > 0 ? [extraTimesNote] : []),
     ...(changes.title !== undefined && ownTitle ? [OWN_TITLES_NOTE] : []),
     ...(unreached
       ? [`The weekly target stays ${weeklyTarget}, above the ${sessions} it now has a week.`]
       : []),
+    ...(changes.tracked !== undefined ? [TRACKED_NOTE] : []),
+    ...(imported && (rebuilt || changes.title !== undefined) ? [IMPORTED_NOTE] : []),
     ...(zone === null ? [] : [`Its times are in ${zone}.`]),
   ]
 }
 
 /**
  * The card `request` draws over the stored series, or why it draws none. The
- * title named must be the series' own, or the new one it already took.
+ * title named must be the series' own. The new one, already stored, counts only
+ * on a Retry, or when the card changes nothing beside the title: it may as well
+ * be another series that is called so.
  */
 export function seriesChangeCard(
   row: SeriesChangeRow,
   request: SeriesChangeRequest,
-  viewer: { readonly timeZone: string; readonly now: Date },
+  facts: SeriesCardFacts,
 ): SeriesCardDraft | SeriesLeftOutReason {
-  const { title, expectedTitle, start, minutes } = request
-  const renamed = title !== undefined && titleMatches(row.title, title)
-  if (!titleMatches(row.title, expectedTitle) && !renamed) return 'mismatch'
+  const { title, expectedTitle } = request
+  const drawn = drawnCard(row, request, facts)
+  if (titleMatches(row.title, expectedTitle)) return drawn
+  if (title === undefined || !titleMatches(row.title, title)) return 'mismatch'
+  const titleAlone =
+    typeof drawn === 'string'
+      ? drawn === 'unchanged'
+      : Object.keys(drawn.changes).every((field) => field === 'title')
+  return facts.retry || titleAlone ? drawn : 'mismatch'
+}
+
+function drawnCard(
+  row: SeriesChangeRow,
+  request: SeriesChangeRequest,
+  facts: SeriesCardFacts,
+): SeriesCardDraft | SeriesLeftOutReason {
+  const { title, start, minutes } = request
   if (row.mergedIntoId !== null) return 'merged'
   if (row.fixed) return 'fixed'
   const days = weekdayChange(row, request)
@@ -344,11 +450,11 @@ export function seriesChangeCard(
   if (Object.keys(changes).length === 0) return 'unchanged'
   const after = changedRow(row, changes)
   if (slotClash(after) !== null) return 'clash'
-  const zone = seriesZoneNote(row.timeZone, viewer.timeZone, viewer.now)
+  const zone = seriesZoneNote(row.timeZone, facts.timeZone, facts.now)
   return {
     title: row.title,
     lines: changeLines(row, after),
-    notes: cardNotes(after, changes, zone),
+    notes: cardNotes(row, after, changes, zone, facts),
     changes,
     ...(zone !== null && { zone }),
   }

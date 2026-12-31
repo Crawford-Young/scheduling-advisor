@@ -367,6 +367,8 @@ export function buildChatTools(
   // result (a refusal or a write that failed). A throw keeps it: it can come
   // after the row committed (a lost response, the revalidate, the reported shape).
   let changeTaken = false
+  // The series this turn has a card for: a second call draws no second one.
+  const seriesOnCards = new Set<string>()
   const answeredEntries: AnsweredEntries = new Map()
   const confirmedWrite = async <T extends object>(
     write: () => Promise<T>,
@@ -554,6 +556,7 @@ export function buildChatTools(
           now: new Date(requestStartedMs),
           confirmed: turn.confirmed,
           retry: turn.retry,
+          drawn: seriesOnCards,
         }),
       toModelOutput: ({ output }) => ({
         type: 'json',

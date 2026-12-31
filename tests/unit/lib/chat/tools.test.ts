@@ -903,7 +903,22 @@ describe('buildChatTools (habits model)', () => {
         now: new Date(REQUEST_STARTED_MS),
         confirmed: turn.confirmed,
         retry,
+        drawn: new Set(),
       })
+    })
+
+    it('hands every call of one turn the same list of drawn series, another turn its own', async () => {
+      vi.mocked(proposeChatSeriesChanges).mockReset().mockResolvedValue({ error: 'x' })
+      const turn = () => buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+      const one = turn()
+      await execute(one, 'proposeSeriesChanges', input)
+      await execute(one, 'proposeSeriesChanges', input)
+      await execute(turn(), 'proposeSeriesChanges', input)
+      const [first, second, other] = vi
+        .mocked(proposeChatSeriesChanges)
+        .mock.calls.map(([, , { drawn }]) => drawn)
+      expect(second).toBe(first)
+      expect(other).not.toBe(first)
     })
 
     it.each([

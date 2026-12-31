@@ -6,7 +6,7 @@ import type {
   SeriesChangeRefusal,
   SeriesConfirmInput,
 } from '@/lib/chat/series-change'
-import { EDITED_PLANS_ERROR, type EditedPlanSession } from '@/lib/edited-plans'
+import { editedPlansLine, type EditedPlanSession } from '@/lib/edited-plans'
 import { SIGNED_OUT_NOTICE } from '@/lib/signed-out-notice'
 import { confirmProposedSeriesChanges } from '@/server/actions/chat-action'
 
@@ -54,7 +54,11 @@ function answered(made: ConfirmSeriesChangeResult | undefined): SeriesOutcome {
   if (made === undefined) return FAILED
   if ('done' in made) return 'done'
   if (made.refused === 'edited_plans') {
-    return { error: EDITED_PLANS_ERROR, editedPlans: made.sessions }
+    const { sessions } = made
+    return {
+      error: `${editedPlansLine(sessions.length)} Nothing was saved.`,
+      editedPlans: sessions,
+    }
   }
   if (made.refused === 'blocked') return { error: made.message }
   // An older tab may not know a newer server's code.

@@ -99,7 +99,7 @@ import {
   ownsAField,
   ruleWeekdays,
   slotRunsOn,
-  slotsOnRuleDays,
+  timesOnRuleDays,
   variantAt,
   type SlotRule,
 } from '@/lib/series-slots'
@@ -299,10 +299,16 @@ export function carriedOccurrenceValues(now: Date, change: CarriedChange): Carri
   return carried
 }
 
-/** This series' occurrences that have not happened yet and are not completed. */
-function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL {
+/** The occurrences of this series, or of these, that have not happened yet and are not completed. */
+function futurePendingOccurrences(
+  seriesId: string | readonly string[],
+  userId: string,
+  now: Date,
+): SQL {
   return allOf(
-    eq(events.seriesId, seriesId),
+    typeof seriesId === 'string'
+      ? eq(events.seriesId, seriesId)
+      : inArray(events.seriesId, [...seriesId]),
     eq(events.userId, userId),
     eq(events.status, 'pending'),
     gt(events.startAt, now),
@@ -1138,13 +1144,8 @@ function mergedTimes(
   sent: Partial<MergedTimes>,
   days: readonly number[],
 ): MergedTimes {
-  const slots = sent.slots ?? (days.length === 0 ? [] : slotsOnRuleDays(current.slots, days))
-  const stored = current.dayVariants.filter((variant) => {
-    if (!days.includes(variant.weekday)) return false
-    const slot = slots.find((entry) => entry.slot === variant.slot)
-    return variant.slot === undefined || (slot !== undefined && slotRunsOn(slot, variant.weekday))
-  })
-  return { slots, dayVariants: mergeSentVariants(stored, sent.dayVariants) }
+  const { slots, dayVariants } = timesOnRuleDays(current, days, sent.slots)
+  return { slots, dayVariants: mergeSentVariants(dayVariants, sent.dayVariants) }
 }
 
 /** Each time's fields in one order, an absent one undefined, so two lists compare by value. */
@@ -3412,7 +3413,7 @@ export async function updateSeriesFor(
 
   // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
-  // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
+  // "turn Fixed off, then edit Repeat" save). Cy's series cards never send `fixed`.
   if (rebuild && current.fixed && fields.fixed !== false) {
     return { error: SERIES_FIXED }
   }
@@ -3635,6 +3636,35 @@ export async function rebuildSeriesWeekday(
   return editRule(userId, current, values, editWindow, now, scope, fills, OCCURRENCES_UPDATE_ERROR)
 }
 
+/** The rows a rule edit keeps: `fixed` ones, those a Google link points at, those checked in. */
+function keptOnEdit(fixed: SQL): SQL | undefined {
+  return or(fixed, linked(), hasCheckIn())
+}
+
+/**
+ * `countKeptFixedOccurrencesFor`'s `edit` count for several series in one
+ * read, for Cy's series cards; a series that keeps none is not in the answer.
+ * For series that are not fixed themselves: a fixed one's rows all count.
+ */
+export async function countKeptOnEditFor(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  if (seriesIds.length === 0) return new Map()
+  const rows = await db
+    .select({ seriesId: events.seriesId, count: count() })
+    .from(events)
+    .where(
+      allOf(
+        futurePendingOccurrences(seriesIds, userId, new Date()),
+        keptOnEdit(eq(events.fixed, true)),
+      ),
+    )
+    .groupBy(events.seriesId)
+  // The condition matches no row without a series.
+  return new Map(rows.map((row) => [row.seriesId!, row.count]))
+}
+
 /**
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
@@ -3660,9 +3690,7 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit'
-          ? or(fixedOnItsOwn, linked(), hasCheckIn())
-          : or(fixedOnItsOwn, hasCheckIn()),
+        kind === 'edit' ? keptOnEdit(fixedOnItsOwn) : or(fixedOnItsOwn, hasCheckIn()),
       ),
     )
   return { data: { count: row?.count ?? 0 } }

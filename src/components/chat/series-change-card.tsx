@@ -98,7 +98,11 @@ function SeriesChangeCard({
       savingText={SAVING_TEXT}
       onConfirm={confirm}
       onDeny={(reason) => append?.({ role: 'user', content: denyLine(summary, reason), reason })}
-      bulk={join === undefined ? undefined : { join, busy: batch?.busy === true }}
+      bulk={
+        join === undefined
+          ? undefined
+          : { join, busy: batch?.busy === true, saving: batch?.saving.has(id) === true }
+      }
       heading={
         <>
           <p className="text-card-foreground text-sm font-medium wrap-anywhere">{title}</p>

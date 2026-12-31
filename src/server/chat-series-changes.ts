@@ -35,7 +35,8 @@ import {
 } from '@/lib/refusals'
 import { reportError } from '@/lib/report-error'
 import { countChatConfirm } from '@/server/chat-event-writes'
-import { LIST_MERGE_RETRIES, updateSeriesFor } from '@/server/core/series'
+import { LIST_MERGE_RETRIES, countKeptOnEditFor, updateSeriesFor } from '@/server/core/series'
+import { importedSeriesAmong } from '@/server/google-import/links'
 
 // Cy's proposeSeriesChanges and its cards' Confirm (docs/agents/chat.md). A
 // PLAIN module, never 'use server' and never client-reachable: `userId` is the
@@ -85,8 +86,8 @@ async function readSeries(
 }
 
 /**
- * A digest of what Cy saw of the series. Of a day's own values only its times
- * and title count: a check-in may step the plan in its details meanwhile.
+ * A digest of what Cy saw of the series. Of a day's own plan only that it has
+ * one counts: a check-in may step the plan meanwhile.
  */
 export function seriesVersion(row: StoredSeries): string {
   const seen = [
@@ -117,6 +118,8 @@ export function seriesVersion(row: StoredSeries): string {
       own.title ?? null,
       own.startMinutes ?? null,
       own.durationMin ?? null,
+      own.description ?? null,
+      (own.details?.length ?? 0) > 0,
     ]),
   ]
   return createHash('sha256').update(JSON.stringify(seen)).digest('hex')
@@ -131,17 +134,33 @@ interface SeriesProposalOptions {
   readonly confirmed: readonly string[]
   /** Set on a Retry of a cut-off reply. */
   readonly retry?: { readonly since: Date } | undefined
+  /** The ids of the series the turn's earlier calls drew; this call adds its own. */
+  readonly drawn: Set<string>
+}
+
+/** What the cards say of the stored sessions and links, by series id. */
+interface SeriesFacts {
+  readonly kept: ReadonlyMap<string, number>
+  readonly imported: ReadonlySet<string | null>
 }
 
 function judged(
   row: StoredSeries | undefined,
   request: SeriesChangeRequest,
-  { timeZone, now, confirmed, retry }: SeriesProposalOptions,
+  { kept, imported }: SeriesFacts,
+  { timeZone, now, confirmed, retry, drawn }: SeriesProposalOptions,
 ): SeriesCardDraft | SeriesLeftOutReason {
   if (row === undefined) return 'unknown'
-  const card = seriesChangeCard(row, request, { timeZone, now })
-  if (typeof card === 'string' || retry === undefined) return card
-  return hasConfirmedSeriesChange(card, confirmed) ? 'confirmed' : card
+  const card = seriesChangeCard(row, request, {
+    timeZone,
+    now,
+    retry: retry !== undefined,
+    kept: kept.get(row.id) ?? 0,
+    imported: imported.has(row.id),
+  })
+  if (typeof card === 'string') return card
+  if (drawn.has(row.id)) return 'drawn'
+  return retry !== undefined && hasConfirmedSeriesChange(card, confirmed) ? 'confirmed' : card
 }
 
 /** Reasons that must not name the series the ref points at: it is not the one asked for. */
@@ -161,10 +180,13 @@ export async function proposeChatSeriesChanges(
     request,
     id: options.refs.series.idFor(request.ref) ?? '',
   }))
-  const rows = await readSeries(
-    userId,
-    asked.flatMap(({ id }) => (id === '' ? [] : [id])),
-  )
+  const ids = asked.flatMap(({ id }) => (id === '' ? [] : [id]))
+  const [rows, kept, imported] = await Promise.all([
+    readSeries(userId, ids),
+    countKeptOnEditFor(userId, ids),
+    importedSeriesAmong(userId, ids),
+  ])
+  // No await from here on: a call beside this one sees what it drew.
   const cards: SeriesChangeCard[] = []
   const notes: string[] = []
   const leftOut: Record<string, string> = {}
@@ -172,7 +194,7 @@ export async function proposeChatSeriesChanges(
   const reasons = new Set<SeriesLeftOutReason>()
   for (const { request, id } of asked) {
     const row = rows.get(id)
-    const drawn = judged(row, request, options)
+    const drawn = judged(row, request, { kept, imported }, options)
     if (typeof drawn === 'string') {
       const note = SERIES_LEFT_OUT_NOTES[drawn]
       reasons.add(drawn)
@@ -181,6 +203,7 @@ export async function proposeChatSeriesChanges(
       continue
     }
     const { zone, ...card } = drawn
+    options.drawn.add(id)
     if (zone !== undefined) zones[request.ref] = zone
     cards.push({ seriesId: id, ...card, version: seriesVersion(row!) })
   }

@@ -33,6 +33,8 @@ export type ConfirmOutcome<R extends ConfirmRefusal> = 'done' | 'open' | R
 export interface ConfirmCardBulk<R extends ConfirmRefusal> {
   readonly join: (settle: (outcome: ConfirmOutcome<R>) => void) => () => void
   readonly busy: boolean
+  /** Whether the running batch sends this card, not only holds it. */
+  readonly saving: boolean
 }
 
 export interface ConfirmCardProps<R extends ConfirmRefusal> {
@@ -136,6 +138,7 @@ export function ConfirmCard<R extends ConfirmRefusal>({
 
   const offered = state === 'pending' || state === 'denying'
   const busy = submitting || bulk?.busy === true
+  const saving = submitting || bulk?.saving === true
 
   return (
     <Card className="shadow-sm">
@@ -184,7 +187,7 @@ export function ConfirmCard<R extends ConfirmRefusal>({
 
           {children}
 
-          {busy && offered && savingText !== undefined && (
+          {saving && offered && savingText !== undefined && (
             <p className="text-muted-foreground mt-2 text-xs">{savingText}</p>
           )}
 
