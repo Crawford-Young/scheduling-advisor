@@ -89,7 +89,16 @@ export function createQueryClient(): QueryClient {
   // What was read from the phone or loaded stays until a screen asks, however late that is.
   // A week no screen asks for is also how the app knows that one is kept (`offline-week`).
   // The chats with Cy are in memory only, so they stay there for the whole sign-in.
-  const kept = ['week', 'profile', 'habits', 'friends', 'friend-week', 'friend-sends', 'chats', 'chat']
+  const kept = [
+    'week',
+    'profile',
+    'habits',
+    'friends',
+    'friend-week',
+    'friend-sends',
+    'chats',
+    'chat',
+  ]
   for (const part of kept) {
     client.setQueryDefaults([part], { gcTime: Infinity })
   }
