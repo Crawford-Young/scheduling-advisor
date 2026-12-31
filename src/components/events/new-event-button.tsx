@@ -6,7 +6,11 @@ import { Plus } from 'lucide-react'
 import { Button, toast } from '@/lib/ui'
 import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { isAlreadySaved } from '@/lib/already-saved'
-import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
+import {
+  EventFormDialog,
+  type EventFormDialogProps,
+  type EventFormValues,
+} from '@/components/forms/event-form-dialog'
 import { noticeNotCreated, openCreateForm, sendTry } from '@/components/forms/create-once'
 import { newEventSeed } from '@/components/forms/event-form-submit'
 import { prepareCreate } from '@/components/forms/create-from-form'
@@ -17,7 +21,6 @@ import { useReturnFocus } from '@/lib/use-return-focus'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DayWindow } from '@/lib/calendar-windows'
-import type { MenuTemplate } from '@/lib/event-templates'
 
 const HIDDEN_NOTICE = 'Added, but not shown in this view.'
 
@@ -31,7 +34,7 @@ export interface NewEventButtonProps {
   /** Wake and sleep hours, Sunday first: a new event is offered inside them. */
   readonly dayWindows?: readonly DayWindow[]
   /** The person's own templates, for "Add from template". */
-  readonly myTemplates?: readonly MenuTemplate[]
+  readonly myTemplates?: EventFormDialogProps['myTemplates']
   /** What the list shows, to say when a new event is not in it. */
   readonly view?: EventsView
 }
