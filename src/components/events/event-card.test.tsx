@@ -84,8 +84,27 @@ function renderCard(row: EventsListRowData, timeZone = 'UTC'): { readonly contai
   )
 }
 
+/** A series' entry with its events opened: what sits behind the expander is on screen. */
+function renderOpen(row: EventsListRowData, timeZone = 'UTC'): { readonly container: HTMLElement } {
+  return render(
+    <ul>
+      <EventCard
+        row={row}
+        use24h={false}
+        shareDetailsByDefault
+        timeZone={timeZone}
+        seriesEvents={{ open: true, panel: null, onToggle: vi.fn() }}
+      />
+    </ul>,
+  )
+}
+
 function card(): HTMLElement {
-  return screen.getByRole('listitem')
+  return screen.getAllByRole('listitem')[0]!
+}
+
+function line(): HTMLElement {
+  return card().querySelector('[data-part="meta"]')!
 }
 
 afterEach(() => {
@@ -105,35 +124,89 @@ beforeEach(() => {
 })
 
 describe('EventCard — a series', () => {
-  it('heads the card with the title and stacks its type, pattern and next start', () => {
+  it('says the days, time, length and next start on its line, with no type word', () => {
     renderCard(seriesTableRow())
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m')
-    expect(card()).toHaveTextContent(/Next Dec 9/)
+    expect(line()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m')
+    // Within a week: the weekday and time say which.
+    expect(line()).toHaveTextContent('Next Wed 7:00 AM')
+    expect(card()).not.toHaveTextContent(/Habit|Repeating/)
+  })
+
+  it.each([
+    { nextStartIso: '2026-12-13T07:00:00.000Z', short: 'Next Sun 7:00 AM' },
+    { nextStartIso: '2026-12-14T07:00:00.000Z', short: 'Next Dec 14' },
+    { nextStartIso: '2027-01-05T07:00:00.000Z', short: 'Next Jan 5, 2027' },
+  ])('shortens the next start to "$short"', ({ nextStartIso, short }) => {
+    renderCard(seriesTableRow({ nextStartIso }))
+    expect(within(line()).getByText(short)).toHaveAttribute(
+      'title',
+      expect.stringMatching(/^Next .+7:00 AM$/),
+    )
   })
 
   it('an all-day series is next on its own day, wherever it is read', () => {
     // Made in Denver: midnight there is 11 PM the day before in Los Angeles.
-    renderCard(
-      seriesTableRow({
-        nextStartIso: '2027-01-05T07:00:00.000Z',
-        nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
-      }),
-      'America/Los_Angeles',
-    )
+    const row = seriesTableRow({
+      nextStartIso: '2027-01-05T07:00:00.000Z',
+      nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
+    })
+    renderOpen(row, 'America/Los_Angeles')
+    expect(line()).toHaveTextContent('Next Jan 5, 2027')
     expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
     expect(card()).not.toHaveTextContent('Jan 4')
   })
 
-  it('says how many sessions the series has, upcoming and past', () => {
+  it('names only the weekday of an all-day start within a week', () => {
+    renderCard(
+      seriesTableRow({
+        nextStartIso: '2026-12-09T00:00:00.000Z',
+        nextAllDayEndIso: '2026-12-09T23:59:00.000Z',
+      }),
+    )
+    expect(within(line()).getByText('Next Wed')).toBeInTheDocument()
+  })
+
+  it('keeps the session counts and the full next start behind the expander', () => {
     renderCard(seriesTableRow({ upcomingCount: 12, pastCount: 34 }))
+    expect(card()).not.toHaveTextContent('12 upcoming')
+    cleanup()
+    renderOpen(seriesTableRow({ upcomingCount: 12, pastCount: 34 }))
     expect(within(card()).getByText('12 upcoming · 34 past')).toBeInTheDocument()
+    expect(within(card()).getByText('Next Dec 9, 7:00 AM')).toBeInTheDocument()
   })
 
   it('says "No events yet" for a series with no sessions at all', () => {
-    renderCard(seriesTableRow({ upcomingCount: 0, pastCount: 0, nextStartIso: null }))
+    renderOpen(seriesTableRow({ upcomingCount: 0, pastCount: 0, nextStartIso: null }))
     expect(within(card()).getByText('No events yet')).toBeInTheDocument()
     expect(card()).not.toHaveTextContent('0 upcoming')
+  })
+
+  it('cuts a long name with an ellipsis and keeps it reachable in full', () => {
+    const title = 'A very long series name that cannot fit on one line of the list'
+    renderOpen(seriesTableRow({ series: seriesActionsRow({ title }) }))
+    const heading = within(card()).getByRole('heading', { name: title })
+    expect(heading).toHaveClass('truncate', 'min-w-0')
+    expect(heading).toHaveAttribute('title', title)
+    // Touch has no tooltip: the opened entry writes it out.
+    expect(within(card()).getByText(title, { selector: 'p' })).toHaveClass('wrap-anywhere')
+  })
+
+  it('orders its controls as the line reads: expander, days, switch, actions', () => {
+    renderOpen(seriesTableRow())
+    const names = [...card().querySelectorAll('button')].map(
+      (button) => button.getAttribute('aria-label') ?? button.getAttribute('role'),
+    )
+    expect(names).toEqual([
+      'Events, Morning run',
+      'Mon, Wed, Fri: Morning run',
+      'switch',
+      'Edit series: Morning run',
+      'Delete series: Morning run',
+    ])
+    const expander = within(card()).getByRole('button', { name: 'Events, Morning run' })
+    expect(expander).toHaveAttribute('aria-expanded', 'true')
+    expect(expander).toHaveClass('size-11', 'min-h-11')
   })
 
   // cybond-specs#46: the pattern in words, linked to the series.
@@ -154,11 +227,11 @@ describe('EventCard — a series', () => {
 
   it('names the clock its times are on when that is not the viewer’s', () => {
     renderCard(seriesTableRow({ zoneNote: 'Los Angeles time' }))
-    expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
+    expect(line()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
   })
 
   it('names that clock last under a series that lists several times', () => {
-    renderCard(
+    renderOpen(
       seriesTableRow({
         zoneNote: 'Los Angeles time',
         series: seriesActionsRow({
@@ -166,14 +239,13 @@ describe('EventCard — a series', () => {
         }),
       }),
     )
-    const days = screen.getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
-    const pieces = [...days.parentElement!.parentElement!.querySelectorAll('li')]
+    const pieces = [...card().querySelectorAll('li')]
     expect(pieces.at(-1)).toHaveTextContent(/^Los Angeles time$/)
   })
 
   // sa#1173: several times or per-day variants read as short separate pieces.
-  it('lists the times, variants and end of a series that has several, under its days', () => {
-    renderCard(
+  it('runs the times, variants and end on the line, and lists them when opened', () => {
+    renderOpen(
       seriesTableRow({
         series: seriesActionsRow({
           slots: [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }],
@@ -182,43 +254,30 @@ describe('EventCard — a series', () => {
         }),
       }),
     )
-    const days = screen.getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
-    expect(days.parentElement).toHaveTextContent(/^Habit · Mon, Wed, Fri$/)
-    const pieces = [...days.parentElement!.parentElement!.querySelectorAll('li')].map(
-      (item) => item.textContent,
-    )
+    const all = '7:00 AM · 30m · 6:00 PM · 45m (Mon) · 1 variant · ends 8/1/2026'
+    expect(line()).toHaveTextContent(`Mon, Wed, Fri · ${all}`)
+    expect(within(line()).getByTitle(`Mon, Wed, Fri · ${all}`)).toBeInTheDocument()
+    const pieces = [...card().querySelectorAll('li')].map((item) => item.textContent)
     expect(pieces).toEqual(['7:00 AM · 30m', '6:00 PM · 45m (Mon)', '1 variant', 'ends 8/1/2026'])
   })
 
   it('keeps a series with one time and no variants on one line, with no list', () => {
-    renderCard(seriesTableRow())
+    renderOpen(seriesTableRow())
     expect(card().querySelectorAll('li')).toHaveLength(0)
-  })
-
-  it('types an untracked series "Repeating", not "Habit"', () => {
-    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
-    expect(card()).toHaveTextContent(/Repeating · /)
-    expect(card()).not.toHaveTextContent(/Habit/)
-  })
-
-  it('types a tracked series "Habit", not "Repeating"', () => {
-    renderCard(seriesTableRow())
-    expect(card()).toHaveTextContent(/Habit · /)
-    expect(card()).not.toHaveTextContent(/Repeating/)
   })
 
   it('says "Every weekday" for a Monday-to-Friday series', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ weekdays: [1, 2, 3, 4, 5] }) }))
-    expect(card()).toHaveTextContent('Habit · Every weekday')
+    expect(card()).toHaveTextContent('Every weekday')
   })
 
   it('says "Every day" for a daily series', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ freq: 'daily', weekdays: null }) }))
-    expect(card()).toHaveTextContent('Habit · Every day')
+    expect(card()).toHaveTextContent('Every day')
   })
 
-  it('names the goal the series works toward in its meta lines, linked to the goal', () => {
-    renderCard(seriesTableRow({ goals: [{ id: 'goal-1', title: 'Run a marathon' }] }))
+  it('names the goal the series works toward when opened, linked to the goal', () => {
+    renderOpen(seriesTableRow({ goals: [{ id: 'goal-1', title: 'Run a marathon' }] }))
     expect(card()).toHaveTextContent(/for: Run a marathon/)
     expect(within(card()).getByRole('link', { name: 'Run a marathon' })).toHaveAttribute(
       'href',
@@ -227,7 +286,7 @@ describe('EventCard — a series', () => {
   })
 
   it('shows no "for:" line for a series linked to no goal', () => {
-    renderCard(seriesTableRow({ goals: [] }))
+    renderOpen(seriesTableRow({ goals: [] }))
     expect(card()).not.toHaveTextContent('for:')
   })
 
@@ -235,7 +294,7 @@ describe('EventCard — a series', () => {
     { usesGear: true, name: 'says where added gear goes on an undo of a series that uses gear' },
     { usesGear: false, name: 'leaves gear out of the undo of a series that does not use it' },
   ])('$name', async ({ usesGear }) => {
-    renderCard(
+    renderOpen(
       seriesTableRow({
         series: seriesActionsRow({ title: 'Gym', usesGear }),
         undoMergeId: 'merge-1',
@@ -248,23 +307,23 @@ describe('EventCard — a series', () => {
   })
 
   it('offers "Undo merge" on a series whose merge can still be undone, and on no other', () => {
-    renderCard(
+    renderOpen(
       seriesTableRow({ series: seriesActionsRow({ title: 'Gym' }), undoMergeId: 'merge-1' }),
     )
     expect(within(card()).getByRole('button', { name: 'Undo merge, Gym' })).toBeInTheDocument()
     cleanup()
-    renderCard(seriesTableRow({ undoMergeId: null }))
+    renderOpen(seriesTableRow({ undoMergeId: null }))
     expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
   })
 
   it('says why "Undo merge" is gone once a change closed it, and says nothing otherwise', () => {
-    renderCard(seriesTableRow({ undoClosed: true }))
+    renderOpen(seriesTableRow({ undoClosed: true }))
     expect(card()).toHaveTextContent(
       'This merge can no longer be undone: the series was changed since.',
     )
     expect(within(card()).queryByRole('button', { name: /Undo merge/ })).toBeNull()
     cleanup()
-    renderCard(seriesTableRow())
+    renderOpen(seriesTableRow())
     expect(card()).not.toHaveTextContent('Undo merge')
   })
 
@@ -274,9 +333,13 @@ describe('EventCard — a series', () => {
     expect(within(card()).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
   })
 
-  it("shows a tracked series' fit, a named progress bar and its streak", () => {
+  it("says a tracked series' week on the line, with its bar and streak when opened", () => {
     renderCard(seriesTableRow({ completedThisWeek: 2, streak: 4 }))
-    expect(card()).toHaveTextContent('2 of 3')
+    const tracking = card().querySelector('[data-part="tracking"]')!
+    expect(tracking).toHaveTextContent('2 of 3 this week')
+    expect(within(card()).queryByRole('progressbar')).toBeNull()
+    cleanup()
+    renderOpen(seriesTableRow({ completedThisWeek: 2, streak: 4 }))
     expect(
       within(card()).getByRole('progressbar', { name: 'Morning run: 2 of 3 sessions this week' }),
     ).toBeInTheDocument()
@@ -284,43 +347,37 @@ describe('EventCard — a series', () => {
   })
 
   it('counts sessions with no bar when there is no weekly target', () => {
-    renderCard(seriesTableRow({ series: seriesActionsRow({ weeklyTarget: null }) }))
+    renderOpen(seriesTableRow({ series: seriesActionsRow({ weeklyTarget: null }) }))
     expect(card()).toHaveTextContent('2 done')
     expect(card()).not.toHaveTextContent('2 of')
     expect(within(card()).queryByRole('progressbar')).toBeNull()
   })
 
   it('says one week in the singular', () => {
-    renderCard(seriesTableRow({ streak: 1 }))
+    renderOpen(seriesTableRow({ streak: 1 }))
     expect(card()).toHaveTextContent('1-week streak')
   })
 
   it('reads "No streak yet" before the first week is met', () => {
-    renderCard(seriesTableRow({ streak: 0 }))
+    renderOpen(seriesTableRow({ streak: 0 }))
     expect(card()).toHaveTextContent('No streak yet')
     expect(card()).not.toHaveTextContent('0-week')
   })
 
-  it('shows "Not tracked" and no progress for an untracked series', () => {
-    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
-    expect(card()).toHaveTextContent('Not tracked')
+  it('leaves the switch to say a series is untracked: no progress, no words', () => {
+    renderOpen(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+    expect(card()).not.toHaveTextContent('Not tracked')
+    expect(card().querySelector('[data-part="tracking"]')).toHaveTextContent(/^$/)
     expect(within(card()).queryByRole('progressbar')).toBeNull()
     expect(screen.getByRole('switch', { name: 'Track Morning run' })).not.toBeChecked()
   })
 
-  it('labels the switch "Track" on screen, inside its accessible name and a 44px target', () => {
+  it('names the switch for its series, in a 44px target with no visible word', () => {
     renderCard(seriesTableRow())
     const target = screen.getByRole('switch', { name: 'Track Morning run' }).closest('label')
-    expect(target).toHaveClass('min-h-11')
-    expect(target).toHaveTextContent(/^Track Morning runTrack$/)
-  })
-
-  it('keeps the switch in its own auto column beside a shrinking title, so a phone never clips it', () => {
-    renderCard(seriesTableRow())
-    expect(card()).toHaveClass('grid-cols-[minmax(0,1fr)_auto]')
-    const part = card().querySelector('[data-part="switch"]')!
-    expect(part).toHaveClass('col-start-2', 'row-start-1')
-    expect(card().querySelector('[data-part="title"]')).toHaveClass('min-w-0')
+    expect(target).toHaveClass('min-h-11', 'min-w-11')
+    expect(within(target!).getByText('Track Morning run')).toHaveClass('sr-only')
+    expect(within(target!).queryByText('Track', { exact: true })).toBeNull()
   })
 
   it('tracks a series through updateSeries, flipping the switch and the progress at once', async () => {
@@ -412,9 +469,9 @@ describe('EventCard — a one-off event', () => {
   it('heads the card with the title and says its type and time', () => {
     renderCard(eventTableRow())
     expect(within(card()).getByRole('heading', { name: 'Dentist' })).toBeInTheDocument()
-    expect(card()).toHaveTextContent('One-off')
-    expect(card()).toHaveTextContent(/Dec 9/)
-    expect(card()).toHaveTextContent('Not tracked')
+    expect(line()).toHaveTextContent('One-off')
+    expect(line()).toHaveTextContent(/Dec 9/)
+    expect(card()).not.toHaveTextContent('Not tracked')
   })
 
   it('says when an event has no time, and badges a completed, fixed one', () => {
@@ -544,27 +601,29 @@ describe('EventCard — one entry at every width (#802)', () => {
   })
 
   it('fills the progress track with a step that shows on a card in both themes', () => {
-    renderCard(seriesTableRow())
+    renderOpen(seriesTableRow())
     expect(screen.getByRole('progressbar')).toHaveClass('bg-border')
   })
 
   it.each([
     ['a series', seriesTableRow()],
     ['a one-off', eventTableRow()],
-  ])('lays %s out as one row from lg: title, timing, progress, switch, actions', (_, row) => {
+  ])('lays %s out as one line from xl: title, timing, progress, switch, actions', (_, row) => {
     renderCard(row)
-    expect(card()).toHaveClass('grid', 'lg:items-center')
+    expect(card()).toHaveClass('grid', 'items-center', 'xl:py-0')
     const title = within(card()).getByRole('heading').closest('[data-part]')
     const timing = card().querySelector('[data-part="meta"]')
     const progress = card().querySelector('[data-part="tracking"]')
     const toggle = screen.getByRole('switch').closest('[data-part]')
     const actions = card().querySelector('[data-part="actions"]')
-    expect(title).toHaveClass('lg:col-start-1', 'lg:row-start-1')
-    expect(timing).toHaveClass('lg:col-start-2', 'lg:row-start-1')
-    expect(progress).toHaveClass('lg:col-start-3', 'lg:row-start-1')
-    expect(toggle).toHaveClass('lg:col-start-4', 'lg:row-start-1')
+    expect(title).toHaveClass('xl:col-start-2', 'row-start-1')
+    expect(timing).toHaveClass('xl:col-start-3', 'xl:row-start-1')
+    expect(progress).toHaveClass('xl:col-start-4', 'xl:row-start-1')
+    expect(toggle).toHaveClass('xl:col-start-5', 'row-start-1')
     // A fixed actions column, so two and three buttons line up across rows.
-    expect(actions).toHaveClass('lg:col-start-5', 'lg:row-start-1', 'lg:w-44')
+    expect(actions).toHaveClass('xl:col-start-6', 'xl:row-start-1', 'xl:w-44')
+    // Below xl the timing and progress share the second line, under the name.
+    expect(timing!.parentElement).toHaveClass('row-start-2', 'xl:contents')
   })
 })
 
@@ -572,11 +631,11 @@ describe('EventCard — fitting a phone', () => {
   it.each([
     ['a series', seriesTableRow()],
     ['a one-off', eventTableRow({ tracked: true })],
-  ])('sizes %s in rem tokens, never fixed px, and lets the title wrap', (_, row) => {
+  ])('sizes %s in rem tokens, never fixed px, and cuts a long title', (_, row) => {
     const { container } = renderCard(row)
     expect(container.innerHTML).not.toMatch(/\[\d+px\]/)
     const title = within(card()).getByRole('heading')
-    expect(title).toHaveClass('min-w-0', 'wrap-anywhere')
+    expect(title).toHaveClass('min-w-0', 'truncate')
   })
 
   it('keeps the switch and every action from shrinking off the card', () => {
@@ -592,7 +651,7 @@ describe('EventCard — fitting a phone', () => {
     ['a series', seriesTableRow()],
     ['a one-off', eventTableRow({ tracked: true })],
   ])('has no axe violations for %s', async (_, row) => {
-    const { container } = renderCard(row)
+    const { container } = renderOpen(row)
     expect(await axe(container)).toHaveNoViolations()
   })
 })
@@ -631,8 +690,8 @@ describe('EventCard — times in the viewer zone', () => {
     const server = serverHtml(eventTableRow())
     process.env.TZ = 'Asia/Kolkata'
     const client = clientText(eventTableRow())
-    expect(server).toContain('One-off · Dec 10, 12:00 AM')
-    expect(client).toContain('One-off · Dec 10, 12:00 AM')
+    expect(server).toContain('Dec 10, 12:00 AM')
+    expect(client).toContain('Dec 10, 12:00 AM')
   })
 
   it("prints a series' next start in the viewer zone on the server and the client alike", () => {
@@ -641,8 +700,8 @@ describe('EventCard — times in the viewer zone', () => {
     const server = serverHtml(seriesTableRow())
     process.env.TZ = 'Asia/Kolkata'
     const client = clientText(seriesTableRow())
-    expect(server).toContain('Next Dec 9, 4:00 PM')
-    expect(client).toContain('Next Dec 9, 4:00 PM')
+    expect(server).toContain('Next Wed 4:00 PM')
+    expect(client).toContain('Next Wed 4:00 PM')
   })
 
   it('prints 24-hour times in the viewer zone too', () => {
@@ -651,7 +710,7 @@ describe('EventCard — times in the viewer zone', () => {
         <EventCard row={eventTableRow()} use24h shareDetailsByDefault timeZone={TOKYO} />
       </ul>,
     )
-    expect(card()).toHaveTextContent('One-off · Dec 10, 00:00')
+    expect(card()).toHaveTextContent('Dec 10, 00:00')
   })
 
   it('names the year of a start in another year, as the viewer’s zone counts it', () => {
@@ -667,10 +726,10 @@ describe('EventCard — times in the viewer zone', () => {
       </ul>
     )
     const { rerender } = render(row('2026-12-31T15:00:00.000Z'))
-    expect(card()).toHaveTextContent('One-off · Jan 1, 2027, 00:00')
+    expect(card()).toHaveTextContent('Jan 1, 2027, 00:00')
     rerender(row('2026-12-31T14:59:00.000Z'))
-    expect(card()).toHaveTextContent('One-off · Dec 31, 23:59')
+    expect(card()).toHaveTextContent('Dec 31, 23:59')
     rerender(row('2025-03-05T04:30:00.000Z'))
-    expect(card()).toHaveTextContent('One-off · Mar 5, 2025, 13:30')
+    expect(card()).toHaveTextContent('Mar 5, 2025, 13:30')
   })
 })

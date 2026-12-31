@@ -17,13 +17,13 @@ export default function EventsLoading(): React.JSX.Element {
             <Skeleton data-skeleton="merge" className="h-11 w-36" />
             <Skeleton className="h-9 w-28" />
           </div>
-          {/* Toolbar: search, then the Type, Tracking and Sort filters (a grid on phones). */}
+          {/* Toolbar: search and Sort, then the Type and Tracking filters (their own line on phones). */}
           <div data-skeleton="toolbar" className="flex flex-wrap items-center gap-2">
-            <Skeleton className="h-11 w-full sm:w-auto sm:flex-1" />
+            <Skeleton className="h-11 min-w-0 flex-1" />
+            <Skeleton className="h-11 w-32 flex-none" />
             <div data-skeleton="filters" className="grid w-full grid-cols-2 gap-2 sm:contents">
               <Skeleton className="h-11 sm:w-36" />
               <Skeleton className="h-11 sm:w-40" />
-              <Skeleton className="col-span-2 h-11 sm:w-32" />
             </div>
           </div>
           {/* The groups: a 44px heading toggle over entries laid out like the entry card. */}
@@ -39,22 +39,23 @@ export default function EventsLoading(): React.JSX.Element {
                   <Skeleton className="size-4 rounded-sm" />
                   <Skeleton className="h-4 w-24" />
                 </div>
-                {/* Its own parent, so `first:pt-0` meets the first entry as in the list. */}
                 <div>
                   {ENTRY_KEYS.map((entry) => (
                     <div
                       key={entry}
                       data-skeleton="entry"
-                      className="border-border grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-b py-3 first:pt-0 last:border-b-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem_auto_auto] lg:gap-x-4"
+                      className="border-border grid grid-cols-[2.75rem_minmax(0,1fr)_auto_2.75rem] items-center gap-x-2 border-b py-1 last:border-b-0 xl:grid-cols-[2.75rem_minmax(0,2fr)_minmax(0,3fr)_3.5rem_2.75rem_11rem] xl:py-0"
                     >
-                      <div className="flex min-h-11 min-w-0 items-center gap-2">
+                      <Skeleton className="col-start-1 row-start-1 size-4 justify-self-center rounded-sm" />
+                      <div className="col-span-2 col-start-2 row-start-1 flex min-h-11 min-w-0 items-center gap-2 xl:col-span-1">
                         <Skeleton className="size-3 shrink-0 rounded-full" />
                         <Skeleton className="h-4 flex-1" />
                       </div>
-                      <Skeleton className="h-6 w-11 rounded-full lg:col-start-4 lg:row-start-1" />
-                      <Skeleton className="col-span-2 h-4 w-3/4 lg:col-span-1 lg:col-start-2 lg:row-start-1" />
-                      <Skeleton className="h-2 w-full max-w-48 lg:col-start-3 lg:row-start-1" />
-                      <Skeleton className="h-8 w-24 lg:col-start-5 lg:row-start-1" />
+                      <div className="col-span-2 col-start-1 row-start-2 flex min-h-11 items-center xl:col-span-1 xl:col-start-3 xl:row-start-1">
+                        <Skeleton className="h-4 w-3/4" />
+                      </div>
+                      <Skeleton className="col-start-4 row-start-1 h-6 w-11 rounded-full xl:col-start-5" />
+                      <Skeleton className="col-span-2 col-start-3 row-start-2 h-8 w-20 justify-self-end xl:col-span-1 xl:col-start-6 xl:row-start-1" />
                     </div>
                   ))}
                 </div>

@@ -49,6 +49,18 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Sort: Date')
   })
 
+  // Sort sits with the search, so on a phone the two share a line.
+  it('orders its controls search, Sort, Type, Tracking', () => {
+    render(<EventsToolbar view={view()} />)
+    const controls = [search(), ...screen.getAllByRole('combobox')]
+    expect(controls.map((control) => control.getAttribute('aria-label'))).toEqual([
+      'Search events',
+      'Sort',
+      'Type',
+      'Tracking',
+    ])
+  })
+
   it('keeps a change still on its way when another is made', async () => {
     const user = userEvent.setup()
     render(<EventsToolbar view={view()} />)
@@ -226,13 +238,6 @@ describe('EventsToolbar', () => {
     })
   })
 
-  it('puts Type first, before Tracking and Sort', () => {
-    render(<EventsToolbar view={view()} />)
-    expect(
-      screen.getAllByRole('combobox').map((control) => control.getAttribute('aria-label')),
-    ).toEqual(['Type', 'Tracking', 'Sort'])
-  })
-
   it('gives every control a 44px height', () => {
     render(<EventsToolbar view={view()} />)
     expect(search()).toHaveClass('h-11')
@@ -241,19 +246,22 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('h-11')
   })
 
-  it('wraps on phones: the search takes its own row, the filters a two-column grid', () => {
+  it('wraps on phones: search and Sort on one line, the two filters in a grid under it', () => {
     render(<EventsToolbar view={view()} />)
-    expect(search().parentElement).toHaveClass('flex', 'flex-wrap')
-    expect(search()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
+    const toolbar = search().parentElement
+    expect(toolbar).toHaveClass('flex', 'flex-wrap')
+    expect(search()).toHaveClass('min-w-0', 'flex-1')
+    const sort = screen.getByRole('combobox', { name: 'Sort' })
+    expect(sort.parentElement).toBe(toolbar)
+    expect(sort).toHaveClass('w-32', 'flex-none')
     const grid = screen.getByRole('combobox', { name: 'Type' }).parentElement
     // From sm the wrapper drops out of layout: the filters join the search's row.
     expect(grid).toHaveClass('grid', 'w-full', 'grid-cols-2', 'gap-2', 'sm:contents')
-    for (const name of ['Type', 'Tracking', 'Sort']) {
+    for (const name of ['Type', 'Tracking']) {
       const filter = screen.getByRole('combobox', { name })
       expect(filter.parentElement).toBe(grid)
       expect(filter).toHaveClass('sm:flex-none')
     }
-    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('col-span-2')
   })
 
   it('has no axe violations', async () => {

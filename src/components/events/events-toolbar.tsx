@@ -109,9 +109,25 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
         placeholder="Search events"
         value={text}
         onChange={(event) => setText(event.target.value)}
-        className={`${CONTROL_HEIGHT_CLASS} w-full sm:w-auto sm:flex-1`}
+        className={`${CONTROL_HEIGHT_CLASS} w-auto min-w-0 flex-1`}
       />
-      {/* Phones: a two-column grid, so every value reads in full. From sm it drops out of layout. */}
+      <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
+        <SelectTrigger aria-label="Sort" className={`${CONTROL_HEIGHT_CLASS} w-32 flex-none`}>
+          {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
+          <span>
+            <span className="text-muted-foreground">{'Sort: '}</span>
+            <SelectValue />
+          </span>
+        </SelectTrigger>
+        <SelectContent>
+          {SORT_OPTIONS.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {/* Phones: the two filters take a line of their own, so every value reads in full. */}
       <div className="grid w-full grid-cols-2 gap-2 sm:contents">
         <Select
           value={view.type}
@@ -143,25 +159,6 @@ export function EventsToolbar({ view }: EventsToolbarProps): React.JSX.Element {
           </SelectTrigger>
           <SelectContent>
             {TRACKING_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={view.sort} onValueChange={(sort) => navigate({ sort: sort as EventSort })}>
-          <SelectTrigger
-            aria-label="Sort"
-            className={`${CONTROL_HEIGHT_CLASS} col-span-2 sm:w-32 sm:flex-none`}
-          >
-            {/* One span, so the trigger's line clamp and spacing treat it as the value. */}
-            <span>
-              <span className="text-muted-foreground">{'Sort: '}</span>
-              <SelectValue />
-            </span>
-          </SelectTrigger>
-          <SelectContent>
-            {SORT_OPTIONS.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
