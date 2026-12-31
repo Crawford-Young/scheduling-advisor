@@ -36,6 +36,7 @@ export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'showLifeBalance',
   'proposeAction',
   'proposeChanges',
+  'proposeSeriesChanges',
   'proposeEvent',
   'proposeHabit',
   'proposeMeasureEntry',

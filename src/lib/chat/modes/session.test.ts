@@ -31,7 +31,7 @@ describe('the ordinary chat, beside the session mode', () => {
       }),
     )
     expect(sha256(JSON.stringify(definitions))).toBe(
-      '6ea5f20a6991ee3cffdcf0fe38c909b5a498a86784b292e5c7f788360d160099',
+      '67d5315cd0aa98904e88ba814d9739feb4692115990ac94e7f2ef48338e667a6',
     )
   })
 

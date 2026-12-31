@@ -7,6 +7,8 @@ import {
   type ConfirmChatActionResult,
   type ConfirmChatActionsResult,
 } from '@/server/chat-action-writes'
+import { confirmSeriesChanges } from '@/server/chat-series-changes'
+import type { ConfirmSeriesChangesResult } from '@/lib/chat/series-change'
 
 // Confirm on Cy's action card (cybond-specs#52, docs/agents/chat.md). Every
 // export here is a client-callable POST: identity comes only from auth()
@@ -36,4 +38,13 @@ export async function confirmProposedActions(
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
   return confirmChatActions(session.user.id, items)
+}
+
+/** Confirm on one or several of Cy's series cards, as the signed-in user. */
+export async function confirmProposedSeriesChanges(
+  items: unknown,
+): Promise<ConfirmSeriesChangesResult | ChatActionUnauthorized> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  return confirmSeriesChanges(session.user.id, items)
 }

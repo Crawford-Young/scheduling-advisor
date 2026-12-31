@@ -9,10 +9,16 @@ vi.mock('@/server/chat-action-writes', () => ({
   confirmChatAction: vi.fn(),
   confirmChatActions: vi.fn(),
 }))
+vi.mock('@/server/chat-series-changes', () => ({ confirmSeriesChanges: vi.fn() }))
 
 import { auth } from '@/auth'
 import { confirmChatAction, confirmChatActions } from '@/server/chat-action-writes'
-import { confirmProposedAction, confirmProposedActions } from '@/server/actions/chat-action'
+import { confirmSeriesChanges } from '@/server/chat-series-changes'
+import {
+  confirmProposedAction,
+  confirmProposedActions,
+  confirmProposedSeriesChanges,
+} from '@/server/actions/chat-action'
 
 const INPUT = {
   entityId: '0b6f2a4e-1c3d-4e5f-8a7b-9c0d1e2f3a4b',
@@ -82,5 +88,24 @@ describe('confirmProposedActions (Confirm all)', () => {
     await expect(confirmProposedActions(BATCH)).resolves.toEqual({
       results: [{ done: true }, { refused: 'fixed' }],
     })
+  })
+})
+
+describe('confirmProposedSeriesChanges', () => {
+  const CARDS = [{ seriesId: INPUT.entityId, version: INPUT.version, userId: 'u2' }]
+
+  it("confirms the cards as the session's user, never one an item names", async () => {
+    mockAuth.mockResolvedValue({ user: { id: 'u1' } })
+    vi.mocked(confirmSeriesChanges).mockResolvedValue({ results: [{ refused: 'changed' }] })
+    await expect(confirmProposedSeriesChanges(CARDS)).resolves.toEqual({
+      results: [{ refused: 'changed' }],
+    })
+    expect(confirmSeriesChanges).toHaveBeenCalledExactlyOnceWith('u1', CARDS)
+  })
+
+  it.each([[null], [{ user: {} }]])('refuses the session %j before any read', async (session) => {
+    mockAuth.mockResolvedValue(session)
+    await expect(confirmProposedSeriesChanges(CARDS)).resolves.toEqual({ error: 'Unauthorized' })
+    expect(confirmSeriesChanges).not.toHaveBeenCalled()
   })
 })
