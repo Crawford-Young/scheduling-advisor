@@ -3203,6 +3203,17 @@ describe('CalendarClient — Add menu Event', () => {
     expect(region).toHaveTextContent(/^Event saved\.$/)
   })
 
+  it('stops saying saved once the selection toolbar has changed events', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const region = document.querySelector('[data-saved-announcer]')!
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(region.textContent).toBe('Event saved.'))
+
+    act(() => toolbar.props!.onChanged())
+    expect(region.textContent).toBe('')
+  })
+
   it.each(['trigger-move', 'trigger-delete'])(
     'stops saying saved once a later save starts (%s)',
     async (trigger) => {

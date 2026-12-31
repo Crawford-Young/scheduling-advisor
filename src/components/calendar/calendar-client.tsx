@@ -1969,7 +1969,10 @@ export function CalendarClient({
               <SelectionToolbar
                 ctx={ctx}
                 confirmFixed={fixed.confirm}
-                onChanged={refreshAndResync}
+                onChanged={() => {
+                  announceSaved('')
+                  refreshAndResync()
+                }}
                 ownDays={ownDays}
               />
             )}
