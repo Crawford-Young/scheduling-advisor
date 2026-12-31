@@ -9,7 +9,7 @@ import type {
   CreateChatRequest,
   CreateChatResponse,
 } from '@/lib/api-v1/contract'
-import { idSchema } from '@/lib/api-v1/contract'
+import { chatPathIdSchema } from '@/lib/api-v1/contract'
 import { isHiddenSignal, userBubbleText } from '@/lib/chat/card-signal'
 import { CUT_OFF_NOTE, CUT_OFF_ROLE } from '@/lib/chat/cut-off'
 import { savedCardLines } from '@/lib/chat/saved-card-lines'
@@ -117,7 +117,7 @@ function shownMessages(stored: readonly ConversationMessage[]): ApiChatMessage[]
 }
 
 export async function getAppChatFor(userId: string, chatId: unknown): Promise<ReadResult<ApiChat>> {
-  const id = idSchema.safeParse(chatId)
+  const id = chatPathIdSchema.safeParse(chatId)
   if (!id.success) return { error: NOT_FOUND }
 
   return guarded<ApiChat>('getAppChatFor', userId, async () => {

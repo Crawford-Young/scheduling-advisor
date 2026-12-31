@@ -37,6 +37,7 @@ import { asc, eq } from 'drizzle-orm'
 import { POST } from '@/app/api/v1/chats/[chatId]/cards/confirm/route'
 import { db } from '@/db'
 import {
+  calendarPrefs,
   conversations,
   events,
   eventSeries,
@@ -51,6 +52,7 @@ import { denyLine } from '@/lib/chat/card-signal'
 import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { cardsFromTool, type NewChatCard } from '@/server/api-v1/chat-cards'
+import { withOverlapNote } from '@/server/api-v1/chat-overlaps'
 import { eventVersion, readChatTarget } from '@/server/chat-action-writes'
 import { resetDatabase } from '../e2e/support/database'
 import { seedTokenClients, tokenFor } from './support/app-token'
@@ -318,6 +320,46 @@ describe('a habit', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id: card.id, userId: OWNER, tracked: true })
   })
+
+  it.each([
+    ['on, and turned off since', true, {}, false],
+    ['off, and turned on since', false, {}, false],
+    ['off, with its details asked to be shared', false, { shared: true }, true],
+  ])('proposed with sharing %s', async (_, on, block, shared) => {
+    const built = buildHabitProposal(
+      {
+        title: 'Swim',
+        date: '2031-03-24',
+        sessions: [{ day: 'Mon', start: '18:00', minutes: 30 }],
+        details: [{ kind: 'note', text: 'Bring a towel', ...block }],
+      },
+      on,
+    )
+    if (!built.ok) throw new Error(built.error)
+    await db.insert(calendarPrefs).values({ userId: OWNER, shareDetailsByDefault: !on })
+    expect(await confirm(sent('proposeHabit', built.proposal))).toEqual(['done'])
+    const [row] = await db.select({ details: eventSeries.details }).from(eventSeries)
+    expect(row?.details).toMatchObject([{ text: 'Bring a towel', shared }])
+  })
+})
+
+describe('the warning of a card to add', () => {
+  it('names the fixed events of its person alone', async () => {
+    const clock = { now: new Date(), use24h: true }
+    const [card] = cardsFromTool({
+      toolName: 'proposeEvent',
+      output: EVENT,
+      timeZone: ZONE,
+      clock,
+    }) as [NewChatCard]
+    await newEvent(OTHER, true)
+    await newEvent(OWNER)
+    expect((await withOverlapNote(OWNER, card)).notes).toEqual([])
+    await newEvent(OWNER, true)
+    expect((await withOverlapNote(OWNER, card)).notes).toEqual([
+      'This overlaps a fixed event: Row.',
+    ])
+  })
 })
 
 describe('a measure entry', () => {
@@ -382,13 +424,24 @@ describe('the chat', () => {
     expect(await lines(theirs)).toEqual([])
   })
 
-  it('that already declined a card saves nothing for it', async () => {
+  it('and the card are the same ones with their ids in upper case', async () => {
+    const card = sent('proposeEvent', EVENT)
+    const loud = { ...card, id: card.id.toUpperCase() }
+    const res = await post([loud], chatId.toUpperCase())
+    expect(await res.json()).toEqual({ results: [{ id: card.id, outcome: 'done' }] })
+    expect(await confirm(card)).toEqual(['done'])
+    expect(await lines()).toHaveLength(1)
+  })
+
+  it('that already declined a card saves nothing for it, in either case of its id', async () => {
     const card = sent('proposeEvent', EVENT)
     const content = denyLine('Row', '')
     await db
       .insert(messages)
       .values({ conversationId: chatId, role: 'user', content, clientMessageId: card.id })
     expect(await confirm(card)).toEqual(['declined'])
+    const loud = await post([{ ...card, id: card.id.toUpperCase() }])
+    expect(await loud.json()).toEqual({ results: [{ id: card.id, outcome: 'declined' }] })
     expect(await db.select().from(events)).toEqual([])
   })
 })

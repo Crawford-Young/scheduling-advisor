@@ -1,9 +1,9 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm'
-import { z } from 'zod'
 import { db } from '@/db'
 import { conversations, eventSeries, measureEntries, measures, messages } from '@/db/schema'
 import {
   API_ROUTES,
+  chatPathIdSchema,
   type AnsweredChatCard,
   type ApiCardOutcome,
   type ApiErrorCode,
@@ -41,6 +41,7 @@ import { acquireChatTurnLock, getChatTurnInFlight } from '@/server/chat-turn-loc
 import { createEventFor } from '@/server/core/events'
 import { logMeasureEntryFor, MEASURE_NOT_FOUND } from '@/server/core/measure-entries'
 import { createSeriesFor } from '@/server/core/series'
+import { withSettingNow } from '@/server/details-setting'
 import { storeUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiryForUser } from '@/server/queries/conversation-expiry'
 import { sessionLinkOf } from '@/server/session-walk'
@@ -83,7 +84,8 @@ async function saveSeries(userId: string, { input, summary }: Write<'series'>): 
     .where(and(eq(eventSeries.id, input.id), eq(eventSeries.userId, userId)))
     .limit(1)
   if (own !== undefined) return { outcome: 'done', summary }
-  return created(await createSeriesFor(userId, input), summary)
+  // As the website's `createSeries`: the sharing setting as it is now, not as Cy proposed under.
+  return created(await createSeriesFor(userId, await withSettingNow(userId, input)), summary)
 }
 
 async function saveEntry(
@@ -312,11 +314,13 @@ type ConfirmAnswer =
 /** Saves `cards` in `userId`'s own chat and says what became of each. */
 export async function confirmChatCardsFor(
   userId: string,
-  chatId: string,
+  sentChatId: string,
   cards: readonly AnsweredChatCard[],
 ): Promise<ConfirmAnswer> {
   // A chat that is not there, not the caller's, or deleted: one answer, so none tells of another.
-  if (!z.guid().safeParse(chatId).success) return { refusal: 'not_found' }
+  const parsed = chatPathIdSchema.safeParse(sentChatId)
+  if (!parsed.success) return { refusal: 'not_found' }
+  const chatId = parsed.data
   const [chat] = await db
     .select({ sessionEventId: sessionLinkOf(chatId) })
     .from(conversations)

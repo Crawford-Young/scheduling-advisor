@@ -162,6 +162,37 @@ describe('getAppChatFor', () => {
     ])
   })
 
+  it('shows a card whose saved words differ in those, and a declined one as it was proposed', async () => {
+    getConversationMessages.mockResolvedValue([
+      {
+        id: messageId(1),
+        role: 'assistant',
+        content: proposedLine('Log 5 km for Run on 2027-01-04'),
+      },
+      {
+        id: messageId(2),
+        role: 'user',
+        content: confirmedLine('Logged 5 km for Run on 2027-01-04'),
+      },
+      { id: messageId(3), role: 'assistant', content: proposedLine('Swim') },
+      { id: messageId(4), role: 'user', content: denyLine('Swim', '') },
+    ])
+
+    const answer = await getAppChatFor(USER, CHAT_ID)
+
+    expect('data' in answer && answer.data.messages.map(({ text }) => text)).toEqual([
+      'Logged 5 km for Run on 2027-01-04',
+      'Proposed: Swim',
+      'Declined: Swim',
+    ])
+  })
+
+  it('looks an id up in lower case, however it is written', async () => {
+    await getAppChatFor(USER, CHAT_ID.toUpperCase())
+
+    expect(readReplyPending).toHaveBeenCalledExactlyOnceWith(USER, CHAT_ID)
+  })
+
   it('cannot be sent to when it is the walk-through of a session', async () => {
     found([{ ...ROW, walk: true }])
 

@@ -15,6 +15,7 @@ const m = vi.hoisted(() => ({
   store: vi.fn(),
   bump: vi.fn(),
   logError: vi.fn(),
+  defaults: vi.fn(),
 }))
 
 vi.mock('@/db', () => {
@@ -51,6 +52,10 @@ vi.mock('@/server/chat-turn-lock', () => ({
 }))
 vi.mock('@/server/core/events', () => ({ createEventFor: m.createEvent }))
 vi.mock('@/server/core/series', () => ({ createSeriesFor: m.createSeries }))
+vi.mock('@/server/sharing-defaults', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/server/sharing-defaults')>()),
+  getSharingDefaults: m.defaults,
+}))
 vi.mock('@/server/core/measure-entries', () => ({
   logMeasureEntryFor: m.logEntry,
   MEASURE_NOT_FOUND: 'Measure not found',
@@ -61,6 +66,7 @@ vi.mock('@/server/session-walk', () => ({ sessionLinkOf: () => 'link' }))
 
 import { NOTHING_SAVED } from '@/lib/refusals'
 import type { AnsweredChatCard } from '@/lib/api-v1/contract'
+import { buildHabitProposal } from '@/lib/chat/habit-proposal'
 import { confirmChatCards, confirmChatCardsFor } from './chat-confirm'
 
 const CHAT = '3a000000-0000-4000-8000-00000000003a'
@@ -127,6 +133,13 @@ describe('the chat', () => {
     expect(await saved.json()).toEqual({ results: [{ id: CARD, outcome: 'done' }] })
     const refused = await confirmChatCards(ask(), CHAT)
     expect(await refused.json()).toEqual({ refusal: 'not_found' })
+  })
+
+  it('is found, locked and recorded under one id, however its letters are written', async () => {
+    m.reads = [[HERE], []]
+    await confirmChatCardsFor('u1', CHAT.toUpperCase(), [ADD])
+    expect(m.lock).toHaveBeenCalledWith('u1', CHAT)
+    expect(m.store).toHaveBeenCalledWith(CHAT, expect.any(String), CARD)
   })
 
   it('under no id is not there', async () => {
@@ -218,6 +231,36 @@ describe('a series', () => {
   it('that is there is done without a write', async () => {
     expect(await outcome(repeats, [{ id: CARD }])).toBe('done')
     expect(m.createSeries).not.toHaveBeenCalled()
+  })
+})
+
+describe('a habit with details', () => {
+  const NOTE = { kind: 'note', text: 'Bring a towel' }
+
+  /** What is created for a habit proposed under one setting and confirmed under another. */
+  async function stored(proposedOn: boolean, confirmedOn: boolean, block: object = NOTE) {
+    const sessions = [{ day: 'Mon' as const, start: '18:00', minutes: 30 }]
+    const input = { title: 'Swim', date: '2031-03-24', sessions, details: [{ ...NOTE, ...block }] }
+    const built = buildHabitProposal(input, proposedOn)
+    if (!built.ok) throw new Error(built.error)
+    m.defaults.mockResolvedValue({ visibility: 'friends', shareDetails: confirmedOn })
+    m.createSeries.mockResolvedValue({ data: {} })
+    const proposal = { ...built.proposal, timeZone: 'UTC' }
+    expect(await outcome({ id: CARD, kind: 'habit', proposal }, [])).toBe('done')
+    return m.createSeries.mock.lastCall
+  }
+
+  it('proposed while details were shared is saved unshared once they are not', async () => {
+    const [userId, input] = (await stored(true, false))!
+    expect(userId).toBe('u1')
+    expect(input).toMatchObject({ id: CARD, details: [{ shared: false }] })
+    expect(m.defaults).toHaveBeenCalledWith('u1')
+  })
+
+  it('proposed while they were not stays unshared, and shared when that was asked for', async () => {
+    expect((await stored(false, true))![1]).toMatchObject({ details: [{ shared: false }] })
+    const asked = (await stored(false, false, { shared: true }))![1]
+    expect(asked).toMatchObject({ details: [{ shared: true }] })
   })
 })
 

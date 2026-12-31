@@ -83,15 +83,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     logger.error({ error }, 'logMeasureEntry viewer zone failed')
     return NOT_WRITTEN
   }
-  const logged = await logMeasureEntryFor(caller.userId, parsed.data, { timeZone: zone })
-  if ('error' in logged) return logged
-  // The row is committed: a cache failure must not answer "failed" (Retry would duplicate it).
-  try {
-    revalidatePath('/goals', 'layout')
-  } catch (error) {
-    logger.error({ error }, 'logMeasureEntry revalidate failed')
-  }
-  return logged
+  return logMeasureEntryFor(caller.userId, parsed.data, { timeZone: zone })
 }
 
 /**

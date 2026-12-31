@@ -149,7 +149,8 @@ describe('GET /chats/{chatId}', () => {
       ['assistant', 'Hi.'],
       ['user', 'And Monday?'],
     ])
-    inFlight.mockResolvedValueOnce(id)
+    inFlight.mockResolvedValueOnce(id).mockResolvedValueOnce(id)
+    expect(await (await read(id.toUpperCase())).json()).toMatchObject({ id, replyPending: true })
     expect(await (await read(id)).json()).toMatchObject({
       canSend: true,
       replyPending: true,
@@ -158,6 +159,19 @@ describe('GET /chats/{chatId}', () => {
         { role: 'assistant', text: 'Hi.' },
         { role: 'user', text: 'And Monday?' },
       ],
+    })
+  })
+
+  it('opens a chat past its expiry, which the list leaves out, as the website does', async () => {
+    const id = await chatOf(OWNER, [['user', 'Hello']], {
+      expiresAt: new Date(Date.now() - MS_PER_DAY),
+    })
+    const listed = await (await getChats(request('/chats', token))).json()
+    expect(JSON.stringify(listed)).not.toContain(id)
+    expect(await (await read(id)).json()).toMatchObject({
+      id,
+      canSend: true,
+      messages: [{ role: 'user', text: 'Hello' }],
     })
   })
 

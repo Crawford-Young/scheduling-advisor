@@ -5,7 +5,7 @@ import { Button } from '@/lib/ui'
 import { createSeries } from '@/server/actions/series'
 import { useProposalWhen } from '@/components/chat/clock-setting'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
-import { browserZone, fixedWarning } from '@/components/chat/proposal-series'
+import { browserZone } from '@/components/chat/proposal-series'
 import { useWeekEvents, type DayLookup } from '@/components/chat/use-day-events'
 import { MEDICAL_LINE, ReadOnlyPlan } from '@/components/sessions/read-only-plan'
 import { habitCardSummary } from '@/lib/chat/card-signal'
@@ -14,7 +14,7 @@ import { summarizeDetailBlock } from '@/lib/chat/detail-summary'
 import type { HabitProposal, HabitProposalSession } from '@/lib/chat/habit-proposal'
 import { habitSeriesInput } from '@/lib/chat/habit-series'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
-import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import { fixedWarningOnce, overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { formatWeekdays } from '@/lib/chat/proposal-series'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { findExerciseBlock } from '@/lib/schemas/detail-blocks'
@@ -30,7 +30,7 @@ function weekWarning(sessions: HabitProposal['sessions'], lookup: DayLookup): st
   const met = sessions.flatMap((session) =>
     overlapsFixed(session, lookup.events, localDayRange(session.date)),
   )
-  return fixedWarning([...new Map(met.map((event) => [event.title, event])).values()])
+  return fixedWarningOnce(met)
 }
 
 interface PlanDisclosureProps {

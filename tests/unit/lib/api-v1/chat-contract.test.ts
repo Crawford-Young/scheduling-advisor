@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   API_ROUTES,
+  chatPathIdSchema,
   chatCardSchema,
   chatStreamLineSchema,
   confirmChatCardsRequestSchema,
@@ -84,6 +85,21 @@ describe('confirming cards', () => {
     const card = { id: ID, kind: 'other', proposal: {} }
     expect(accepted([card])).toBe(false)
     expect(declineChatCardRequestSchema.safeParse({ card }).success).toBe(false)
+  })
+})
+
+describe('an id the app made', () => {
+  const SENT = ID.toUpperCase()
+
+  it('is read in lower case, as the database answers it', () => {
+    expect(chatPathIdSchema.parse(SENT)).toBe(ID)
+    expect(confirmChatCardsRequestSchema.parse({ cards: [add(SENT)] }).cards[0]?.id).toBe(ID)
+    expect(declineChatCardRequestSchema.parse({ card: add(SENT) }).card.id).toBe(ID)
+  })
+
+  it('is one card in either case', () => {
+    const cards = [change(ID), change(SENT)]
+    expect(confirmChatCardsRequestSchema.safeParse({ cards }).success).toBe(false)
   })
 })
 

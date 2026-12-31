@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm'
+import { revalidatePath } from 'next/cache'
 import type { z } from 'zod'
 import { db } from '@/db'
 import { measureEntries, measures } from '@/db/schema'
@@ -86,6 +87,12 @@ export async function logMeasureEntryFor(
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry failed')
     return SAVE_FAILED
+  }
+  // The row is committed: a cache failure must not answer "failed" (Retry would duplicate it).
+  try {
+    revalidatePath('/goals', 'layout')
+  } catch (error) {
+    logger.error({ error }, 'logMeasureEntry revalidate failed')
   }
   return { data: { id: savedId } }
 }

@@ -582,6 +582,12 @@ export const CHAT_WAITING_SECONDS = 15
 /** The longest reason a decline takes. */
 export const MAX_DECLINE_REASON_LENGTH = 2000
 
+/** An id as Postgres answers it, so one sent in another case is the same id. */
+const lowerCase = (id: string): string => id.toLowerCase()
+
+/** The `chatId` of a path. */
+export const chatPathIdSchema = z.guid().overwrite(lowerCase)
+
 const chatFields = {
   id: idSchema,
   title: z
@@ -598,7 +604,9 @@ export const chatsSchema = z.object({
   chats: z
     .array(chatListItemSchema)
     .max(MAX_API_CHATS)
-    .describe('The chats that hold a message, the last used first. An empty chat is not listed.'),
+    .describe(
+      'The chats that hold a message, the last used first. An empty or an expired chat is not listed; until it is removed an expired one still opens, and its cards can still be confirmed, by its id.',
+    ),
 })
 export type ApiChats = z.infer<typeof chatsSchema>
 
@@ -624,7 +632,7 @@ export const chatMessageSchema = z.object({
   text: z
     .string()
     .describe(
-      'What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card nobody confirmed, `Confirmed: ` for one that was.',
+      'What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card that was not confirmed, a declined one too. The line of a confirmed card starts with `Confirmed: `, or with `Logged `, `Checked in ` or `Changed the plan of `.',
     ),
 })
 export type ApiChatMessage = z.infer<typeof chatMessageSchema>
@@ -677,6 +685,7 @@ const cardProposalSchema = z
   .describe('For the server only. Keep it as it came and send it back; do not read it.')
 const cardIdSchema = z
   .uuid()
+  .overwrite(lowerCase)
   .describe('The id of the card, made once: a repeat with it changes nothing a second time')
 
 export const chatCardSchema = z.object({
@@ -705,7 +714,9 @@ export const chatCardSchema = z.object({
     ),
   notes: z
     .array(z.string())
-    .describe('What was left out of the changes, to show under this card; mostly empty'),
+    .describe(
+      'What to show under this card, as plain text: what was left out of the changes, or which fixed events the event or habit to add overlaps. Mostly empty.',
+    ),
   proposal: cardProposalSchema.nullable().describe('Null only for `other`'),
 })
 export type ApiChatCard = z.infer<typeof chatCardSchema>

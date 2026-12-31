@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const m = vi.hoisted(() => ({ saved: vi.fn(), onConflict: vi.fn(), values: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/db', () => {
   const limit = async () => [{ dimension: 'free' }]
@@ -12,6 +13,7 @@ vi.mock('@/db', () => {
   }
 })
 
+import { revalidatePath } from 'next/cache'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { ENTRY_SAVE_FAILED } from '@/lib/schemas/goals'
 import { logMeasureEntryFor } from './measure-entries'
@@ -30,7 +32,9 @@ it('saves an entry once under the id asked for, and fails when it is taken', asy
   m.saved.mockResolvedValueOnce([{ id: ID }]).mockResolvedValueOnce([])
   const log = () => logMeasureEntryFor('u1', entry, { timeZone: 'UTC', id: ID })
   expect(await log()).toEqual({ data: { id: ID } })
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/goals', 'layout')
   expect(m.values).toHaveBeenCalledWith(expect.objectContaining({ id: ID, userId: 'u1' }))
   expect(await log()).toEqual({ error: ENTRY_SAVE_FAILED })
   expect(m.onConflict).toHaveBeenCalledTimes(2)
+  expect(revalidatePath).toHaveBeenCalledOnce()
 })

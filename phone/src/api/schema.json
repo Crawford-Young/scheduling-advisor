@@ -1435,7 +1435,7 @@
           "maxItems": 50,
           "type": "array",
           "items": { "$ref": "#/$defs/ChatListItem" },
-          "description": "The chats that hold a message, the last used first. An empty chat is not listed."
+          "description": "The chats that hold a message, the last used first. An empty or an expired chat is not listed; until it is removed an expired one still opens, and its cards can still be confirmed, by its id."
         }
       },
       "required": ["chats"]
@@ -1509,7 +1509,7 @@
         },
         "text": {
           "type": "string",
-          "description": "What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card nobody confirmed, `Confirmed: ` for one that was."
+          "description": "What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card that was not confirmed, a declined one too. The line of a confirmed card starts with `Confirmed: `, or with `Logged `, `Checked in ` or `Changed the plan of `."
         }
       },
       "required": ["id", "role", "text"]
@@ -1616,7 +1616,7 @@
         "notes": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "What was left out of the changes, to show under this card; mostly empty"
+          "description": "What to show under this card, as plain text: what was left out of the changes, or which fixed events the event or habit to add overlaps. Mostly empty."
         },
         "proposal": {
           "anyOf": [
