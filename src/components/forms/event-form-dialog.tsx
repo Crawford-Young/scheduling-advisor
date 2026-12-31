@@ -659,7 +659,13 @@ interface BuiltTime {
 function allDayCount(stored: Partial<EventFormValues> | undefined): number {
   if (stored?.allDay !== true || !stored.startAt || !stored.endAt) return 1
   const start = new Date(stored.startAt)
-  const span = allDaySpanIn(browserTimeZone(), start, new Date(stored.endAt))
+  const end = new Date(stored.endAt)
+  // Midnight to 23:59 here is counted by its dates: a two-hour clock change adds
+  // or takes more time than `allDaySpanIn` allows a whole day.
+  const firstMidnight = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+  const storedHere =
+    start.getTime() === firstMidnight.getTime() && end.getTime() === lastMinuteOfDay(end).getTime()
+  const span = storedHere ? { start, end } : allDaySpanIn(browserTimeZone(), start, end)
   return localDayDiff(span.start, span.end) + 1
 }
 

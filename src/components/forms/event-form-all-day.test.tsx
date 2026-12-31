@@ -77,4 +77,44 @@ describe('an all-day event over several days moved to another date', () => {
     )
     expect(sent).toMatchObject({ startAt: local(3, 5), endAt: local(3, 5, 23, 59) })
   })
+
+  // Antarctica/Troll moves its clocks two hours: October 25, 2026 is 26 hours long there.
+  it('counts one day on a day made two hours longer by a clock change', async () => {
+    vi.stubEnv('TZ', 'Antarctica/Troll')
+    const sent = await moveTo(
+      10,
+      () => ({ startAt: local(10, 25), endAt: local(10, 25, 23, 59) }),
+      /October 28th, 2026/,
+    )
+    expect(sent).toMatchObject({ startAt: local(10, 28), endAt: local(10, 28, 23, 59) })
+  })
+
+  it('counts three days across the two-hour clock change', async () => {
+    vi.stubEnv('TZ', 'Antarctica/Troll')
+    const sent = await moveTo(
+      10,
+      () => ({ startAt: local(10, 24), endAt: local(10, 26, 23, 59) }),
+      /October 28th, 2026/,
+    )
+    expect(sent).toMatchObject({ startAt: local(10, 28), endAt: local(10, 30, 23, 59) })
+  })
+
+  it('counts one day on a 25-hour day', async () => {
+    vi.stubEnv('TZ', 'Europe/London')
+    const sent = await moveTo(
+      10,
+      () => ({ startAt: local(10, 25), endAt: local(10, 25, 23, 59) }),
+      /October 28th, 2026/,
+    )
+    expect(sent).toMatchObject({ startAt: local(10, 28), endAt: local(10, 28, 23, 59) })
+  })
+
+  it('keeps an ordinary three-day event three days long', async () => {
+    const sent = await moveTo(
+      6,
+      () => ({ startAt: local(6, 2), endAt: local(6, 4, 23, 59) }),
+      /June 10th, 2026/,
+    )
+    expect(sent).toMatchObject({ startAt: local(6, 10), endAt: local(6, 12, 23, 59) })
+  })
 })
