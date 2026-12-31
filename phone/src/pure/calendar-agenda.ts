@@ -34,7 +34,7 @@ export interface AgendaInput {
   readonly habits: Habits | null
 }
 
-function capitalized(text: string): string {
+export function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
@@ -80,7 +80,8 @@ function rowOf(part: DayPart, input: AgendaInput): AgendaRow {
   }
 }
 
-function titlesOf(date: string, today: string): Pick<AgendaSection, 'title' | 'subtitle'> {
+/** "Today" and its date, or a weekday and its date. */
+export function titlesOf(date: string, today: string): Pick<AgendaSection, 'title' | 'subtitle'> {
   const dayTitle = formatDayTitle(date)
   if (date === today) return { title: 'Today', subtitle: dayTitle }
   if (date === addDays(today, 1)) return { title: 'Tomorrow', subtitle: dayTitle }

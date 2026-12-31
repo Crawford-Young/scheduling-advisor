@@ -254,3 +254,49 @@ describe('a session', () => {
     expect(screen.getByRole('button', { name: spoken('Today') })).toBeSelected()
   })
 })
+
+describe('friends', () => {
+  const press = async (name: string | RegExp): Promise<void> => {
+    await userEvent.press(screen.getByRole('button', { name }))
+    await settle()
+  }
+
+  it("goes from Me to the friends and to one's week, and back the same way", async () => {
+    await openApp()
+    await press(spoken('Me'))
+    await press('Friends, 1 request waiting')
+    expect(screen.getByText('Requests to you')).toBeOnTheScreen()
+    await press('Robin Vale, @robinv')
+    expect(screen.getByRole('header', { name: 'Robin Vale' })).toBeOnTheScreen()
+    expect(screen.getByRole('button', { name: /^Market day, All day/ })).toBeOnTheScreen()
+    await press('Back')
+    expect(screen.getByText('Requests to you')).toBeOnTheScreen()
+    await press('Back')
+    expect(screen.getByText('Version 0.1.0')).toBeOnTheScreen()
+  })
+
+  it('is back at the list, without the friend, after one is removed', async () => {
+    await openApp('/friends')
+    await press('Robin Vale, @robinv')
+    await press('Remove friend')
+    await act(() => jest.advanceTimersByTimeAsync(1_000))
+    await press('Remove')
+    expect(screen.getByRole('header', { name: 'Friends' })).toBeOnTheScreen()
+    expect(screen.queryByText('Robin Vale')).toBeNull()
+    await press('Back')
+    expect(screen.getByRole('button', { name: spoken('Me') })).toBeSelected()
+  })
+
+  it("goes to the list from a week that a link opened, and shows no stranger's", async () => {
+    await openApp('/friends/nobody')
+    expect(screen.getByText("This week can't be shown.")).toBeOnTheScreen()
+    await press('Go back')
+    expect(screen.getByText('Requests to you')).toBeOnTheScreen()
+  })
+
+  it('needs someone who is signed in', async () => {
+    await AsyncStorage.clear()
+    await openApp('/friends')
+    expect(screen.getByRole('button', { name: 'Try the demo' })).toBeOnTheScreen()
+  })
+})

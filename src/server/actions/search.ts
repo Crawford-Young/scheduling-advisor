@@ -3,13 +3,24 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, eventSeries, events, messages } from '@/db/schema'
-import { and, desc, eq, gt, ilike, isNotNull, isNull, not, or, sql } from 'drizzle-orm'
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  ilike,
+  isNotNull,
+  isNull,
+  not,
+  or,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
-import { globalSearchSchema, type GlobalSearchData } from '@/lib/schemas/search'
+import { globalSearchSchema, GROUP_RESULT_LIMIT, type GlobalSearchData } from '@/lib/schemas/search'
 import { isUnusedWalk } from '@/server/queries/walk-chats'
 import { escapeLikePattern, searchUsers, type UserSearchResult } from '@/server/queries/profile'
-
-const GROUP_RESULT_LIMIT = 8
 
 interface SearchFound {
   readonly data: GlobalSearchData
@@ -23,6 +34,15 @@ interface Failure {
 type GlobalSearchResult = SearchFound | Failure
 type UserSearchActionResult = UsersFound | Failure
 
+/** Upcoming first, then past, each nearest to `now` first; no time last. */
+function nearestFirst(startAt: SQLWrapper, now: Date): readonly [SQL, SQL, SQL] {
+  return [
+    sql`${startAt} IS NULL`,
+    sql`${startAt} < ${now}`,
+    sql`ABS(EXTRACT(EPOCH FROM (${startAt} - ${now})))`,
+  ]
+}
+
 export async function globalSearch(input: unknown): Promise<GlobalSearchResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
@@ -35,30 +55,48 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
   const pattern = `%${escapeLikePattern(parsed.data.query)}%`
   const now = new Date()
 
+  const [untimed, past, distance] = nearestFirst(events.startAt, now)
+  // Each match, placed among those of its series; a one-off is its own series.
+  const matches = db
+    .select({
+      id: events.id,
+      title: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      location: events.location,
+      place:
+        sql<number>`row_number() over (partition by coalesce(${events.seriesId}, ${events.id}) order by ${untimed}, ${past}, ${distance})`.as(
+          'place',
+        ),
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        or(
+          ilike(events.title, pattern),
+          ilike(events.description, pattern),
+          ilike(events.location, pattern),
+        ),
+      ),
+    )
+    .as('matches')
+
   const [eventRows, habitRows, reflectionRows] = await Promise.all([
+    // A series shows once, at the occurrence that sorts first.
     db
       .select({
-        id: events.id,
-        title: events.title,
-        startAt: events.startAt,
-        location: events.location,
+        id: matches.id,
+        title: matches.title,
+        startAt: matches.startAt,
+        endAt: matches.endAt,
+        allDay: matches.allDay,
+        location: matches.location,
       })
-      .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          or(
-            ilike(events.title, pattern),
-            ilike(events.description, pattern),
-            ilike(events.location, pattern),
-          ),
-        ),
-      )
-      .orderBy(
-        sql`${events.startAt} IS NULL`,
-        sql`${events.startAt} < ${now}`,
-        sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${now})))`,
-      )
+      .from(matches)
+      .where(eq(matches.place, 1))
+      .orderBy(...nearestFirst(matches.startAt, now))
       .limit(GROUP_RESULT_LIMIT),
     // Habits are tracked series; a result deep-links to /events?edit=<seriesId>.
     // A series merged into another is found only as that one (cybond-specs#57).

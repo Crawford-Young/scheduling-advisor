@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockOrderBy = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockLimit }))
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
+// `as` names the events subquery: its columns stand for themselves.
+const mockAs = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ startAt: 'matches.startAt', place: 'matches.place' }),
+)
+const mockSqlAs = vi.hoisted(() => vi.fn().mockReturnValue('place'))
+const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy, as: mockAs }))
 const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 const mockSearchUsers = vi.hoisted(() => vi.fn())
@@ -20,6 +25,9 @@ vi.mock('@/db/schema', () => ({
     description: 'events.description',
     location: 'events.location',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    allDay: 'events.allDay',
+    seriesId: 'events.seriesId',
   },
   eventSeries: {
     id: 'eventSeries.id',
@@ -49,7 +57,12 @@ vi.mock('drizzle-orm', () => ({
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   not: vi.fn((condition: unknown) => ({ op: 'not', condition })),
   desc: vi.fn((col: unknown) => ({ op: 'desc', col })),
-  sql: vi.fn((strings: TemplateStringsArray, ...vals: unknown[]) => ({ op: 'sql', strings, vals })),
+  sql: vi.fn((strings: TemplateStringsArray, ...vals: unknown[]) => ({
+    op: 'sql',
+    strings,
+    vals,
+    as: mockSqlAs,
+  })),
 }))
 vi.mock('@/server/queries/profile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/queries/profile')>()),
@@ -61,7 +74,14 @@ import { isUnusedWalk } from '@/server/queries/walk-chats'
 import { eq, ilike, isNull, isNotNull, gt, not } from 'drizzle-orm'
 
 const EVENT_ROWS = [
-  { id: 'ev-1', title: 'Dinner', startAt: new Date('2026-07-25T00:00:00Z'), location: null },
+  {
+    id: 'ev-1',
+    title: 'Dinner',
+    startAt: new Date('2026-07-25T00:00:00Z'),
+    endAt: new Date('2026-07-25T01:00:00Z'),
+    allDay: false,
+    location: null,
+  },
 ]
 const HABIT_ROWS = [{ id: 'ser-1', title: 'Dinner prep' }]
 const REFLECTION_ROWS = [{ id: 'conv-1', title: 'Weekly review' }]
@@ -115,6 +135,15 @@ describe('globalSearch', () => {
     expect(vi.mocked(eq)).toHaveBeenCalledWith('conversations.userId', 'user-123')
     expect(mockLimit).toHaveBeenCalledTimes(3)
     expect(mockLimit).toHaveBeenCalledWith(8)
+  })
+
+  it('reads what an all-day event needs to be shown on its own day', async () => {
+    await globalSearch({ query: 'dinner' })
+    expect(mockSelect.mock.calls.flat()[0]).toMatchObject({
+      startAt: 'events.startAt',
+      endAt: 'events.endAt',
+      allDay: 'events.allDay',
+    })
   })
 
   it('searches only tracked series (habits) by title or description', async () => {

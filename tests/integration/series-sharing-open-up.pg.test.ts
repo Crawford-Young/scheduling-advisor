@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-// Opening a series up (a looser level, or a share switched on) moves its
-// upcoming sessions with it, against a real Postgres (docs/agents/testing-and-qa.md,
+// Opening a series up (a looser level, or a share switched on) and sharing its
+// upcoming sessions too (`upcomingSharing: 'share'`) moves them with it, against a real Postgres (docs/agents/testing-and-qa.md,
 // "Postgres integration tests"): the ones that sat where the series sat. One a
 // person made stricter stays, and so does every session a save does not open
 // today: past, completed and fixed ones. Only `next/cache` and
@@ -64,13 +64,16 @@ const OPEN = {
   descriptionVisible: true,
   details: [note('n1', true), note('n2', true)],
 }
+const SHARE_TOO = { upcomingSharing: 'share' }
 const WAS = 'busy n2'
 const OPENED = 'friends location description n1 n2'
 
 type Change = Partial<Omit<typeof OPEN, 'visibility'> & Pick<Sharing, 'visibility'>>
 
 async function save(seriesId: string, change: Record<string, unknown>): Promise<void> {
-  expect(await updateSeriesFor(OWNER, { id: seriesId, ...change })).toHaveProperty('data')
+  expect(await updateSeriesFor(OWNER, { id: seriesId, ...SHARE_TOO, ...change })).toHaveProperty(
+    'data',
+  )
 }
 
 /** "All in series" from the session on `day`. */
@@ -81,9 +84,9 @@ async function saveAll(
   day = EDITED,
 ): Promise<void> {
   const { id: eventId } = await sessionOn(seriesId, day)
-  expect(await updateSeriesOccurrencesFor(OWNER, { eventId, fields }, options)).toHaveProperty(
-    'data',
-  )
+  expect(
+    await updateSeriesOccurrencesFor(OWNER, { eventId, fields, ...SHARE_TOO }, options),
+  ).toHaveProperty('data')
 }
 
 /** Its two modes: the app's, and the guarded one MCP and Cy use. */

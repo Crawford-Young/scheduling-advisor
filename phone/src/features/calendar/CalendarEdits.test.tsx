@@ -5,6 +5,7 @@ import type { ReactElement } from 'react'
 import { AccessibilityInfo } from 'react-native'
 import { createGestureController } from 'react-native-gesture-handler/jest-utils'
 
+import { friendsNotAsked } from '@/data/testing'
 import { DataProvider } from '@/data/DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from '@/data/source'
 import { noCy } from '@/data/testing-cy'
@@ -110,6 +111,7 @@ function makeSource(): jest.Mocked<CybondSource> {
       events = events.filter((event) => event.id !== id)
       return { ok: true, data: { outcome: 'deleted' } } as never
     }),
+    ...friendsNotAsked,
     getSeriesDeletePreview: jest.fn(),
     cy: noCy,
   }

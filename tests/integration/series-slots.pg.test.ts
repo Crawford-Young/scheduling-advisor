@@ -610,7 +610,8 @@ describe('a session that moves onto a day a save rebuilds, two times a day', () 
     on: (weekday: number, time: Time) => Row
   }> {
     const id = await seedSeries()
-    expect(await save(id, { slots: [evening], visibility: 'friends' })).toEqual({})
+    const shared = { visibility: 'friends', upcomingSharing: 'share' }
+    expect(await save(id, { slots: [evening], ...shared })).toEqual({})
     const rows = await rowsOf(id)
     const mondays = rows.filter((row) => row.startAt.getUTCDay() === MONDAY)
     const { startAt: week } = mondays.filter((row) => row.seriesSlot === 0)[1]!

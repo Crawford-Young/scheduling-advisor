@@ -25,7 +25,7 @@ import {
   savedEventSince,
   savedSeriesSince,
 } from '@/server/queries/chat-retry'
-import { getEntriesLoggedSince } from '@/server/queries/goals'
+import { getEntriesLoggedSinceFor } from '@/server/queries/goals'
 import { resetDatabase } from '../e2e/support/database'
 
 // The measure read binds the session user.
@@ -296,14 +296,14 @@ describe('readChangesSince: series', () => {
   })
 })
 
-describe('getEntriesLoggedSince', () => {
+describe('getEntriesLoggedSinceFor', () => {
   it('lists one created exactly at `since`, not one 1 ms before or another person’s', async () => {
     const measureId = await addMeasure()
     await addEntry(measureId)
     await addEntry(measureId, { createdAt: JUST_BEFORE, updatedAt: LATER })
     await addEntry(await addMeasure(OTHER), { userId: OTHER })
 
-    expect(await getEntriesLoggedSince(SINCE)).toEqual([
+    expect(await getEntriesLoggedSinceFor(OWNER, SINCE)).toEqual([
       {
         measureId,
         measureName: 'Pages read',

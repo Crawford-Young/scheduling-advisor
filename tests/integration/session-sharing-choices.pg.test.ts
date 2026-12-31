@@ -311,11 +311,32 @@ describe('All in series', () => {
       updateSeriesOccurrencesFor(OWNER, {
         eventId: id,
         fields: { visibility: 'public', locationVisible: true },
+        upcomingSharing: 'share',
       }),
     )
 
     expect(saved).not.toHaveProperty('error')
     expect(await choices()).toEqual([record(HIDDEN)])
+  })
+
+  it('keeps every record when it leaves the upcoming sessions as they are', async () => {
+    await importShared(RULE)
+    await hide(FIRST)
+    await hide(HIDDEN)
+    const before = await choices()
+    const { id, level } = await rowOn(FIRST)
+
+    const saved = await at(() =>
+      updateSeriesOccurrencesFor(OWNER, {
+        eventId: id,
+        fields: { visibility: 'public', locationVisible: true },
+      }),
+    )
+
+    expect(saved).not.toHaveProperty('error')
+    expect((await rowOn(FIRST)).level).toBe(level)
+    expect(before).toHaveLength(2)
+    expect(await choices()).toEqual(before)
   })
 
   it('records nothing when it tightens', async () => {
@@ -347,7 +368,8 @@ describe('the series page', () => {
     expect(await saveSeries({ visibility: 'friends' })).not.toHaveProperty('error')
     expect(await choices()).toHaveLength(2)
 
-    expect(await saveSeries({ visibility: 'public' })).not.toHaveProperty('error')
+    const opened = await saveSeries({ visibility: 'public', upcomingSharing: 'share' })
+    expect(opened).not.toHaveProperty('error')
 
     expect((await rowOn(HIDDEN)).level).toBe('public')
     expect(await choices()).toEqual([record(FIRST)])

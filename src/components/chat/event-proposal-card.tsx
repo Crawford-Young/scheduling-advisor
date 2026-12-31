@@ -7,146 +7,23 @@ import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayLookup } from '@/components/chat/use-day-events'
 import type { DayRange } from '@/lib/chat/day-range'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
-import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
+import { fixedWarning, overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import type { DayOfWeek, RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { ProposalCardShell, type ChatAppendMessage } from '@/components/chat/proposal-card-shell'
-import {
-  fixedWarning,
-  formatWeekdays,
-  localDateTime,
-  minutesSinceMidnight,
-  seriesSlotFields,
-  seriesUntil,
-  type SeriesSlotFields,
-} from '@/components/chat/proposal-series'
+import { browserZone } from '@/components/chat/proposal-series'
 import { eventCardSummary } from '@/lib/chat/card-signal'
 import { skippedProposalTime } from '@/lib/chat/proposal-date'
+import {
+  eventSeriesInput,
+  oneOffEventInput,
+  proposalInstant,
+  recurrenceWords,
+} from '@/lib/chat/proposal-series'
 import type { CardOutcome } from '@/lib/chat/pending-proposals'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence and append types from the card.
 export type { ChatAppendMessage, RecurrenceFrequency }
-
-// The count segment's unit noun per frequency — matches the proposeEvent
-// recurrence semantics: weekly's recurrenceCount is a WEEK count (weeks ×
-// selected weekdays), while daily/monthly's is a plain occurrence count in that
-// frequency's own unit.
-const COUNT_UNIT: Record<RecurrenceFrequency, string> = {
-  weekly: 'week',
-  daily: 'day',
-  monthly: 'month',
-}
-
-/** The count segment of the summary: `8 weeks` / `4 days` / `6 months` / `1 week`. */
-function formatCount(recurrence: RecurrenceFrequency, count: number): string {
-  return `${count} ${COUNT_UNIT[recurrence]}${count === 1 ? '' : 's'}`
-}
-
-/** `Repeats weekly · Mon–Fri · 8 weeks` — frequency, weekly-only weekday list, optional count. */
-function buildRecurrenceSummary(
-  recurrence: RecurrenceFrequency,
-  recurrenceDays: readonly DayOfWeek[] | undefined,
-  recurrenceCount: number | undefined,
-): string {
-  const segments = [`Repeats ${recurrence}`]
-  if (recurrence === 'weekly' && recurrenceDays && recurrenceDays.length > 0) {
-    segments.push(formatWeekdays(recurrenceDays))
-  }
-  if (recurrenceCount !== undefined) {
-    segments.push(formatCount(recurrence, recurrenceCount))
-  }
-  return segments.join(' · ')
-}
-
-// ─── createSeries mapping (recurring confirm) ──────────────────────────────
-// Mirrors calendar-client.tsx's `toSeriesSubmitInput` conventions: local
-// calendar/wall-clock math only (never toISOString/UTC-string parsing for date
-// components), and a per-freq payload that OMITS every field the freq doesn't
-// use (createSeriesSchema's superRefine rejects stray extras from another
-// freq's rule shape).
-
-// Noon on the typed date: no zone has a DST gap there (#628).
-const CLEAR_OF_ANY_GAP = '12:00'
-
-interface SeriesRuleFields {
-  readonly weekdays?: readonly number[]
-  readonly dayOfMonth?: number
-}
-
-/** Per-freq rule fields only — daily sends neither, matching createSeriesSchema. */
-function buildSeriesRuleFields(
-  recurrence: RecurrenceFrequency,
-  recurrenceDays: readonly DayOfWeek[] | undefined,
-  date: string,
-): SeriesRuleFields {
-  // The typed calendar date, never the built instant: a time in a gap that ends
-  // the day builds on the next day (#628).
-  const typedDay = localDateTime(date, CLEAR_OF_ANY_GAP)
-  if (recurrence === 'weekly') {
-    const tokens =
-      recurrenceDays && recurrenceDays.length > 0
-        ? recurrenceDays
-        : [WEEKDAY_ORDER[typedDay.getDay()]!]
-    return { weekdays: tokens.map((token) => WEEKDAY_ORDER.indexOf(token)) }
-  }
-  if (recurrence === 'monthly') {
-    return { dayOfMonth: typedDay.getDate() }
-  }
-  return {}
-}
-
-/**
- * What a proposal built from one of the person's templates adds (cybond-specs#45):
- * the template's blocks under fresh ids and its colour. Sent as-is on approval and
- * validated by the action like any other payload; left out when absent.
- */
-interface TemplateFields {
-  readonly details?: readonly DetailBlock[]
-  readonly color?: string | null
-}
-
-function templateFields(
-  details: TemplateFields['details'],
-  color: TemplateFields['color'],
-): TemplateFields {
-  return {
-    ...(details !== undefined && { details }),
-    ...(color !== undefined && { color }),
-  }
-}
-
-interface RecurringProposalInput extends TemplateFields {
-  readonly title: string
-  readonly date: string
-  readonly start: string
-  readonly description?: string
-  readonly recurrence: RecurrenceFrequency
-  readonly recurrenceDays?: readonly DayOfWeek[]
-  readonly recurrenceCount?: number
-}
-
-// createSeries' input shape as this card emits it (analog of calendar-client's
-// SeriesSubmitInput) — typed so a field-name typo fails tsc, not just the
-// runtime zod parse.
-interface SeriesSubmitInput extends SeriesRuleFields, SeriesSlotFields, TemplateFields {
-  readonly title: string
-  readonly description?: string
-  readonly freq: RecurrenceFrequency
-  readonly until: Date | null
-}
-
-/** Maps a recurring proposal onto `createSeries`' input shape (see module doc above). */
-function buildSeriesInput(input: RecurringProposalInput, durationMin: number): SeriesSubmitInput {
-  return {
-    title: input.title,
-    ...(input.description !== undefined && { description: input.description }),
-    ...templateFields(input.details, input.color),
-    freq: input.recurrence,
-    ...buildSeriesRuleFields(input.recurrence, input.recurrenceDays, input.date),
-    ...seriesSlotFields(input.date, input.start, durationMin),
-    until: seriesUntil(input.date, input.recurrence, input.recurrenceCount),
-  }
-}
 
 export interface EventProposalCardProps {
   /**
@@ -238,39 +115,17 @@ export function EventProposalCard({
     // side; there is no more client-side occurrence fan-out. Neither payload
     // carries `visibility`: both actions fall back to the account default
     // (calendarPrefs.defaultVisibility) when it is omitted.
+    const proposal = { title, date, start, end, description, details, color }
     if (recurrence) {
-      return createSeries({
-        id: createId,
-        ...buildSeriesInput(
-          {
-            title,
-            date,
-            start,
-            recurrence,
-            ...(description !== undefined && { description }),
-            ...templateFields(details, color),
-            ...(recurrenceDays !== undefined && { recurrenceDays }),
-            ...(recurrenceCount !== undefined && { recurrenceCount }),
-          },
-          // The typed wall-clock length: the built instants misread a gap (#628).
-          minutesSinceMidnight(end) - minutesSinceMidnight(start),
-        ),
-      })
+      const recurring = { ...proposal, recurrence, recurrenceDays, recurrenceCount }
+      return createSeries({ id: createId, ...eventSeriesInput(recurring, browserZone()) })
     }
-    return createEvent({
-      id: createId,
-      title,
-      startAt: localDateTime(date, start).toISOString(),
-      endAt: localDateTime(date, end).toISOString(),
-      ...(description !== undefined && { description }),
-      ...templateFields(details, color),
-    })
+    return createEvent({ id: createId, ...oneOffEventInput(proposal, browserZone()) })
   }
 
   // A one-off time the spring change skips in this browser's zone: a create would land at the wrong time.
   function skippedTimeRefusal(): string | null {
-    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    const skipped = skippedProposalTime(browserZone, { date, start, end, recurrence })
+    const skipped = skippedProposalTime(browserZone(), { date, start, end, recurrence })
     return skipped === null
       ? null
       : `${when.time(skipped)} doesn't exist on ${when.day(date)} because the clocks change that night. Deny this and ask Cy for another time.`
@@ -283,15 +138,15 @@ export function EventProposalCard({
         : {
             id,
             title,
-            start: localDateTime(date, start).toISOString(),
-            end: localDateTime(date, end).toISOString(),
+            start: proposalInstant(date, start, browserZone()).toISOString(),
+            end: proposalInstant(date, end, browserZone()).toISOString(),
           },
     )
   }
 
   const timeLabel = `${when.day(date)} · ${when.times(start, end)}`
   const recurrenceSummary = recurrence
-    ? buildRecurrenceSummary(recurrence, recurrenceDays, recurrenceCount)
+    ? recurrenceWords(recurrence, recurrenceDays, recurrenceCount)
     : null
   return (
     <ProposalCardShell

@@ -332,12 +332,6 @@ vi.mock('@/lib/chat/tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/chat/tools')>()
   return { ...actual, buildChatTools: vi.fn(actual.buildChatTools) }
 })
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 // #886: reading a finished reply's text (its parts array; stored rows are
 // strings) throws while `failExtract` is set.

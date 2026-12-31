@@ -313,3 +313,85 @@ export interface EditEventResponse {
 export interface DeleteEventResponse {
   readonly outcome: 'deleted'
 }
+
+// Friends.
+
+const friendFields = {
+  friendshipId: z.string(),
+  username: z.string().nullable(),
+  name: z.string().nullable(),
+  image: z.string().nullable(),
+}
+const friend = z.object(friendFields)
+const friendRequest = z.object({ ...friendFields, requestedAt: instant })
+
+export const friendsSchema = z.object({
+  friends: z.array(friend),
+  incoming: z.array(friendRequest),
+  outgoing: z.array(friendRequest),
+})
+
+export const acceptFriendResponseSchema = z.object({ outcome: z.enum(['accepted', 'unchanged']) })
+export const declineFriendResponseSchema = z.object({ outcome: z.literal('declined') })
+export const removeFriendResponseSchema = z.object({ outcome: z.literal('removed') })
+
+const blockId = { id: z.string() }
+const sharedDetail = z.discriminatedUnion('kind', [
+  z.object({ ...blockId, kind: z.literal('note'), text: z.string() }),
+  z.object({
+    ...blockId,
+    kind: z.literal('checklist'),
+    label: z.string(),
+    items: z.array(z.object({ text: z.string(), done: z.boolean() })),
+  }),
+  z.object({ ...blockId, kind: z.literal('link'), label: z.string(), url: z.string() }),
+  z.object({ ...blockId, kind: z.literal('exercise'), plan }),
+])
+/** A block a newer server has, or one it has changed, is left out rather than losing the week. */
+const sharedDetails = z
+  .array(sharedDetail.nullable().catch(null))
+  .transform((blocks) => blocks.filter((block) => block !== null))
+
+const eventTimes = { startAt: instant, endAt: instant }
+const KNOWN_KINDS = ['public', 'busy']
+const friendEvent = z.union([
+  z.discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('public'),
+      id: z.string(),
+      title: z.string(),
+      ...eventTimes,
+      allDay: z.boolean(),
+      color: z.string().nullable(),
+      location: z.string().nullable(),
+      description: z.string().nullable(),
+      completed: z.boolean(),
+      details: sharedDetails,
+    }),
+    z.object({ kind: z.literal('busy'), ...eventTimes }),
+  ]),
+  // A kind of a newer server: only that the time is taken is shown.
+  z
+    .object({ kind: z.string().refine((kind) => !KNOWN_KINDS.includes(kind)), ...eventTimes })
+    .transform(({ startAt, endAt }) => ({ kind: 'busy' as const, startAt, endAt })),
+])
+
+export const friendWeekSchema = z.object({
+  friend,
+  timeZone: z.string(),
+  weekStart: localDate,
+  weekEnd: localDate,
+  events: z.array(friendEvent),
+})
+
+export interface AcceptFriendResponse {
+  readonly outcome: 'accepted' | 'unchanged'
+}
+
+export interface DeclineFriendResponse {
+  readonly outcome: 'declined'
+}
+
+export interface RemoveFriendResponse {
+  readonly outcome: 'removed'
+}

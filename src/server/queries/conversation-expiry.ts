@@ -15,8 +15,8 @@ export function conversationExpiryFromNow(): Date {
  * Push a conversation's expiry out after a chat turn (#680), and title it with
  * `title` when it has none (#237: a chat left while its first reply streams
  * never runs the client's title save). Plain server module, never 'use server'
- * and never client-reachable: the chat route passes the userId it got from
- * auth(), so nothing re-derives identity inside after(). One conditional
+ * and never client-reachable: the chat turn passes the id of its own
+ * person, so nothing re-derives identity inside after(). One conditional
  * UPDATE bound to the owner: a foreign or missing conversation matches no
  * row, silently.
  */

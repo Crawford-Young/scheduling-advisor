@@ -38,7 +38,7 @@ const NOON_HOUR = 12
 const HOURS_PER_HALF_DAY = 12
 const MINUTE_PAD_WIDTH = 2
 const RANGE_DASH = '–'
-const ALL_DAY_LABEL = 'All day'
+export const ALL_DAY_LABEL = 'All day'
 
 function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : pluralForm}`

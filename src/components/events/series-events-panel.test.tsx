@@ -32,6 +32,7 @@ function item(patch: Partial<SeriesEventItem> & Pick<SeriesEventItem, 'id'>): Se
   return {
     title: SERIES_TITLE,
     startAt: new Date('2026-03-05T18:30:00.000Z'),
+    endAt: null,
     allDay: false,
     status: 'pending',
     checkIn: null,
@@ -88,6 +89,33 @@ afterEach(() => {
 })
 
 describe('SeriesEventsPanel', () => {
+  it('dates an all-day event made in another zone by its own day', () => {
+    render(
+      <SeriesEventsPanel
+        {...props({
+          timeZone: 'America/Chicago',
+          data: data({
+            upcoming: {
+              count: 1,
+              events: [
+                // March 9 in New York.
+                item({
+                  id: 'up-1',
+                  startAt: new Date('2026-03-09T04:00:00.000Z'),
+                  endAt: new Date('2026-03-10T03:59:00.000Z'),
+                  allDay: true,
+                }),
+              ],
+            },
+          }),
+        })}
+      />,
+    )
+    expect(within(listNamed('Upcoming')).getByRole('link')).toHaveTextContent(
+      'Mon, Mar 9 · All day',
+    )
+  })
+
   it('lists upcoming events, then past ones, each under its own heading', () => {
     render(<SeriesEventsPanel {...props()} />)
 

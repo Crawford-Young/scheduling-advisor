@@ -5,6 +5,7 @@ import { visibilitySchema } from '@/lib/schemas/visibility'
 import { MAX_COLOR_LENGTH, MAX_DESCRIPTION_LENGTH, updateEventSchema } from '@/lib/schemas/event'
 import { wallClockSlotSchema } from '@/lib/schemas/series'
 import { dayVariantSchema } from '@/lib/schemas/series-variants'
+import { upcomingSharingSchema } from '@/lib/schemas/upcoming-sharing'
 import { timeSeenSchema } from '@/lib/time-changed'
 
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
@@ -119,6 +120,7 @@ export const updateSeriesOccurrencesSchema = z
     wallClockSlot: wallClockSlotSchema.optional(),
     timeSeen: timeSeenSchema,
     allowFixed,
+    upcomingSharing: upcomingSharingSchema,
   })
   .strict()
   .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {

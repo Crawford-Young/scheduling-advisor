@@ -19,8 +19,22 @@ const writes = vi.hoisted(() => ({
   deleteAppEventFor: vi.fn(),
   getSeriesDeletePreviewFor: vi.fn(),
 }))
+const friendCore = vi.hoisted(() => ({
+  getAppFriendsFor: vi.fn(),
+  acceptAppFriendRequestFor: vi.fn(),
+  declineAppFriendRequestFor: vi.fn(),
+  removeAppFriendFor: vi.fn(),
+}))
+const getAppFriendWeekFor = vi.hoisted(() => vi.fn())
 const syncAfterRead = vi.hoisted(() => vi.fn())
 const reportError = vi.hoisted(() => vi.fn())
+const writeLimit = vi.hoisted(() => vi.fn(() => Promise.resolve({ success: true })))
+
+const chatCore = vi.hoisted(() => ({
+  listAppChatsFor: vi.fn(),
+  createAppChatFor: vi.fn(),
+  getAppChatFor: vi.fn(),
+}))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError, reportMessage: vi.fn() }))
@@ -34,7 +48,7 @@ vi.mock('@/lib/redis', () => {
     apiIpRatelimit: limiter,
     apiBearerRatelimit: limiter,
     apiReadRatelimit: limiter,
-    apiWriteRatelimit: limiter,
+    apiWriteRatelimit: { ...limiter, limit: writeLimit },
   }
 })
 vi.mock('next/server', () => ({ after: vi.fn() }))
@@ -45,10 +59,15 @@ vi.mock('@/server/oauth/store', async (importOriginal) => ({
 vi.mock('@/server/core/app-reads', () => reads)
 vi.mock('@/server/core/app-check-in', () => ({ saveAppCheckInFor }))
 vi.mock('@/server/core/app-calendar-writes', () => writes)
+vi.mock('@/server/core/app-chats', () => chatCore)
+vi.mock('@/server/core/app-friends', () => friendCore)
+vi.mock('@/server/api-v1/friend-week', () => ({ getAppFriendWeekFor }))
 vi.mock('@/server/google-import/on-read', () => ({ syncAfterRead }))
 
 import type {
   ApiEvent,
+  ApiFriendWeek,
+  ApiFriends,
   ApiHabits,
   ApiProfile,
   ApiSchedule,
@@ -63,9 +82,20 @@ const event = await import('@/app/api/v1/events/[eventId]/route')
 const events = await import('@/app/api/v1/events/route')
 const preview = await import('@/app/api/v1/events/[eventId]/series-delete-preview/route')
 const checkIn = await import('@/app/api/v1/events/[eventId]/check-in/route')
+const friends = await import('@/app/api/v1/friends/route')
+const friend = await import('@/app/api/v1/friends/[friendshipId]/route')
+const friendAccept = await import('@/app/api/v1/friends/[friendshipId]/accept/route')
+const friendDecline = await import('@/app/api/v1/friends/[friendshipId]/decline/route')
+const friendWeek = await import('@/app/api/v1/friends/[friendshipId]/week/route')
+
+const chats = await import('@/app/api/v1/chats/route')
+const chat = await import('@/app/api/v1/chats/[chatId]/route')
 
 const TOKEN = `cyb_at_${'a'.repeat(43)}`
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const CHAT_ID = '5b0c8a53-3f0e-4c57-9a55-0d4f6a1c2b3d'
+const CHAT = { id: CHAT_ID, title: null, updatedAt: '2026-01-05T09:30:00.120Z' }
+const FRIENDSHIP_ID = '9e2f1d3a-5c7b-4a8d-8e6f-1a2b3c4d5e6f'
 const WEEK = 'from=2026-01-05&to=2026-01-11'
 const MAX_DURATION_SECONDS = 30
 
@@ -129,7 +159,25 @@ const PREVIEW: SeriesDeletePreview = {
   keptAddedEvents: 0,
 }
 
+const FRIEND_WEEK: ApiFriendWeek = {
+  friend: { friendshipId: FRIENDSHIP_ID, username: 'ada', name: 'Ada', image: null },
+  timeZone: 'Europe/Paris',
+  weekStart: '2026-01-04',
+  weekEnd: '2026-01-10',
+  events: [],
+}
+
 const ROUTES = [
+  [
+    'friends/[friendshipId]/week',
+    friendWeek,
+    (req: Request): Promise<Response> =>
+      friendWeek.GET(req, { params: Promise.resolve({ friendshipId: FRIENDSHIP_ID }) }),
+    `/friends/${FRIENDSHIP_ID}/week?week=2026-01-05&timeZone=Europe/Paris`,
+    getAppFriendWeekFor,
+    [FRIENDSHIP_ID, { week: '2026-01-05', timeZone: 'Europe/Paris' }],
+    FRIEND_WEEK,
+  ],
   ['profile', profile, profile.GET, '/profile', reads.getAppProfileFor, [], PROFILE],
   [
     'schedule',
@@ -139,6 +187,16 @@ const ROUTES = [
     reads.getAppScheduleFor,
     [{ from: '2026-01-05', to: '2026-01-11' }],
     SCHEDULE,
+  ],
+  ['chats', chats, chats.GET, '/chats', chatCore.listAppChatsFor, [], { chats: [CHAT] }],
+  [
+    'chats/[chatId]',
+    chat,
+    (req: Request) => chat.GET(req, { params: Promise.resolve({ chatId: CHAT_ID }) }),
+    `/chats/${CHAT_ID}`,
+    chatCore.getAppChatFor,
+    [CHAT_ID],
+    { ...CHAT, canSend: true, replyPending: false, messages: [] },
   ],
   [
     'habits',
@@ -191,7 +249,7 @@ describe.each(ROUTES)('/api/v1/%s', (_, _route, GET, path, read, args, data) => 
   })
 
   it('answers 500 when its read is off the contract', async () => {
-    read.mockResolvedValue({ data: { ...data, timeZone: 7, title: 7 } })
+    read.mockResolvedValue({ data: { ...data, timeZone: 7, title: 7, chats: 7 } })
     const answer = await GET(get(path))
     expect(answer.status).toBe(500)
     expect(await answer.json()).toMatchObject({ error: { code: 'server_error' } })
@@ -227,7 +285,14 @@ describe('/api/v1: the methods of each route', () => {
     ['events', events, ['POST']],
     ['events/[eventId]', event, ['GET', 'PATCH', 'DELETE']],
     ['events/[eventId]/series-delete-preview', preview, ['GET']],
+    ['chats', chats, ['GET', 'POST']],
+    ['chats/[chatId]', chat, ['GET']],
     ['events/[eventId]/check-in', checkIn, ['PUT']],
+    ['friends', friends, ['GET']],
+    ['friends/[friendshipId]', friend, ['DELETE']],
+    ['friends/[friendshipId]/accept', friendAccept, ['POST']],
+    ['friends/[friendshipId]/decline', friendDecline, ['POST']],
+    ['friends/[friendshipId]/week', friendWeek, ['GET']],
   ])('%s exports them, the refused ones and the duration cap only', (_name, route, allowed) => {
     const { maxDuration, ...handlers } = route
     expect(maxDuration).toBe(MAX_DURATION_SECONDS)
@@ -429,5 +494,113 @@ describe('the calendar writes', () => {
     const answer = await getPreview(get(`/events/${EVENT_ID}/series-delete-preview`))
     expect(answer.status).toBe(409)
     expect(await answer.json()).toMatchObject({ error: { code: 'not_in_series' } })
+  })
+})
+
+describe('POST /api/v1/chats', () => {
+  function ask(body: unknown): Request {
+    return new Request('http://localhost/api/v1/chats', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  it('makes the chat for the token’s user', async () => {
+    chatCore.createAppChatFor.mockResolvedValue({ data: { chat: CHAT } })
+
+    const answer = await chats.POST(ask({ id: CHAT_ID }))
+
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('cache-control')).toBe('no-store')
+    expect(await answer.json()).toEqual({ chat: CHAT })
+    expect(chatCore.createAppChatFor.mock.calls[0]?.[1]).toEqual({ id: CHAT_ID })
+  })
+
+  it('passes on that the id cannot be used', async () => {
+    chatCore.createAppChatFor.mockResolvedValue({ refusal: 'not_saved' })
+
+    const answer = await chats.POST(ask({ id: CHAT_ID }))
+
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toMatchObject({ error: { code: 'not_saved' } })
+  })
+
+  it('refuses a body off the contract before the core runs', async () => {
+    const answer = await chats.POST(ask({ id: CHAT_ID, userId: 'someone' }))
+
+    expect(answer.status).toBe(400)
+    expect(chatCore.createAppChatFor).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/v1/friends', () => {
+  const NONE: ApiFriends = { friends: [], incoming: [], outgoing: [] }
+
+  beforeEach(() => {
+    friendCore.getAppFriendsFor.mockResolvedValue({ data: NONE })
+  })
+
+  it('answers the token’s user’s own list, never cached', async () => {
+    const answer = await friends.GET(get('/friends'))
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('Cache-Control')).toBe('no-store')
+    expect(await answer.json()).toEqual(NONE)
+    expect(friendCore.getAppFriendsFor.mock.calls[0]?.[0]).toBe('user-1')
+  })
+
+  it('never sends a field the contract does not name', async () => {
+    const person = { friendshipId: FRIENDSHIP_ID, username: null, name: 'Ada', image: null }
+    friendCore.getAppFriendsFor.mockResolvedValue({
+      data: { ...NONE, friends: [{ ...person, userId: 'user-2', email: 'ada@example.test' }] },
+    })
+    expect(await (await friends.GET(get('/friends'))).json()).toEqual({
+      ...NONE,
+      friends: [person],
+    })
+  })
+
+  it('reads nothing with a parameter it does not know, or a dead token', async () => {
+    expect((await friends.GET(get('/friends?userId=user-2'))).status).toBe(400)
+    store.findAccessToken.mockResolvedValue(null)
+    expect((await friends.GET(get('/friends'))).status).toBe(401)
+    expect(friendCore.getAppFriendsFor).not.toHaveBeenCalled()
+  })
+})
+
+describe.each([
+  ['POST', '/accept', friendAccept.POST, friendCore.acceptAppFriendRequestFor, 'accepted'],
+  ['POST', '/decline', friendDecline.POST, friendCore.declineAppFriendRequestFor, 'declined'],
+  ['DELETE', '', friend.DELETE, friendCore.removeAppFriendFor, 'removed'],
+] as const)('%s /api/v1/friends/[friendshipId]%s', (method, segment, handler, write, outcome) => {
+  function ask(query = ''): Promise<Response> {
+    const url = `https://cybond.test/api/v1/friends/${FRIENDSHIP_ID}${segment}${query}`
+    const req = new Request(url, { method, headers: { authorization: `Bearer ${TOKEN}` } })
+    return handler(req, { params: Promise.resolve({ friendshipId: FRIENDSHIP_ID }) })
+  }
+
+  it('writes for the token’s user and the path’s friendship, never cached', async () => {
+    write.mockResolvedValue({ data: { outcome } })
+    const answer = await ask()
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get('Cache-Control')).toBe('no-store')
+    expect(await answer.json()).toEqual({ outcome })
+    expect(write).toHaveBeenCalledExactlyOnceWith('user-1', FRIENDSHIP_ID)
+  })
+
+  it('answers the refusal by its code', async () => {
+    write.mockResolvedValue({ refusal: 'not_found' })
+    const answer = await ask()
+    expect(answer.status).toBe(404)
+    expect(await answer.json()).toMatchObject({ error: { code: 'not_found' } })
+  })
+
+  it('writes nothing with a parameter, a dead token or a spent write limit', async () => {
+    expect((await ask('?userId=user-2')).status).toBe(400)
+    writeLimit.mockResolvedValueOnce({ success: false })
+    expect((await ask()).status).toBe(429)
+    store.findAccessToken.mockResolvedValue(null)
+    expect((await ask()).status).toBe(401)
+    expect(write).not.toHaveBeenCalled()
   })
 })

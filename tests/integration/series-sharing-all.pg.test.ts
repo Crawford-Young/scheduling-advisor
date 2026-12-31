@@ -49,7 +49,7 @@ function blocks(n1: boolean, n2: boolean): DetailBlock[] {
   return [note('n1', n1), note('n2', n2)]
 }
 
-/** Saves `fields` from the edited session's dialog as "All in series". */
+/** Saves `fields` from the edited session's dialog as "All in series", the upcoming sessions shared too. */
 async function saveAll(
   seriesId: string,
   fields: SeriesOccurrenceFields,
@@ -57,7 +57,11 @@ async function saveAll(
 ): Promise<void> {
   const edited = await sessionOn(seriesId, EDITED)
   expect(
-    await updateSeriesOccurrencesFor(OWNER, { eventId: edited.id, fields }, options),
+    await updateSeriesOccurrencesFor(
+      OWNER,
+      { eventId: edited.id, fields, upcomingSharing: 'share' },
+      options,
+    ),
   ).toHaveProperty('data')
 }
 

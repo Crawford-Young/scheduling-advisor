@@ -1,5 +1,4 @@
-import { auth } from '@/auth'
-import { getUserEvents } from '@/server/queries/events'
+import { getUserEventsFor } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
 import { importedRowIds, type ImportedRowIds } from '@/server/google-import/links'
@@ -78,19 +77,17 @@ function eitherRead(first: ImportedRowIds, second: ImportedRowIds): ImportedRowI
  * A failed link read fails the block, never sends the rows unfiltered.
  */
 export async function buildContextBlock(
+  userId: string,
   timezone: string,
   refs: TurnRefs,
   now: Date = new Date(),
 ): Promise<string> {
-  const session = await auth()
-  const userId = session?.user?.id ?? ''
-
   // The links are read twice, and a row either read names is imported. A sync
   // writes a row and its link in one batch, so the read after the rows finds the
   // link of every imported row read here. The read beside them is for a link
   // deleted before that later read, whose row was already read.
   const [events, balance, allSeries, linkedBefore] = await Promise.all([
-    getUserEvents(),
+    getUserEventsFor(userId),
     getTokenBalance(userId),
     getSeriesForUser(userId),
     importedRowIds(userId),

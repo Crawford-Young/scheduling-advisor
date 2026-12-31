@@ -22,15 +22,17 @@ function localInstant(date: string, time: string): number {
  * half-open intervals, so an event ending exactly when the proposal starts (or
  * starting when it ends) does not overlap, and one that began the previous
  * evening counts while it runs. An all-day fixed event overlaps everything on
- * the day when it overlaps any part of the range.
+ * the day when it overlaps any part of the range. `instantOf` reads the slot's
+ * wall clock: the host's zone, or the one the server is given.
  */
 export function overlapsFixed(
   proposal: ProposalSlot,
   dayEvents: readonly DayEvent[],
   range: DayRange,
+  instantOf: (date: string, time: string) => number = localInstant,
 ): readonly DayEvent[] {
-  const start = localInstant(proposal.date, proposal.start)
-  const end = localInstant(proposal.date, proposal.end)
+  const start = instantOf(proposal.date, proposal.start)
+  const end = instantOf(proposal.date, proposal.end)
   const dayStart = Date.parse(range.dayStart)
   const dayEnd = Date.parse(range.dayEnd)
 
@@ -41,4 +43,18 @@ export function overlapsFixed(
     if (event.allDay) return eventStart < dayEnd && dayStart < eventEnd
     return start < eventEnd && eventStart < end
   })
+}
+
+/** `This overlaps a fixed event: Work.` — names every overlapped fixed event; null for none. */
+export function fixedWarning(overlaps: readonly DayEvent[]): string | null {
+  if (overlaps.length === 0) return null
+  const names = overlaps.map((event) => event.title).join(', ')
+  return overlaps.length === 1
+    ? `This overlaps a fixed event: ${names}.`
+    : `This overlaps fixed events: ${names}.`
+}
+
+/** The same for a week of sessions: an event met on several days is named once. */
+export function fixedWarningOnce(overlaps: readonly DayEvent[]): string | null {
+  return fixedWarning([...new Map(overlaps.map((event) => [event.title, event])).values()])
 }

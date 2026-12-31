@@ -17,6 +17,9 @@ const CROSS_USER_AND_CY_PATHS = [
   'src/server/queries/profile.ts',
   'src/server/queries/friends.ts',
   'src/server/actions/friends.ts',
+  'src/server/api-v1/friend-week.ts',
+  'src/server/core/app-friends.ts',
+  'src/server/core/friends.ts',
   'src/server/actions/search.ts',
   'src/app/(app)/u',
   'src/app/(app)/friends',
@@ -25,6 +28,12 @@ const CROSS_USER_AND_CY_PATHS = [
   'src/components/search',
   // Cy: the chat route, its prompt and context builders.
   'src/app/api/chat',
+  'src/server/chat-event-creates.ts',
+  'src/server/chat-stream-log.ts',
+  'src/server/chat-turn.ts',
+  'src/server/chat-turn-answer.ts',
+  'src/server/chat-turn-inputs.ts',
+  'src/server/chat-turn-run.ts',
   'src/lib/chat',
 ] as const
 
@@ -78,6 +87,12 @@ describe('day ratings privacy', () => {
     // plus the one day-ratings read a chat page makes (the check-in prefill).
     const CY_PATHS = [
       'src/app/api/chat',
+      'src/server/chat-event-creates.ts',
+      'src/server/chat-stream-log.ts',
+      'src/server/chat-turn.ts',
+      'src/server/chat-turn-answer.ts',
+      'src/server/chat-turn-inputs.ts',
+      'src/server/chat-turn-run.ts',
       'src/lib/chat',
       'src/app/(app)/chat',
       'src/components/chat',

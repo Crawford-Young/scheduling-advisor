@@ -1000,14 +1000,14 @@ describe('DayCheckIn', () => {
       })
     })
 
-    it('drops a draft rating once the day it was for has passed', async () => {
+    it('keeps a draft rating for its own day when a read of the next day arrives', async () => {
       const { rerender } = renderRated([], 2)
       rate(5)
       rerender(<DayCheckIn reflection={reflection([], null, '2026-12-08')} canTalkToCy={false} />)
-      expect(chosenRating()).toBeNull()
-      rate(4)
       await pressSave()
-      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-08', rating: 4 })
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 5 })
+      // Saved, so the next day's card opens with nothing chosen.
+      expect(chosenRating()).toBeNull()
     })
 
     it('saves an unsaved rating before starting the chat', async () => {

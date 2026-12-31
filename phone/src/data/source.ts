@@ -19,6 +19,7 @@ import type {
 } from '@/pure/types'
 
 import { createLiveCy, type CySource } from './cy-source'
+import type { FriendsSource } from './friends-source'
 
 export interface ApiFailure {
   readonly kind: 'offline' | 'unauthorized' | 'rate_limited' | 'server' | 'refused' | 'unreadable'
@@ -44,7 +45,7 @@ export interface HabitsQuery {
 }
 
 /** No call throws: each resolves to its data or to why there is none. */
-export interface CybondSource {
+export interface CybondSource extends FriendsSource {
   getProfile(): Promise<ApiResult<Profile>>
   getSchedule(query: ScheduleQuery): Promise<ApiResult<Schedule>>
   getEvent(eventId: string): Promise<ApiResult<EventDetail>>
@@ -72,6 +73,13 @@ export function createLiveSource(client: CybondSource, isOpen: () => boolean): C
   }
 
   return {
+    // Friends.
+    getFriends: () => whileOpen(() => client.getFriends()),
+    acceptFriendRequest: (id) => whileOpen(() => client.acceptFriendRequest(id)),
+    declineFriendRequest: (id) => whileOpen(() => client.declineFriendRequest(id)),
+    removeFriend: (id) => whileOpen(() => client.removeFriend(id)),
+    getFriendWeek: (id, query) => whileOpen(() => client.getFriendWeek(id, query)),
+
     getProfile: () => whileOpen(() => client.getProfile()),
     getSchedule: (query) => whileOpen(() => client.getSchedule(query)),
     getEvent: (eventId) => whileOpen(() => client.getEvent(eventId)),

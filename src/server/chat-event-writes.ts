@@ -11,8 +11,8 @@ import {
 } from '@/server/core/events'
 
 // Cy's event update and delete (#257, docs/agents/chat.md). A PLAIN module,
-// never 'use server' and never client-reachable: `userId` is the chat route's
-// authenticated session id (buildChatTools), never model input, or the one the
+// never 'use server' and never client-reachable: `userId` is the chat turn's
+// own person (buildChatTools), never model input, or the one the
 // action card's confirm read from auth(). Each write runs the shared limiter
 // (fail open, as the action wrappers do), then the core with
 // `{ unlessFixed: true }`, so the fixed check is in the statement's own WHERE

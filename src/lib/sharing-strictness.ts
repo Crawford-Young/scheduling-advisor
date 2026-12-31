@@ -7,6 +7,11 @@ import type { Visibility } from '@/lib/schemas/visibility'
 /** Loosest first: a level's place is its strictness. */
 export const LOOSEST_FIRST: readonly Visibility[] = ['public', 'friends', 'busy', 'private']
 
+/** Whether an event at `level` shows another person any of its details. */
+export function showsDetails(level: Visibility): boolean {
+  return level === 'public' || level === 'friends'
+}
+
 /** What a series or an event shares, its blocks by id without their content. */
 export interface SharedParts {
   readonly visibility: Visibility
@@ -83,25 +88,51 @@ export function keepHandCuts<T extends Sharing>(row: SharedParts, before: Sharin
   }
 }
 
+/** The parts a change shares more, each with its new value. */
+export interface OpenedParts {
+  readonly visibility?: Visibility
+  readonly locationVisible?: true
+  readonly descriptionVisible?: true
+  readonly sharedBlockIds?: readonly string[]
+}
+
+/** A change to sharing, as a form or a save sends it. */
+interface SharingChange extends Partial<SharedParts> {
+  readonly detailsSharedChanged?: readonly string[]
+}
+
 /**
- * Whether `change` shares any part more than `before` did. A block only one of
- * the two has is neither: there is nothing to compare it with. A change that
- * names its changed blocks (`detailsSharedChanged`) leaves the others' flags.
+ * What `change` shares more than `before` did, or null for nothing. A block only
+ * one of the two has is not opened: there is nothing to compare it with. A
+ * change that names its changed blocks (`detailsSharedChanged`) leaves the
+ * others' flags.
  */
-export function loosensSharing(
-  before: SharedParts,
-  change: Partial<SharedParts> & { readonly detailsSharedChanged?: readonly string[] },
-): boolean {
-  const { detailsSharedChanged: changed } = change
+export function openedParts(before: SharedParts, change: SharingChange): OpenedParts | null {
+  const { detailsSharedChanged: changed, visibility } = change
   const unshared = new Set(
     before.details
       .filter((block) => !block.shared && (changed === undefined || changed.includes(block.id)))
       .map(({ id }) => id),
   )
-  return (
-    (change.visibility !== undefined && isStricter(before.visibility, change.visibility)) ||
-    (change.locationVisible === true && !before.locationVisible) ||
-    (change.descriptionVisible === true && !before.descriptionVisible) ||
-    (change.details ?? []).some((block) => block.shared && unshared.has(block.id))
-  )
+  const sharedBlockIds = (change.details ?? [])
+    .filter((block) => block.shared && unshared.has(block.id))
+    .map(({ id }) => id)
+  const opened: OpenedParts = {
+    ...(visibility !== undefined && isStricter(before.visibility, visibility)
+      ? { visibility }
+      : {}),
+    ...(change.locationVisible === true && !before.locationVisible
+      ? { locationVisible: true }
+      : {}),
+    ...(change.descriptionVisible === true && !before.descriptionVisible
+      ? { descriptionVisible: true }
+      : {}),
+    ...(sharedBlockIds.length > 0 ? { sharedBlockIds } : {}),
+  }
+  return Object.keys(opened).length > 0 ? opened : null
+}
+
+/** Whether `change` shares any part more than `before` did (`openedParts`). */
+export function loosensSharing(before: SharedParts, change: SharingChange): boolean {
+  return openedParts(before, change) !== null
 }

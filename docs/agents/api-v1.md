@@ -1,6 +1,6 @@
 # The phone app's API (`/api/v1`)
 
-The phone app reads a person's week, one session with its plan, their habits and their profile basics, saves check-ins (cybond-specs#67), and creates, edits and deletes events (cybond-specs#69). Everything answers JSON to a bearer token; nothing here makes a series, turns an event into one, or changes sharing.
+The phone app reads a person's week, one session with its plan, their habits and their profile basics, saves check-ins (cybond-specs#67), creates, edits and deletes events (cybond-specs#69), and lists friends, answers their requests and reads a friend's week (cybond-specs#81). Everything answers JSON to a bearer token; nothing here makes a series, turns an event into one, or changes what an event shares.
 
 | Route                                                | Answers                                                         | Core                                                           |
 | ---------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -13,13 +13,16 @@ The phone app reads a person's week, one session with its plan, their habits and
 | `PATCH /api/v1/events/{eventId}`                     | `saved` or `unchanged`, and the event as stored                 | `editAppEventFor`                                              |
 | `DELETE /api/v1/events/{eventId}?scope`              | `deleted`                                                       | `deleteAppEventFor`                                            |
 | `GET /api/v1/events/{eventId}/series-delete-preview` | what deleting its series would keep                             | `getSeriesDeletePreviewFor`                                    |
+| `GET /api/v1/chats`                                  | the chats with Cy, last used first                              | `listAppChatsFor`                                              |
+| `POST /api/v1/chats`                                 | the chat as stored                                              | `createAppChatFor`                                             |
+| `GET /api/v1/chats/{chatId}`                         | one chat with its messages                                      | `getAppChatFor`                                                |
 
 ## The contract
 
 - **One description.** `src/lib/api-v1/contract.ts` holds a Zod schema for every request, answer and error, and `API_ROUTES` says which route uses which. It is pure: no server import. `docs/api/api-v1.schema.json` is generated from it with `just api-schema`; `tests/unit/lib/api-v1/json-schema.test.ts` fails when the two differ. The recipe also copies the file to `phone/src/api/schema.json`. Change the schema, run the recipe, commit all three. A new answer or error code also needs its reader in `phone/src/api/contract.ts`.
 - **What may change under `/api/v1`.** An answer may gain a field, so a client ignores fields it does not know. No field is removed, renamed or given another meaning, and no closed list gains a value. The plan is the stored shape, so a new kind of dose or diagram shape fails the drift test: decide there what v1 answers for it.
 - **Values.** Instants are UTC with milliseconds. Local dates are `YYYY-MM-DD`, and the answer names their zone in `timeZone`. Titles, locations and descriptions are the person's own text as typed: this API does not clean them for a model as the MCP readers do, so never hand one of its answers to Cy or an MCP tool. `color` is the event's own stored colour name or null (`src/lib/event-colors.ts`, the web picker's list without its no-colour choice); a session carries the colour it was generated with. `colorHex` is the Google calendar's colour of an imported event with no colour of its own, else null, decided as the calendar page decides it (`importedColors` and `importedEventColor`, "Calendar colour" in `docs/agents/google-import.md`): an imported session takes it through its series. The two are never both set, so a client draws `colorHex`, else `color`, else its default. All-day events are answered the same way. The colours are read only when an event in the answer has no colour of its own.
-- **Reminders are read only.** `remindMinutesBefore` on every answered event is the stored lead time in minutes: 0 at the start, null for none, on an all-day event too. `remindersEnabled` on the profile is the person's own switch (`calendar_prefs.reminders_enabled`), false until they turn it on. No route changes either: a `POST`, `PATCH` or check-in body that names one is refused with 400, like any unknown field.
+- **Reminders are read only.** `remindMinutesBefore` on every answered event is the stored lead time in minutes: 0 at the start, null for none. An all-day event may hold a number too, but nobody is reminded of one, so the app skips it. `remindersEnabled` on the profile is the person's own switch (`calendar_prefs.reminders_enabled`), false until they turn it on. No route changes either: a `POST`, `PATCH` or check-in body that names one is refused with 400, like any unknown field.
 - **Errors.** One shape, `{ "error": { "code", "message" } }`; `API_ERROR_STATUS` gives each code its status. `message` is for logs, holds nothing of the cause, and a client decides by `code`. An id that is missing, deleted, malformed or another person's answers the same `not_found`. `event_changed` and `already_exists` carry the event as stored now beside `error`, in `event`.
 - **The schedule** covers events by the date they START on: one that began the evening before `from` is not in it. Past 500 events it answers the first 500 and `truncated: true`. The habit week is the calendar's, Sunday to Saturday, in the zone asked for.
 - **The profile's `id`** is `appAccountId` (`src/server/core/app-account-id.ts`): a one-way SHA-256 over `cybond-app-account:v1:` and the `users.id` of the token row, never anything from the request. It is opaque and not the database id. It is the same at every sign-in of one person and differs between people, so the app compares it before it sends check-ins that waited offline. No request takes it. Nothing is stored and no secret goes in, so it never changes: changing the prefix would make every phone see another account.
@@ -130,6 +133,59 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 
 **Rules the web app keeps in its forms, held here by the request or the write:** the question before a fixed event or series changes or goes, a title that is not blank, an end after the start, and a location or description trimmed, with an empty one stored as null.
 
+## Chats
+
+The chats with Cy (cybond-specs#82). The app and the website read and write the same `conversations` and `messages`.
+
+| Route                                | What it does                                                       | Answer        |
+| ------------------------------------ | ------------------------------------------------------------------ | ------------- |
+| `GET /chats`                         | the chats to choose from, last used first, at most 50              | JSON          |
+| `POST /chats`                        | starts an empty chat under an id the app made                      | JSON          |
+| `GET /chats/{chatId}`                | one chat with its messages, oldest first                           | JSON          |
+| `POST /chats/{chatId}/messages`      | sends a message (`id`, `text`, `retry`, `timeZone`); Cy answers    | NDJSON stream |
+| `POST /chats/{chatId}/cards/confirm` | does what a card asks; several at once only when all are changes   | JSON          |
+| `POST /chats/{chatId}/cards/decline` | declines a card; with a `reason` Cy answers it, without only `end` | NDJSON stream |
+
+- **The list** is the website's (`listUsedConversations` in `src/server/queries/conversations.ts`): own, not deleted, not expired, and used. A chat with no message is not in it, but opens by its id. An expired chat too: until the sweep removes it, it opens and its cards can be confirmed by its id, as on the website.
+- **A create is safe to repeat.** The insert decides who gets the id, so a repeat, also at the same moment, answers the same chat. An id that is another person's, or an own deleted chat's, answers the same `not_saved`: make a new id. Every new id makes a row; an unused one expires like any chat.
+- **The read shows what the website shows after a reload**, by the same helpers (`shownMessages` in `src/server/core/app-chats.ts`): the hidden line of a confirmed card is left out and its line in Cy's reply reads `Confirmed: `, or its saved words (`Logged …`, `Checked in …`, `Changed the plan of …`; `SAVED_FORMS` in `src/lib/chat/saved-card-lines.ts`). The line of a declined card stays `Proposed: `, and the person's own message under it reads `Declined: ` with the reason, and an empty reply is left out. `cut_off` marks a reply that was cut off; its question can be sent again with its `id` and `retry`.
+- **`replyPending`** is the website's rule (`src/server/chat-reply-pending.ts`): this chat's turn holds the lock and its newest stored turn is the person's. The messages are read after it, so a reply stored in between is in the answer.
+- **`canSend`** is false for the walk-through of a session: it is read here and goes on on the website. A message or a card sent to one answers `website_only`.
+- **Foreign, deleted, missing and malformed** ids answer one same 404.
+- **Ids in either case.** `chatPathIdSchema` and the card ids are read in lower case, as Postgres answers them, so the lock, the record of a card and a repeat never miss one for its letters. Answers carry the lower case.
+- **A confirm saves as the website does now** (`src/server/api-v1/chat-confirm.ts`). A habit's details follow the sharing setting as it is at the confirm (`withSettingNow`), not as it was when Cy proposed it.
+- **A card to add says what it overlaps.** `withOverlapNote` (`src/server/api-v1/chat-overlaps.ts`) puts the website's warning about fixed events in the card's `notes`: the first day of an event, the first week of a habit, one read a card. A read that fails warns of nothing. The read of a chat holds no cards, only their lines, so it says nothing of overlaps.
+- **The stream** is one JSON object per line: `waiting` first and after every 15 seconds of silence, `text` with the next piece of the reply, `card` for something to confirm or decline, and one last `end` whose `how` is `done`, `stopped_early`, `refused`, `cut_off` or `failed`. A stream that stops with no `end` was lost on the way: read the chat again.
+- **Refusals come before the stream**, as the one error shape: `out_of_tokens` (402), `turn_in_flight`, `turn_in_flight_elsewhere`, `already_answered`, `already_stored` and `website_only` (409), `unavailable` (503). One turn runs per person, on the app and the website together.
+- **A turn** (`chat-turns.ts`) is the shared `runChatTurn` with `refuseWalkThrough` and `recordsCardLines`: the line of a card that asks nothing (confirmed, or declined with no reason) is only stored, also after a question with no reply, and a retry finds its question past such lines. The website's turn sets neither. The website's chat limiter runs, failing closed, before the body is read (`serveWrite`'s `limit`).
+- **A retry goes by id:** the text stored under it is what Cy answers, whatever text is sent. A declined card stored as confirmed answers `already_stored`.
+- **The lines** are written by `chat-stream.ts` (the silence is `CHAT_WAITING_SECONDS`), with exactly one `end` also when the turn's stream errors. A line that is only stored answers `end` alone. A tool is told only by its cards (`draw` in `chat-turns.ts`, the one place a card becomes a line).
+- **Not listed by `GET /chats/{chatId}`:** `[CONFIRM] …`, `[CONFIRMED] …` and declines with no reason, which ask nothing and would read as a question with no reply, and a `cut_off` with no listed message to send again. The website shows a bubble for the last kind; a decline with a reason reads `Declined: …` in both.
+- Tests: `src/server/api-v1/chat-turns.test.ts`, `chat-stream.test.ts`, `src/server/chat-turn-answer.test.ts`, `tests/integration/api-v1-chat-turns.pg.test.ts`.
+
+## Friends
+
+The person's friends, the requests on either side, and one friend's week. Sending a request, taking one back and the goals a friend shares have no route.
+
+| Route                                                   | Answers                                                         | Behind it                                                  |
+| ------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------------------------- |
+| `GET /api/v1/friends`                                   | `friends`, `incoming` and `outgoing` requests                   | `getAppFriendsFor` (`src/server/core/app-friends.ts`)      |
+| `POST /api/v1/friends/{friendshipId}/accept`            | `accepted`, or `unchanged` for a request they accepted before   | `acceptAppFriendRequestFor`                                |
+| `POST /api/v1/friends/{friendshipId}/decline`           | `declined`                                                      | `declineAppFriendRequestFor`                               |
+| `DELETE /api/v1/friends/{friendshipId}`                 | `removed`                                                       | `removeAppFriendFor`                                       |
+| `GET /api/v1/friends/{friendshipId}/week?week&timeZone` | the friend, and what they share of the week that holds the date | `getAppFriendWeekFor` (`src/server/api-v1/friend-week.ts`) |
+
+- **A person is named by `friendshipId`.** No answer carries their user id or email. The id is the same for a request and the friendship it becomes.
+- **Order.** Friends by name (username without one, letter case ignored), requests newest first, a week's events by start; the id breaks a tie.
+- **One 404.** An id that does not exist, is malformed, is someone else's, is pending, has ended or names a friend without a username (no profile page, so no week on the website either) answers the same status, headers and body on the week, and so does every write on a row it does not reach. An answer never tells the caller about a friendship they are not in.
+- **A repeat.** Accept again answers 200 `unchanged`, to the person the request was sent to only. Decline and delete leave no row, so the second one answers `not_found`: a client takes that as done.
+- **The writes are the web app's.** `src/server/core/friends.ts` holds each statement once, for the web actions and for these routes; every statement binds the caller. They count against the write limit, take no query and read no body.
+- **The week's events come from `getProfileWeekEvents` alone,** called with the caller as viewer: the sharing rules live there (`docs/agents/profiles-visibility-friends.md`), and this reader neither adds a query on events nor filters. It maps each event field by field. A `busy` event is `kind`, `startAt` and `endAt`, with no id: a list keys it by its place. It sits outside `src/server/core` because no core file may reach the profile queries (`tests/unit/server-core-boundary.test.ts`).
+- **The week** is Sunday to Saturday, as on the website. `week` is any date of it and is required, as `from` and `to` are on the schedule; `timeZone` left out is the person's stored zone. An all-day event is on its own days in that zone. Any event may begin before the week or end after it, so a client never takes `startAt` for a day of the week: which events belong to a week is `getProfileWeekEvents`' to say.
+- **Two reads, no transaction.** A friendship that ends between finding the friend and reading the week gives the week anyone may see on the friend's profile. The next request is a 404.
+
+Tests: `src/server/core/app-friends.test.ts`, `src/server/api-v1/friend-week.test.ts`, `tests/unit/app/api/v1/routes.test.ts`, and on a real Postgres `tests/integration/api-v1-friends.pg.test.ts`.
+
 ## Known limits
 
 - **A stop between the two steps of a check-in.** If the function ends after the check-in is stored and before the upcoming sessions progress, they stay as they were: the resend answers `unchanged` and does not progress them. Checking in again does.
@@ -149,3 +205,5 @@ Create, edit and delete one event, or a whole series from now on (cybond-specs#6
 ## Tests
 
 `src/server/api-v1/endpoint.test.ts` (order, limits, headers), `tests/unit/app/api/v1/routes.test.ts` (each route), `src/server/core/app-{reads,check-in,calendar-writes}.test.ts`, and on a real Postgres `tests/integration/api-v1-reads.pg.test.ts`, `api-v1-check-in.pg.test.ts` (every route with no token and with an unknown, expired, revoked or other person's one, and with every kind that is not the app's; the check-in races), `api-v1-calendar-writes.pg.test.ts` (each write, both scopes and every refusal with the rows read back, the same tokens, equal creates at once, a move racing a move, a clock change) and `api-v1-sign-in.pg.test.ts` (the whole sign-in without a plan, refresh, replay, disconnect, and each client's token at the others' doors). `tests/integration/support/app-token.ts` makes their tokens: a new route's test runs through its `NOT_THE_APPS` too.
+
+- **Chats:** `src/server/core/app-chats.test.ts` holds the shapes and the read order, `tests/integration/api-v1-chats.pg.test.ts` whose chats each route answers and what a repeated or used id does.

@@ -191,6 +191,13 @@ const UNCHANGED: EditCase['shared'] = {
   'wider in one part, narrower in another': 'friends n1',
 }
 
+const LONGER_AND_WIDER = {
+  durationMin: LONGER_MIN,
+  visibility: 'public',
+  descriptionVisible: true,
+  details: [note('n1', true), note('n2', true)],
+}
+
 const EDITS: Readonly<Record<string, EditCase>> = {
   'a new end': { edit: save({ durationMin: LONGER_MIN }), shared: UNCHANGED },
   'a new end for its weekday': { edit: longerTuesdays, shared: UNCHANGED },
@@ -217,13 +224,17 @@ const EDITS: Readonly<Record<string, EditCase>> = {
       'wider in one part, narrower in another': 'busy',
     },
   },
-  'a new end and wider sharing': {
-    edit: save({
-      durationMin: LONGER_MIN,
-      visibility: 'public',
-      descriptionVisible: true,
-      details: [note('n1', true), note('n2', true)],
-    }),
+  'a new end and wider sharing, the upcoming sessions kept as they are': {
+    edit: save(LONGER_AND_WIDER),
+    shared: {
+      'as the series has it': 'friends location n1',
+      narrower: 'private location',
+      wider: 'public location description n1 n2',
+      'wider in one part, narrower in another': 'public n1',
+    },
+  },
+  'a new end and wider sharing, the upcoming sessions shared too': {
+    edit: save({ ...LONGER_AND_WIDER, upcomingSharing: 'share' }),
     shared: {
       'as the series has it': 'public location description n1 n2',
       // n2 was off in the series too, so it is not the person's own choice.

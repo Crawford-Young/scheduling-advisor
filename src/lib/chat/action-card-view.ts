@@ -120,7 +120,7 @@ function blockCount(count: number): string {
 }
 
 /** What else an update changes, after its time: one short part per field. */
-function changeParts(changes: ActionCardChanges): (string | null)[] {
+export function changeParts(changes: ActionCardChanges): string[] {
   return [
     changes.title === undefined ? null : `Rename to ${changes.title}`,
     textChange('Location', changes.location),
@@ -132,7 +132,7 @@ function changeParts(changes: ActionCardChanges): (string | null)[] {
         ? 'Mark done'
         : 'Mark not done',
     changes.addDetails === undefined ? null : blockCount(changes.addDetails.length),
-  ]
+  ].filter((part) => part !== null)
 }
 
 function withWhen(

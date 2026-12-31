@@ -170,7 +170,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
   },
   'src/server/actions/event-bulk.ts editEvents': { writes: ['...patch'], why: RECORDS },
   'src/server/core/series-edit.ts updateSeriesOccurrencesFor': {
-    writes: ['...heldOnOtherFixed()', '...occurrenceFill()', 'startAt'],
+    writes: ['...heldOnOtherFixed()', '...heldOnUpcoming()', '...occurrenceFill()', 'startAt'],
     why: `${RECORDS}: loosens only, as the series row carries a stricter level`,
   },
   'src/server/core/series.ts openingCarry': {
@@ -197,7 +197,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['details'],
     why: 'no sharing: the numbers of a plan, each block kept as shared as it was',
   },
-  'src/server/actions/chat-mutations.ts createEvents': {
+  'src/server/core/create-events.ts createEventsFor': {
     writes: ['...sharing', 'details', 'startAt'],
     why: 'new events of no series',
   },

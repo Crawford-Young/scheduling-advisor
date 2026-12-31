@@ -1,9 +1,22 @@
 import type { z } from 'zod'
 
 import type { CardResults, Chat, ChatListItem, StreamLine } from '@/pure/chat-types'
-import type { EventDetail, Habits, Profile, Schedule, SeriesDeletePreview } from '@/pure/types'
+import type {
+  EventDetail,
+  Friends,
+  FriendWeek,
+  Habits,
+  Profile,
+  Schedule,
+  SeriesDeletePreview,
+} from '@/pure/types'
 
 import {
+  acceptFriendResponseSchema,
+  declineFriendResponseSchema,
+  friendsSchema,
+  friendWeekSchema,
+  removeFriendResponseSchema,
   createEventResponseSchema,
   deleteEventResponseSchema,
   editEventResponseSchema,
@@ -14,7 +27,10 @@ import {
   saveCheckInResponseSchema,
   scheduleSchema,
   seriesDeletePreviewSchema,
+  type AcceptFriendResponse,
   type CreateEventResponse,
+  type DeclineFriendResponse,
+  type RemoveFriendResponse,
   type DeleteEventResponse,
   type EditEventResponse,
   type SaveCheckInResponse,
@@ -45,12 +61,37 @@ const readersMatchTheTypes: [
   Reads<typeof editEventResponseSchema, EditEventResponse>,
   Reads<typeof deleteEventResponseSchema, DeleteEventResponse>,
   Reads<typeof seriesDeletePreviewSchema, SeriesDeletePreview>,
+  Reads<typeof friendsSchema, Friends>,
+  Reads<typeof friendWeekSchema, FriendWeek>,
+  Reads<typeof acceptFriendResponseSchema, AcceptFriendResponse>,
+  Reads<typeof declineFriendResponseSchema, DeclineFriendResponse>,
+  Reads<typeof removeFriendResponseSchema, RemoveFriendResponse>,
   Reads<typeof chatsSchema, { chats: ChatListItem[] }>,
   Reads<typeof createChatResponseSchema, { chat: ChatListItem }>,
   Reads<typeof chatSchema, Chat>,
   Reads<typeof chatStreamLineSchema, StreamLine>,
   Reads<typeof confirmCardsResponseSchema, CardResults>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+] = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+]
 
 // Node's own names, declared here so its types don't spread into the app.
 declare const __dirname: string
@@ -69,6 +110,11 @@ const READERS: Readonly<Record<string, z.ZodType>> = {
   EditEventResponse: editEventResponseSchema,
   DeleteEventResponse: deleteEventResponseSchema,
   SeriesDeletePreview: seriesDeletePreviewSchema,
+  Friends: friendsSchema,
+  FriendWeek: friendWeekSchema,
+  AcceptFriendResponse: acceptFriendResponseSchema,
+  DeclineFriendResponse: declineFriendResponseSchema,
+  RemoveFriendResponse: removeFriendResponseSchema,
   Chats: chatsSchema,
   CreateChatResponse: createChatResponseSchema,
   Chat: chatSchema,
@@ -199,7 +245,7 @@ it('keeps the copy of the schema byte for byte', () => {
 })
 
 it('has a reader for every answer the schema names', () => {
-  expect(readersMatchTheTypes).toHaveLength(14)
+  expect(readersMatchTheTypes).toHaveLength(19)
   const answered = Object.values(schema.routes).map((route) =>
     route.response.$ref.replace('#/$defs/', ''),
   )

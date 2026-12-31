@@ -34,9 +34,9 @@ export const SCOPE_COPY: readonly ScopeCopy[] = [
   },
   {
     scope: 'app:use',
-    title: 'See your calendar and log check-ins.',
+    title: 'Use your calendar, check-ins and friends.',
     detail:
-      'Your events (including private ones), session plans and habits, and the check-ins you make in the app.',
+      'See your events (including private ones), session plans and habits, add, change and delete events, and log check-ins. See your friends and what they share with you, answer friend requests, and remove friends. Talk with Cy and read your chats with it, which uses your Cy tokens.',
   },
 ]
 

@@ -240,12 +240,6 @@ vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolved
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({
@@ -2343,7 +2337,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(releaseTurn).not.toHaveBeenCalled()
         expect(logger.info).toHaveBeenCalledWith(
           { conversationId: CONVO_ID },
-          'chat error part sent before its turn ended',
+          'chat turn end told before the turn had ended',
         )
         bumped()
         await Promise.all(afterTasks)

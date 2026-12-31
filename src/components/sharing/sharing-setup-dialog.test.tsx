@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -132,14 +132,17 @@ describe('SharingSetupDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Share with friends' }))
     expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
     const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent("Couldn't save your answer. Try again.")
+    await waitFor(() => expect(alert).toHaveTextContent("Couldn't save your answer. Try again."))
     // The destructive TEXT tone: the base tone measures 3.7:1 on the dark card.
     expect(alert).toHaveClass('text-destructive-text')
     const first = alert.firstElementChild
-    await user.click(screen.getByRole('button', { name: 'Keep private' }))
-    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+    const again = screen.getByRole('button', { name: 'Keep private' })
+    // A tap while the first answer is still being saved does nothing.
+    await waitFor(() => expect(again).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(again)
     // A new node for the same text, so screen readers announce it again.
-    expect(screen.getByRole('alert').firstElementChild).not.toBe(first)
+    await waitFor(() => expect(alert.firstElementChild).not.toBe(first))
+    expect(alert).toHaveTextContent("Couldn't save your answer. Try again.")
   })
 
   it('names a rate limit and a signed-out result apart from a failed save', async () => {

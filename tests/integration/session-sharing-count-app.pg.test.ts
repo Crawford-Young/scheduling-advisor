@@ -33,7 +33,12 @@ import {
 } from './session-sharing-fixture'
 
 const SESSION = '2027-01-19'
-const SHARED = { visibility: 'public', locationVisible: true, descriptionVisible: true }
+const SHARED = {
+  visibility: 'public',
+  locationVisible: true,
+  descriptionVisible: true,
+  upcomingSharing: 'share',
+}
 
 const query = neon(process.env.DATABASE_URL!)
 

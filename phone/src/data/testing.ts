@@ -1,4 +1,5 @@
 /** For tests only: a phone with its real sign-in and data code, a made-up browser and servers. */
+import type { FriendsSource } from './friends-source'
 import type { FetchInit, FetchResponse } from '@/api/transport'
 import { createAttempts } from '@/auth/attempts'
 import { createOAuthClient, ISSUER, REDIRECT_URI } from '@/auth/oauth'
@@ -246,4 +247,13 @@ export function createFakePhone(): FakePhone {
     },
   }
   return phone
+}
+
+/** For a hand-written source in a test that never opens Friends. */
+export const friendsNotAsked: jest.Mocked<FriendsSource> = {
+  getFriends: jest.fn(),
+  acceptFriendRequest: jest.fn(),
+  declineFriendRequest: jest.fn(),
+  removeFriend: jest.fn(),
+  getFriendWeek: jest.fn(),
 }

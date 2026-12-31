@@ -9,7 +9,7 @@ import { AppState } from 'react-native'
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context'
 
 import type { Chat } from '@/pure/chat-types'
-import type { Habits, Profile } from '@/pure/types'
+import type { Friends, FriendWeek, Habits, Profile } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
@@ -53,9 +53,17 @@ export const PROFILE: Profile = {
   use24h: false,
 }
 
-type Part = 'week' | 'profile' | 'habits'
+type Part = 'week' | 'profile' | 'habits' | FriendPart
+/** Held in memory only: the phone never has them from before. */
+type FriendPart = 'friends' | 'friendWeek'
 
-const CALL_OF = { week: 'getSchedule', profile: 'getProfile', habits: 'getHabits' } as const
+const CALL_OF = {
+  week: 'getSchedule',
+  profile: 'getProfile',
+  habits: 'getHabits',
+  friends: 'getFriends',
+  friendWeek: 'getFriendWeek',
+} as const
 
 /** What the calls to the source come to. */
 interface Trouble {
@@ -140,13 +148,35 @@ const CHAT_TROUBLES: readonly Trouble[] = [
   },
 ]
 
-/** Chats are held in memory only: the phone never has them from before. */
-const isInMemory = ({ chats }: StaysOptions['saved']): boolean => chats !== undefined
+/** Only for screens that are given friends: no other asks for them. */
+const FRIEND_TROUBLES: readonly Trouble[] = [
+  {
+    name: 'only the friends fail',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'friends',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+  {
+    name: "only a friend's week fails",
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'friendWeek',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+]
+
+/** Chats and friends are held in memory only: the phone never has them from before. */
+const isInMemory = ({ chats, friends, friendWeek }: StaysOptions['saved']): boolean =>
+  chats !== undefined || friends !== undefined || friendWeek !== undefined
 
 function troublesFor(saved: StaysOptions['saved']): readonly Trouble[] {
   if (!isInMemory(saved)) return TROUBLES
   // What is in memory only is gone after a restart, as it should be.
-  return [...TROUBLES.filter(({ restarts }) => restarts !== true), ...CHAT_TROUBLES]
+  return [
+    ...TROUBLES.filter(({ restarts }) => restarts !== true),
+    ...(saved.chats === undefined ? FRIEND_TROUBLES : CHAT_TROUBLES),
+  ]
 }
 
 /** A source that answers with the saved data again, and refuses what there is none of. */
@@ -154,7 +184,9 @@ function answersWith({
   week,
   profile,
   habits,
-}: StaysOptions['saved']): Pick<CybondSource, 'getSchedule' | 'getProfile' | 'getHabits'> {
+  friends,
+  friendWeek,
+}: StaysOptions['saved']): Pick<CybondSource, (typeof CALL_OF)[Part]> {
   const give = <T,>(data: T | undefined): Promise<ApiResult<T>> =>
     Promise.resolve(
       data === undefined ? { ok: false, error: { kind: 'server' } } : { ok: true, data },
@@ -168,6 +200,8 @@ function answersWith({
     },
     getProfile: () => give(profile),
     getHabits: () => give(habits),
+    getFriends: () => give(friends),
+    getFriendWeek: () => give(friendWeek),
   }
 }
 
@@ -176,14 +210,16 @@ export interface StaysOptions {
   readonly name: string
   readonly screen: ReactElement
   /**
-   * What the phone holds from before. Leave out what it doesn't have. With `chats`, which it never
-   * keeps, everything loads once before the trouble begins.
+   * What the phone holds from before. Leave out what it doesn't have. With `chats`, `friends` or
+   * `friendWeek`, which it never keeps, everything loads once before the trouble begins.
    */
   readonly saved: {
     readonly week?: KeptWeek
     readonly profile?: Profile
     readonly habits?: Habits
     readonly chats?: readonly Chat[]
+    readonly friends?: Friends
+    readonly friendWeek?: FriendWeek
   }
   /** When that was loaded: at least a minute before `nowMs`. */
   readonly savedAtMs: number
@@ -255,6 +291,11 @@ export function describeStays(options: StaysOptions): void {
       const good = answersWith(saved)
       const loads = jest.fn()
       const loading: CybondSource = {
+        getFriends: () => (loads(), good.getFriends()),
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: (id, query) => (loads(), good.getFriendWeek(id, query)),
         getSchedule: (query) => (loads(), good.getSchedule(query)),
         getProfile: () => (loads(), good.getProfile()),
         getHabits: () => (loads(), good.getHabits()),
@@ -271,6 +312,11 @@ export function describeStays(options: StaysOptions): void {
         },
       }
       const failing: CybondSource = {
+        getFriends: ask,
+        acceptFriendRequest: ask,
+        declineFriendRequest: ask,
+        removeFriend: ask,
+        getFriendWeek: ask,
         getSchedule: ask,
         getProfile: ask,
         getHabits: ask,

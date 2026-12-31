@@ -1,4 +1,5 @@
 import { act, render, renderHook } from '@testing-library/react-native'
+import { friendsNotAsked } from '@/data/testing'
 import type { ReactElement, ReactNode } from 'react'
 
 import { addDays } from '@/pure/days'
@@ -90,6 +91,7 @@ function makeCalls() {
     createEvent: jest.fn(),
     editEvent: jest.fn(),
     deleteEvent: jest.fn(),
+    ...friendsNotAsked,
     getSeriesDeletePreview: jest.fn(),
     cy: noCy,
   }

@@ -60,3 +60,14 @@ export function allDaySpanIn(timeZone: string, start: Date, end: Date): AllDaySp
     end: new Date(midnight(first, days).getTime() - MS_PER_MINUTE),
   }
 }
+
+interface TimedEvent {
+  readonly startAt: Date
+  readonly endAt: Date | null
+  readonly allDay: boolean
+}
+
+/** The start to print or open for an event in `timeZone`: an all-day one's is its own first day. */
+export function startShownIn(timeZone: string, { startAt, endAt, allDay }: TimedEvent): Date {
+  return allDay ? allDaySpanIn(timeZone, startAt, endAt ?? startAt).start : startAt
+}

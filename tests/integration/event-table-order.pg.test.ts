@@ -30,6 +30,7 @@ const CAPPED = '7c000000-0000-4000-8000-00000000007c'
 const WEEKLY = '7d000000-0000-4000-8000-00000000007d'
 const SWITCHED = '7e000000-0000-4000-8000-00000000007e'
 const DECORATED = '7f000000-0000-4000-8000-00000000007f'
+const ALL_DAY = '7f000000-0000-4000-8000-000000000080'
 // Tuesday 2030-03-12; US clocks sprang forward on Sunday 2030-03-10.
 const NOW = new Date('2030-03-12T12:00:00.000Z')
 const NY = 'America/New_York'
@@ -144,7 +145,7 @@ let weeklySeries = ''
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [OWNER, STRANGER, CAPPED, WEEKLY, SWITCHED, DECORATED].map((id, index) => ({
+    [OWNER, STRANGER, CAPPED, WEEKLY, SWITCHED, DECORATED, ALL_DAY].map((id, index) => ({
       id,
       email: `pg-event-order-${index}@example.test`,
       name: `User ${index}`,
@@ -217,6 +218,30 @@ beforeAll(async () => {
       }),
     ),
   )
+
+  // Series whose next occurrence is all-day, timed, with no end, or kept by a merged series.
+  const dayEnd = at(2 * DAY_MS - MINUTE_MS)
+  const seedNext = async (
+    seriesId: string,
+    userId: string,
+    startAt: Date,
+    endAt?: Date | null,
+  ): Promise<void> =>
+    event({ userId, seriesId, title: 'Next', startAt, endAt, allDay: endAt !== undefined })
+  const restDay = await series(ALL_DAY, 'Rest day')
+  await seedNext(restDay, ALL_DAY, at(-DAY_MS), at(-MINUTE_MS))
+  await seedNext(restDay, STRANGER, at(MINUTE_MS), at(HOUR_MS))
+  await seedNext(restDay, ALL_DAY, at(2 * DAY_MS))
+  await seedNext(restDay, ALL_DAY, at(DAY_MS), dayEnd)
+  const timedFirst = await series(ALL_DAY, 'Timed first')
+  await seedNext(timedFirst, ALL_DAY, at(DAY_MS), dayEnd)
+  await seedNext(timedFirst, ALL_DAY, at(HOUR_MS))
+  await seedNext(await series(ALL_DAY, 'No end'), ALL_DAY, at(DAY_MS), null)
+  const target = await series(ALL_DAY, 'Merged')
+  const source = await series(ALL_DAY, 'Merged away', at(-DAY_MS))
+  await db.update(eventSeries).set({ mergedIntoId: target }).where(eq(eventSeries.id, source))
+  await seedNext(target, ALL_DAY, at(2 * DAY_MS))
+  await seedNext(source, ALL_DAY, at(DAY_MS), dayEnd)
 
   weeklySeries = await series(WEEKLY, 'Weekly')
   for (const startAt of WEEK_SESSIONS) {
@@ -402,6 +427,22 @@ describe('the Events list, in groups', () => {
 
     expect(nextOf('Run')).toBe(at(HOUR_MS).toISOString())
     expect(nextOf('Swim')).toBeNull()
+  })
+
+  it('a next occurrence that is all-day comes with its end, a timed one without', async () => {
+    const { recurring } = await read(ALL_DAY)
+    const next = Object.fromEntries(
+      recurring.entries.map((row) => [row.series.title, [row.nextStart, row.nextAllDayEnd]]),
+    )
+
+    expect(next).toEqual({
+      // The one that comes first decides, and the planted row of another user never does.
+      'Rest day': [at(DAY_MS), at(2 * DAY_MS - MINUTE_MS)],
+      'Timed first': [at(HOUR_MS), null],
+      'No end': [at(DAY_MS), at(DAY_MS)],
+      // An occurrence kept by a series merged into it counts as its own.
+      Merged: [at(DAY_MS), at(2 * DAY_MS - MINUTE_MS)],
+    })
   })
 
   it('keeps the groups under the type filters', async () => {

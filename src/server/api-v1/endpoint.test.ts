@@ -315,6 +315,24 @@ describe('serveQueryWrite', () => {
 })
 
 describe('serveWrite', () => {
+  it.each([
+    ['limited', 429],
+    ['unavailable', 503],
+  ] as const)(
+    'refuses by the limit of the route, %s, before the body is read',
+    async (is, status) => {
+      const req = new Request('https://cybond.test/api/v1/x', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+        body: '{}',
+      })
+      const write = vi.fn()
+      const answer = await serveWrite(req, z.strictObject({}), write, async () => is)
+      expect(answer.status).toBe(status)
+      expect([req.bodyUsed, write.mock.calls]).toEqual([false, []])
+    },
+  )
+
   const schema = z.strictObject({ day: z.iso.date() })
   const write = vi.fn<(userId: string, body: { day: string }) => Promise<Response>>()
 

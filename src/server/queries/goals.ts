@@ -24,8 +24,10 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // Plain module, not `'use server'`: called from server components only.
 // OWNER-ONLY (cybond-specs#39): identity comes from `auth()` and every read
-// binds the session user; no function here takes a user id, so no friend,
-// profile, search or Cy path can reach another person's goals or entries.
+// binds the session user. The `...For` reads take a user id instead, for a turn
+// of Cy whose caller has no session; only Cy's read (cy-goals.ts) may import
+// them, so no friend, profile or search path can reach another person's goals
+// or entries.
 // The "for: <goal>" labels (Events, the session page) are owner-only too: a
 // joined series or goal row is re-bound to the session user in its join.
 // The shapes feed `computeTargetStatus` / `rollUpGoal` directly.
@@ -52,6 +54,8 @@ export interface OwnerDoneEvent {
   readonly id: string
   readonly title: string
   readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
   readonly completed: boolean
 }
 
@@ -137,7 +141,8 @@ async function viewerToday(): Promise<string> {
   return localDateKey(new Date(), await getViewerTimeZone())
 }
 
-async function unitPrefs(userId: string): Promise<UnitPrefs> {
+/** The weight and distance units of `userId`, whom the caller has authenticated. */
+export async function getUnitPrefsFor(userId: string): Promise<UnitPrefs> {
   const [row] = await db
     .select({ massUnit: users.massUnit, distanceUnit: users.distanceUnit })
     .from(users)
@@ -227,7 +232,14 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
 async function doneEventsOf(userId: string, eventIds: string[]): Promise<OwnerDoneEvent[]> {
   if (eventIds.length === 0) return []
   const rows = await db
-    .select({ id: events.id, title: events.title, startAt: events.startAt, status: events.status })
+    .select({
+      id: events.id,
+      title: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      status: events.status,
+    })
     .from(events)
     .where(and(eq(events.userId, userId), inArray(events.id, eventIds)))
   return rows.map(({ status, ...event }) => ({ ...event, completed: status === 'completed' }))
@@ -295,12 +307,16 @@ function linksOf(userId: string, goalIds: string[]): Promise<LinkRow[]> {
 export async function getGoals(): Promise<OwnerGoals | null> {
   const userId = await sessionUserId()
   if (userId === null) return null
-  const [today, prefs, loaded] = await Promise.all([
-    viewerToday(),
-    unitPrefs(userId),
+  return getGoalsFor(userId, await getViewerTimeZone())
+}
+
+/** The active goals of `userId`, whom the caller has authenticated, as of today in `timeZone`. */
+export async function getGoalsFor(userId: string, timeZone: string): Promise<OwnerGoals> {
+  const [prefs, loaded] = await Promise.all([
+    getUnitPrefsFor(userId),
     loadGoals(userId, isNull(goals.archivedAt)),
   ])
-  return { today, prefs, ...loaded }
+  return { today: localDateKey(new Date(), timeZone), prefs, ...loaded }
 }
 
 export interface ArchivedGoal {
@@ -326,7 +342,7 @@ export async function getGoal(goalId: string): Promise<OwnerGoalDetail | null> {
   if (userId === null) return null
   const [today, prefs, loaded] = await Promise.all([
     viewerToday(),
-    unitPrefs(userId),
+    getUnitPrefsFor(userId),
     loadGoals(userId, eq(goals.id, goalId)),
   ])
   const [goal] = loaded.goals
@@ -338,7 +354,7 @@ export async function getGoal(goalId: string): Promise<OwnerGoalDetail | null> {
 export async function getUnitPrefs(): Promise<UnitPrefs> {
   const userId = await sessionUserId()
   if (userId === null) return DEFAULT_UNIT_PREFS
-  return unitPrefs(userId)
+  return getUnitPrefsFor(userId)
 }
 
 /**
@@ -398,6 +414,8 @@ export interface DoneEventOption {
   readonly id: string
   readonly title: string
   readonly startAt: Date
+  readonly endAt: Date | null
+  readonly allDay: boolean
 }
 
 /** The picker lists this many events at most: the ones nearest the target date. */
@@ -419,7 +437,13 @@ export async function getDoneEventOptions(targetDate: string): Promise<DoneEvent
   if (userId === null) return []
   const target = new Date(`${targetDate}${TARGET_DAY_MIDDAY}`).toISOString()
   const rows = await db
-    .select({ id: events.id, title: events.title, startAt: events.startAt })
+    .select({
+      id: events.id,
+      title: events.title,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+    })
     .from(events)
     .where(
       and(
@@ -441,6 +465,11 @@ export async function getDoneEventOptions(targetDate: string): Promise<DoneEvent
 export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
   const userId = await sessionUserId()
   if (userId === null) return []
+  return getMeasureListFor(userId)
+}
+
+/** The measures of `userId`, whom the caller has authenticated, by name. */
+export async function getMeasureListFor(userId: string): Promise<OwnerMeasureSummary[]> {
   return db
     .select(measureColumns)
     .from(measures)
@@ -448,7 +477,7 @@ export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
     .orderBy(asc(measures.name))
 }
 
-/** An entry as `getEntriesLoggedSince` reads it, with its measure. */
+/** An entry as `getEntriesLoggedSinceFor` reads it, with its measure. */
 export interface LoggedEntry {
   readonly measureId: string
   readonly measureName: string
@@ -459,10 +488,11 @@ export interface LoggedEntry {
   readonly localDate: string
 }
 
-/** The caller's entries created at `since` or later, oldest first. */
-export async function getEntriesLoggedSince(since: Date): Promise<LoggedEntry[]> {
-  const userId = await sessionUserId()
-  if (userId === null) return []
+/** The entries of `userId`, whom the caller has authenticated, created at `since` or later, oldest first. */
+export async function getEntriesLoggedSinceFor(
+  userId: string,
+  since: Date,
+): Promise<LoggedEntry[]> {
   return db
     .select({
       measureId: measureEntries.measureId,
@@ -537,7 +567,7 @@ export async function getCheckInMeasures(
 
   const askingIds = [...new Set(prompts.map((p) => p.eventId))]
   const [prefs, savedRows] = await Promise.all([
-    unitPrefs(userId),
+    getUnitPrefsFor(userId),
     db
       .select({
         eventId: checkIns.eventId,

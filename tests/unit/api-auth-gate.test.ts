@@ -86,7 +86,27 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     via: 'matcher',
     reason: 'A scheduler has no session; the route checks the CRON_SECRET bearer itself',
   },
+  '/api/v1/chats': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/chats/[chatId]': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
   '/api/v1/events': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/chats/[chatId]/messages': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/chats/[chatId]/cards/decline': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/chats/[chatId]/cards/confirm': {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
@@ -99,6 +119,26 @@ const EXEMPT: Readonly<Record<string, Exemption>> = {
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },
   '/api/v1/events/[eventId]/series-delete-preview': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/friends': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/friends/[friendshipId]': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/friends/[friendshipId]/accept': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/friends/[friendshipId]/decline': {
+    via: 'matcher',
+    reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
+  },
+  '/api/v1/friends/[friendshipId]/week': {
     via: 'matcher',
     reason: 'the phone app has no session; the route checks its OAuth bearer and answers 401',
   },

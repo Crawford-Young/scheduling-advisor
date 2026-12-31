@@ -45,6 +45,8 @@ module.exports = {
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/habits.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/index.tsx',
     '!<rootDir>/src/app/\\(app\\)/\\(tabs\\)/me.tsx',
+    '!<rootDir>/src/app/\\(app\\)/friends/index.tsx',
+    '!<rootDir>/src/app/\\(app\\)/friends/\\[friendshipId\\].tsx',
     '!<rootDir>/src/app/\\(app\\)/session/\\[eventId\\].tsx',
   ],
   coverageThreshold: {

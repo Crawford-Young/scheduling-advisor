@@ -3,6 +3,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { LayoutTemplate, Plus } from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
+import { UnsureNotice } from '@/components/forms/unsure-save'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -20,6 +21,7 @@ import {
 import { Row } from '@/components/ui-shims/row'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { mayBeStored } from '@/lib/may-be-stored'
 import { cn } from '@/lib/utils'
 import { formatDuration } from '@/lib/units'
 import {
@@ -44,6 +46,7 @@ import { colorName, knownColor, storedColor } from './template-color'
 const EMPTY_KEY = 'empty'
 const RENAME_FAILURE = 'Could not save. Try again.'
 const DELETE_FAILURE = 'Could not delete. Try again.'
+const DELETE_UNSURE = "We couldn't tell if this was deleted. Reload to see."
 // Rename codes whose own message is meant for the person.
 const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'not_found'])
 
@@ -73,6 +76,8 @@ interface TemplateListProps {
 interface Alert {
   readonly text: string
   readonly id: number
+  /** True when the change may or may not be stored, so a reload is offered. */
+  readonly unsure: boolean
 }
 
 /** The form dialog's state; `key` changes per open so each one starts fresh. */
@@ -122,9 +127,9 @@ export function TemplateList({
     focusTarget.current = null
   })
 
-  function raise(text: string): void {
+  function raise(text: string, unsure = false): void {
     attempt.current += 1
-    setAlert({ text, id: attempt.current })
+    setAlert({ text, id: attempt.current, unsure })
   }
 
   function startAction(): void {
@@ -179,11 +184,13 @@ export function TemplateList({
     try {
       const result = await deleteTemplate({ id: template.id })
       if ('error' in result) {
-        raise(DELETE_FAILURE)
+        if (result.code === 'failed') raise(DELETE_UNSURE, true)
+        else raise(DELETE_FAILURE)
         return
       }
     } catch (error) {
-      if (!noticeActionError(error)) raise(DELETE_FAILURE)
+      if (mayBeStored(error)) raise(DELETE_UNSURE, true)
+      else noticeActionError(error)
       return
     }
     const index = list.findIndex((t) => t.id === template.id)
@@ -247,9 +254,13 @@ export function TemplateList({
       <p role="status" className="sr-only">
         {status}
       </p>
-      <p role="alert" className="text-destructive-text text-sm empty:hidden">
-        {alert !== null && <span key={alert.id}>{alert.text}</span>}
-      </p>
+      {alert?.unsure ? (
+        <UnsureNotice key={alert.id} text={alert.text} />
+      ) : (
+        <p role="alert" className="text-destructive-text text-sm empty:hidden">
+          {alert !== null && <span key={alert.id}>{alert.text}</span>}
+        </p>
+      )}
       <TemplateFormDialog
         key={dialog.key}
         open={dialog.open}

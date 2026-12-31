@@ -435,20 +435,23 @@ describe('the settle guards', () => {
 // endpoint) and never client-reachable. The chat route is its one importer.
 describe('the chat-settle module boundary', () => {
   const MODULE = path.join(SRC, 'server', 'chat-settle.ts')
-  const ROUTE = path.join(SRC, 'app', 'api', 'chat', 'route.ts')
+  // The turn every caller shares; a route reaches the settle through it alone.
+  const TURN_MODULES = ['-answer', '-inputs', '-run', ''].map((part) =>
+    path.join(SRC, 'server', `chat-turn${part}.ts`),
+  )
 
   it('opens with no directive', () => {
     const [first] = parse(MODULE, readFileSync(MODULE, 'utf8')).statements
     expect(first?.getText()).not.toMatch(/^['"]use (?:server|client)['"]/)
   })
 
-  it('is imported by the chat route only', () => {
+  it('is imported by the shared chat turn only', () => {
     const importers = allFiles.filter((file) =>
       descendants(parse(file, readFileSync(file, 'utf8'))).some((node) => {
         const specifier = staticSpecifier(node) ?? dynamicSpecifier(node)
         return specifier !== null && resolveSpecifier(file, specifier).includes(MODULE)
       }),
     )
-    expect(importers).toEqual([ROUTE])
+    expect(importers.sort()).toEqual(TURN_MODULES.sort())
   })
 })

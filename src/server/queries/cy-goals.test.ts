@@ -3,17 +3,17 @@ import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import type { OwnerGoal, OwnerGoals, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
 vi.mock('@/server/queries/goals', () => ({
-  getEntriesLoggedSince: vi.fn(),
-  getGoals: vi.fn(),
-  getMeasureList: vi.fn(),
-  getUnitPrefs: vi.fn(),
+  getEntriesLoggedSinceFor: vi.fn(),
+  getGoalsFor: vi.fn(),
+  getMeasureListFor: vi.fn(),
+  getUnitPrefsFor: vi.fn(),
 }))
 
 import {
-  getEntriesLoggedSince,
-  getGoals,
-  getMeasureList,
-  getUnitPrefs,
+  getEntriesLoggedSinceFor,
+  getGoalsFor,
+  getMeasureListFor,
+  getUnitPrefsFor,
 } from '@/server/queries/goals'
 import { MAX_CY_GOALS, getCyEntriesSince, getCyGoals, getCyMeasure } from './cy-goals'
 
@@ -91,16 +91,11 @@ function owned(overrides: Partial<OwnerGoals>): OwnerGoals {
 }
 
 describe('getCyGoals', () => {
-  beforeEach(() => vi.mocked(getGoals).mockReset())
-
-  it('is null when signed out: the session-bound read found no caller', async () => {
-    vi.mocked(getGoals).mockResolvedValueOnce(null)
-    await expect(getCyGoals()).resolves.toBeNull()
-  })
+  beforeEach(() => vi.mocked(getGoalsFor).mockReset())
 
   it("reports each goal's status and targets from the status engine, in the owner's units", async () => {
-    vi.mocked(getGoals).mockResolvedValueOnce(owned({}))
-    await expect(getCyGoals()).resolves.toEqual({
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(owned({}))
+    await expect(getCyGoals('owner', 'UTC')).resolves.toEqual({
       today: TODAY,
       goals: [
         {
@@ -146,8 +141,8 @@ describe('getCyGoals', () => {
       value: 200,
       baseline: null,
     })
-    vi.mocked(getGoals).mockResolvedValueOnce(owned({ goals: [goal({ targets: [cap] })] }))
-    const result = await getCyGoals()
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(owned({ goals: [goal({ targets: [cap] })] }))
+    const result = await getCyGoals('owner', 'UTC')
     expect(result?.goals[0]).toMatchObject({
       status: 'On track',
       progressPercent: null,
@@ -163,10 +158,10 @@ describe('getCyGoals', () => {
   })
 
   it("shows values in the owner's units and names the unit a logged value is typed in", async () => {
-    vi.mocked(getGoals).mockResolvedValueOnce(
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(
       owned({ prefs: { massUnit: 'lb', distanceUnit: 'km' } }),
     )
-    const result = await getCyGoals()
+    const result = await getCyGoals('owner', 'UTC')
     expect(result?.measures[0]).toMatchObject({
       unit: 'lb',
       recent: [
@@ -195,10 +190,10 @@ describe('getCyGoals', () => {
       baseline: null,
       dueOn: null,
     })
-    vi.mocked(getGoals).mockResolvedValueOnce(
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(
       owned({ goals: [goal({ targets: [read] })], measures: [pages] }),
     )
-    const result = await getCyGoals()
+    const result = await getCyGoals('owner', 'UTC')
     expect(result?.measures).toEqual([
       { id: 'm2', name: 'Pages read', dimension: 'count', unit: null, recent: [] },
     ])
@@ -214,16 +209,16 @@ describe('getCyGoals', () => {
       { length: count },
       (_, i) => `2027-02-${String(i + 1).padStart(2, '0')}`,
     )
-    vi.mocked(getGoals).mockResolvedValueOnce(
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(
       owned({ measures: [weight(days.map((d, i) => [d, 80 - i] as [string, number]))] }),
     )
-    const result = await getCyGoals()
+    const result = await getCyGoals('owner', 'UTC')
     expect(result?.measures[0]?.recent.map((e) => e.date)).toEqual(days.slice(-expected).reverse())
   })
 
   it('is built field by field: no user id, goal or entry id, note, link or raw entry leaves', async () => {
-    vi.mocked(getGoals).mockResolvedValueOnce(owned({}))
-    const result = await getCyGoals()
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(owned({}))
+    const result = await getCyGoals('owner', 'UTC')
     expect(Object.keys(result ?? {}).sort()).toEqual(['goals', 'measures', 'today'])
     expect(Object.keys(result?.goals[0] ?? {}).sort()).toEqual([
       'progressPercent',
@@ -264,10 +259,10 @@ describe('getCyGoals', () => {
       }),
     )
     const beyond: OwnerMeasure = { ...weight([]), id: 'm9', name: 'Only on the capped goal' }
-    vi.mocked(getGoals).mockResolvedValueOnce(
+    vi.mocked(getGoalsFor).mockResolvedValueOnce(
       owned({ goals: many, measures: [weight([]), beyond] }),
     )
-    const result = await getCyGoals()
+    const result = await getCyGoals('owner', 'UTC')
     expect(result?.goals).toHaveLength(MAX_CY_GOALS)
     expect(result?.measures.map((m) => m.id)).toEqual(['m1'])
   })
@@ -281,25 +276,25 @@ describe('getCyMeasure', () => {
   const OWN = { id: OWN_ID, name: 'Body weight', dimension: 'mass', freeUnit: null } as const
 
   beforeEach(() => {
-    vi.mocked(getMeasureList).mockReset()
+    vi.mocked(getMeasureListFor).mockReset()
   })
 
   it("finds one of the caller's own measures, built field by field", async () => {
     // A row carrying more than the summary: nothing extra may leave.
     const row = { ...OWN, userId: 'u1', createdAt: new Date('2027-01-01T00:00:00Z') }
-    vi.mocked(getMeasureList).mockResolvedValue([row])
-    await expect(getCyMeasure(OWN_ID)).resolves.toEqual(OWN)
-    expect(getMeasureList).toHaveBeenCalledWith()
+    vi.mocked(getMeasureListFor).mockResolvedValue([row])
+    await expect(getCyMeasure('owner', OWN_ID)).resolves.toEqual(OWN)
+    expect(getMeasureListFor).toHaveBeenCalledWith('owner')
   })
 
   it("is null for a measure that is not the caller's: the list holds only their own", async () => {
-    vi.mocked(getMeasureList).mockResolvedValue([OWN])
-    await expect(getCyMeasure(FOREIGN_ID)).resolves.toBeNull()
+    vi.mocked(getMeasureListFor).mockResolvedValue([OWN])
+    await expect(getCyMeasure('owner', FOREIGN_ID)).resolves.toBeNull()
   })
 
-  it('is null when signed out: the session-bound list is empty', async () => {
-    vi.mocked(getMeasureList).mockResolvedValue([])
-    await expect(getCyMeasure(OWN_ID)).resolves.toBeNull()
+  it('is null when the caller has no measures', async () => {
+    vi.mocked(getMeasureListFor).mockResolvedValue([])
+    await expect(getCyMeasure('owner', OWN_ID)).resolves.toBeNull()
   })
 })
 
@@ -308,20 +303,20 @@ describe('getCyEntriesSince', () => {
 
   it('words each amount in the caller’s own units', async () => {
     const entry = { measureId: 'm1', measureName: 'Body weight', value: 80, localDate: TODAY }
-    vi.mocked(getEntriesLoggedSince).mockResolvedValue([
+    vi.mocked(getEntriesLoggedSinceFor).mockResolvedValue([
       { ...entry, dimension: 'mass', freeUnit: null },
     ])
-    vi.mocked(getUnitPrefs).mockResolvedValue({ ...DEFAULT_UNIT_PREFS, massUnit: 'kg' })
+    vi.mocked(getUnitPrefsFor).mockResolvedValue({ ...DEFAULT_UNIT_PREFS, massUnit: 'kg' })
 
-    expect(await getCyEntriesSince(SINCE)).toEqual([{ ...entry, amount: '80.0 kg' }])
-    expect(getEntriesLoggedSince).toHaveBeenCalledWith(SINCE)
+    expect(await getCyEntriesSince('owner', SINCE)).toEqual([{ ...entry, amount: '80.0 kg' }])
+    expect(getEntriesLoggedSinceFor).toHaveBeenCalledWith('owner', SINCE)
   })
 
   it('reads no units when nothing was logged', async () => {
-    vi.mocked(getEntriesLoggedSince).mockResolvedValue([])
-    vi.mocked(getUnitPrefs).mockClear()
+    vi.mocked(getEntriesLoggedSinceFor).mockResolvedValue([])
+    vi.mocked(getUnitPrefsFor).mockClear()
 
-    expect(await getCyEntriesSince(SINCE)).toEqual([])
-    expect(getUnitPrefs).not.toHaveBeenCalled()
+    expect(await getCyEntriesSince('owner', SINCE)).toEqual([])
+    expect(getUnitPrefsFor).not.toHaveBeenCalled()
   })
 })

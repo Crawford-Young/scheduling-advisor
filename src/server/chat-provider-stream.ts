@@ -6,7 +6,7 @@ import { wrapLanguageModel, type LanguageModel, type LanguageModelMiddleware } f
 // every callback: onError, onEnd and onAbort never run and the response body
 // breaks, so the browser takes the loss for its own connection dropping. Here
 // the loss becomes an error part, so the turn ends as any failed one does. A
-// server module: only the chat route's model calls go through it.
+// server module: only the chat turn's model calls go through it.
 
 type StreamResult = Awaited<ReturnType<NonNullable<LanguageModelMiddleware['wrapStream']>>>
 type ProviderStream = StreamResult['stream']

@@ -11,9 +11,12 @@
 // plan is the stored shape itself, so a new kind of dose or diagram shape fails
 // the drift test: decide there what v1 answers for it.
 import { z } from 'zod'
+import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
+import { isCardLine } from '@/lib/chat/card-signal'
 import { daysBefore } from '@/lib/day-rating'
 import { STORED_EVENT_COLORS } from '@/lib/event-colors'
 import { changesTime, instantMs } from '@/lib/event-time-change'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import type { EventTime } from '@/lib/time-changed'
 import { localDateSchema, namedZoneSchema } from '@/lib/schemas/local-date'
@@ -75,6 +78,13 @@ export const API_ERROR_CODES = [
   'series_repeats_by_date',
   'series_days_differ',
   'series_past_midnight',
+  'out_of_tokens',
+  'turn_in_flight',
+  'turn_in_flight_elsewhere',
+  'already_answered',
+  'already_stored',
+  'website_only',
+  'unavailable',
   'payload_too_large',
   'unsupported_media_type',
   'too_many_requests',
@@ -108,6 +118,13 @@ export const API_ERROR_STATUS = {
   series_repeats_by_date: 409,
   series_days_differ: 409,
   series_past_midnight: 409,
+  out_of_tokens: 402,
+  turn_in_flight: 409,
+  turn_in_flight_elsewhere: 409,
+  already_answered: 409,
+  already_stored: 409,
+  website_only: 409,
+  unavailable: 503,
   payload_too_large: 413,
   unsupported_media_type: 415,
   too_many_requests: 429,
@@ -275,7 +292,7 @@ const eventFields = {
     .min(0)
     .nullable()
     .describe(
-      'How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it.',
+      'How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it.',
     ),
   hasPlan: z.boolean().describe('Whether `GET /events/{eventId}` answers a plan'),
   checkIn: checkInSchema.nullable(),
@@ -556,6 +573,381 @@ export const habitsSchema = z.object({
 })
 export type ApiHabits = z.infer<typeof habitsSchema>
 
+// ── Chats with Cy ─────────────────────────────────────────────────────────────
+
+/** The most chats one list answers. */
+export const MAX_API_CHATS = 50
+/** The longest a stream of a reply is silent: `waiting` fills the gap. */
+export const CHAT_WAITING_SECONDS = 15
+/** The longest reason a decline takes. */
+export const MAX_DECLINE_REASON_LENGTH = 2000
+
+/** An id as Postgres answers it, so one sent in another case is the same id. */
+const lowerCase = (id: string): string => id.toLowerCase()
+
+/** The `chatId` of a path. */
+export const chatPathIdSchema = z.guid().overwrite(lowerCase)
+
+const chatFields = {
+  id: idSchema,
+  title: z
+    .string()
+    .nullable()
+    .describe('The first words of the chat; null until its first message was answered'),
+  updatedAt: instantSchema,
+}
+
+export const chatListItemSchema = z.object(chatFields)
+export type ApiChatListItem = z.infer<typeof chatListItemSchema>
+
+export const chatsSchema = z.object({
+  chats: z
+    .array(chatListItemSchema)
+    .max(MAX_API_CHATS)
+    .describe(
+      'The chats that hold a message, the last used first. An empty or an expired chat is not listed; until it is removed an expired one still opens, and its cards can still be confirmed, by its id.',
+    ),
+})
+export type ApiChats = z.infer<typeof chatsSchema>
+
+export const createChatRequestSchema = z.strictObject({
+  id: z
+    .uuid()
+    .describe(
+      'Made by the app, once per new chat. A repeat with it answers the same chat. An id that cannot be used answers `not_saved`: make a new one.',
+    ),
+})
+export type CreateChatRequest = z.infer<typeof createChatRequestSchema>
+
+export const createChatResponseSchema = z.object({ chat: chatListItemSchema })
+export type CreateChatResponse = z.infer<typeof createChatResponseSchema>
+
+export const chatMessageSchema = z.object({
+  id: idSchema.describe('For a message of the person: the `id` the app sent it with'),
+  role: z
+    .enum(['user', 'assistant', 'cut_off'])
+    .describe(
+      '`user`: the person. `assistant`: Cy. `cut_off`: no message, but the mark that the reply to the message above it was cut off; offer to send that one again, with its `id` and `retry`.',
+    ),
+  text: z
+    .string()
+    .describe(
+      'What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card that was not confirmed, a declined one too. The line of a confirmed card starts with `Confirmed: `, or with `Logged `, `Checked in ` or `Changed the plan of `.',
+    ),
+})
+export type ApiChatMessage = z.infer<typeof chatMessageSchema>
+
+export const chatSchema = z.object({
+  ...chatFields,
+  canSend: z
+    .boolean()
+    .describe(
+      'False for the walk-through of a session: read it here, go on with it on the website',
+    ),
+  replyPending: z
+    .boolean()
+    .describe('Cy is still writing the reply to the last message: read the chat again shortly'),
+  messages: z.array(chatMessageSchema).describe('Oldest first'),
+})
+export type ApiChat = z.infer<typeof chatSchema>
+
+const turnZoneSchema = askedZoneSchema.describe(
+  'The IANA zone Cy reads and writes times in. Left out: the zone stored for the person.',
+)
+const retrySchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'True to have a message answered whose reply failed, was cut off, or never came. Without it a message that is stored already is refused, and nothing runs or is charged.',
+  )
+
+export const sendChatMessageRequestSchema = z.strictObject({
+  id: z
+    .uuid()
+    .toLowerCase()
+    .describe('Made by the app, once per message. Send the same one when it is sent again.'),
+  text: z
+    .string()
+    .max(MAX_CHAT_MESSAGE_LENGTH)
+    .refine((text) => text.trim() !== '', 'Text required')
+    .refine(storable, TEXT_RULE)
+    .refine((text) => !isCardLine(text), 'Must not start as the line of a card does')
+    .describe(
+      'As typed; not blank. One that starts with `[CONFIRM] `, `[CONFIRMED] ` or `[DENY]` is refused: only a card writes those.',
+    ),
+  retry: retrySchema,
+  timeZone: turnZoneSchema,
+})
+export type SendChatMessageRequest = z.infer<typeof sendChatMessageRequestSchema>
+
+const CARD_KINDS = ['add_event', 'change_event', 'habit', 'measure_entry'] as const
+const cardProposalSchema = z
+  .record(z.string(), z.unknown())
+  .describe('For the server only. Keep it as it came and send it back; do not read it.')
+const cardIdSchema = z
+  .uuid()
+  .overwrite(lowerCase)
+  .describe('The id of the card, made once: a repeat with it changes nothing a second time')
+
+export const chatCardSchema = z.object({
+  id: cardIdSchema,
+  kind: z
+    .enum([...CARD_KINDS, 'other'])
+    .describe(
+      '`add_event`: an event, or a series of them, to add. `change_event`: one to change, move or delete. `other`: show its text and "Open on the website"; it cannot be confirmed or declined here.',
+    ),
+  action: z
+    .enum(['add', 'change', 'move', 'delete', 'create', 'log'])
+    .nullable()
+    .describe(
+      'What confirming does. `add`: an event or a series. `change`, `move` (its time and nothing else) and `delete`: an event that is there. `create`: a habit. `log`: a measure entry. Null for `other` when it is not known. Draw a value you do not know as `change`.',
+    ),
+  title: z.string().describe('What the card is about, as plain text'),
+  before: z
+    .array(z.string())
+    .describe(
+      'How it is now, one line each, as plain text: what a change replaces, or when the event to delete is. Empty when nothing is replaced. Times are in the zone of the turn.',
+    ),
+  lines: z
+    .array(z.string())
+    .describe(
+      'How it would be, one line each, as plain text: day and time, then details. Empty for a delete. Times are in the zone of the turn.',
+    ),
+  notes: z
+    .array(z.string())
+    .describe(
+      'What to show under this card, as plain text: what was left out of the changes, or which fixed events the event or habit to add overlaps. Mostly empty.',
+    ),
+  proposal: cardProposalSchema.nullable().describe('Null only for `other`'),
+})
+export type ApiChatCard = z.infer<typeof chatCardSchema>
+
+export const chatStreamLineSchema = z
+  .discriminatedUnion('type', [
+    z.object({
+      type: z.literal('text'),
+      text: z.string().describe('More of the reply, to add to what came before it'),
+    }),
+    z.object({ type: z.literal('card'), card: chatCardSchema }),
+    z.object({ type: z.literal('waiting') }),
+    z.object({
+      type: z.literal('end'),
+      how: z
+        .enum(['done', 'stopped_early', 'refused', 'cut_off', 'failed'])
+        .describe(
+          '`done`: the reply is complete and stored. `stopped_early`: Cy changed the calendar and then stopped; it is stored, and sending it again would do the changes twice. `refused`: Cy gave no answer to this message; not stored, not charged. `cut_off` and `failed`: the reply is not whole; drop its text and its cards, and offer to send the message again with `retry`.',
+        ),
+    }),
+  ])
+  .describe(
+    `One line of the answer, which is JSON lines (\`application/x-ndjson\`): one object a line. \`waiting\` comes first, and again whenever nothing else was sent for ${CHAT_WAITING_SECONDS} seconds. \`end\` is the last line, once. A stream without it lost its connection: the reply goes on without it, so read the chat. Ignore a line with a type you do not know.`,
+  )
+export type ApiChatStreamLine = z.infer<typeof chatStreamLineSchema>
+
+const answeredCardSchema = z.strictObject({
+  id: cardIdSchema,
+  kind: z.enum(CARD_KINDS),
+  proposal: cardProposalSchema,
+})
+export type AnsweredChatCard = z.infer<typeof answeredCardSchema>
+
+export const confirmChatCardsRequestSchema = z.strictObject({
+  cards: z
+    .array(answeredCardSchema)
+    .min(1)
+    .max(MAX_BULK_ACTIONS)
+    .refine(
+      (cards) => cards.length === 1 || cards.every(({ kind }) => kind === 'change_event'),
+      'Only changes to events can be confirmed together',
+    )
+    .refine((cards) => new Set(cards.map(({ id }) => id)).size === cards.length, 'Each card once')
+    .describe('One card, or several of the kind `change_event`. Send the same ones on a retry.'),
+})
+export type ConfirmChatCardsRequest = z.infer<typeof confirmChatCardsRequestSchema>
+
+export const confirmChatCardsResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        id: cardIdSchema,
+        outcome: z
+          .enum(['done', 'missing', 'changed', 'fixed', 'goal', 'declined', 'invalid', 'failed'])
+          .describe(
+            '`done`: saved, now or by an earlier request. `missing`: what it is about is gone; for a delete that is what was asked. `changed`: the event is no longer as it was when Cy proposed this, and does not hold the change either. `fixed`: the event is fixed. `goal`: the event marks a goal as done. `declined`: this card was declined before. `invalid`: it cannot be saved as Cy wrote it. After any of these a repeat does not help. `failed`: no answer that it was saved; a repeat is safe and never saves twice.',
+          ),
+      }),
+    )
+    .describe('One per card, in the order asked'),
+})
+export type ConfirmChatCardsResponse = z.infer<typeof confirmChatCardsResponseSchema>
+export type ApiCardOutcome = ConfirmChatCardsResponse['results'][number]['outcome']
+
+export const declineChatCardRequestSchema = z.strictObject({
+  card: answeredCardSchema,
+  reason: z
+    .string()
+    .trim()
+    .max(MAX_DECLINE_REASON_LENGTH)
+    .refine(storable, TEXT_RULE)
+    .optional()
+    .describe('With one, Cy answers it, as a message; without, the answer is `end` alone'),
+  retry: retrySchema,
+  timeZone: turnZoneSchema,
+})
+export type DeclineChatCardRequest = z.infer<typeof declineChatCardRequestSchema>
+
+/** What each route that runs a turn of Cy may refuse with, before its first line. */
+const TURN_ERRORS = [
+  'invalid_request',
+  'not_found',
+  'out_of_tokens',
+  'turn_in_flight',
+  'turn_in_flight_elsewhere',
+  'already_answered',
+  'already_stored',
+  'website_only',
+  'unavailable',
+  'payload_too_large',
+  'unsupported_media_type',
+] as const satisfies readonly ApiErrorCode[]
+
+// ── Friends ───────────────────────────────────────────────────────────────────
+
+const friendshipIdSchema = idSchema.describe(
+  'The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.',
+)
+
+export const friendSchema = z.object({
+  friendshipId: friendshipIdSchema,
+  username: z
+    .string()
+    .nullable()
+    .describe(
+      'Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`',
+    ),
+  name: z.string().nullable().describe("The person's own text, as they typed it"),
+  image: z.string().nullable().describe('The address of their picture'),
+})
+export type ApiFriend = z.infer<typeof friendSchema>
+
+export const friendRequestSchema = friendSchema.extend({
+  requestedAt: instantSchema.describe('When the request was sent'),
+})
+export type ApiFriendRequest = z.infer<typeof friendRequestSchema>
+
+export const friendsSchema = z.object({
+  friends: z
+    .array(friendSchema)
+    .describe(
+      'By name, or by username for a person without one, letter case ignored; one with neither comes first, equal ones by `friendshipId`',
+    ),
+  incoming: z
+    .array(friendRequestSchema)
+    .describe('Requests sent to the person: newest first, equal ones by `friendshipId`'),
+  outgoing: z
+    .array(friendRequestSchema)
+    .describe('Requests the person sent, not answered yet, in the same order'),
+})
+export type ApiFriends = z.infer<typeof friendsSchema>
+
+export const acceptFriendResponseSchema = z.object({
+  outcome: z
+    .enum(['accepted', 'unchanged'])
+    .describe(
+      '`accepted`: the two are friends now. `unchanged`: this request to the person was accepted before; nothing was written. Both mean the request is done.',
+    ),
+})
+export type AcceptFriendResponse = z.infer<typeof acceptFriendResponseSchema>
+
+export const declineFriendResponseSchema = z.object({
+  outcome: z
+    .literal('declined')
+    .describe('The request is gone. Sent again it answers `not_found`: take that as done too.'),
+})
+export type DeclineFriendResponse = z.infer<typeof declineFriendResponseSchema>
+
+export const removeFriendResponseSchema = z.object({
+  outcome: z
+    .literal('removed')
+    .describe('The friendship is gone. Sent again it answers `not_found`: take that as done too.'),
+})
+export type RemoveFriendResponse = z.infer<typeof removeFriendResponseSchema>
+
+const sharedBlockIdSchema = z.string().describe('Stable inside one event')
+
+/** The detail blocks a friend shares, without the marks and ids only the owner reads. */
+export const sharedDetailSchema = z.discriminatedUnion('kind', [
+  z.object({ id: sharedBlockIdSchema, kind: z.literal('note'), text: z.string() }),
+  z.object({
+    id: sharedBlockIdSchema,
+    kind: z.literal('checklist'),
+    label: z.string(),
+    items: z.array(z.object({ text: z.string(), done: z.boolean() })),
+  }),
+  z.object({
+    id: sharedBlockIdSchema,
+    kind: z.literal('link'),
+    label: z.string(),
+    url: z.string().describe('An https address the friend typed: open it only on a tap'),
+  }),
+  z.object({ id: sharedBlockIdSchema, kind: z.literal('exercise'), plan: planSchema }),
+])
+export type ApiSharedDetail = z.infer<typeof sharedDetailSchema>
+
+export const friendPublicEventSchema = z.object({
+  kind: z.literal('public'),
+  id: idSchema.describe('Tells the events of this answer apart. No other route takes it.'),
+  title: z.string().describe("The friend's own text, as they typed it"),
+  startAt: instantSchema,
+  endAt: instantSchema,
+  allDay: z
+    .boolean()
+    .describe(
+      'When true, `startAt` is 00:00 of its first day and `endAt` 23:59 of its last, both in the `timeZone` of the answer',
+    ),
+  color: z
+    .string()
+    .nullable()
+    .describe(
+      `Its colour by name (${STORED_EVENT_COLORS.join(', ')}); when null, or a name the client does not know, draw the default colour`,
+    ),
+  location: z.string().nullable().describe('Null when there is none, or none is shared'),
+  description: z.string().nullable().describe('Null when there is none, or none is shared'),
+  completed: z.boolean(),
+  details: z.array(sharedDetailSchema).describe('The shared detail blocks, in display order'),
+})
+
+export const friendBusyEventSchema = z
+  .object({ kind: z.literal('busy'), startAt: instantSchema, endAt: instantSchema })
+  .describe('Time that is taken, and nothing more. It has no id: key it by its place in the list.')
+
+export const friendEventSchema = z.discriminatedUnion('kind', [
+  friendPublicEventSchema,
+  friendBusyEventSchema,
+])
+export type ApiFriendEvent = z.infer<typeof friendEventSchema>
+
+export const friendWeekQuerySchema = z.strictObject({
+  week: localDateSchema.describe(
+    'Any local date of the week, YYYY-MM-DD: the answer covers the Sunday to Saturday that holds it',
+  ),
+  timeZone: askedZoneSchema,
+})
+export type FriendWeekQuery = z.infer<typeof friendWeekQuerySchema>
+
+export const friendWeekSchema = z.object({
+  friend: friendSchema,
+  timeZone: answeredZoneSchema,
+  weekStart: answeredDateSchema.describe('The Sunday this week starts on'),
+  weekEnd: answeredDateSchema.describe('The Saturday this week ends on'),
+  events: z
+    .array(friendEventSchema)
+    .describe(
+      'What the friend shares of that week, in start order. Any event, a `busy` one too, may begin before the week or end after it. An empty list says nothing about what else is on it.',
+    ),
+})
+export type ApiFriendWeek = z.infer<typeof friendWeekSchema>
+
 // ── Routes ────────────────────────────────────────────────────────────────────
 
 export interface ApiRoute {
@@ -565,6 +957,8 @@ export interface ApiRoute {
   readonly query?: z.ZodType
   readonly body?: z.ZodType
   readonly response: z.ZodType
+  /** Set when the answer is JSON lines: `response` is then one line. */
+  readonly stream?: 'application/x-ndjson'
   /** The codes this route may answer besides `COMMON_API_ERRORS`. */
   readonly errors: readonly ApiErrorCode[]
 }
@@ -673,5 +1067,88 @@ export const API_ROUTES = {
     query: habitsQuerySchema,
     response: habitsSchema,
     errors: ['invalid_request'],
+  },
+  getChats: {
+    method: 'GET',
+    path: '/chats',
+    response: chatsSchema,
+    errors: ['invalid_request'],
+  },
+  createChat: {
+    method: 'POST',
+    path: '/chats',
+    body: createChatRequestSchema,
+    response: createChatResponseSchema,
+    errors: ['invalid_request', 'not_saved', 'payload_too_large', 'unsupported_media_type'],
+  },
+  getChat: {
+    method: 'GET',
+    path: '/chats/{chatId}',
+    response: chatSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  sendChatMessage: {
+    method: 'POST',
+    path: '/chats/{chatId}/messages',
+    body: sendChatMessageRequestSchema,
+    response: chatStreamLineSchema,
+    stream: 'application/x-ndjson',
+    errors: TURN_ERRORS,
+  },
+  confirmChatCards: {
+    method: 'POST',
+    path: '/chats/{chatId}/cards/confirm',
+    body: confirmChatCardsRequestSchema,
+    response: confirmChatCardsResponseSchema,
+    errors: [
+      'invalid_request',
+      'not_found',
+      'turn_in_flight',
+      'turn_in_flight_elsewhere',
+      'website_only',
+      'unavailable',
+      'payload_too_large',
+      'unsupported_media_type',
+    ],
+  },
+  declineChatCard: {
+    method: 'POST',
+    path: '/chats/{chatId}/cards/decline',
+    body: declineChatCardRequestSchema,
+    response: chatStreamLineSchema,
+    stream: 'application/x-ndjson',
+    errors: TURN_ERRORS,
+  },
+  // Friends.
+  getFriends: {
+    method: 'GET',
+    path: '/friends',
+    response: friendsSchema,
+    errors: ['invalid_request'],
+  },
+  acceptFriendRequest: {
+    method: 'POST',
+    path: '/friends/{friendshipId}/accept',
+    response: acceptFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  declineFriendRequest: {
+    method: 'POST',
+    path: '/friends/{friendshipId}/decline',
+    response: declineFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  removeFriend: {
+    method: 'DELETE',
+    path: '/friends/{friendshipId}',
+    response: removeFriendResponseSchema,
+    errors: ['invalid_request', 'not_found'],
+  },
+  getFriendWeek: {
+    method: 'GET',
+    path: '/friends/{friendshipId}/week',
+    query: friendWeekQuerySchema,
+    response: friendWeekSchema,
+    errors: ['invalid_request', 'not_found'],
   },
 } as const satisfies Readonly<Record<string, ApiRoute>>
