@@ -483,7 +483,7 @@ export function mergeNotices(
     .filter((row) => followed.has(row.id))
     .map(
       (row) =>
-        `“${row.title}” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.`,
+        `“${row.title}” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it. Marking it private in Google no longer makes it private here.`,
     )
   if (base.until !== null && base.until <= now) {
     return [...google, 'These series have all ended, so the merged one makes no new sessions.']

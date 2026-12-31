@@ -1105,7 +1105,7 @@ test('tells what merging does to a series from Google and to two that start toge
   await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
   await expect(dialog.getByRole('list', { name: 'Good to know' }).getByRole('listitem')).toHaveText(
     [
-      `“${MERGE_PAIR_TITLES.laps}” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.`,
+      `“${MERGE_PAIR_TITLES.laps}” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it. Marking it private in Google no longer makes it private here.`,
       /both start at the same time on Tuesday\. New sessions there are made for “.+” only\.$/,
     ],
   )

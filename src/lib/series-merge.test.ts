@@ -125,7 +125,7 @@ describe('mergeNotices', () => {
 
   it('says that a series comes from Google Calendar and what that means after this', () => {
     expect(mergeNotices([push, pull], { followed: new Set([PULL]), now: NOW })).toEqual([
-      '“Gym - pull” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.',
+      '“Gym - pull” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it. Marking it private in Google no longer makes it private here.',
     ])
   })
 

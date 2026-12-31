@@ -198,7 +198,7 @@ describe('merging a series from Google Calendar', () => {
       data: {
         refusals: [],
         notices: [
-          '“Walk” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.',
+          '“Walk” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it. Marking it private in Google no longer makes it private here.',
         ],
       },
     })

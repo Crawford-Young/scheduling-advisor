@@ -88,7 +88,7 @@ const PREVIEW: SeriesMergePreview = {
 }
 
 const NOTICES = [
-  '“Gym pull” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it.',
+  '“Gym pull” comes from Google Calendar. After this, Cybond is in charge of it, and later changes in Google no longer reach it. Marking it private in Google no longer makes it private here.',
   '“Gym push” has ended. Its past sessions count toward the merged series, and its days don’t join.',
 ]
 
