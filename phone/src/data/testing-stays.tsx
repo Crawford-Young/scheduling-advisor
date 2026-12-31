@@ -8,13 +8,14 @@ import type { ReactElement } from 'react'
 import { AppState } from 'react-native'
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context'
 
+import type { Chat } from '@/pure/chat-types'
 import type { Habits, Profile } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiResult, CybondSource } from './source'
-import { noCy } from './testing-cy'
+import { createFakeCy, noCy } from './testing-cy'
 
 const MINUTE_MS = 60_000
 /** Longer than a load stays fresh, so every way back to the screen loads again. */
@@ -61,7 +62,7 @@ interface Trouble {
   readonly name: string
   readonly answer: () => Promise<ApiResult<never>>
   /** The other parts load, and only this one comes to `answer`. */
-  readonly only?: Part
+  readonly only?: Part | 'chats'
   /** Everything loads once, and the app is closed and opened again before this begins. */
   readonly restarts?: boolean
   readonly offersToTryAgain: boolean
@@ -128,6 +129,26 @@ const TROUBLES: readonly Trouble[] = [
   },
 ]
 
+/** Only for screens that are given chats: no other asks for them. */
+const CHAT_TROUBLES: readonly Trouble[] = [
+  {
+    name: 'only the chats fail',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'chats',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+]
+
+/** Chats are held in memory only: the phone never has them from before. */
+const isInMemory = ({ chats }: StaysOptions['saved']): boolean => chats !== undefined
+
+function troublesFor(saved: StaysOptions['saved']): readonly Trouble[] {
+  if (!isInMemory(saved)) return TROUBLES
+  // What is in memory only is gone after a restart, as it should be.
+  return [...TROUBLES.filter(({ restarts }) => restarts !== true), ...CHAT_TROUBLES]
+}
+
 /** A source that answers with the saved data again, and refuses what there is none of. */
 function answersWith({
   week,
@@ -154,11 +175,15 @@ export interface StaysOptions {
   /** What the tests are called after, such as "Habits". */
   readonly name: string
   readonly screen: ReactElement
-  /** What the phone holds from before. Leave out what it doesn't have. */
+  /**
+   * What the phone holds from before. Leave out what it doesn't have. With `chats`, which it never
+   * keeps, everything loads once before the trouble begins.
+   */
   readonly saved: {
     readonly week?: KeptWeek
     readonly profile?: Profile
     readonly habits?: Habits
+    readonly chats?: readonly Chat[]
   }
   /** When that was loaded: at least a minute before `nowMs`. */
   readonly savedAtMs: number
@@ -218,11 +243,15 @@ export function describeStays(options: StaysOptions): void {
       jest.useRealTimers()
     })
 
-    it.each(TROUBLES)('when $name', async (trouble) => {
+    it.each(troublesFor(saved))('when $name', async (trouble) => {
       const { answer, only, restarts = false, hangs = false } = trouble
       const { offersToTryAgain, endsItsCalls } = trouble
       const isFresh = freshWhen.includes(trouble.name)
+      const inMemory = isInMemory(saved)
+      let hasFailed = false
       const ask = jest.fn(answer)
+      const { getChats, getChat } = createFakeCy(...(saved.chats ?? [])).source
+      const noChats = { ...noCy, getChats: ask, getChat: ask }
       const good = answersWith(saved)
       const loads = jest.fn()
       const loading: CybondSource = {
@@ -235,7 +264,11 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
-        cy: noCy,
+        cy: {
+          ...noCy,
+          getChats: () => (loads(), getChats()),
+          getChat: (id) => (loads(), getChat(id)),
+        },
       }
       const failing: CybondSource = {
         getSchedule: ask,
@@ -247,10 +280,14 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
-        cy: noCy,
+        cy: noChats,
       }
       const source: CybondSource =
-        only === undefined ? failing : { ...loading, [CALL_OF[only]]: ask }
+        only === undefined
+          ? failing
+          : only === 'chats'
+            ? { ...loading, cy: noChats }
+            : { ...loading, [CALL_OF[only]]: ask }
       const store = createMemoryStore()
       for (const [key, value] of Object.entries(settings)) await store.setItem(key, value)
       const cache = createWeekCache(store, 'live')
@@ -259,10 +296,13 @@ export function describeStays(options: StaysOptions): void {
       }
 
       async function look(step: string, isAsked: boolean): Promise<void> {
-        for (const ms of LOOKS_MS) {
+        for (const [index, ms] of LOOKS_MS.entries()) {
           await act(() => jest.advanceTimersByTimeAsync(ms))
+          // Loaded since the app opened, it owes its age only once a newer load has failed.
+          hasFailed ||= endsItsCalls && index === LOOKS_MS.length - 1
+          const owesAge = !isFresh && (!inMemory || hasFailed)
           // The step is part of what is compared, so that a failure names it.
-          expect({ step, ms, wrong: wrongNow(stays, isFresh) }).toEqual({ step, ms, wrong: [] })
+          expect({ step, ms, wrong: wrongNow(stays, !owesAge) }).toEqual({ step, ms, wrong: [] })
         }
         const asked = ask.mock.calls.length + (hangs || isFresh ? loads.mock.calls.length : 0) > 0
         expect({ step, asked }).toEqual({ step, asked: isAsked })
@@ -287,7 +327,15 @@ export function describeStays(options: StaysOptions): void {
         ask.mockClear()
         loads.mockClear()
       }
-      await open(source)
+      if (inMemory) {
+        const switched = { ...loading }
+        await open(switched)
+        await act(() => jest.advanceTimersByTimeAsync(AWAY_MS))
+        loads.mockClear()
+        Object.assign(switched, source)
+        await appGoes('background')
+        await appGoes('active')
+      } else await open(source)
       await look('at rest', true)
 
       await act(pull)

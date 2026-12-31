@@ -12,7 +12,7 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   builds the class names from it.
 - `src/components/`: shared pieces. `src/features/<area>/`: screens and hooks.
 - `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
-  never from the week. The Cy tab is still empty.
+  never from the week. The Cy tab is under "Chats with Cy".
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
   of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
   differ).
@@ -202,9 +202,22 @@ pre-commit tasks; `just phone` checks them.
 
 ## Chats with Cy
 
-- The tab is not built yet. What it will stand on is: `source.cy` (`src/data/cy-source.ts`), the
-  rules in `src/pure/chat-turns.ts`, `cy-text.ts` and `rich-text.ts`, and a made-up Cy for the demo
-  (`src/demo/demo-cy.ts`), which sends no request.
+- The tab (`src/features/cy/`) stands on `useCy` (`src/data/useCy.ts`): the open chat, its rows, the
+  message being written and every ending. It opens the newest chat, or an empty one.
+- `createCyTalks` (`src/data/cy-talks.ts`) holds drafts, running replies and answered cards for one
+  sign-in. The tab stays mounted, so all of it hangs on the source of that sign-in and is dropped at
+  sign-out. Chats are in memory only: they are never written to the phone.
+- A reply that was lost or has no answer yet is looked for every 4 seconds while the app is open, at
+  most 75 times, then "Look again". Nothing is sent again without a tap.
+- After every ending and every answered card the chats, weeks, habits and events load again. The
+  screen never patches them itself. A card with no answer repeats the same request on "Try again".
+- The conversation follows its end only while a person is within 80 points of it, or has just sent
+  something. A finished reply is announced once, whole.
+- The only addresses a chat can open are https links in a text and `WEBSITE_URL`.
+- `describeStays` takes `saved.chats` for this screen: it loads everything once before the trouble
+  begins, because nothing is kept from before. Today's line from Cy (`CyLine`) opens the tab.
+- The rules are in `src/pure/chat-turns.ts`, `cy-text.ts` and `rich-text.ts`. The demo has a made-up
+  Cy (`src/demo/demo-cy.ts`), which sends no request.
 - A reply is read line by line as it comes (`src/api/json-lines.ts`). A stream that stops without
   an `end` line, or is silent for `SILENCE_MS`, is `lost`: the server may still be writing, so load
   the chat and never send the message again by yourself.

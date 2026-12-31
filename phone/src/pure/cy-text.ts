@@ -1,4 +1,5 @@
 /** What a person reads about Cy: why a message or a card did not go through, and what a card does. */
+import type { Tail } from './chat-turns'
 import type { CardAction, CardOutcome, ChatCard } from './chat-types'
 
 const SECONDS_PER_MINUTE = 60
@@ -59,6 +60,20 @@ export function sendProblem({ kind, code, retryAfterSec }: Failure): Problem {
       return { text: "Cy couldn't answer. Try again.", again: true }
   }
 }
+
+const TAILS: Readonly<Record<Tail['how'], string>> = {
+  writing: 'Cy is writing.',
+  looking: 'Cy is still answering.',
+  unanswered: 'This has no answer yet.',
+  stopped_early: 'Cy stopped early. What it changed is saved, so check your calendar.',
+  refused: "Cy can't answer this. Ask in another way.",
+  cut_off: 'The answer was cut off.',
+  failed: "Cy couldn't answer.",
+}
+
+/** How the last reply stands. `isOver`: the phone stopped looking for it. */
+export const tailText = (how: Tail['how'], isOver: boolean): string =>
+  how === 'looking' && isOver ? "Cy's answer isn't here yet." : TAILS[how]
 
 /** Why nobody knows yet what a tap on a card came to. */
 export function cardProblem({ kind, code }: Failure): string {

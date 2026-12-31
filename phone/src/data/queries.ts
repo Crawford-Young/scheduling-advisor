@@ -9,6 +9,7 @@ import {
 } from '@tanstack/react-query'
 import { AppState } from 'react-native'
 
+import type { Chat, ChatListItem } from '@/pure/chat-types'
 import { addDays, localDateOf, weekStartOf } from '@/pure/days'
 import type { EventDetail, Habits, Schedule, ScheduleEvent } from '@/pure/types'
 import type { CacheMode } from '@/storage/week-cache'
@@ -87,7 +88,8 @@ export function createQueryClient(): QueryClient {
   })
   // What was read from the phone or loaded stays until a screen asks, however late that is.
   // A week no screen asks for is also how the app knows that one is kept (`offline-week`).
-  for (const part of ['week', 'profile', 'habits']) {
+  // The chats with Cy are in memory only, so they stay there for the whole sign-in.
+  for (const part of ['week', 'profile', 'habits', 'chats', 'chat']) {
     client.setQueryDefaults([part], { gcTime: Infinity })
   }
   return client
@@ -159,6 +161,24 @@ export function habitsQuery(
   timeZone: string,
 ): Query<LoadedHabits> {
   return { queryKey: habitsKey(mode), queryFn: () => dataOf(source.getHabits({ timeZone })) }
+}
+
+// The chats with Cy.
+export const chatsKey = (mode: CacheMode): readonly string[] => ['chats', mode]
+export const chatKey = (mode: CacheMode, chatId: string): readonly string[] => [
+  'chat',
+  mode,
+  chatId,
+]
+/** The last used first. */
+export function chatsQuery(source: CybondSource, mode: CacheMode): Query<readonly ChatListItem[]> {
+  return {
+    queryKey: chatsKey(mode),
+    queryFn: async () => (await dataOf(source.cy.getChats())).chats,
+  }
+}
+export function chatQuery(source: CybondSource, mode: CacheMode, chatId: string): Query<Chat> {
+  return { queryKey: chatKey(mode, chatId), queryFn: () => dataOf(source.cy.getChat(chatId)) }
 }
 
 const beganAtMs = new WeakMap<object, number>()

@@ -1,5 +1,13 @@
 import type { CardOutcome, ChatCard } from './chat-types'
-import { badgeOf, cardProblem, confirmLabel, headOf, outcomeText, sendProblem } from './cy-text'
+import {
+  badgeOf,
+  cardProblem,
+  confirmLabel,
+  headOf,
+  outcomeText,
+  sendProblem,
+  tailText,
+} from './cy-text'
 
 const MARKS = /[–—]/
 
@@ -97,5 +105,24 @@ describe('a card', () => {
     [{ kind: 'refused', code: 'not_found' }, 'No answer. Try again.'],
   ] as const)('without an answer says why: %j', (failure, text) => {
     expect(cardProblem(failure)).toBe(text)
+  })
+})
+
+describe('below the last message', () => {
+  it.each([
+    ['writing', 'Cy is writing.'],
+    ['looking', 'Cy is still answering.'],
+    ['unanswered', 'This has no answer yet.'],
+    ['stopped_early', 'Cy stopped early. What it changed is saved, so check your calendar.'],
+    ['refused', "Cy can't answer this. Ask in another way."],
+    ['cut_off', 'The answer was cut off.'],
+    ['failed', "Cy couldn't answer."],
+  ] as const)('says how the reply stands: %s', (how, text) => {
+    expect(tailText(how, false)).toBe(text)
+    expect(text).not.toMatch(MARKS)
+  })
+
+  it('says when it stopped looking for the reply', () => {
+    expect(tailText('looking', true)).toBe("Cy's answer isn't here yet.")
   })
 })
