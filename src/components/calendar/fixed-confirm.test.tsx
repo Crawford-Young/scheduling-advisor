@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { CalendarEvent, LockedChangeContext } from '@/lib/ui'
 import { useFixedConfirm, type FixedConfirmContext } from './fixed-confirm'
@@ -203,5 +203,37 @@ describe('useFixedConfirm', () => {
 
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     await waitFor(() => expect(ask).toHaveFocus())
+  })
+})
+
+describe('useFixedConfirm when what asked is gone', () => {
+  function Gone({ onOpenerGone }: { readonly onOpenerGone: () => void }): React.JSX.Element {
+    const { confirm, dialog } = useFixedConfirm(onOpenerGone)
+    const [asked, setAsked] = React.useState(false)
+    const ask = (): void => {
+      void confirm({ action: 'delete', events: [GYM] })
+      setAsked(true)
+    }
+    return (
+      <>
+        {!asked && (
+          <button type="button" onClick={ask}>
+            ask
+          </button>
+        )}
+        {dialog}
+      </>
+    )
+  }
+
+  it('leaves it to the caller to choose where focus goes', async () => {
+    const user = userEvent.setup()
+    const onOpenerGone = vi.fn()
+    render(<Gone onOpenerGone={onOpenerGone} />)
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(onOpenerGone).toHaveBeenCalledOnce())
   })
 })

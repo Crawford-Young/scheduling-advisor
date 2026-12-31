@@ -20,10 +20,12 @@ import {
   type EventsListProps,
 } from './events-list'
 import { forgetSentView, replaceView } from './sent-view'
-import { updateEvent } from '@/server/actions/events'
+import { deleteEvent, updateEvent } from '@/server/actions/events'
+import { deleteSeries } from '@/server/actions/series'
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }))
-vi.mock('next/navigation', () => ({
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ ...router, push: vi.fn(), prefetch: vi.fn() }),
 }))
 // Asked when a series' delete question opens: nothing was added in these cases.
@@ -31,6 +33,7 @@ vi.mock('@/server/actions/series-added', () => ({
   countAddedEvents: () => Promise.resolve({ data: { count: 0, deletable: 0, kept: [] } }),
 }))
 vi.mock('@/server/actions/series', () => ({
+  countKeptFixedOccurrences: () => Promise.resolve({ data: { count: 0 } }),
   updateSeries: vi.fn(),
   deleteSeries: vi.fn(),
 }))
@@ -753,14 +756,14 @@ describe("EventsList — a series' events (cybond-specs#57)", () => {
     }
     render(<Page />)
     // Mounted before there is anything to say, so filling it is announced.
-    // The list's own two regions, then one per series.
+    // The list's own region, then one per series.
     const before = screen.getAllByRole('status')
-    expect(before).toHaveLength(4)
+    expect(before).toHaveLength(3)
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(toggle(/^Events, Morning run$/)).toHaveAttribute('aria-expanded', 'true')
     expect(announced()).toEqual(['Loading events…'])
-    expect(before[2]).toHaveTextContent('Loading events…')
+    expect(before[1]).toHaveTextContent('Loading events…')
 
     await user.click(toggle(/^Events, Morning run$/))
     expect(router.replace).toHaveBeenLastCalledWith('/events', { scroll: false })
@@ -1237,5 +1240,200 @@ describe('EventsList — announcing no matches', () => {
     view.rerender(<EventsList {...props({ groups: nothing }, { q: 'zzzz' })} />)
     expect(region).toHaveTextContent(/^No events match\.$/)
     expect(region.firstChild).not.toBe(first)
+  })
+})
+
+describe('EventsList — deleting from a row', () => {
+  const row = (id: string, title: string): EventListRowData =>
+    eventTableRow({ event: eventActionsRow({ id, title }) })
+  const rowsOf = (...rows: EventListRowData[]): EventGroupsData['upcoming'] => ({
+    rows,
+    count: rows.length,
+  })
+  const none = { rows: [], count: 0 }
+  const dentist = row('evt-1', 'Dentist')
+  const haircut = row('evt-2', 'Haircut')
+
+  async function remove(label: string): Promise<(next: EventsListProps) => void> {
+    const user = userEvent.setup()
+    vi.mocked(deleteEvent).mockResolvedValue({ data: { id: 'evt-1' } } as never)
+    const view = render(<EventsList {...props()} />)
+    await user.click(screen.getByRole('button', { name: label }))
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+    return (next) => view.rerender(<EventsList {...next} />)
+  }
+
+  it('keeps focus on Delete while the delete runs, without disabling it', async () => {
+    const user = userEvent.setup()
+    let settle: () => void = () => undefined
+    vi.mocked(deleteEvent).mockReturnValue(
+      new Promise((resolve) => (settle = () => resolve({ data: { id: 'evt-1' } } as never))),
+    )
+    render(<EventsList {...props()} />)
+    const button = screen.getByRole('button', { name: 'Delete event: Dentist' })
+
+    await user.click(button)
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    expect(button).toBeEnabled()
+    await waitFor(() => expect(button).toHaveFocus())
+    await act(async () => settle())
+  })
+
+  it.each([
+    ['event', 'Delete event: Dentist', 'Confirm delete', deleteEvent],
+    [
+      'series',
+      `Delete series: ${seriesTableRow().series.title}`,
+      'Delete future events too',
+      deleteSeries,
+    ],
+  ])(
+    'keeps the list and focus on Delete when the %s delete gets no answer',
+    async (kind, label, confirm, send) => {
+      const user = userEvent.setup()
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+      vi.mocked(send).mockRejectedValue(new TypeError('Failed to fetch'))
+      const { rerender } = render(<EventsList {...props()} />)
+      const button = screen.getByRole('button', { name: label })
+
+      await user.click(button)
+      await user.click(await screen.findByRole('button', { name: confirm }))
+
+      await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+      expect(screen.getByRole('button', { name: label })).toBe(button)
+      await waitFor(() => expect(button).toHaveFocus())
+      expect(announced()).toEqual([])
+
+      // The server had deleted it after all: the catch-up takes the row.
+      const gone = kind === 'event' ? { upcoming: rowsOf(haircut) } : { recurring: none }
+      rerender(<EventsList {...props({ groups: groups(gone) })} />)
+
+      if (kind === 'event') {
+        expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+      } else expect(toggle(/^Upcoming/)).toHaveFocus()
+      expect(announced()).toEqual([])
+      vi.unstubAllGlobals()
+    },
+  )
+
+  it('moves no focus when nothing held it and an unanswered delete took the row', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+    let fail: () => void = () => undefined
+    vi.mocked(deleteEvent).mockReturnValue(
+      new Promise((_done, refuse) => (fail = () => refuse(new TypeError('Failed to fetch')))),
+    )
+    const { rerender } = render(<EventsList {...props()} />)
+    const button = screen.getByRole('button', { name: 'Delete event: Dentist' })
+    // As a tap in a browser that focuses no button.
+    fireEvent.click(button)
+    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(document.body).toHaveFocus())
+
+    await act(async () => fail())
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+    rerender(<EventsList {...props({ groups: groups({ upcoming: rowsOf(haircut) }) })} />)
+
+    expect(document.body).toHaveFocus()
+    vi.unstubAllGlobals()
+  })
+
+  it('moves focus to the next row and announces the delete', async () => {
+    const rerender = await remove('Delete event: Dentist')
+    expect(announced()).toContain('Deleted Dentist.')
+
+    rerender(props({ groups: groups({ upcoming: rowsOf(haircut) }) }))
+
+    expect(screen.getByRole('button', { name: 'Mark complete: Haircut' })).toHaveFocus()
+  })
+
+  it('moves focus to the previous row when the last one is deleted', async () => {
+    const rerender = await remove('Delete event: Haircut')
+
+    rerender(props({ groups: groups({ upcoming: rowsOf(dentist) }) }))
+
+    expect(screen.getByRole('button', { name: 'Mark complete: Dentist' })).toHaveFocus()
+  })
+
+  it('moves focus to another group heading when its group is gone', async () => {
+    const rerender = await remove('Delete event: Dentist')
+
+    rerender(props({ groups: groups({ upcoming: none }) }))
+
+    expect(toggle(/^Recurring/)).toHaveFocus()
+  })
+
+  it('moves focus to the empty panel and keeps the announcement when nothing is left', async () => {
+    const rerender = await remove('Delete event: Dentist')
+    const region = screen
+      .getAllByRole('status')
+      .find((node) => node.textContent === 'Deleted Dentist.')
+
+    rerender(props({ groups: { upcoming: none, recurring: none, past: none } }))
+
+    expect(region).toBeInTheDocument()
+    expect(document.activeElement).toContainElement(screen.getByText('No events yet'))
+  })
+
+  it.each([
+    ['the search', { q: 'zzz' }],
+    ['the type filter', { type: 'repeating' }],
+    ['the tracking filter', { tracking: 'tracked' }],
+  ] as const)('stops saying what was deleted once %s changes', async (_name, filter) => {
+    const rerender = await remove('Delete event: Dentist')
+    const region = document.querySelector('[data-no-match-announcer]')!
+    const nothing = { upcoming: none, recurring: none, past: none }
+
+    rerender(props({ groups: groups(nothing) }, filter))
+    expect(region.textContent).toBe('No events match.')
+
+    // Nor does it come back with the old view.
+    rerender(props())
+    expect(region.textContent).toBe('')
+  })
+
+  it('moves focus on and announces after a series is deleted', async () => {
+    const user = userEvent.setup()
+    vi.mocked(deleteSeries).mockResolvedValue({ data: {} } as never)
+    const { rerender } = render(<EventsList {...props()} />)
+    const [series] = groups().recurring.rows
+    const title = series!.kind === 'series' ? series!.series.title : ''
+
+    await user.click(screen.getByRole('button', { name: `Delete series: ${title}` }))
+    await user.click(await screen.findByRole('button', { name: 'Delete future events too' }))
+    await waitFor(() => expect(router.refresh).toHaveBeenCalled())
+    expect(announced()).toContain(`Deleted ${title}.`)
+    rerender(<EventsList {...props({ groups: groups({ recurring: none }) })} />)
+
+    expect(toggle(/^Upcoming/)).toHaveFocus()
+  })
+
+  it.each([
+    ['the list', props()],
+    [
+      'the empty state',
+      props(
+        {
+          groups: {
+            upcoming: { rows: [], count: 0 },
+            recurring: { rows: [], count: 0 },
+            past: { rows: [], count: 0 },
+          },
+        },
+        { q: 'zzz' },
+      ),
+    ],
+  ])('keeps the hidden status line first in %s', (_state, given) => {
+    const { container } = render(<EventsList {...given} />)
+
+    const first = container.firstElementChild!.firstElementChild!
+
+    expect(first).toHaveAttribute('data-no-match-announcer')
+    expect(first).toHaveAttribute('role', 'status')
+    expect(first).toHaveClass('sr-only')
   })
 })

@@ -71,9 +71,9 @@ export interface FixedConfirm {
  * Shared by every surface that asks about a fixed event: the calendar, its
  * selection toolbar and series scope, and the Events page's delete. The dialog
  * has no Trigger, so on close focus returns to whatever had it when `confirm`
- * was called (#258).
+ * was called (#258); once that is gone, `onOpenerGone` chooses.
  */
-export function useFixedConfirm(): FixedConfirm {
+export function useFixedConfirm(onOpenerGone?: () => void): FixedConfirm {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the text does not blank out during the exit animation.
   const [asked, setAsked] = React.useState<FixedConfirmContext | null>(null)
@@ -110,7 +110,12 @@ export function useFixedConfirm(): FixedConfirm {
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(false)}>
       <AlertDialogContent
         className={DIALOG_GUTTER_CLASS}
-        onCloseAutoFocus={onCloseAutoFocus}
+        onCloseAutoFocus={(e) => {
+          onCloseAutoFocus(e)
+          if (e.defaultPrevented || onOpenerGone === undefined) return
+          e.preventDefault()
+          onOpenerGone()
+        }}
         onEscapeKeyDown={(e) => {
           e.preventDefault()
           settle(false)

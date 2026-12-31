@@ -139,6 +139,7 @@ describe('EntryList', () => {
     await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
     expect(toastErrorMock).not.toHaveBeenCalled()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.')
   })
 
   it.each([
@@ -475,5 +476,83 @@ describe('EntryList icon tooltips', () => {
     const button = screen.getByRole('button', { name: `${verb} 6.21 mi on Feb 16, 2027` })
     act(() => button.focus())
     expect(screen.getByRole('tooltip').textContent).toBe(verb)
+  })
+})
+
+describe('EntryList — after a delete', () => {
+  async function remove(entry: EntryView): Promise<(left: readonly EntryView[]) => void> {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: { id: entry.id } })
+    const list = (entries: readonly EntryView[]): React.JSX.Element => (
+      <>
+        <h2 tabIndex={-1}>Distance</h2>
+        <EntryList measure={MEASURE} today={TODAY} entries={entries} totalEntries={2} />
+      </>
+    )
+    const view = render(list(ENTRIES))
+    await user.click(
+      screen.getByRole('button', { name: `Delete ${entry.amount} on ${entry.dateLabel}` }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    return (left) => view.rerender(list(left))
+  }
+
+  it.each([0, 1])('moves focus to the neighbor of entry %i and says so', async (index) => {
+    const rerender = await remove(ENTRIES[index]!)
+
+    rerender([ENTRIES[1 - index]!])
+
+    expect(screen.getByRole('button', { name: /^Edit / })).toHaveFocus()
+    expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.')
+  })
+
+  it('moves focus to the empty list and keeps the announcement', async () => {
+    const rerender = await remove(ENTRIES[0]!)
+
+    rerender([])
+
+    expect(document.activeElement).toContainElement(screen.getByText('No entries yet.'))
+    expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.')
+  })
+})
+
+describe('EntryList — a second delete', () => {
+  it('is announced again', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: {} })
+    render(<EntryList measure={MEASURE} today={TODAY} entries={ENTRIES} totalEntries={2} />)
+    const remove = async (): Promise<Element | null> => {
+      await user.click(screen.getAllByRole('button', { name: /^Delete / })[0]!)
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Entry deleted.'))
+      return screen.getByRole('status').firstElementChild
+    }
+
+    const first = await remove()
+    const second = await remove()
+
+    // A new node: a live region says nothing for text that stays as it was.
+    expect(second).not.toBe(first)
+  })
+})
+
+describe('EntryList — scrolling after a pointer delete', () => {
+  it('does not move the page', async () => {
+    const user = userEvent.setup()
+    deleteMock.mockResolvedValue({ data: {} })
+    const list = (entries: readonly EntryView[]): React.JSX.Element => (
+      <EntryList measure={MEASURE} today={TODAY} entries={entries} totalEntries={2} />
+    )
+    const view = render(list(ENTRIES))
+    await user.click(screen.getAllByRole('button', { name: /^Delete / })[0]!)
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+
+    view.rerender(list([]))
+
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    focus.mockRestore()
   })
 })

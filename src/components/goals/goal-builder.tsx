@@ -57,6 +57,8 @@ import {
   type GoalKind,
   type TemplateKey,
 } from '@/lib/schemas/goals'
+import { focusInPlace } from '@/lib/focus-in-place'
+import { useAnnouncement } from '@/components/common/use-announcement'
 import { UnsureSave } from '@/components/forms/unsure-save'
 import { mayBeStored } from '@/lib/may-be-stored'
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
@@ -228,9 +230,17 @@ export function GoalBuilder({
     setDrafts((prev) => [...prev, newTargetDraft(key)])
   }
 
+  const { announcement, announce } = useAnnouncement()
+
   function removeTarget(key: string): void {
-    setDrafts((prev) => prev.filter((d) => d.key !== key))
+    const index = drafts.findIndex((d) => d.key === key)
+    // Applied at once, so focus can move off the button that leaves with the target.
+    flushSync(() => setDrafts((prev) => prev.filter((d) => d.key !== key)))
+    announce('Target removed.')
     if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
+    const left = document.querySelectorAll('[data-remove-target]')
+    const next = left[Math.min(index, left.length - 1)]
+    focusInPlace(next ?? document.querySelector('[data-add-target]'))
   }
 
   function changeKind(next: GoalKind): void {
@@ -390,6 +400,9 @@ export function GoalBuilder({
   const shownDateError = dateError ?? errors.targetDate
   return (
     <form ref={formRef} noValidate onSubmit={handleSubmit} className="space-y-6">
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       {edit === undefined && (
         <TemplatePicker
           selected={templateKeys}
@@ -471,7 +484,13 @@ export function GoalBuilder({
       />
       <div className="flex flex-wrap items-center gap-3">
         {drafts.length < MAX_TARGETS_PER_GOAL && (
-          <Button type="button" variant="outline" className={TAP_CLASS} onClick={addTarget}>
+          <Button
+            type="button"
+            variant="outline"
+            className={TAP_CLASS}
+            onClick={addTarget}
+            data-add-target=""
+          >
             <Plus aria-hidden="true" />
             Add target
           </Button>
@@ -542,7 +561,7 @@ function TargetFields({
       <legend className="px-1 text-base font-semibold">{`Target ${index + 1}`}</legend>
       {onRemove !== undefined && (
         <div className="flex justify-end">
-          <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove} data-remove-target="">
             <Trash2 aria-hidden="true" />
             {`Remove target ${index + 1}`}
           </Button>

@@ -22,11 +22,13 @@ export const FRIEND_ACTION_OUT_OF_DATE_MESSAGE = 'This changed since the page lo
 // it squeezes the name column away on a narrow phone.
 export const FRIEND_ACTION_ERROR_CLASS = 'text-destructive-text max-w-28 text-right text-sm'
 
-/** Both run before the route refreshes, which may take the pressed control away. */
+/** Each runs before the route refreshes, which may take the pressed control away. */
 interface Answered {
   readonly onDone: () => void
   /** The friendship had already changed: nothing was done. */
   readonly onOutOfDate: () => void
+  /** No answer came: it may have been done. Runs before the page catches up. */
+  readonly onUnconfirmed?: () => void
 }
 
 interface FriendRequestAction {
@@ -59,6 +61,7 @@ export function useFriendRequestAction(): FriendRequestAction {
       const result = await action().catch(noticeUnconfirmed)
       if (result === NOTICED) return
       if (result === UNCONFIRMED) {
+        answered?.onUnconfirmed?.()
         catchUp()
         return
       }

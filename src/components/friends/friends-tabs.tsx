@@ -39,6 +39,10 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
   const [addOpen, setAddOpen] = React.useState(false)
   const addButtonRef = React.useRef<HTMLButtonElement>(null)
   const focusAddButton = (): void => addButtonRef.current?.focus()
+  const returnToAddButton = (event: Event): void => {
+    event.preventDefault()
+    focusAddButton()
+  }
   const showFilter = friends.length + incoming.length + outgoing.length >= FILTER_MIN_TOTAL
   // Once the input is gone its query must not linger (invisible filter) nor
   // return when the total climbs back; reset during render, not in an effect.
@@ -124,7 +128,14 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
       </StaggerReveal>
       {/* Conditional mount per the repo's close→reopen-freshness idiom — a
           persistently rendered dialog would serve the abandoned search on reopen. */}
-      {addOpen && <AddFriendDialog open onOpenChange={setAddOpen} relations={relations} />}
+      {addOpen && (
+        <AddFriendDialog
+          open
+          onOpenChange={setAddOpen}
+          relations={relations}
+          onCloseAutoFocus={returnToAddButton}
+        />
+      )}
     </>
   )
 }

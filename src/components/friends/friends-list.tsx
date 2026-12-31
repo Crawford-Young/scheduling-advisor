@@ -22,11 +22,15 @@ const NO_FRIENDS_HINT = 'Find people via search.'
 
 interface FriendRowItemProps {
   readonly friend: FriendUser
-  /** The row is about to go: announce this and take its place. */
-  readonly onLeaving: (announcement: string) => void
+  readonly onPress: () => void
+  /**
+   * The row is about to go, or may be: announce this and take its place. No
+   * `announcement` when the action got no answer.
+   */
+  readonly onLeaving: (announcement?: string) => void
 }
 
-function FriendRowItem({ friend, onLeaving }: FriendRowItemProps): React.JSX.Element {
+function FriendRowItem({ friend, onPress, onLeaving }: FriendRowItemProps): React.JSX.Element {
   const { isPending, error, run } = useFriendRequestAction()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
@@ -37,9 +41,11 @@ function FriendRowItem({ friend, onLeaving }: FriendRowItemProps): React.JSX.Ele
   }
 
   function handleRemove(): void {
+    onPress()
     run(() => removeFriend({ friendshipId: friend.friendshipId }), {
       onDone: () => onLeaving(`Removed ${friendDisplayName(friend)} from your friends.`),
       onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+      onUnconfirmed: () => onLeaving(),
     })
   }
 
@@ -99,7 +105,7 @@ export function FriendsList({
   isFiltered,
   onEmptied,
 }: FriendsListProps): React.JSX.Element {
-  const { listRef, announcement, leaving } = useRowFocus(
+  const { listRef, announcement, pressed, leaving } = useRowFocus(
     friends.map((friend) => friend.friendshipId),
     onEmptied,
   )
@@ -122,6 +128,7 @@ export function FriendsList({
             <FriendRowItem
               key={friend.friendshipId}
               friend={friend}
+              onPress={pressed}
               onLeaving={(message) => leaving(friend.friendshipId, message)}
             />
           ))}

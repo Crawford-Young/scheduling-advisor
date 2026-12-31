@@ -44,7 +44,14 @@ afterEach(() => {
 })
 
 function renderDialog(relations: ReadonlyMap<string, FriendshipView> = new Map()): void {
-  render(<AddFriendDialog open onOpenChange={vi.fn()} relations={relations} />)
+  render(
+    <AddFriendDialog
+      onCloseAutoFocus={vi.fn()}
+      open
+      onOpenChange={vi.fn()}
+      relations={relations}
+    />,
+  )
 }
 
 function getSearchInput(): HTMLElement {

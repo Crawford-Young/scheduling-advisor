@@ -34,6 +34,8 @@ interface AddFriendDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly relations: ReadonlyMap<string, FriendshipView>
+  /** Puts focus back: there is no Radix trigger for the dialog to return to. */
+  readonly onCloseAutoFocus: (event: Event) => void
 }
 
 interface ResultRowProps {
@@ -79,6 +81,7 @@ export function AddFriendDialog({
   open,
   onOpenChange,
   relations,
+  onCloseAutoFocus,
 }: AddFriendDialogProps): React.JSX.Element {
   const [query, setQuery] = React.useState('')
   const [results, setResults] = React.useState<readonly UserSearchResult[] | null>(null)
@@ -126,7 +129,7 @@ export function AddFriendDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>Add friend</DialogTitle>
           <DialogDescription>Search for people by name or @username.</DialogDescription>

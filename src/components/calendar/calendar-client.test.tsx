@@ -115,6 +115,7 @@ const toolbar = vi.hoisted(() => ({
     readonly ctx: unknown
     readonly confirmFixed: unknown
     readonly onChanged: () => void
+    readonly onDeleted: (count: number) => void
   },
 }))
 
@@ -1454,6 +1455,17 @@ describe('CalendarClient — empty calendar cue', () => {
     const line = container.querySelector('[data-saved-announcer]')!
     expect(container.firstElementChild).toBe(line)
     expect(line.nextElementSibling).toBe(screen.getByTestId('navigator'))
+  })
+
+  it('renders one live line in the page column, first', () => {
+    renderClient()
+
+    // The test container stands in for the column the page puts these in.
+    const column = screen.getByTestId('navigator').parentElement!
+    const lines = column.querySelectorAll(':scope > [aria-live]')
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toBe(column.firstElementChild)
   })
 })
 
@@ -2839,6 +2851,7 @@ describe('CalendarClient — selection toolbar', () => {
       'confirmFixed',
       'ctx',
       'onChanged',
+      'onDeleted',
       'ownDays',
     ])
     expect(toolbar.props!.ctx).toEqual({ selectedEvents: [], marker: 'slot-ctx' })
@@ -3214,6 +3227,18 @@ describe('CalendarClient — Add menu Event', () => {
     expect(region.textContent).toBe('')
   })
 
+  it('keeps saying what the toolbar deleted when the toolbar reports its change', () => {
+    renderClient()
+    const region = document.querySelector('[data-saved-announcer]')!
+
+    // The toolbar's own order: the delete, then the change.
+    act(() => {
+      toolbar.props!.onDeleted(2)
+      toolbar.props!.onChanged()
+    })
+    expect(region.textContent).toBe('Deleted 2 events.')
+  })
+
   it.each(['trigger-move', 'trigger-delete'])(
     'stops saying saved once a later save starts (%s)',
     async (trigger) => {
@@ -3222,12 +3247,17 @@ describe('CalendarClient — Add menu Event', () => {
       const region = document.querySelector('[data-saved-announcer]')!
       await user.click(screen.getByRole('button', { name: 'trigger-create' }))
       await waitFor(() => expect(region).toHaveTextContent('Event saved.'))
+      // Held open: an answered delete says its own words here.
+      let answerDelete: (result: unknown) => void = () => undefined
+      deleteEventMock.mockReturnValue(new Promise((resolve) => (answerDelete = resolve)))
 
       await user.click(screen.getByRole('button', { name: trigger }))
       if (trigger === 'trigger-delete')
         await user.click(await screen.findByRole('button', { name: 'Delete' }))
       // An empty string matches any text, so ask for empty text.
       await waitFor(() => expect(region.textContent).toBe(''))
+      // A transition left open would hold back every later test's.
+      await act(async () => answerDelete({ data: null }))
     },
   )
 
@@ -3794,6 +3824,17 @@ describe('CalendarClient — Add menu focus', () => {
     close.focus()
     await user.click(close)
     expect(screen.getByRole('button', { name: 'Add' })).not.toHaveFocus()
+  })
+
+  it('returns to what had focus when the dialog opened from the c shortcut closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const shortcut = screen.getByRole('button', { name: 'trigger-create-shortcut' })
+    await user.click(shortcut)
+    const close = await screen.findByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(shortcut).toHaveFocus()
   })
 })
 
@@ -8093,5 +8134,232 @@ describe('CalendarClient — a save with no answer', () => {
       expect(toastErrorMock).toHaveBeenLastCalledWith('Could not create event — calendar restored'),
     )
     await findKeptDraft('create')
+  })
+})
+
+describe('CalendarClient — focus and announcements after a question', () => {
+  beforeEach(resetMocks)
+
+  const button = (name: string): HTMLElement => screen.getByRole('button', { name })
+  const answer = async (user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> => {
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  }
+
+  it('returns to what had focus when the delete question is cancelled', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(button('trigger-delete'))
+
+    await answer(user, 'Cancel')
+
+    await waitFor(() => expect(button('trigger-delete')).toHaveFocus())
+  })
+
+  it('returns to the event when the form its popover opened closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const event = document.body.appendChild(document.createElement('button'))
+    event.focus()
+    // The popover takes focus, and has left the page once its form is open.
+    const popover = document.body.appendChild(document.createElement('div'))
+    popover.setAttribute('role', 'dialog')
+    const edit = popover.appendChild(document.createElement('button'))
+    edit.focus()
+    fireEvent.click(button('trigger-edit'))
+    popover.remove()
+
+    await user.click(await screen.findByRole('button', { name: 'event-form-close' }))
+
+    await waitFor(() => expect(event).toHaveFocus())
+    event.remove()
+  })
+
+  it('returns after the series question', async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS.map((e) => (e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' }))}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    await user.click(button('trigger-move'))
+
+    await answer(user, 'Cancel')
+
+    await waitFor(() => expect(button('trigger-move')).toHaveFocus())
+  })
+
+  it('goes to the date title when the fixed question outlives what asked it', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const title = document.body.appendChild(document.createElement('button'))
+    title.setAttribute('aria-label', 'Choose date, January 2026')
+    const asker = document.body.appendChild(document.createElement('button'))
+    asker.focus()
+    const confirm = toolbar.props!.confirmFixed as (c: unknown) => Promise<boolean>
+    act(() => void confirm({ action: 'delete', events: [{ title: 'Locked event' }] }))
+    await screen.findByRole('alertdialog')
+    asker.remove()
+
+    await answer(user, 'Cancel')
+
+    await waitFor(() => expect(title).toHaveFocus())
+    title.remove()
+  })
+
+  it('says which event was deleted, each time', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const said = (): HTMLElement => screen.getByText(`Deleted ${STUB_EDIT_LIB_EVENT.title}.`)
+    await user.click(button('trigger-delete'))
+    await answer(user, 'Delete')
+    await waitFor(() => expect(said().closest('[aria-live="polite"]')).not.toBeNull())
+    const first = said()
+
+    await user.click(button('trigger-delete'))
+    await answer(user, 'Delete')
+
+    await waitFor(() => expect(said()).not.toBe(first))
+  })
+
+  it('says nothing when the delete is refused', async () => {
+    const user = userEvent.setup()
+    deleteEventMock.mockResolvedValue({ error: 'no' })
+    renderClient()
+
+    await user.click(button('trigger-delete'))
+    await answer(user, 'Delete')
+
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(screen.queryByText(/^Deleted /)).toBeNull()
+  })
+
+  it('renders the line first, where the page column spaces nothing for it', () => {
+    renderClient()
+    act(() => toolbar.props!.onDeleted(3))
+
+    const line = screen.getByText('Deleted 3 events.').closest('[aria-live]')!
+
+    expect(line).toBe(line.parentElement!.firstElementChild)
+    expect(line.nextElementSibling).not.toBeNull()
+  })
+
+  it('goes back to the event when its delete is refused', async () => {
+    let settle: (result: unknown) => void = () => undefined
+    deleteEventMock.mockReturnValue(new Promise((done) => (settle = done)))
+    renderClient()
+    const grid = document.body.appendChild(document.createElement('div'))
+    grid.dataset.testid = 'week-calendar'
+    const layer = grid.appendChild(document.createElement('div'))
+    layer.dataset.chipLayer = ''
+    const draw = (): HTMLElement => {
+      const chip = layer.appendChild(document.createElement('div'))
+      const pill = chip.appendChild(document.createElement('button'))
+      pill.textContent = STUB_EDIT_LIB_EVENT.title
+      return pill
+    }
+    draw().focus()
+    fireEvent.click(button('trigger-delete'))
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+    )
+    layer.replaceChildren()
+
+    await act(async () => settle({ error: 'no' }))
+    const back = draw()
+
+    await waitFor(() => expect(back).toHaveFocus())
+    grid.remove()
+  })
+
+  it.each([
+    ['the dialog delete', 'trigger-delete', false],
+    ['the quick delete', 'trigger-delete-just-fixed', false],
+    ['a series day', 'trigger-delete', true],
+  ])('goes back to the event when %s gets no answer', async (_case, trigger, repeats) => {
+    let fail: () => void = () => undefined
+    deleteEventMock.mockReturnValue(
+      new Promise((_done, refuse) => (fail = () => refuse(new TypeError('Failed to fetch')))),
+    )
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}')))
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={repeats ? EVENTS.map((e) => ({ ...e, seriesId: 'series-1' })) : EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+    const grid = document.body.appendChild(document.createElement('div'))
+    grid.dataset.testid = 'week-calendar'
+    const layer = grid.appendChild(document.createElement('div'))
+    layer.dataset.chipLayer = ''
+    const draw = (): HTMLElement => {
+      const chip = layer.appendChild(document.createElement('div'))
+      const pill = chip.appendChild(document.createElement('button'))
+      pill.textContent = STUB_EDIT_LIB_EVENT.title
+      return pill
+    }
+    draw().focus()
+    fireEvent.click(button(trigger))
+    if (trigger === 'trigger-delete') {
+      fireEvent.click(
+        within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
+      )
+    }
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalled())
+    layer.replaceChildren()
+
+    await act(async () => fail())
+    const back = draw()
+
+    await waitFor(() => expect(back).toHaveFocus())
+
+    // A click on blank space, then any change to the page: focus stays off.
+    act(() => back.blur())
+    await act(async () => void layer.appendChild(document.createElement('span')))
+    expect(document.body).toHaveFocus()
+    act(() => back.focus())
+
+    // The server had deleted it after all: the catch-up takes the chip.
+    const neighbor = document.createElement('button')
+    neighbor.textContent = 'Neighbor'
+    const chip = document.createElement('div')
+    chip.append(neighbor)
+    layer.replaceChildren(chip)
+
+    await waitFor(() => expect(neighbor).toHaveFocus())
+    expect(screen.queryByText(/^Deleted /)).toBeNull()
+    grid.remove()
+    vi.unstubAllGlobals()
+  })
+
+  it('says how many the selection toolbar deleted', () => {
+    renderClient()
+
+    act(() => toolbar.props!.onDeleted(3))
+
+    expect(screen.getByText('Deleted 3 events.')).toBeInTheDocument()
+  })
+
+  it('goes to Add when the form the c shortcut opened with nothing focused closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    fireEvent.click(button('trigger-create-shortcut'))
+    await user.click(await screen.findByRole('button', { name: 'event-form-close' }))
+
+    expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
   })
 })

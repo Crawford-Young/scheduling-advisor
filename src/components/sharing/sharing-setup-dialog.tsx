@@ -15,6 +15,7 @@ import { useSplash } from '@/components/splash/splash-provider'
 import { answerSharingSetup, type SharingSetupErrorCode } from '@/server/actions/sharing-setup'
 import { isChatOpen, isChatOpenOnServer, subscribeToChatOpen } from '@/lib/chat/chat-open'
 import { NOTICED, noticeElse } from '@/lib/action-error-notice'
+import { focusInPlace, focusMain } from '@/lib/focus-in-place'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
 const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
@@ -43,6 +44,20 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
   const [failed, setFailed] = useState(false)
   const [isPending, startTransition] = useTransition()
 
+  // Read as the step mounts, before the dialog takes focus.
+  const [before] = useState(() => document.activeElement)
+
+  // Nothing opens this dialog, so Radix has nowhere to send focus back to.
+  function returnFocus(event: Event): void {
+    event.preventDefault()
+    // Chat opened over this step: focus is in its composer now.
+    if (isChatOpen()) return
+    // The page itself, or the main content it was parked on, is not a control to return to.
+    const control = before !== document.body && before?.tagName !== 'MAIN'
+    if (control && before instanceof HTMLElement && before.isConnected) focusInPlace(before)
+    else focusMain()
+  }
+
   function answer(accept: boolean): void {
     if (isPending) return
     startTransition(async () => {
@@ -66,7 +81,7 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
   return (
     // Escape and an outside click close it unanswered: it shows again next visit.
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent onCloseAutoFocus={returnFocus}>
         <DialogHeader>
           <DialogTitle>Share with friends?</DialogTitle>
           <DialogDescription>
