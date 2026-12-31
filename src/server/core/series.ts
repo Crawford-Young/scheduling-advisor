@@ -3178,11 +3178,16 @@ export async function mergedListMoved(
  * Validates `input` and edits one whole series, only when `userId` owns it. A
  * list merged over one that moved before the write is merged again, `retries`
  * times at most.
+ * With `unlessFixed` (Cy's cards) a fixed series takes no change at all, a
+ * rename neither, and the write holds the series to being unfixed still: one
+ * fixed since the read answers `SERIES_CHANGED` (a rule edit always holds it,
+ * `fillAsRead`).
  */
 export async function updateSeriesFor(
   userId: string,
   input: unknown,
   retries = LIST_MERGE_RETRIES,
+  { unlessFixed = false }: WriteOptions = {},
 ): Promise<SeriesResult> {
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -3209,6 +3214,7 @@ export async function updateSeriesFor(
   if (!current) return { error: NOT_FOUND }
   // cybond-specs#57: a merged-away series keeps its past; changes go to the merged series.
   if (current.mergedIntoId) return { error: SERIES_MERGED }
+  if (unlessFixed && current.fixed) return { error: SERIES_FIXED }
 
   if (sent.slots?.length && (await isImportedSeries(userId, id))) {
     return { error: SERIES_SLOTS_IMPORTED }
@@ -3524,6 +3530,7 @@ export async function updateSeriesFor(
       ...(variantsChanged
         ? []
         : variantsStayClosed(current, fields.dayVariants, dayVariantsSharedChanged)),
+      ...(unlessFixed ? [eq(eventSeries.fixed, false)] : []),
     ]
     // A list merged over the one read is written only while that one stands. One
     // written with variants is held to it already (`seriesSharingAsRead`).
@@ -3567,7 +3574,7 @@ export async function updateSeriesFor(
             ],
             not(listHeld),
           ))
-        return again ? updateSeriesFor(userId, input, retries - 1) : carriedSave
+        return again ? updateSeriesFor(userId, input, retries - 1, { unlessFixed }) : carriedSave
       }
       updated = carriedSave.data
     } else {

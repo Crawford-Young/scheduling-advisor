@@ -259,6 +259,7 @@ import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   CREATE_FAILED,
   CREATE_UNCONFIRMED,
+  LIST_MERGE_RETRIES,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
   createDaySeriesFor,
@@ -3764,6 +3765,32 @@ describe('deleteSeriesFor for a series with events added to it', () => {
       occurrences: KEPT_OUT_FUTURE_PENDING_OF_B,
       added: 'delete',
     })
+  })
+})
+
+describe('updateSeriesFor with unlessFixed', () => {
+  const RENAME = { id: SERIES_ID, title: 'Daily sync' }
+
+  it('refuses any change of a fixed series, a rename too', async () => {
+    mockSelectLimit.mockResolvedValue([seriesRow({ fixed: true })])
+    expect(
+      await updateSeriesFor(USER_B, RENAME, LIST_MERGE_RETRIES, { unlessFixed: true }),
+    ).toEqual({ error: SERIES_FIXED })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(await updateSeriesFor(USER_B, RENAME)).not.toEqual({ error: SERIES_FIXED })
+  })
+
+  it.each([
+    ['a rename', { title: 'Daily sync' }],
+    ['turning the habit on', { tracked: true }],
+    ['a colour', { color: '#2563eb' }],
+  ])('holds the write of %s to the series still being unfixed', async (_name, change) => {
+    mockSelectLimit.mockResolvedValue([seriesRow({ fixed: false })])
+    await updateSeriesFor(USER_B, { id: SERIES_ID, ...change }, LIST_MERGE_RETRIES, {
+      unlessFixed: true,
+    })
+    const { args } = mockUpdateWhere.mock.calls[0]![0] as { args: unknown[] }
+    expect(args).toContainEqual({ op: 'eq', col: 'eventSeries.fixed', val: false })
   })
 })
 
