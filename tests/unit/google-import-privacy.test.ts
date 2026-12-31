@@ -50,6 +50,9 @@ const TABLE_READERS = [
   // Takes a series a merge takes in off the import, and puts it back on Undo
   // (cybond-specs#90): owner-scoped by its userId argument, ids only.
   'src/server/google-import/merge-links.ts',
+  // Links the sessions a deleted merged series listed to their days, so Restore
+  // makes no second copy: one write, owner-scoped by its userId argument.
+  'src/server/google-import/listed-days.ts',
   // The statements that stop an import and keep its rows: writes only, each
   // owner-scoped by its userId argument. The picker and `connections` run them.
   'src/server/google-import/stop.ts',

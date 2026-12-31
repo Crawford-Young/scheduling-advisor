@@ -30,7 +30,17 @@ vi.mock('@/db', async () => {
   return { db: Object.assign(db, { batch }) }
 })
 
-import { sql } from 'drizzle-orm'
+// Its own test is listed-days.test.ts; here it shows its place in the batch and its condition.
+vi.mock('@/server/google-import/listed-days', async () => {
+  const { sql: raw } = await import('drizzle-orm')
+  const { db } = await import('@/db')
+  return {
+    keepListedDays: (userId: string, left: SQL) =>
+      db.execute(raw`select days where ${userId} is not null and ${left}`),
+  }
+})
+
+import { sql, type SQL } from 'drizzle-orm'
 import { NONE_ADDED } from '@/lib/series-added'
 import { addedAtDelete, addedAtDeleteFor, deleteWithAdded } from '@/server/core/series-added-delete'
 
@@ -102,12 +112,12 @@ describe('deleteWithAdded', () => {
       addedRemoved: 1,
       removed: [{ id: SERIES }],
     })
-    expect(proxy.calls.map((call) => call.sql.trim().split(/ (?:where|\()/)[0])).toEqual([
+    expect(proxy.calls.map((call) => call.sql.split(/ (?:where|\()/)[0])).toEqual([
       'select "id" from "users"',
       'select "id" from "event_series"',
       'delete from "events"',
       'delete from "events"',
-      'insert into "google_event_links" as standing',
+      'select days',
       'delete from "series_merges"',
       'delete from "event_series"',
     ])
@@ -121,7 +131,7 @@ describe('deleteWithAdded', () => {
       expect.arrayContaining([USER, SERIES, 'pending', NOW.toISOString(), false]),
     )
     expect(days!.sql).toContain(goes)
-    expect(days!.params).toEqual(expect.arrayContaining([USER, SERIES, 'listed', 'merged']))
+    expect(days!.params).toEqual(expect.arrayContaining([USER, SERIES]))
     expect(records!.sql).toContain('not "series_merges"."target_created"')
     expect(records!.sql).toContain(goes)
   })
