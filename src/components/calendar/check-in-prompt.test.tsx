@@ -158,6 +158,24 @@ describe('CheckInPrompt', () => {
     expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
   })
 
+  // The calendar's hidden live line comes between the card and its header.
+  it('looks past an element that holds no control', () => {
+    render(
+      <>
+        {prompt()}
+        <p aria-live="polite" className="sr-only" />
+        <div>
+          <button type="button">Previous day</button>
+        </div>
+        <div>
+          <button type="button">Next day</button>
+        </div>
+      </>,
+    )
+    fireEvent.click(dismissButton())
+    expect(screen.getByRole('button', { name: 'Previous day' })).toHaveFocus()
+  })
+
   // Focus on an unrendered (display: none) button is a no-op that drops it to
   // <body>, so the next control Tab would reach is the one that takes it.
   it('skips controls that are not rendered, as Tab does', () => {
