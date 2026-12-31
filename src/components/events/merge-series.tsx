@@ -63,6 +63,10 @@ const DIALOG_CLASS = `${DIALOG_GUTTER_CLASS} max-h-[calc(100dvh-2rem)] overflow-
 const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 /** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
 const UNDO_MERGE_ATTRIBUTE = 'data-undo-merge'
+/** Marks a merged row's expander: Undo merge sits behind it until it is opened. */
+export const MERGE_EXPANDER_ATTRIBUTE = 'data-merge-expander'
+/** The Past group's section (`sectionId`), which lists no merged row when chosen alone. */
+const PAST_SECTION_ID = 'events-past'
 
 function movingLine(moving: number): string {
   if (moving === 0) return 'No upcoming events move.'
@@ -456,7 +460,9 @@ export function MergeSeriesButton({
     setOpen(false)
     focusNext.current = () =>
       buttonRef.current ??
-      document.querySelector<HTMLElement>(`[${UNDO_MERGE_ATTRIBUTE}="${mergeId}"]`)
+      document.querySelector<HTMLElement>(`[${UNDO_MERGE_ATTRIBUTE}="${mergeId}"]`) ??
+      document.querySelector<HTMLElement>(`[${MERGE_EXPANDER_ATTRIBUTE}="${mergeId}"]`) ??
+      document.getElementById(PAST_SECTION_ID)
     toast.success(`Merged into “${title}”`, {
       action: {
         label: 'Undo',

@@ -11,7 +11,7 @@ import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ForGoals } from '@/components/goals/for-goals'
 import type { EventListRowData, EventsListRowData, SeriesListRowData } from './event-table-rows'
-import { UndoMergeButton } from './merge-series'
+import { MERGE_EXPANDER_ATTRIBUTE, UndoMergeButton } from './merge-series'
 import {
   ColorDot,
   MUTED_LINE_CLASS,
@@ -152,9 +152,16 @@ interface SeriesEventsToggleProps {
   readonly title: string
   readonly regionId: string
   readonly slot: SeriesEventsSlot
+  /** The merge this series can still undo, for "Merge series" to hand focus to. */
+  readonly mergeId?: string | null
 }
 
-function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps): React.JSX.Element {
+function SeriesEventsToggle({
+  title,
+  regionId,
+  slot,
+  mergeId,
+}: SeriesEventsToggleProps): React.JSX.Element {
   return (
     <button
       type="button"
@@ -164,6 +171,7 @@ function SeriesEventsToggle({ title, regionId, slot }: SeriesEventsToggleProps):
       aria-label={`Events, ${title}`}
       title="Events"
       onClick={slot.onToggle}
+      {...{ [MERGE_EXPANDER_ATTRIBUTE]: mergeId ?? undefined }}
       // Pulled left below `xl`, so the icon sits at the edge and the target stays 44px.
       className="hover:bg-border/60 dark:hover:bg-border focus-visible:ring-ring -ml-3.5 inline-flex size-11 min-h-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none xl:ml-0"
     >
@@ -238,7 +246,7 @@ function SeriesEventsRegion({
   regionId,
   slot,
   details,
-}: Omit<SeriesEventsToggleProps, 'title'> & {
+}: Pick<SeriesEventsToggleProps, 'regionId' | 'slot'> & {
   readonly details: React.ReactNode
 }): React.JSX.Element {
   const loading = slot.open && slot.panel === null
@@ -279,7 +287,12 @@ function SeriesCard({ row, seriesEvents, ...display }: SeriesCardProps): React.J
       suffix={<SeriesTitleSuffix fixed={series.fixed} />}
       expander={
         seriesEvents && (
-          <SeriesEventsToggle title={series.title} regionId={regionId} slot={seriesEvents} />
+          <SeriesEventsToggle
+            title={series.title}
+            regionId={regionId}
+            slot={seriesEvents}
+            mergeId={row.undoMergeId}
+          />
         )
       }
       trackSwitch={

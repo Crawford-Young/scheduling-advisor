@@ -284,7 +284,9 @@ export interface AddToSeriesProviderProps extends AddToSeriesChoices {
 function focusHeaderButton(): void {
   const target =
     document.querySelector<HTMLElement>(`[${HEADER_BUTTON_ATTRIBUTE}]`) ??
-    document.getElementById(sectionId('recurring'))
+    // Past chosen alone renders no Recurring group.
+    document.getElementById(sectionId('recurring')) ??
+    document.getElementById(sectionId('past'))
   target?.focus()
 }
 

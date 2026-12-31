@@ -1090,6 +1090,22 @@ test('the merge toast’s Undo restores the sources', async ({ page, eventsUser 
   ])
 })
 
+// With one series left "Merge series" goes away: focus moves to the merged row, not the page.
+test('merging the last two running series moves focus to the merged row', async ({
+  page,
+  eventsUser,
+}) => {
+  await executeRaw(
+    `delete from events where user_id = '${eventsUser.id}' and series_id is not null`,
+  )
+  await executeRaw(`delete from event_series where user_id = '${eventsUser.id}'`)
+  await seedMergePair(eventsUser.id)
+  await openEvents(page)
+  await mergeSwims(page)
+  await expect(page.getByRole('button', { name: 'Merge series', exact: true })).toHaveCount(0)
+  await expect(seriesEventsToggle(page, MERGED_NAME)).toBeFocused()
+})
+
 test('an opened series lists its days when they differ', async ({ page, eventsUser }) => {
   await seedMergePair(eventsUser.id)
   await openEvents(page)
