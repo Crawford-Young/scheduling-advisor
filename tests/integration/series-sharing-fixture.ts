@@ -1,5 +1,5 @@
 import { asc, eq } from 'drizzle-orm'
-import { expect } from 'vitest'
+import { expect, vi } from 'vitest'
 import { db } from '@/db'
 import {
   checkIns,
@@ -29,6 +29,7 @@ export const START_HOUR = 22
 /** 18:00 is the same day in both, so an edit to it moves the session's UTC day. */
 export const NEW_HOUR = 18
 export const NEW_START_MINUTES = NEW_HOUR * MINUTES_PER_HOUR
+const NOON_HOUR = 12
 /** The two sessions before today, the second one done. */
 export const PAST = -5
 export const PAST_DONE = -4
@@ -67,6 +68,14 @@ export function at(day: number, hour: number): Date {
     0,
     0,
   )
+}
+
+/**
+ * Noon today in New York, for the rest of a file. Between 18:00 and 22:00 there
+ * a series given the earlier time has none left today, so it has one session less.
+ */
+export function pinToNoon(): void {
+  vi.useFakeTimers({ toFake: ['Date'], now: at(0, NOON_HOUR) })
 }
 
 export function weekdayOf(day: number): number {

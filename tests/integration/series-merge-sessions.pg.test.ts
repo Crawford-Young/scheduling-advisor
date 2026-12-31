@@ -132,12 +132,13 @@ type SharingFields = Partial<{
   details: DetailBlock[]
 }>
 
-/** Every way a person sets a whole series' sharing. */
+/** Every way a person sets a whole series' sharing, its upcoming sessions' too. */
+const SHARE_TOO = { upcomingSharing: 'share' }
 const PATHS = {
   'the series form': (id: string, fields: SharingFields) =>
-    updateSeriesFor(OWNER, { id, ...fields }),
+    updateSeriesFor(OWNER, { id, ...fields, ...SHARE_TOO }),
   'the series form, with a new time': (id: string, fields: SharingFields) =>
-    updateSeriesFor(OWNER, { id, ...fields, startMinutes: LATER_MINUTES }),
+    updateSeriesFor(OWNER, { id, ...fields, ...SHARE_TOO, startMinutes: LATER_MINUTES }),
   'all in series': async (id: string, fields: SharingFields) => {
     const [next] = await db
       .select({ id: events.id })
@@ -145,7 +146,7 @@ const PATHS = {
       .where(and(eq(events.seriesId, id), gt(events.startAt, new Date())))
       .orderBy(asc(events.startAt))
       .limit(1)
-    return updateSeriesOccurrencesFor(OWNER, { eventId: next!.id, fields })
+    return updateSeriesOccurrencesFor(OWNER, { eventId: next!.id, fields, ...SHARE_TOO })
   },
 } as const
 const EACH_PATH = Object.keys(PATHS) as (keyof typeof PATHS)[]

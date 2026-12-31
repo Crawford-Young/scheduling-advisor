@@ -1187,6 +1187,7 @@ export function useSeriesActions({
         ...(dayVariants.length > 0 ? { dayVariants } : {}),
         ...(values.slots !== undefined ? { slots: values.slots, expectedSlots: opened.slots } : {}),
         ...variantsSharedChanged(dayVariants, opened.dayVariants, opened.details),
+        ...(values.upcomingSharing && { upcomingSharing: values.upcomingSharing }),
       },
       refusal: {
         onto: (latest) => typedOverSeries({ seeded: opened, latest, typed }),
@@ -1263,6 +1264,7 @@ export function useSeriesActions({
           open
           mode="edit"
           editsSeries
+          seriesId={series.id}
           onOpenChange={setEditOpen}
           onCloseAutoFocus={handleCloseAutoFocus}
           onSubmit={handleEditSubmit}

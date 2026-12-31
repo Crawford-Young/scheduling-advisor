@@ -36,6 +36,7 @@ const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
 const createSeriesMock = vi.fn()
+const fetchOpenedCountMock = vi.fn()
 const createDaySeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const moveEventsMock = vi.fn()
@@ -92,6 +93,10 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
   createDaySeries: (input: unknown) => createDaySeriesMock(input),
+}))
+
+vi.mock('@/lib/opened-count', () => ({
+  fetchOpenedCount: (ask: unknown) => fetchOpenedCountMock(ask),
 }))
 
 vi.mock('@/server/actions/chat-mutations', () => ({
@@ -543,13 +548,17 @@ const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
   remindMinutesBefore: 60,
 }
 
-vi.mock('@/lib/ui', () => {
+vi.mock('@/lib/ui', async (importOriginal) => {
+  const { Label, RadioGroup, RadioGroupItem } = await importOriginal<typeof import('@/lib/ui')>()
   const AlertClose = React.createContext<(open: boolean) => void>(() => {})
   const MenuState = React.createContext<{
     readonly open: boolean
     readonly setOpen: (open: boolean) => void
   }>({ open: false, setOpen: () => {} })
   return {
+    Label,
+    RadioGroup,
+    RadioGroupItem,
     WeekCalendarView: (props: WeekCalendarViewProps) => (
       <div
         data-testid="week-calendar-view"
@@ -1337,6 +1346,8 @@ function resetMocks(): void {
   updateEventMock.mockResolvedValue({ data: { id: 'evt-1' } })
   deleteEventMock.mockClear()
   deleteEventMock.mockResolvedValue({ data: { success: true } })
+  fetchOpenedCountMock.mockReset()
+  fetchOpenedCountMock.mockResolvedValue(2)
   createSeriesMock.mockClear()
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
   createDaySeriesMock.mockClear()
@@ -4467,7 +4478,7 @@ describe('CalendarClient — the sharing an edit sends', () => {
   type Shared = Pick<MockEventFormValues, 'visibility' | 'locationVisible' | 'descriptionVisible'>
 
   const EDIT_QUESTION = 'Save the changes to only this "Test event"'
-  const LINE = 'Sessions you made more private stay that way.'
+  const LINE = 'With All in series, also '
   /** evt-1's own sharing, as its dialog opens and reports it untouched. */
   const OPENED = {
     visibility: 'public',
@@ -6226,10 +6237,10 @@ describe('CalendarClient — This event / All in series', () => {
     await expectStaleNotice()
   })
 
-  // Sharing changes reach the series' sessions, but for the ones set more
-  // private by hand: the question says so when the save shares more.
-  describe('the line about sessions made more private', () => {
-    const LINE = 'Sessions you made more private stay that way.'
+  // An edit that shares more asks what "All in series" does with the upcoming
+  // sessions, and sends the answer with it.
+  describe('the question about the upcoming sessions', () => {
+    const LINE = 'With All in series, also '
     const N1 = { id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }
     const N2 = { id: 'n2', kind: 'note' as const, text: 'Water', shared: true }
     /** evt-1 with something to share more and something to share less in every part. */
@@ -6390,6 +6401,61 @@ describe('CalendarClient — This event / All in series', () => {
         expect(question).toHaveTextContent(EDIT_QUESTION)
         expect(question).not.toHaveTextContent(LINE)
       })
+
+      it('is there for an upcoming stricter session set to its series’ own level', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T08:00:00.000Z') })
+        try {
+          const question = await questionFor({ visibility: 'public' }, {}, OPEN)
+
+          expect(question).toHaveTextContent(LINE)
+          expect(
+            within(question).getByRole('radio', { name: 'Keep them as they are, this event too' }),
+          ).toBeChecked()
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+    })
+
+    it('counts the sessions with what the edit sends', async () => {
+      const question = await questionFor({ visibility: 'public' })
+
+      await waitFor(() =>
+        expect(question).toHaveTextContent(
+          'With All in series, also show 2 upcoming sessions to anyone who can open your profile?',
+        ),
+      )
+      expect(fetchOpenedCountMock).toHaveBeenCalledExactlyOnceWith({
+        seriesId: 'series-1',
+        eventId: 'evt-1',
+        visibility: 'public',
+      })
+    })
+
+    it('"All in series" sends no answer for sessions kept as they are', async () => {
+      const question = await questionFor({ visibility: 'public' })
+      await userEvent.click(within(question).getByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: { color: 'blue', visibility: 'public' },
+        }),
+      )
+    })
+
+    it('"All in series" sends the answer to share them too', async () => {
+      const question = await questionFor({ visibility: 'public' })
+      await userEvent.click(within(question).getByRole('radio', { name: 'Share them too' }))
+      await userEvent.click(within(question).getByRole('button', { name: 'All in series' }))
+
+      await waitFor(() =>
+        expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+          eventId: 'evt-1',
+          fields: { color: 'blue', visibility: 'public' },
+          upcomingSharing: 'share',
+        }),
+      )
     })
 
     it('is not there for a move', async () => {

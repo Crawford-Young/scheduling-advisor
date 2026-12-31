@@ -147,6 +147,8 @@ function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
 /** Plays a stored series through a rule change: the read, then the row's own UPDATE. */
 function ruleChangeOf(stored: Record<string, unknown>) {
   return ({ sql }: Call): unknown[][] => {
+    // The days a save that keeps the upcoming sessions' sharing plans through.
+    if (sql.startsWith('select coalesce(')) return []
     if (sql.startsWith('select') && sql.includes('from "event_series"')) return seriesAnswer(stored)
     if (sql.startsWith('update "event_series"')) {
       return seriesAnswer({ ...stored, fixed: false, startMinutes: 600 })
@@ -872,7 +874,11 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
     it('a block switched on at one time does too, and no other row opens', async () => {
       proxy.respond = ruleChangeOf({ ...stored, dayVariants: [eveningWith(false)] })
 
-      await updateSeriesFor(USER, { id: SERIES, dayVariants: [eveningWith(true)] })
+      const save = { id: SERIES, dayVariants: [eveningWith(true)] }
+      await updateSeriesFor(USER, save)
+      expect(occurrenceUpdates()).toEqual([])
+
+      await updateSeriesFor(USER, { ...save, upcomingSharing: 'share' })
 
       const opened = occurrenceUpdates()
       expect(opened).toHaveLength(1)
@@ -953,6 +959,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
         id: SERIES,
         startMinutes: 600,
         dayVariants: [on, { weekday: 2, details: [note(false)] }],
+        upcomingSharing: 'share',
       })
 
       const updates = occurrenceUpdates()
@@ -1061,13 +1068,20 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       locationVisible: false,
       details: [note(false)],
     })
-
-    await updateSeriesFor(USER, {
+    const save = {
       id: SERIES,
       visibility: 'friends',
       locationVisible: true,
       details: [note(true)],
-    })
+    }
+
+    // Kept as they are, which is also what a save that says nothing does.
+    expect(await updateSeriesFor(USER, save)).toHaveProperty('data')
+    expect(await updateSeriesFor(USER, { ...save, upcomingSharing: 'keep' })).toHaveProperty('data')
+    expect(occurrenceUpdates()).toEqual([])
+
+    proxy.calls = []
+    await updateSeriesFor(USER, { ...save, upcomingSharing: 'share' })
 
     const stillOff = `("events"."details" @> ?::jsonb and not ${HAS_SHARED})`
     const has = JSON.stringify([{ id: 'n1' }])
