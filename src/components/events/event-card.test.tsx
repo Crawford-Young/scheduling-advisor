@@ -697,13 +697,13 @@ describe('EventCard — one entry at every width (#802)', () => {
 
 describe('EventCard — fitting a phone', () => {
   it.each([
-    ['a series', seriesTableRow()],
-    ['a one-off', eventTableRow({ tracked: true })],
-  ])('sizes %s in rem tokens, never fixed px, and cuts a long title', (_, row) => {
+    ['a series', seriesTableRow(), 'cuts', 'truncate'],
+    ['a one-off', eventTableRow({ tracked: true }), 'wraps', 'wrap-anywhere'],
+  ])('sizes %s in rem tokens, never fixed px, and %s a long title', (_, row, __, fit) => {
     const { container } = renderCard(row)
     expect(container.innerHTML).not.toMatch(/\[\d+px\]/)
     const title = within(card()).getByRole('heading')
-    expect(title).toHaveClass('min-w-0', 'wrap-anywhere')
+    expect(title).toHaveClass('min-w-0', fit)
   })
 
   it('keeps the switch and every action from shrinking off the card', () => {
