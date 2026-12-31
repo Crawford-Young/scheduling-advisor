@@ -354,6 +354,20 @@ describe('a range', () => {
       expect(result.current.range.events.map((item) => item.title)).toEqual(['New'])
     })
 
+    it('says some may be left out when the first week is older than the one after it', async () => {
+      const { result } = await openAndSettle(OVER_THE_EDGE)
+      expect(result.current.range.incomplete).toBe(false)
+      await pass(2 * MINUTE)
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query),
+      )
+      await act(() => result.current.range.refresh())
+      await pass(2_000)
+
+      expect(ids(result.current)).toEqual(['tue', 'sat', 'mon'])
+      expect(result.current.range.incomplete).toBe(true)
+    })
+
     it('says some are left out when the first week did not load either', async () => {
       calls.getSchedule.mockImplementation(async (query) =>
         isFirstWeek(query) ? bad('refused') : answerTo(query),

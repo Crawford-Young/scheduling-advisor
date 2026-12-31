@@ -8,7 +8,14 @@ import type { CalendarRange } from './calendar-range'
 import { phoneUses24h } from './clock'
 import { useData } from './DataProvider'
 import { olderHabitsOf } from './older-habits'
-import { habitsQuery, reasonOf, weekQuery, wouldBring, type LoadedSchedule } from './queries'
+import {
+  habitsQuery,
+  mayMissEarlier,
+  reasonOf,
+  weekQuery,
+  wouldBring,
+  type LoadedSchedule,
+} from './queries'
 import { useProfile } from './useProfile'
 import { useCountedHabits, useLaidEvents } from './useWaitingCheckIns'
 import type { OlderHabits } from './week-state'
@@ -135,8 +142,7 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
         ? Math.min(...weeks.flatMap((week) => (week.data ? [week.dataUpdatedAt] : [])))
         : null,
       truncated: loaded.some((week) => week.truncated),
-      // The first week, when it is all there, has the days the second one missed.
-      incomplete: (start.data ?? end?.data)?.incomplete === true,
+      incomplete: mayMissEarlier([start, end]),
       partial: isThere && missing.length > 0 ? partial : null,
       retry: () => void loadAll(),
       refreshing,
