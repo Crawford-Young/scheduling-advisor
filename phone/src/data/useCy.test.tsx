@@ -1077,6 +1077,83 @@ describe('looking for a reply whose connection was lost', () => {
   })
 })
 
+describe('Ask again while the chat loads', () => {
+  const mine = (id: string, text: string): ChatMessage => ({ id, role: 'user', text })
+
+  /** The next load of the open chat has what the server holds now, and lands when told to. */
+  function slowLoad(): () => Promise<void> {
+    const chat = server.chats.get('new')!
+    let land = (): void => undefined
+    server.source.getChat.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = () => resolve({ ok: true, data: chat })
+        }),
+    )
+    return async () => {
+      await act(() => land())
+      await pass(10)
+    }
+  }
+
+  /** The load lands, and only then the server says that it has the older message. */
+  async function overlap(shown: Shown, land: () => Promise<void>): Promise<void> {
+    await act(() => shown.cy().askAgain())
+    expect(last().request).toMatchObject({ id: 'm1', retry: true })
+    await land()
+    await act(() => last().refuse(refused('already_stored')))
+    await pass(10)
+  }
+
+  async function expectSendWorks(shown: Shown): Promise<void> {
+    expect(shown.cy()).toMatchObject({ tail: null, isAnswering: false })
+    const before = server.asked.length
+    await send(shown, 'And later?')
+    expect(shown.cy().draft).toBe('')
+    expect(server.asked).toHaveLength(before + 1)
+    // It is on its way: a second tap brings no other one.
+    await send(shown, 'Once more')
+    expect(shown.cy().draft).toBe('Once more')
+    expect(server.asked).toHaveLength(before + 1)
+  }
+
+  beforeEach(() => hold('new', { messages: [mine('m1', 'Am I free?')] }))
+
+  it('leaves Send working when the load has a later message whose answer was lost', async () => {
+    const shown = await open()
+    await send(shown, 'And on Friday?')
+    const { request, refuse } = last()
+    hold('new', {
+      messages: [
+        mine('m1', 'Am I free?'),
+        mine(request.id, request.text),
+        { id: 'r2', role: 'assistant', text: 'Yes.' },
+      ],
+    })
+    const land = slowLoad()
+    await act(() => refuse(OFFLINE))
+    await networkGoes(false)
+    await networkGoes(true)
+    await overlap(shown, land)
+    await expectSendWorks(shown)
+  })
+
+  it('leaves Send working when the chat went on on the website', async () => {
+    const shown = await open()
+    hold('new', {
+      messages: [
+        mine('m1', 'Am I free?'),
+        mine('w2', 'And on Friday?'),
+        { id: 'r2', role: 'assistant', text: 'Yes.' },
+      ],
+    })
+    const land = slowLoad()
+    await act(() => shown.cy().refresh())
+    await overlap(shown, land)
+    await expectSendWorks(shown)
+  })
+})
+
 describe('a card', () => {
   async function propose(shown: Shown): Promise<void> {
     await send(shown, 'Move my grocery run')

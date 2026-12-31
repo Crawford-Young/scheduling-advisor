@@ -207,7 +207,7 @@ export function createCyTalks(
 
   const isBusyIn = (chatId: string): boolean =>
     isCardBusy(store.getState()) ||
-    talkOf(chatId).turns.some(({ state }) => ['asking', 'writing', 'finding'].includes(state)) ||
+    talkOf(chatId).turns.some(({ state }) => ['asking', 'writing'].includes(state)) ||
     store.getState().outbox.some((one) => one.chatId === chatId && one.state === 'sending')
 
   /** Makes a chat known to the server. One that was deleted there goes on under another id. */
