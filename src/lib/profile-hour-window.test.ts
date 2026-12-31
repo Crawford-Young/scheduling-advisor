@@ -49,6 +49,14 @@ describe('profileHourWindow', () => {
     expect(profileHourWindow(events, 'UTC')).toEqual({ hourStart: 0, hourCount: 24 })
   })
 
+  it.each([
+    ['the night before the week', '2026-12-05T22:00:00Z', '2026-12-06T07:00:00Z'],
+    ['days before the week', '2026-12-04T10:00:00Z', '2026-12-08T18:00:00Z'],
+    ['before the week and runs past its end', '2026-12-01T10:00:00Z', '2026-12-20T10:00:00Z'],
+  ])('shows the whole day for an event that starts %s', (_, start, end) => {
+    expect(profileHourWindow([timed(start, end)], 'UTC')).toEqual({ hourStart: 0, hourCount: 24 })
+  })
+
   it('ignores all-day events, which sit in their own row', () => {
     const events: HourWindowEvent[] = [
       {

@@ -26,6 +26,7 @@ vi.mock('drizzle-orm', () => ({
   or: vi.fn(),
   ilike: vi.fn(),
   isNotNull: vi.fn(),
+  gt: vi.fn(),
   gte: vi.fn(),
   lt: vi.fn(),
   ne: vi.fn(),

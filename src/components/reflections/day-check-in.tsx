@@ -28,6 +28,7 @@ import {
   NOTE_SAVE_FAILED,
   RATING_CLEAR_FAILED,
   RATING_SAVE_FAILED,
+  daysBefore,
   type DayRating,
 } from '@/lib/day-rating'
 import { changedValues } from '@/lib/field-changes'
@@ -57,6 +58,8 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 import { NOTICED, noticeElse, noticeThen } from '@/lib/action-error-notice'
 import { mayBeStored } from '@/lib/may-be-stored'
 import { UnsureSave } from '@/components/forms/unsure-save'
+import { useLocalToday } from '@/components/day-ratings/use-local-today'
+import { focusFell } from '@/components/events/focus-fell'
 
 // The "Today" check-in on /check-in (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
@@ -90,6 +93,9 @@ import { UnsureSave } from '@/components/forms/unsure-save'
 // remembers of a save is `Unread`: what an answered save wrote, until the next
 // read. When nothing says whether a save landed, the card stays as it is and
 // sends nothing more until the page is reloaded (`UnsureSave`).
+//
+// A card left open past midnight keeps its day, names it as past and saves to
+// it. Today opens on "Show today", or once nothing here is unsaved.
 
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
 /** The server's answers after which something may be stored. */
@@ -100,10 +106,7 @@ const UNSURE_ERRORS: ReadonlySet<unknown> = new Set([
   NOTE_SAVE_FAILED,
   RATING_CLEAR_FAILED,
 ])
-const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
-const NOTHING_RATED = 'Choose a rating for today.'
 const NOTHING_NEW = 'Nothing new to save.'
-const RATING_LABEL = 'How was today?'
 const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 /** A pending button stays focusable (aria-disabled), so it has to look held, too. */
@@ -115,6 +118,65 @@ const ANSWER_OPTIONS = [
   { value: 'did', label: 'Did' },
   { value: 'didnt', label: "Didn't" },
 ] as const
+
+/** The card's words for its day: today, yesterday, or one further back. */
+interface DayWords {
+  readonly headingPrefix: string
+  readonly ratingLabel: string
+  /** Names the day in the rating choices and the note's label. */
+  readonly subject: string
+  readonly noEvents: string
+  readonly nothingAnswered: string
+  readonly nothingRated: string
+}
+
+function dayWords(
+  subject: string,
+  named: string,
+  headingPrefix: string,
+  noEvents: string,
+): DayWords {
+  return {
+    headingPrefix,
+    ratingLabel: `How was ${subject}?`,
+    subject,
+    noEvents,
+    nothingAnswered: `Rate ${named}, or choose Did or Didn't for an event.`,
+    nothingRated: `Choose a rating for ${named}.`,
+  }
+}
+
+const PAST_NO_EVENTS = 'Nothing on your calendar that day.'
+const TODAY_WORDS = dayWords('today', 'today', 'Today · ', 'Nothing on your calendar today.')
+const YESTERDAY_WORDS = dayWords('yesterday', 'yesterday', 'Yesterday · ', PAST_NO_EVENTS)
+const EARLIER_WORDS = dayWords('this day', 'that day', '', PAST_NO_EVENTS)
+/** By how many days have passed since the card's day; further back reads as the last. */
+const WORDS_BY_AGE = [TODAY_WORDS, YESTERDAY_WORDS, EARLIER_WORDS] as const
+/** Lines that name a day, so one raised before midnight is stale after it. */
+const DAY_LINES: ReadonlySet<string> = new Set(
+  WORDS_BY_AGE.flatMap((words) => [words.nothingAnswered, words.nothingRated]),
+)
+
+const NEW_DAY = "It's a new day."
+const NEW_DAY_UNSAVED = `${NEW_DAY} Save this one first, then today opens.`
+
+interface NewDayProps {
+  readonly unsaved: boolean
+  readonly onShowToday: () => void
+}
+
+/** Under the heading of a day that is over. */
+function NewDay({ unsaved, onShowToday }: NewDayProps): React.JSX.Element {
+  if (unsaved) return <p className="text-sm">{NEW_DAY_UNSAVED}</p>
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <p className="text-sm">{NEW_DAY}</p>
+      <Button type="button" variant="outline" className="min-h-11" onClick={onShowToday}>
+        Show today
+      </Button>
+    </div>
+  )
+}
 
 interface Draft {
   readonly answer: DayAnswer | null
@@ -203,6 +265,7 @@ function withUnread(base: Unread, over: Unread): Unread {
 interface PageRead {
   readonly reflection: DayReflection
   readonly fields: FieldsByEvent
+  readonly note: string | null
 }
 
 /** What is stored for each event: the page's last read under what was written since. */
@@ -474,7 +537,7 @@ export interface DayCheckInProps {
 export function DayCheckIn({
   reflection: readNow,
   canTalkToCy,
-  note = null,
+  note: noteNow = null,
   measureFields: fieldsNow = NO_MEASURE_FIELDS,
 }: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
@@ -482,14 +545,20 @@ export function DayCheckIn({
   const [lastRead, setLastRead] = React.useState<PageRead>({
     reflection: readNow,
     fields: fieldsNow,
+    note: noteNow,
   })
   // Nothing says whether a save landed. It ends with the page; a read that
   // comes by itself changes nothing on the card. The ref closes the gap before
   // the state re-renders.
   const [unsure, setUnsure] = React.useState(false)
   const unsureRef = React.useRef(false)
-  const pageRead: PageRead = unsure ? lastRead : { reflection: readNow, fields: fieldsNow }
-  const { reflection, fields: measureFields } = pageRead
+  // Something here is unsaved, or being saved: a read of the next day waits.
+  const [unsaved, setUnsaved] = React.useState(false)
+  const held = unsure || (unsaved && readNow.date !== lastRead.reflection.date)
+  const pageRead: PageRead = held
+    ? lastRead
+    : { reflection: readNow, fields: fieldsNow, note: noteNow }
+  const { reflection, fields: measureFields, note } = pageRead
   const listId = React.useId()
   const headingId = React.useId()
   const errorId = React.useId()
@@ -500,6 +569,7 @@ export function DayCheckIn({
   // Goal values per event, the edited ones only.
   const [measureDrafts, setMeasureDrafts] = React.useState<MeasureDraftsByEvent>({})
   const [unread, setUnread] = React.useState<Unread>(NOTHING_UNREAD)
+  const dayOpened = lastRead.reflection.date !== reflection.date
   if (lastRead.reflection !== reflection) {
     setLastRead(pageRead)
     setDrafts(
@@ -535,7 +605,33 @@ export function DayCheckIn({
   const [noteDirty, setNoteDirty] = React.useState(false)
   const noteField = React.useRef<DayNoteFieldHandle>(null)
 
+  // A new day starts with nothing saved, raised or opened here.
+  if (dayOpened) {
+    setSavedHere(false)
+    setError(null)
+    setRevealed(false)
+    setNoteStatus(null)
+  }
+
   const { date } = reflection
+  const localToday = useLocalToday(date)
+  // The browser counts midnights; a read that came and is held names a day too.
+  const age = Math.max(daysBefore(date, localToday), daysBefore(date, readNow.date))
+  const words = WORDS_BY_AGE[Math.min(age, WORDS_BY_AGE.length - 1)]!
+  const isPast = age > 0
+  const headingRef = React.useRef<HTMLHeadingElement>(null)
+  // "Show today" goes with the day it opens, so focus goes on to the heading.
+  const showTodayPressed = React.useRef(false)
+  React.useEffect(() => {
+    if (isPast || !showTodayPressed.current) return
+    showTodayPressed.current = false
+    if (focusFell()) headingRef.current!.focus()
+  }, [isPast])
+
+  function showToday(): void {
+    showTodayPressed.current = true
+    React.startTransition(() => router.refresh())
+  }
   function ratingOf(edit: RatingEdit | null): DayRating | null {
     return edit !== null && edit.date === date ? edit.value : reflection.rating
   }
@@ -571,11 +667,18 @@ export function DayCheckIn({
     ratingDirty ||
     noteDirty ||
     editable.some((e) => Object.keys(changesOf(e)).length > 0 || measuresDirty(e))
+  const unsavedNow = dirty || pending || noteSaving
+  if (unsavedNow !== unsaved) setUnsaved(unsavedNow)
   // Read only when nothing is changed: what is shown is then what is stored.
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => shownFor(e).answer !== null)
   // An edit made since is new; an unclear save has its own message in the alert's place.
-  const shownError = unsure || (dirty && error?.text === NOTHING_NEW) ? null : error
+  const staleLine =
+    error !== null &&
+    DAY_LINES.has(error.text) &&
+    error.text !== words.nothingAnswered &&
+    error.text !== words.nothingRated
+  const shownError = unsure || staleLine || (dirty && error?.text === NOTHING_NEW) ? null : error
 
   function showError(
     text: string,
@@ -706,7 +809,7 @@ export function DayCheckIn({
   /** Why there is nothing to send: the save is unchanged, or nothing is chosen yet. */
   function nothingToSave(answered: boolean): string {
     if (answered || rating !== null) return NOTHING_NEW
-    return editable.length > 0 ? NOTHING_ANSWERED : NOTHING_RATED
+    return editable.length > 0 ? words.nothingAnswered : words.nothingRated
   }
 
   /**
@@ -749,7 +852,7 @@ export function DayCheckIn({
     if (entries.length === 0 && values.length === 0 && row === null) {
       const text = nothingToSave(current.some(({ draft }) => draft.answer !== null))
       // Nothing answered points at the rows, so they are shown for the moment.
-      showError(text, null, text === NOTHING_ANSWERED)
+      showError(text, null, text === words.nothingAnswered)
       // What is shown may have been changed elsewhere since it was read.
       if (text === NOTHING_NEW) router.refresh()
       return false
@@ -794,6 +897,8 @@ export function DayCheckIn({
     }
     setSavedHere(true)
     setError(null)
+    // Not every write reads the page again, and today opens once this is saved.
+    if (isPast) React.startTransition(() => router.refresh())
     return true
   }
 
@@ -860,11 +965,13 @@ export function DayCheckIn({
 
   return (
     <section aria-labelledby={headingId} className="space-y-4">
-      <h2 id={headingId} className="text-lg font-semibold">
-        Today · {reflection.dayLabel}
+      <h2 ref={headingRef} id={headingId} tabIndex={-1} className="text-lg font-semibold">
+        {words.headingPrefix}
+        {reflection.dayLabel}
       </h2>
+      {isPast && !unsure && <NewDay unsaved={dirty} onShowToday={showToday} />}
       {reflection.events.length === 0 ? (
-        <p className="text-muted-foreground text-sm">Nothing on your calendar today.</p>
+        <p className="text-muted-foreground text-sm">{words.noEvents}</p>
       ) : (
         <div className="space-y-2">
           <AnswersDisclosure
@@ -918,9 +1025,10 @@ export function DayCheckIn({
         </div>
       )}
       <div className="space-y-2">
-        <p className="text-sm font-medium">{RATING_LABEL}</p>
+        <p className="text-sm font-medium">{words.ratingLabel}</p>
         <RatingChoice
-          label={RATING_LABEL}
+          label={words.ratingLabel}
+          subject={words.subject}
           value={rating}
           onChange={(value) => setRatingDraft({ date, value })}
           onClear={() => setRatingDraft({ date, value: null })}
@@ -937,7 +1045,7 @@ export function DayCheckIn({
           rating={rating}
           stored={storedRating}
           note={note}
-          subject="today"
+          subject={words.subject}
           busy={pending}
           unsure={unsure}
           unsureRef={unsureRef}

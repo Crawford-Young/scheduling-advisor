@@ -1,8 +1,13 @@
 import * as React from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+const { fetchOpenedCount } = vi.hoisted(() => ({
+  fetchOpenedCount: vi.fn<() => Promise<number | null>>(),
+}))
+vi.mock('@/lib/opened-count', () => ({ fetchOpenedCount }))
+
 import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './series-scope'
 
 // cybond-specs#26 part 2: changing one occurrence of a series asks whether the
@@ -12,7 +17,10 @@ import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './ser
 // (the occurrence's weekday and its time that day, named by the caller), which
 // resolves 'day'.
 
-afterEach(cleanup)
+afterEach(() => {
+  document.documentElement.className = ''
+  cleanup()
+})
 
 type Answer = SeriesScope | null
 
@@ -208,47 +216,117 @@ describe('useSeriesScope', () => {
     await waitFor(() => expect(second).toBe('all'))
   })
 
-  it('ends an edit that shares more with what happens to sessions made more private', async () => {
-    const user = userEvent.setup()
-    const { results } = setup({ title: 'Run', action: 'edit', loosens: true })
-    await user.click(screen.getByRole('button', { name: 'ask' }))
-
-    // The line stands on its own, so the two sentences meet as they are read out.
-    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-      /^Save the changes to only this "Run", or to this one and every upcoming one in its series\?\s*Sessions you made more private stay that way\.$/,
-    )
-    expect(screen.getByText('Sessions you made more private stay that way.')).toBeVisible()
-    expect(
-      await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
-    ).toHaveNoViolations()
-    await user.click(screen.getByRole('button', { name: 'All in series' }))
-
-    await waitFor(() => expect(results).toEqual(['all']))
-  })
-
-  it('says it beside the "Every <Weekday>" choice too', async () => {
-    const user = userEvent.setup()
-    setup({
-      title: 'Run',
-      action: 'edit',
-      weekday: { name: 'Monday', time: '07:00' },
-      loosens: true,
+  describe('an edit that shares more', () => {
+    const SAVE =
+      'Save the changes to only this "Run", or to this one and every upcoming one in its series?'
+    const sharing: SeriesScopeContext['sharing'] = {
+      opened: { visibility: 'friends' },
+      level: 'friends',
+      names: [],
+      ask: { seriesId: 'series-1', eventId: 'event-1', visibility: 'friends' },
+      includesThis: true,
+    }
+    beforeEach(() => {
+      fetchOpenedCount.mockReset().mockResolvedValue(12)
     })
-    await user.click(screen.getByRole('button', { name: 'ask' }))
 
-    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-      /every upcoming one on a Monday.*Sessions you made more private stay that way\.$/,
-    )
-  })
+    it('asks what "All in series" does with the upcoming ones, kept unless told', async () => {
+      const user = userEvent.setup()
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
 
-  it('says nothing about them when the edit shares no more', async () => {
-    const user = userEvent.setup()
-    setup({ title: 'Run', action: 'edit', loosens: false })
-    await user.click(screen.getByRole('button', { name: 'ask' }))
+      const line = 'With All in series, also show 12 upcoming sessions to friends?'
+      expect(await screen.findByText(line)).toBeVisible()
+      expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+        new RegExp(`^${SAVE.replace('?', '\\?')}\\s*${line.replace('?', '\\?')}$`),
+      )
+      expect(screen.getByRole('radiogroup')).toHaveAccessibleName(line)
+      expect(
+        screen.getByRole('radio', { name: 'Keep them as they are, this event too' }),
+      ).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
 
-    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
-      'Save the changes to only this "Run", or to this one and every upcoming one in its series?',
-    )
+      await waitFor(() => expect(results).toEqual(['all']))
+    })
+
+    it('answers "allShared" once told to share them, and asks afresh the next time', async () => {
+      const user = userEvent.setup()
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      await user.click(await screen.findByRole('radio', { name: 'Share them too' }))
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(results).toEqual(['allShared']))
+
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      expect(await screen.findByRole('radio', { name: /^Keep them/ })).toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(results).toEqual(['allShared', 'all']))
+    })
+
+    it('says what "all" does while it waits, in the room of the question', async () => {
+      const user = userEvent.setup()
+      fetchOpenedCount.mockReturnValue(new Promise(() => undefined))
+      const { results } = setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+
+      const dialog = await screen.findByRole('alertdialog')
+      const meanwhile = 'Until they are counted, upcoming sessions keep their sharing.'
+      expect(within(dialog).getByText(meanwhile)).toBeVisible()
+      expect(dialog).toHaveAccessibleDescription(
+        new RegExp(`^${SAVE.replace('?', '\\?')}\\s*${meanwhile}$`),
+      )
+      const waiting = within(dialog).getByText(/^With All in series, also show/)
+      expect(waiting).toHaveAttribute('aria-hidden', 'true')
+      expect(waiting).toHaveClass('invisible')
+      expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'All in series' }))
+      await waitFor(() => expect(results).toEqual(['all']))
+    })
+
+    it('leaves the other answers as they are', async () => {
+      const user = userEvent.setup()
+      const { results } = setup({
+        title: 'Run',
+        action: 'edit',
+        weekday: { name: 'Monday', time: '07:00' },
+        sharing,
+      })
+      for (const name of ['This event', 'Every Monday, 07:00']) {
+        await user.click(screen.getByRole('button', { name: 'ask' }))
+        await user.click(await screen.findByRole('radio', { name: 'Share them too' }))
+        await user.click(screen.getByRole('button', { name }))
+      }
+      await waitFor(() => expect(results).toEqual(['one', 'day']))
+    })
+
+    it('asks nothing when no session would open, or the edit shares no more', async () => {
+      const user = userEvent.setup()
+      fetchOpenedCount.mockResolvedValue(0)
+      setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      await waitFor(() => expect(screen.getByRole('alertdialog').textContent).not.toMatch(/show/))
+      expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+      expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(SAVE)
+      cleanup()
+
+      setup({ title: 'Run', action: 'edit' })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(SAVE)
+      expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    })
+
+    it('has no violations in either theme', async () => {
+      const user = userEvent.setup()
+      setup({ title: 'Run', action: 'edit', sharing })
+      await user.click(screen.getByRole('button', { name: 'ask' }))
+      await screen.findByText(/12 upcoming sessions/)
+      const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body, options)).toHaveNoViolations()
+      }
+    })
   })
 
   it('declines a pending question when the calendar unmounts', async () => {

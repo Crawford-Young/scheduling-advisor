@@ -159,7 +159,11 @@ describe('the person’s own rule change', { timeout: TIMEOUT_MS }, () => {
     await hide(HIDDEN)
     await remove(HIDDEN)
 
-    const saved = await saveSeries({ weekdays: [WE], visibility: 'public' })
+    const saved = await saveSeries({
+      weekdays: [WE],
+      visibility: 'public',
+      upcomingSharing: 'share',
+    })
 
     expect(saved).not.toHaveProperty('error')
     expect(await closed()).toEqual(['2027-01-13', '2027-01-20'])
@@ -178,7 +182,11 @@ describe('the person’s own rule change', { timeout: TIMEOUT_MS }, () => {
       results: [],
     })
 
-    const saved = await saveSeries({ weekdays: [WE], visibility: 'public' })
+    const saved = await saveSeries({
+      weekdays: [WE],
+      visibility: 'public',
+      upcomingSharing: 'share',
+    })
 
     expect(saved).not.toHaveProperty('error')
     const [choice] = await db.select().from(sessionSharingChoices)

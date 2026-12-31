@@ -8,6 +8,9 @@ import { YearHeatmapView } from './year-heatmap'
 // Monday 7 December 2026: the last column holds only today.
 const TODAY = '2026-12-07'
 
+const LISTS_HINT =
+  'The lists below hold the same days as full-size rows, and "Look up a day" reads any square.'
+
 /** A year with one day rated 60 days back, past the edit window. */
 function renderOldRated(onEditDay?: (date: string) => void): ReturnType<typeof render> {
   return render(
@@ -105,15 +108,29 @@ describe('YearHeatmapView', () => {
     expect(screen.getByText('Tap or focus a square to read its day.')).toBeInTheDocument()
   })
 
+  it.each([
+    ['2026-12-06', 'Tap yesterday to rate it. "Look up a day" reads any square.'],
+    ['2026-12-03', `Tap yesterday or any day up to 4 days back to rate it. ${LISTS_HINT}`],
+  ])('names only the days and lists there are, from %s on', (firstDay, words) => {
+    render(<YearHeatmapView heatmap={buildYearHeatmap(TODAY, [], firstDay)} onEditDay={vi.fn()} />)
+    expect(screen.getByText(words)).toBeInTheDocument()
+  })
+
+  it('names an older rated day once there is one', () => {
+    renderOldRated(vi.fn())
+    expect(
+      screen.getByText(
+        `Tap yesterday or any day up to 30 days back to rate it, or an older rated day to read it. ${LISTS_HINT}`,
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('opens a day from the last 30 by tap or Enter; older days stay view-only', async () => {
     const user = userEvent.setup()
     const onEditDay = vi.fn()
     renderMap(onEditDay)
     expect(
-      screen.getByText(
-        'Tap yesterday or any day up to 30 days back to rate it, or an older rated day to read it. ' +
-          'The lists below hold the same days as full-size rows, and "Look up a day" reads any square.',
-      ),
+      screen.getByText(`Tap yesterday or any day up to 30 days back to rate it. ${LISTS_HINT}`),
     ).toBeInTheDocument()
     // Day 30 back opens a dialog; day 31 back does not.
     const lastEditable = day(/November 7, 2026/)

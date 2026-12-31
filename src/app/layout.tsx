@@ -8,6 +8,7 @@ import { SpeedInsights } from '@vercel/speed-insights/next'
 import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import { SITE_URL } from '@/lib/site-routes'
 import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
+import { NoticeLayer } from '@/components/providers/notice-layer'
 import { Toaster } from '@/lib/ui'
 import { TOAST_DESKTOP_BOTTOM, TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 
@@ -62,11 +63,14 @@ export default async function RootLayout({
           {children}
           {/* The one Toaster, so a notice also shows on public pages such as /login and
               /oauth/consent; phone toasts float above the (app) tab bar, wider ones
-              above the session reminder card. */}
-          <Toaster
-            offset={{ bottom: TOAST_DESKTOP_BOTTOM }}
-            mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }}
-          />
+              above the session reminder card. Its layer lets a notice be pressed over an
+              open dialog. */}
+          <NoticeLayer>
+            <Toaster
+              offset={{ bottom: TOAST_DESKTOP_BOTTOM }}
+              mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }}
+            />
+          </NoticeLayer>
         </ThemeProvider>
         {onVercelProduction() && (
           <>

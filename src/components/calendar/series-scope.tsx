@@ -10,17 +10,24 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/lib/ui'
+import {
+  UpcomingSharingChoice,
+  UpcomingSharingSpace,
+  useUpcomingSharing,
+} from '@/components/forms/upcoming-sharing'
+import { UNCOUNTED_LINE } from '@/lib/upcoming-sharing-line'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
-import { STAYS_PRIVATE_LINE } from '@/lib/stays-private-line'
 import { useBackCloses } from '@/lib/use-back-closes'
+import type { ScopeSharing } from './scope-sharing'
 
 /**
  * "This event", "Every <Weekday>, <time>" (this one and the series' upcoming
  * events on its weekday at its time of the day) or "All in series" (this one and
- * the series' upcoming events).
+ * the series' upcoming events), which is 'allShared' when the upcoming events
+ * are to be opened with it.
  */
-export type SeriesScope = 'one' | 'day' | 'all'
+export type SeriesScope = 'one' | 'day' | 'all' | 'allShared'
 
 /** The one time of a weekday an occurrence stands for, in words. */
 export interface ScopeWeekday {
@@ -42,10 +49,10 @@ export interface SeriesScopeContext {
    */
   readonly weekday?: ScopeWeekday
   /**
-   * The save shares more than the series does now; the dialog then adds that
-   * the sessions the person made more private stay that way (`STAYS_PRIVATE_LINE`).
+   * What the save opens in the whole series, when it opens anything; the dialog
+   * then asks what "All in series" does with the upcoming sessions.
    */
-  readonly loosens?: boolean
+  readonly sharing?: ScopeSharing
 }
 
 export interface SeriesScopeAsk {
@@ -78,6 +85,11 @@ function question({ title, action, weekday }: SeriesScopeContext): string {
     : `Save the changes to only this "${title}"${toDay}, or to this one and every upcoming one in its series?`
 }
 
+/** The question about the upcoming sessions, said of the one button it is about. */
+function aboutAll(sharingQuestion: string): string {
+  return `With All in series, ${sharingQuestion.replace(/^A/, 'a')}`
+}
+
 /**
  * "This event / All in series" (cybond-specs#26 part 2), asked when a change
  * lands on one occurrence of a series; a series with per-day variants or
@@ -91,7 +103,10 @@ export function useSeriesScope(): SeriesScopeAsk {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the text does not blank out during the exit animation.
   const [asked, setAsked] = React.useState<SeriesScopeContext | null>(null)
+  const [turn, setTurn] = React.useState(0)
   const resolveRef = React.useRef<((answer: SeriesScope | null) => void) | null>(null)
+  const sharingId = React.useId()
+  const sharing = useUpcomingSharing(asked?.sharing ?? null, turn)
 
   const settle = React.useCallback((answer: SeriesScope | null): void => {
     const resolve = resolveRef.current
@@ -105,6 +120,7 @@ export function useSeriesScope(): SeriesScopeAsk {
     return new Promise<SeriesScope | null>((resolve) => {
       resolveRef.current = resolve
       setAsked(ctx)
+      setTurn((last) => last + 1)
       setOpen(true)
     })
   }, [])
@@ -127,9 +143,28 @@ export function useSeriesScope(): SeriesScopeAsk {
           <AlertDialogTitle>This event repeats</AlertDialogTitle>
           <AlertDialogDescription>
             {asked === null ? '' : question(asked)}
-            {asked?.loosens === true && <span className="block">{STAYS_PRIVATE_LINE}</span>}
+            {sharing.question !== null && (
+              <span id={sharingId} className="text-foreground mt-3 block">
+                {aboutAll(sharing.question)}
+              </span>
+            )}
+            {sharing.awaited !== null && (
+              // In the room of the question, so that the buttons stay where they are when it comes.
+              <span className="mt-3 grid *:col-start-1 *:row-start-1">
+                <span>{UNCOUNTED_LINE}</span>
+                <span aria-hidden="true" className="invisible">
+                  {aboutAll(sharing.awaited)}
+                </span>
+              </span>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <UpcomingSharingChoice
+          sharing={sharing}
+          labelledBy={sharingId}
+          includesThis={asked?.sharing?.includesThis}
+        />
+        <UpcomingSharingSpace sharing={sharing} />
         <AlertDialogFooter className={FOOTER_CLASS}>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('one')}>
@@ -140,7 +175,10 @@ export function useSeriesScope(): SeriesScopeAsk {
               {`Every ${asked.weekday.name}, ${asked.weekday.time}`}
             </AlertDialogAction>
           )}
-          <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle('all')}>
+          <AlertDialogAction
+            className={BUTTON_CLASS}
+            onClick={() => settle(sharing.answer === 'share' ? 'allShared' : 'all')}
+          >
             All in series
           </AlertDialogAction>
         </AlertDialogFooter>

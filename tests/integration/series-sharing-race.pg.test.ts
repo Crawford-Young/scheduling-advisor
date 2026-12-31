@@ -14,7 +14,7 @@ import { events, eventSeries } from '@/db/schema'
 import { SERIES_CHANGED } from '@/lib/refusals'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { keepHandCuts } from '@/lib/sharing-strictness'
+import { isStricter, keepHandCuts } from '@/lib/sharing-strictness'
 import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import {
@@ -672,7 +672,12 @@ describe('a session that moves while a rule change is on its way', () => {
     expect((await sessionOn(seriesId, HAND)).visibility).toBe('private')
   })
 
-  it('nothing moves: sessions stricter than the series, on any day, hold up no save', async () => {
+  it.each([
+    // Its list had no `n2`: held to what it showed, the one it is given is unshared.
+    ['keep', 'private location description', ALL],
+    ['share', 'private location description n2', 'public location description n1 n2'],
+  ])('nothing moves: sessions stricter than the series hold up no save (%s)', async (...choice) => {
+    const [upcomingSharing, strictOne, beside] = choice
     const seriesId = await seedWeekly(HAND, OTHER)
     const strict = { visibility: 'private' as const, details: [note('n1', false)] }
     // One on a day the save drops, one moved by hand to a day no rule has, one on a kept day
@@ -685,12 +690,17 @@ describe('a session that moves while a rule change is on its way', () => {
     } as never)
 
     expect(
-      await updateSeriesFor(OWNER, { id: seriesId, ...on(HAND), visibility: 'public' }),
+      await updateSeriesFor(OWNER, {
+        id: seriesId,
+        ...on(HAND),
+        visibility: 'public',
+        upcomingSharing,
+      }),
     ).toHaveProperty('data')
 
     expect(await sharesOn(seriesId, [HAND, HAND + DAYS_PER_WEEK])).toEqual({
-      [HAND]: 'private location description n2',
-      [HAND + DAYS_PER_WEEK]: 'public location description n1 n2',
+      [HAND]: strictOne,
+      [HAND + DAYS_PER_WEEK]: beside,
     })
   })
 })
@@ -711,9 +721,15 @@ describe('"All in series"', () => {
     expect((await sessionOn(seriesId, HAND)).visibility).toBe('private')
   })
 
-  it.each(LEVELS.flatMap((before) => LEVELS.map((sent) => ({ before, sent }))))(
-    'every level against a series going from $before to $sent, as `keepHandCuts` has it',
-    async ({ before, sent }) => {
+  it.each(
+    LEVELS.flatMap((before) =>
+      LEVELS.flatMap((sent) =>
+        (['keep', 'share'] as const).map((upcomingSharing) => ({ before, sent, upcomingSharing })),
+      ),
+    ),
+  )(
+    'every level against a series going from $before to $sent, as `keepHandCuts` has it ($upcomingSharing)',
+    async ({ before, sent, upcomingSharing }) => {
       const days = LEVELS.map((visibility, i) => ({ visibility, day: FIRST_LEVEL_DAY + i }))
       const seriesId = await seedSeries({
         series: { visibility: before },
@@ -722,16 +738,22 @@ describe('"All in series"', () => {
       const { id: eventId } = await sessionOn(seriesId, EDITED)
 
       expect(
-        await updateSeriesOccurrencesFor(OWNER, { eventId, fields: { visibility: sent } }),
+        await updateSeriesOccurrencesFor(OWNER, {
+          eventId,
+          fields: { visibility: sent },
+          upcomingSharing,
+        }),
       ).toHaveProperty('data')
 
       const rows = await sessionsOf(seriesId)
       for (const { visibility, day } of days) {
-        const { visibility: expected } = keepHandCuts(
+        const { visibility: shared } = keepHandCuts(
           { ...FRIENDS, visibility },
           { ...FRIENDS, visibility: before },
           { ...FRIENDS, visibility: sent },
         )
+        const held = upcomingSharing === 'keep' && isStricter(visibility, shared)
+        const expected = held ? visibility : shared
         const start = at(day, 22).getTime()
         const row = rows.find(({ startAt }) => startAt?.getTime() === start)
         expect(row?.visibility, `a ${visibility} session`).toBe(expected)

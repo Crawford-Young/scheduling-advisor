@@ -12,6 +12,7 @@ import { asc, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, users } from '@/db/schema'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { UpcomingSharing } from '@/lib/schemas/upcoming-sharing'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { updateSeriesDayFor, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
@@ -837,8 +838,14 @@ describe('a block switched off for a weekday', () => {
     return row.details.filter(({ shared }) => shared).map((one) => one.id)
   }
 
-  async function save(id: string, dayVariants: readonly object[]): Promise<void> {
-    expect(await updateSeriesFor(OWNER, { id, dayVariants })).toHaveProperty('data')
+  async function save(
+    id: string,
+    dayVariants: readonly object[],
+    upcomingSharing: UpcomingSharing = 'keep',
+  ): Promise<void> {
+    expect(await updateSeriesFor(OWNER, { id, dayVariants, upcomingSharing })).toHaveProperty(
+      'data',
+    )
   }
 
   it.each([
@@ -915,10 +922,11 @@ describe('a block switched off for a weekday', () => {
       const moved = await edit(NEXT_FRI, span(LATER_MON, '10:00'))
       await checkIn(moved)
       expect(await onIn(moved)).toEqual(['ex', 'extra'])
-      await save(id, [
+      const days = [
         { weekday: 1, details: blocks(true, true) },
         { weekday: FRIDAY, ...time, details: blocks(false, true) },
-      ])
+      ]
+      await save(id, days, 'share')
       expect(await onIn(moved)).toEqual(['extra'])
       expect(await onIn(await sessionOn(MON))).toEqual(['ex', 'extra'])
     },
@@ -944,12 +952,12 @@ describe('a block switched off for a weekday', () => {
   )
 
   it(
-    'switched on instead, reaches the sessions standing on the weekday alone',
+    'switched on instead and shared too, reaches the sessions standing on the weekday alone',
     async () => {
       const id = await seed({ details: blocks(false, true) })
       const moved = await edit(NEXT_FRI, span(NEXT_SAT, '10:00'))
       const arrived = await edit(NEXT_THU, span(NEXT_FRI, '10:00'))
-      await save(id, [{ weekday: FRIDAY, details: blocks(true, true) }])
+      await save(id, [{ weekday: FRIDAY, details: blocks(true, true) }], 'share')
       expect(await onIn(moved)).toEqual(['extra'])
       expect(await onIn(arrived)).toEqual(['ex', 'extra'])
       expect(await onIn(await sessionOn(FRI))).toEqual(['ex', 'extra'])

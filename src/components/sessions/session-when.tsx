@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useIsClient } from '@/hooks/use-is-client'
 import { formatSessionWhen } from '@/lib/session-plan-format'
+import { sessionStart } from './session-start'
 
 interface SessionWhenProps {
   /** ISO instant, or null for an unscheduled event. */
@@ -25,8 +26,10 @@ export function SessionWhen({
 }: SessionWhenProps): React.JSX.Element | null {
   const isClient = useIsClient()
   if (startAt === null) return null
-  const text = isClient
-    ? formatSessionWhen(new Date(startAt), endAt === null ? null : new Date(endAt), allDay, use24h)
-    : ''
+  let text = ''
+  if (isClient) {
+    const end = endAt === null ? null : new Date(endAt)
+    text = formatSessionWhen(sessionStart({ startAt, endAt, allDay }), end, allDay, use24h)
+  }
   return <p className="text-muted-foreground min-h-5 text-sm font-medium">{text}</p>
 }

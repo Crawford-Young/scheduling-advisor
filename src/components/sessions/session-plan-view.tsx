@@ -329,6 +329,8 @@ export function SessionPlanView({
   const [readFields, setReadFields] = useState(measureFields)
 
   const [editing, setEditing] = useState<PlanEditing | null>(null)
+  // Outlives the editor: its Save stays off until the page is reloaded.
+  const [planUnsure, setPlanUnsure] = useState(false)
   // Closing the editor returns focus to the button that opens it. After a first
   // plan that is Edit plan, which exists only once the refreshed page brings the
   // plan, so the wish waits for it.
@@ -604,6 +606,8 @@ export function SessionPlanView({
           route={editing.route}
           onSaved={(saved) => handlePlanSaved(editing.route, saved)}
           onCancel={() => closeEditor(route === null ? writeButtonRef : editButtonRef)}
+          unsure={planUnsure}
+          onUnsure={() => setPlanUnsure(true)}
         >
           {hasChoice && editing.route !== null && (
             <p className="text-muted-foreground -mt-4 text-sm">Editing {editing.route.name}</p>

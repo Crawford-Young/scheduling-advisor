@@ -19,6 +19,7 @@ import {
 import { storableDateSchema } from '@/lib/schemas/instant'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
+import { upcomingSharingSchema } from '@/lib/schemas/upcoming-sharing'
 import {
   MAX_DAY_VARIANTS,
   MAX_START_MINUTES,
@@ -314,6 +315,7 @@ export const updateSeriesSchema = seriesBaseShape
       .max(MAX_DAY_VARIANTS)
       .optional(),
     replaceEditedPlans: replaceEditedPlansSchema,
+    upcomingSharing: upcomingSharingSchema,
   })
   .refine(({ slots, expectedSlots }) => slots === undefined || expectedSlots !== undefined, {
     message: 'Slots need the list they were edited from',
@@ -387,4 +389,20 @@ export type KeptCountKind = (typeof KEPT_COUNT_KINDS)[number]
 export const keptFixedOccurrencesSchema = z.strictObject({
   id: z.uuid(),
   kind: z.enum(KEPT_COUNT_KINDS),
+})
+
+/**
+ * What the count of sessions a save would open is asked with: the level it
+ * writes, the shares it switches on (`openedParts`), whether it changes the
+ * rule and so makes sessions again, and for "All in series" the event it is
+ * asked from.
+ */
+export const countOpenedSessionsSchema = z.strictObject({
+  seriesId: z.uuid(),
+  eventId: z.uuid().optional(),
+  visibility: visibilitySchema.optional(),
+  locationVisible: z.literal(true).optional(),
+  descriptionVisible: z.literal(true).optional(),
+  sharedBlockIds: sharedChangedSchema.optional(),
+  changesRule: z.literal(true).optional(),
 })

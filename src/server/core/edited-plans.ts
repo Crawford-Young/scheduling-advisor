@@ -17,10 +17,10 @@ import {
 } from '@/lib/schemas/detail-blocks'
 import {
   DEFAULT_TIME_ZONE,
+  localDayEnd,
   localDayStart,
   localWeekday,
   onStoredSlot,
-  wallClockToUtc,
   zonedWallClock,
   type GenerationWindow,
 } from '@/lib/series-generation'
@@ -95,12 +95,6 @@ function withOwnPlans<Row extends MadeAt & { readonly details: unknown }>(
     const block = blockOf(row.details)
     return block !== null && isOwn(current, row, block) ? [{ row, block }] : []
   })
-}
-
-/** The last millisecond of the local day of `at`. */
-function localDayEnd(zone: string, at: Date): Date {
-  const { year, month, day } = zonedWallClock(zone, at)
-  return new Date(wallClockToUtc(zone, year, month, day + 1, 0, 0, 0, 0).getTime() - 1)
 }
 
 /**

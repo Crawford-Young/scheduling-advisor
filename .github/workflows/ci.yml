@@ -187,7 +187,7 @@ jobs:
   # Its own job so no browser shard waits on it (it wipes its database).
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     # Same container and service as the browser shards, so E2E_PG_URL names
     # host `postgres` here too.
     container:

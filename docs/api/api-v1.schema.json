@@ -411,7 +411,7 @@
             { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             { "type": "null" }
           ],
-          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+          "description": "How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it."
         },
         "hasPlan": {
           "type": "boolean",
@@ -474,7 +474,7 @@
             { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             { "type": "null" }
           ],
-          "description": "How many minutes before its start the event reminds, as stored, on an all-day event too: 0 is at the start, null is no reminder. Only answered: no request takes it."
+          "description": "How many minutes before its start the event reminds, as stored: 0 is at the start, null is no reminder. An all-day event may hold a number too, but nobody is reminded of one: skip it. Only answered: no request takes it."
         },
         "hasPlan": {
           "type": "boolean",
@@ -1333,7 +1333,10 @@
           "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
           "$ref": "#/$defs/Id"
         },
-        "username": { "type": ["string", "null"] },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
         "name": {
           "description": "The person's own text, as they typed it",
           "type": ["string", "null"]
@@ -1349,7 +1352,10 @@
           "description": "The id of the friendship, or of the request it began as: the same before and after it is accepted. It names a person in every route here; no answer carries a user id.",
           "$ref": "#/$defs/Id"
         },
-        "username": { "type": ["string", "null"] },
+        "username": {
+          "description": "Null for a person who has not chosen one. Such a friend has no profile page, so their week answers `not_found`",
+          "type": ["string", "null"]
+        },
         "name": {
           "description": "The person's own text, as they typed it",
           "type": ["string", "null"]

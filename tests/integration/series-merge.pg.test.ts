@@ -743,7 +743,11 @@ async function setAllVisibility(
 ): Promise<void> {
   const [row] = await eventsOf(seriesId)
   expect(
-    await updateSeriesOccurrencesFor(OWNER, { eventId: row!.id, fields: { visibility } }),
+    await updateSeriesOccurrencesFor(OWNER, {
+      eventId: row!.id,
+      fields: { visibility },
+      upcomingSharing: 'share',
+    }),
   ).toHaveProperty('data')
 }
 

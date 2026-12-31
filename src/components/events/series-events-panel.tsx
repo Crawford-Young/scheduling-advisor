@@ -6,7 +6,9 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Badge, Button } from '@/lib/ui'
+import { startShownIn } from '@/lib/all-day-span'
 import { DAY_DID_LABEL, DAY_DIDNT_LABEL, type DayAnswer } from '@/lib/day-check-in'
+import { ALL_DAY_LABEL } from '@/lib/session-plan-format'
 import { SeriesDays } from '@/components/events/series-days'
 import {
   SERIES_EVENTS_MAX,
@@ -41,7 +43,6 @@ const DIRECTION_LABELS: Readonly<Record<Direction, string>> = {
 }
 const META_CLASS = 'text-muted-foreground text-sm'
 const NO_TIME_SET = 'No time set'
-const ALL_DAY = 'All day'
 
 const CHECK_IN_LABELS: Readonly<Record<DayAnswer, string>> = {
   did: `Checked in: ${DAY_DID_LABEL}`,
@@ -63,8 +64,10 @@ function yearIn(date: Date, timeZone: string): string {
  * `timeZone`; with the year ("Sat, Mar 1, 2025") when it is not `now`'s.
  */
 function startLabel(event: SeriesEventItem, use24h: boolean, timeZone: string, now: Date): string {
-  if (event.startAt === null) return NO_TIME_SET
-  const otherYear = yearIn(event.startAt, timeZone) !== yearIn(now, timeZone)
+  const { startAt, endAt, allDay } = event
+  if (startAt === null) return NO_TIME_SET
+  const start = startShownIn(timeZone, { startAt, endAt, allDay })
+  const otherYear = yearIn(start, timeZone) !== yearIn(now, timeZone)
   const day = {
     weekday: 'short',
     month: 'short',
@@ -72,9 +75,9 @@ function startLabel(event: SeriesEventItem, use24h: boolean, timeZone: string, n
     year: otherYear ? 'numeric' : undefined,
     timeZone,
   } as const
-  if (event.allDay) return `${event.startAt.toLocaleDateString('en-US', day)} · ${ALL_DAY}`
+  if (allDay) return `${start.toLocaleDateString('en-US', day)} · ${ALL_DAY_LABEL}`
   return plainSpaces(
-    event.startAt.toLocaleString('en-US', {
+    start.toLocaleString('en-US', {
       ...day,
       hour: 'numeric',
       minute: '2-digit',

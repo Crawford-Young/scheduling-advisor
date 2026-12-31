@@ -101,8 +101,8 @@ interface FakeData {
     readonly eventsPast?: number
   }
   readonly upcoming?: readonly Record<string, unknown>[]
-  /** `[series row, next start]` in the order the query returns them. */
-  readonly recurring?: readonly (readonly [Record<string, unknown>, Date | null])[]
+  /** `[series row, next start, its end when all-day]` in the order the query returns them. */
+  readonly recurring?: readonly (readonly [Record<string, unknown>, Date | null, Date?])[]
   /** `[kind, id]` in the order the Past key query returns them. */
   readonly pastKeys?: readonly (readonly ['series' | 'event', string])[]
   readonly pastSeries?: readonly Record<string, unknown>[]
@@ -135,9 +135,10 @@ function serve(data: FakeData): void {
       return (data.pastKeys ?? []).map(([kind, id]) => [kind, id, id, null])
     }
     if (sql.includes('"next_start"')) {
-      return (data.recurring ?? []).map(([row, next]) => [
+      return (data.recurring ?? []).map(([row, next, allDayEnd]) => [
         ...driverRow(eventSeries, row),
         next?.toISOString() ?? null,
+        allDayEnd?.toISOString() ?? null,
       ])
     }
     const grouped = sql.includes('group by "events"."series_id"')
@@ -396,9 +397,31 @@ describe('getEventTable', () => {
       ),
     )
     expect(result.recurring).toEqual({
-      entries: [{ kind: 'series', series: expect.objectContaining({ id: 's1' }), nextStart: NEXT }],
+      entries: [
+        {
+          kind: 'series',
+          series: expect.objectContaining({ id: 's1' }),
+          nextStart: NEXT,
+          nextAllDayEnd: null,
+        },
+      ],
       count: 1,
     })
+  })
+
+  it('a series whose next occurrence is all-day comes with the end of that day', async () => {
+    const end = new Date(NEXT.getTime() + 60_000)
+    serve({ counts: { recurring: 1 }, recurring: [[seriesRow('s1', 'Rest day'), NEXT, end]] })
+    const { getEventTable } = await import('./event-table')
+
+    const result = await getEventTable(view(), NOW, ZONE)
+
+    expect(callWith('"next_all_day_end"').sql).toMatch(
+      new RegExp(
+        String.raw`cross join lateral \(select "e"."start_at", "e"."end_at", "e"."all_day" ${MEMBER} and "e"."start_at" > \$\d+::timestamptz order by "e"."start_at" limit 1\) as "n" order by "n"."start_at" limit 1\) as "next_all_day_end"`,
+      ),
+    )
+    expect(result.recurring.entries[0]).toMatchObject({ nextStart: NEXT, nextAllDayEnd: end })
   })
 
   it('Past closed: its count only, never its rows', async () => {
@@ -434,7 +457,12 @@ describe('getEventTable', () => {
     expect(result.past.count).toBe(3)
     expect(result.past.entries).toEqual([
       { kind: 'event', event: expect.objectContaining({ id: 'e2' }) },
-      { kind: 'series', series: expect.objectContaining({ id: 's2' }), nextStart: null },
+      {
+        kind: 'series',
+        series: expect.objectContaining({ id: 's2' }),
+        nextStart: null,
+        nextAllDayEnd: null,
+      },
     ])
     // A past series has no start ahead; it is Past as of its latest occurrence.
     expect(callWith('"past_at"').sql).toMatch(
@@ -658,7 +686,11 @@ describe('getEventTable', () => {
     expect(proxy.calls.some((c) => c.sql.includes('as "upcoming"'))).toBe(false)
     expect(proxy.calls.some(isUpcomingRows)).toBe(false)
     expect(result.upcoming).toEqual({ entries: [], count: 0 })
-    expect(result.recurring.entries[0]).toMatchObject({ kind: 'series', nextStart: null })
+    expect(result.recurring.entries[0]).toMatchObject({
+      kind: 'series',
+      nextStart: null,
+      nextAllDayEnd: null,
+    })
   })
 
   it('searches titles case-insensitively, escaping LIKE wildcards', async () => {
