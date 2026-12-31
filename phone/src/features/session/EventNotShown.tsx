@@ -16,15 +16,20 @@ const WHY = {
 export interface EventNotShownProps {
   readonly state: Exclude<EventState, { readonly status: 'ready' }>
   readonly onBack: () => void
+  readonly title?: string
 }
 
 /** In place of an event that is on its way, or that there is none of. */
-export function EventNotShown({ state, onBack }: EventNotShownProps): ReactElement {
+export function EventNotShown({
+  state,
+  onBack,
+  title = 'Session',
+}: EventNotShownProps): ReactElement {
   const { top } = useSafeAreaInsets()
 
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: top }}>
-      <ScreenHeader title="Session" onBack={onBack} />
+      <ScreenHeader title={title} onBack={onBack} />
       {state.status === 'loading' ? (
         <SessionSkeleton />
       ) : (

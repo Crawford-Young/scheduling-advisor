@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { useIsFetching } from '@tanstack/react-query'
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
+import {
+  Stack,
+  useIsFocused,
+  useLocalSearchParams,
+  useNavigation,
+  useRoute,
+  useRouter,
+} from 'expo-router'
+import { useNavigationState } from 'expo-router/react-navigation'
 import type { SaveCheckInRequest } from '@/api/contract'
 import { answerOf } from '@/data/check-in-changes'
 import { phoneUses24h } from '@/data/clock'
@@ -19,6 +27,7 @@ import { CheckInRefused } from './check-in/CheckInRefused'
 import { DayCheckIn } from './check-in/DayCheckIn'
 import { SessionCheckIn } from './check-in/SessionCheckIn'
 import { SessionDone } from './check-in/SessionDone'
+import { InFront } from './check-in/useCheckInForm'
 import { EventNotShown } from './EventNotShown'
 import { Waits } from './ScreenHeader'
 import { SessionPlan } from './SessionPlan'
@@ -83,12 +92,14 @@ interface OpenEventProps {
   /** As loaded last. */
   readonly event: EventDetail
   readonly onLeave: () => void
+  /** Another session is under this one, with what was typed there. */
+  readonly isOverSession: boolean
   /** A check-in that waited on the done screen was refused, and the event is being loaded again. */
   readonly onRefused: () => void
 }
 
 /** A loaded event: its exercises when it has a plan, then the check-in and what follows. */
-function OpenEvent({ event, onLeave, onRefused }: OpenEventProps): ReactElement {
+function OpenEvent({ event, onLeave, isOverSession, onRefused }: OpenEventProps): ReactElement {
   const router = useRouter()
   const { mode, store, timeZone, nowMs, checkIns } = useData()
   // Here and not on the last screen, so that the week is loaded by the time it is needed.
@@ -192,7 +203,8 @@ function OpenEvent({ event, onLeave, onRefused }: OpenEventProps): ReactElement 
             answer={keptNewer?.answer ?? answerOf(phase.request)}
             delivery={waits || isRefused ? 'waiting' : 'sent'}
             keptNewer={keptNewer !== undefined}
-            onClose={() => router.dismissTo('/')}
+            closeLabel={isOverSession ? 'Back to the other session' : 'Back to Today'}
+            onClose={isOverSession ? onLeave : () => router.dismissTo('/')}
           />
         )
       }
@@ -208,6 +220,25 @@ function OpenEvent({ event, onLeave, onRefused }: OpenEventProps): ReactElement 
   )
 }
 
+/** The ways out of a session. A reminder can open a second one above it. */
+function useWayOut(): Pick<OpenEventProps, 'onLeave' | 'isOverSession'> {
+  const router = useRouter()
+  const route = useRoute()
+  const navigation = useNavigation()
+  return {
+    onLeave: () => {
+      // A link can open a session with no screen under it.
+      if (!router.canGoBack()) router.replace('/')
+      // Closes this one, also when it is not in front: a save can end late.
+      else navigation.dispatch({ type: 'GO_BACK', target: navigation.getState()?.key })
+    },
+    isOverSession: useNavigationState(
+      ({ routes }) =>
+        routes[routes.findIndex(({ key }) => key === route.key) - 1]?.name === route.name,
+    ),
+  }
+}
+
 interface EventScreenProps {
   readonly eventId: string
   /** Opened again after a refusal: what is loaded may be what the server just refused. */
@@ -216,7 +247,6 @@ interface EventScreenProps {
 }
 
 function EventScreen({ eventId, isAgain, onRefused }: EventScreenProps): ReactElement {
-  const router = useRouter()
   const { mode } = useData()
   const state = useEvent(eventId)
   const isFetching = useIsFetching({ queryKey: eventKey(mode, eventId) }) > 0
@@ -226,28 +256,30 @@ function EventScreen({ eventId, isAgain, onRefused }: EventScreenProps): ReactEl
   const [shown, setShown] = useState<EventDetail | null>(null)
   if (!awaitsReload && state.status === 'ready' && state.event !== shown) setShown(state.event)
 
-  // A link can open a session with no screen under it.
-  const leave = (): void => (router.canGoBack() ? router.back() : router.replace('/'))
+  const wayOut = useWayOut()
 
-  if (awaitsReload) return <EventNotShown state={{ status: 'loading' }} onBack={leave} />
+  if (awaitsReload) return <EventNotShown state={{ status: 'loading' }} onBack={wayOut.onLeave} />
   if (state.status === 'ready') {
-    return <OpenEvent event={state.event} onLeave={leave} onRefused={onRefused} />
+    return <OpenEvent event={state.event} {...wayOut} onRefused={onRefused} />
   }
-  if (shown !== null) return <OpenEvent event={shown} onLeave={leave} onRefused={onRefused} />
-  return <EventNotShown state={state} onBack={leave} />
+  if (shown !== null) return <OpenEvent event={shown} {...wayOut} onRefused={onRefused} />
+  return <EventNotShown state={state} onBack={wayOut.onLeave} />
 }
 
 export function SessionScreen(): ReactElement {
   const { eventId } = useLocalSearchParams<{ eventId: string }>()
+  const isFocused = useIsFocused()
   const [refusals, setRefusals] = useState(0)
   const openAgain = useCallback(() => setRefusals((count) => count + 1), [])
 
   return (
-    <EventScreen
-      key={`${eventId} ${refusals}`}
-      eventId={eventId}
-      isAgain={refusals > 0}
-      onRefused={openAgain}
-    />
+    <InFront value={isFocused}>
+      <EventScreen
+        key={`${eventId} ${refusals}`}
+        eventId={eventId}
+        isAgain={refusals > 0}
+        onRefused={openAgain}
+      />
+    </InFront>
   )
 }

@@ -373,3 +373,31 @@ describe('deleting', () => {
     expect((await failure(source.getSeriesDeletePreview(NOBODY))).code).toBe('not_found')
   })
 })
+
+describe('the time of a reminder', () => {
+  it('stays through an edit, of one event and of a series', async () => {
+    const dentist = await find('Dentist', '2027-01-05')
+    const moved = data(await edit(dentist, { title: 'Doctor' }, 'event', true))
+    expect(moved.event.remindMinutesBefore).toBe(60)
+
+    const session = await find('Strength at home', '2027-01-05')
+    data(await edit(session, { title: 'Strength' }, 'series'))
+    const leads = (await listed('Strength')).map((event) => event.remindMinutesBefore)
+    expect(leads.length).toBeGreaterThan(1)
+    expect(new Set(leads)).toEqual(new Set([10]))
+  })
+
+  it('stays through a check-in, and when the series goes', async () => {
+    const session = await find('Strength at home', '2027-01-05')
+    data(await checkIn(session, 'did'))
+    expect((await full(session.id)).remindMinutesBefore).toBe(10)
+
+    data(await remove(session, 'series'))
+    expect((await full(session.id)).remindMinutesBefore).toBe(10)
+  })
+
+  it('is none for a new event', async () => {
+    const { event } = data(await source.createEvent(NEW))
+    expect(event.remindMinutesBefore).toBeNull()
+  })
+})

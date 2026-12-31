@@ -225,10 +225,13 @@ describe('the path', () => {
     expect(open).toHaveTextContent('Open session')
     await userEvent.press(open)
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: 'strength' },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: 'strength' },
+      },
+      { dangerouslySingular: true },
+    )
   })
 
   it('offers a check-in for a next step without one', async () => {
@@ -236,10 +239,13 @@ describe('the path', () => {
 
     await userEvent.press(screen.getByRole('button', { name: 'Check in, Read ten pages' }))
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: 'reading' },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: 'reading' },
+      },
+      { dangerouslySingular: true },
+    )
   })
 
   it('gives a missed step its button too, and nothing else', async () => {

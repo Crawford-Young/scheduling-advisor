@@ -36,6 +36,8 @@ interface SeriesTemplate extends DemoHabit {
   readonly to: readonly [number, number]
   readonly everyDays: number
   readonly plan: Plan | null
+  /** 0 for at the start, null for no reminder. */
+  readonly remindMinutesBefore: number | null
 }
 
 const SERIES: readonly SeriesTemplate[] = [
@@ -48,6 +50,7 @@ const SERIES: readonly SeriesTemplate[] = [
     to: [7, 20],
     everyDays: 1,
     plan: STRETCH_PLAN,
+    remindMinutesBefore: 0,
   },
   {
     id: id(1, 2),
@@ -58,6 +61,7 @@ const SERIES: readonly SeriesTemplate[] = [
     to: [18, 30],
     everyDays: 2,
     plan: STRENGTH_PLAN,
+    remindMinutesBefore: 10,
   },
   {
     id: id(1, 3),
@@ -68,6 +72,7 @@ const SERIES: readonly SeriesTemplate[] = [
     to: [21, 30],
     everyDays: 1,
     plan: null,
+    remindMinutesBefore: null,
   },
 ]
 
@@ -96,15 +101,32 @@ const ONE_OFFS: readonly OneOff[] = [
     to: [24, 0],
     more: { allDay: true, color: 'amber' },
   },
-  { day: 0, title: 'Grocery run', from: [12, 0], to: [12, 45], more: { color: 'green' } },
+  {
+    day: 0,
+    title: 'Grocery run',
+    from: [12, 0],
+    to: [12, 45],
+    more: { color: 'green', remindMinutesBefore: 15 },
+  },
   {
     day: 1,
     title: 'Dentist',
     from: [10, 0],
     to: [11, 0],
-    more: { fixed: true, location: 'Main Street', colorHex: '#d50000' },
+    more: {
+      fixed: true,
+      location: 'Main Street',
+      colorHex: '#d50000',
+      remindMinutesBefore: 60,
+    },
   },
-  { day: 2, title: 'Call a friend', from: [16, 0], to: null, more: { color: 'blue' } },
+  {
+    day: 2,
+    title: 'Call a friend',
+    from: [16, 0],
+    to: null,
+    more: { color: 'blue', remindMinutesBefore: 5 },
+  },
 ]
 
 export function createDemoData(now: Date, timeZone: string): DemoData {
@@ -140,6 +162,7 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
     checkIn: null,
     color: null,
     colorHex: null,
+    remindMinutesBefore: null,
     ...more,
   })
 
@@ -162,6 +185,7 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
         hasPlan: series.plan !== null,
         status: done ? 'completed' : 'pending',
         checkIn,
+        remindMinutesBefore: series.remindMinutesBefore,
       })
     })
   })
@@ -184,6 +208,7 @@ export function createDemoData(now: Date, timeZone: string): DemoData {
       massUnit: 'kg',
       distanceUnit: 'km',
       use24h: false,
+      remindersEnabled: false,
     },
     habits: SERIES.map(({ id: seriesId, title, pattern, weeklyTarget }) => ({
       id: seriesId,

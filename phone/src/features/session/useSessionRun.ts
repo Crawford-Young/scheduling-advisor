@@ -22,7 +22,6 @@ const ONCE_PER_TAP: ReadonlySet<RunAction['type']> = new Set([
   'markNotDone',
   'skip',
 ])
-const KEEP_AWAKE_TAG = 'session-timer'
 
 type WithoutNow<Action> = Action extends unknown ? Omit<Action, 'nowMs'> : never
 /** An action; the moment it happens is added here. */
@@ -35,15 +34,18 @@ export interface SessionRun {
   readonly act: (intent: RunIntent) => RunMoment | null
 }
 
-/** The screen stays on while `isOn`. A phone that refuses only turns it off as usual. */
-function useKeepScreenOn(isOn: boolean): void {
+/**
+ * The screen stays on while `isOn`. A phone that refuses only turns it off as usual. The tag is one
+ * session's own: a session under another one keeps its timer, and pausing one must not end both.
+ */
+function useKeepScreenOn(tag: string, isOn: boolean): void {
   useEffect(() => {
     if (!isOn) return undefined
-    activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => undefined)
+    activateKeepAwakeAsync(tag).catch(() => undefined)
     return () => {
-      deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => undefined)
+      deactivateKeepAwake(tag).catch(() => undefined)
     }
-  }, [isOn])
+  }, [tag, isOn])
 }
 
 /** One running session. The caller starts a new one for another `runKey` or another plan. */
@@ -90,7 +92,7 @@ export function useSessionRun(plan: Plan, store: KeyValueStore, runKey: string):
   }, [store, runKey, plan])
 
   const isRunning = moment?.reading?.status === 'running'
-  useKeepScreenOn(isRunning)
+  useKeepScreenOn(runKey, isRunning)
 
   useEffect(() => {
     if (!isRunning) return undefined
