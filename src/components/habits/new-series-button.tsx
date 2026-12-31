@@ -91,7 +91,7 @@ export function NewSeriesButton({
 
   return (
     <>
-      <Button type="button" onClick={openDialog}>
+      <Button type="button" className="min-h-11" onClick={openDialog}>
         <Plus className="mr-1 h-4 w-4" aria-hidden />
         New habit
       </Button>

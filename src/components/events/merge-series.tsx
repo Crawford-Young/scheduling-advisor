@@ -6,7 +6,7 @@
 // "Undo merge" button on its row while its merge can still be undone; that one
 // asks first, as it can come long after the merge. Focus never falls to the
 // page as the list refreshes: it goes back to "Merge series", or to the merged
-// row's "Undo merge" when "Merge series" is gone.
+// row when "Merge series" is gone, or to the page's heading when neither takes it.
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Merge } from 'lucide-react'
@@ -37,17 +37,12 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
 import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { MAX_MERGE_SOURCES, MIN_MERGE_SOURCES, type MergedSharing } from '@/lib/series-merge'
-import { formatSeriesTiming } from '@/lib/pattern-label'
-import {
-  describeSeriesPattern,
-  formatSeriesDayLine,
-  seriesRowWords,
-} from '@/lib/series-pattern-words'
+import { formatSeriesDayLine, seriesRowWords } from '@/lib/series-pattern-words'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
 import type { SeriesListRowData } from './event-table-rows'
-import { focusFell } from './focus-fell'
+import { focusFell, focusOrHeading } from './focus-fell'
 
 /** A series the person can pick to merge. */
 export type MergeCandidate = Pick<SeriesListRowData, 'series' | 'zoneNote'>
@@ -68,6 +63,10 @@ const DIALOG_CLASS = `${DIALOG_GUTTER_CLASS} max-h-[calc(100dvh-2rem)] overflow-
 const MERGE_SERIES_ATTRIBUTE = 'data-merge-series'
 /** Marks a row's Undo merge with its merge, for "Merge series" to hand focus to. */
 const UNDO_MERGE_ATTRIBUTE = 'data-undo-merge'
+/** Marks a merged row's expander: Undo merge sits behind it until it is opened. */
+export const MERGE_EXPANDER_ATTRIBUTE = 'data-merge-expander'
+/** The Past group's section (`sectionId`), which lists no merged row when chosen alone. */
+const PAST_SECTION_ID = 'events-past'
 
 function movingLine(moving: number): string {
   if (moving === 0) return 'No upcoming events move.'
@@ -151,7 +150,7 @@ export function UndoMergeButton({
     const undoneNow = undone
     return () => {
       if (!undoneNow.current || !focusFell()) return
-      document.querySelector<HTMLElement>(`[${MERGE_SERIES_ATTRIBUTE}]`)?.focus()
+      focusOrHeading(document.querySelector<HTMLElement>(`[${MERGE_SERIES_ATTRIBUTE}]`))
     }
   }, [])
 
@@ -203,8 +202,9 @@ function whenLine({ series, zoneNote }: MergeCandidate, use24h: boolean): string
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
   return [
-    words?.days ?? describeSeriesPattern(series),
-    ...(words?.pieces ?? [formatSeriesTiming(dated, use24h)]),
+    words.days,
+    ...words.times,
+    ...words.notes,
     ...(zoneNote === null ? [] : [zoneNote]),
   ].join(' · ')
 }
@@ -446,27 +446,30 @@ export function MergeSeriesButton({
   const { undo } = useUndoMerge()
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   // Where focus goes once the refreshed list arrives, if it fell to the page.
-  const focusNext = React.useRef<(() => HTMLElement | null) | null>(null)
+  const focusNext = React.useRef<(() => readonly (HTMLElement | null)[]) | null>(null)
 
   React.useEffect(() => {
     const target = focusNext.current
     focusNext.current = null
-    if (target !== null && focusFell()) target()?.focus()
+    if (target !== null && focusFell()) focusOrHeading(...target())
   }, [series])
 
   if (series.length < MIN_MERGE_SOURCES) return null
 
   const onMerged = (title: string, mergeId: string): void => {
     setOpen(false)
-    focusNext.current = () =>
-      buttonRef.current ??
-      document.querySelector<HTMLElement>(`[${UNDO_MERGE_ATTRIBUTE}="${mergeId}"]`)
+    focusNext.current = () => [
+      buttonRef.current,
+      document.querySelector<HTMLElement>(`[${UNDO_MERGE_ATTRIBUTE}="${mergeId}"]`),
+      document.querySelector<HTMLElement>(`[${MERGE_EXPANDER_ATTRIBUTE}="${mergeId}"]`),
+      document.getElementById(PAST_SECTION_ID),
+    ]
     toast.success(`Merged into “${title}”`, {
       action: {
         label: 'Undo',
         onClick: () =>
           undo(mergeId, () => {
-            focusNext.current = () => buttonRef.current
+            focusNext.current = () => [buttonRef.current]
             if (focusFell()) buttonRef.current?.focus()
           }),
       },

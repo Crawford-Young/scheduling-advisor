@@ -241,32 +241,29 @@ function variantsNote(count: number): string {
   return `${count} ${count === 1 ? 'variant' : 'variants'}`
 }
 
-/** A series' days, then what else its row says, each as a short piece of its own. */
+/** A series' days, its times and what else its row says, each as a short piece of its own. */
 export interface SeriesRowWords {
   readonly days: string
-  readonly pieces: readonly string[]
+  /** Each time of the day with its length, in time order. */
+  readonly times: readonly string[]
+  /** The variant count and the end date, when the series has them. */
+  readonly notes: readonly string[]
 }
 
 export interface SeriesRowInput extends SeriesPatternInput {
   readonly startMinutes: number
   readonly durationMin: number
   readonly until: Date | null
-  readonly slots: readonly SeriesSlot[]
-  readonly dayVariants: readonly unknown[]
+  readonly slots?: readonly SeriesSlot[]
+  readonly dayVariants?: readonly unknown[]
 }
 
-/**
- * A row of a series with several times a day or per-day variants, as separate
- * pieces: each time, the variant count, the end date. Null for any other
- * series, whose row is one line. The times are listed, so they are not counted.
- */
-export function seriesRowWords(series: SeriesRowInput, use24h: boolean): SeriesRowWords | null {
-  const variants = series.dayVariants.length
-  if (variants === 0 && series.slots.length === 0) return null
-  const pieces = seriesTimePieces(series, use24h)
-  if (variants > 0) pieces.push(variantsNote(variants))
-  if (series.until !== null) pieces.push(seriesEndsPiece(series.until))
-  return { days: ruleWords(series), pieces }
+/** A series as its row words it: the times apart from the notes, so only times are counted. */
+export function seriesRowWords(series: SeriesRowInput, use24h: boolean): SeriesRowWords {
+  const variants = series.dayVariants?.length ?? 0
+  const notes = variants > 0 ? [variantsNote(variants)] : []
+  if (series.until !== null) notes.push(seriesEndsPiece(series.until))
+  return { days: ruleWords(series), times: seriesTimePieces(series, use24h), notes }
 }
 
 /**

@@ -11,9 +11,9 @@ interface ViewRouter {
 let sent: EventsView | null = null
 
 /** Replaces the URL with `view`, in place (no scroll of the router's own). */
-export function replaceView(router: ViewRouter, view: EventsView, hash = ''): void {
+export function replaceView(router: ViewRouter, view: EventsView): void {
   sent = view
-  router.replace(`${eventsViewHref(view)}${hash}`, { scroll: false })
+  router.replace(eventsViewHref(view), { scroll: false })
 }
 
 /** The view a change builds on: the one on its way, or else the one shown. */

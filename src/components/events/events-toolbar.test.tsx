@@ -43,16 +43,28 @@ describe('EventsToolbar', () => {
   it('shows the view it was given', () => {
     render(<EventsToolbar view={view({ q: 'run', type: 'repeating', tracking: 'untracked' })} />)
     expect(search()).toHaveValue('run')
-    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveTextContent('Repeating')
+    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveTextContent('Recurring')
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveTextContent('Not tracked')
     // The values alone ("Date", "Name") would not say what they choose.
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveTextContent('Sort: Date')
   })
 
+  // Sort sits with the search, so on a phone the two share a line.
+  it('orders its controls search, Sort, Type, Tracking', () => {
+    render(<EventsToolbar view={view()} />)
+    const controls = [search(), ...screen.getAllByRole('combobox')]
+    expect(controls.map((control) => control.getAttribute('aria-label'))).toEqual([
+      'Search events',
+      'Sort',
+      'Type',
+      'Tracking',
+    ])
+  })
+
   it('keeps a change still on its way when another is made', async () => {
     const user = userEvent.setup()
     render(<EventsToolbar view={view()} />)
-    await choose(user, 'Type', 'Repeating')
+    await choose(user, 'Type', 'Recurring')
     await choose(user, 'Sort', 'Name')
     expect(replaceMock).toHaveBeenLastCalledWith('/events?type=repeating&sort=name', {
       scroll: false,
@@ -210,10 +222,20 @@ describe('EventsToolbar', () => {
     await user.click(screen.getByRole('combobox', { name: 'Type' }))
     const options = within(await screen.findByRole('listbox')).getAllByRole('option')
     expect(options.map((option) => option.textContent)).toEqual([
-      'All types',
-      'Repeating',
+      'All events',
+      'Recurring',
       'One-off',
+      'Past',
     ])
+  })
+
+  it('chooses Past as the type, keeping the rest of the view', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view({ tracking: 'tracked', sort: 'name' })} />)
+    await choose(user, 'Type', 'Past')
+    expect(replaceMock).toHaveBeenCalledWith('/events?type=past&tracking=tracked&sort=name', {
+      scroll: false,
+    })
   })
 
   it('gives every control a 44px height', () => {
@@ -224,19 +246,22 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('h-11')
   })
 
-  it('wraps on phones: the search takes its own row, the filters a two-column grid', () => {
+  it('wraps on phones: search and Sort on one line, the two filters in a grid under it', () => {
     render(<EventsToolbar view={view()} />)
-    expect(search().parentElement).toHaveClass('flex', 'flex-wrap')
-    expect(search()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
+    const toolbar = search().parentElement
+    expect(toolbar).toHaveClass('flex', 'flex-wrap')
+    expect(search()).toHaveClass('min-w-0', 'flex-1')
+    const sort = screen.getByRole('combobox', { name: 'Sort' })
+    expect(sort.parentElement).toBe(toolbar)
+    expect(sort).toHaveClass('w-32', 'flex-none')
     const grid = screen.getByRole('combobox', { name: 'Type' }).parentElement
     // From sm the wrapper drops out of layout: the filters join the search's row.
     expect(grid).toHaveClass('grid', 'w-full', 'grid-cols-2', 'gap-2', 'sm:contents')
-    for (const name of ['Type', 'Tracking', 'Sort']) {
+    for (const name of ['Type', 'Tracking']) {
       const filter = screen.getByRole('combobox', { name })
       expect(filter.parentElement).toBe(grid)
       expect(filter).toHaveClass('sm:flex-none')
     }
-    expect(screen.getByRole('combobox', { name: 'Sort' })).toHaveClass('col-span-2')
   })
 
   it('has no axe violations', async () => {

@@ -612,7 +612,10 @@ describe('EventsPage', () => {
 
   it('is headed "Events"', async () => {
     await renderPage()
-    expect(screen.getByRole('heading', { level: 1, name: 'Events' })).toBeInTheDocument()
+    const heading = screen.getByRole('heading', { level: 1, name: 'Events' })
+    // Where focus goes when nothing nearer is left (`focusOrHeading`).
+    expect(heading).toHaveAttribute('id', 'events-heading')
+    expect(heading).toHaveAttribute('tabindex', '-1')
   })
 
   it('hides the toolbar while there is nothing at all to search', async () => {

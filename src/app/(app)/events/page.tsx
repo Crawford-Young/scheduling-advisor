@@ -28,6 +28,7 @@ import { EventTemplatesProvider } from '@/components/events/event-templates-cont
 import { EventsList } from '@/components/events/events-list'
 import { AddToSeriesButton, AddToSeriesProvider } from '@/components/events/add-to-series'
 import { MergeSeriesButton } from '@/components/events/merge-series'
+import { PAGE_HEADING_ID } from '@/components/events/focus-fell'
 import { EditSeriesDeepLink } from '@/components/events/edit-series-deep-link'
 import { SeriesEventsPanel } from '@/components/events/series-events-panel'
 import { toEventGroups, toSeriesActionsRow } from '@/components/events/event-table-rows'
@@ -122,7 +123,14 @@ export default async function EventsPage({
         <StaggerReveal className="mx-auto max-w-5xl space-y-6">
           <section className="space-y-4">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <h1 className="flex-1 text-lg font-semibold">Events</h1>
+              {/* Focusable from script only: where focus goes when nothing nearer is left. */}
+              <h1
+                id={PAGE_HEADING_ID}
+                tabIndex={-1}
+                className="focus-visible:ring-ring flex-1 rounded-sm text-lg font-semibold focus-visible:ring-2 focus-visible:outline-none"
+              >
+                Events
+              </h1>
               <AddToSeriesButton />
               <MergeSeriesButton series={mergeCandidates} use24h={use24h} />
               <NewSeriesButton

@@ -16,8 +16,10 @@ import {
   executeRaw,
   seedEventsTableUser,
   seedMergePair,
+  seedRowPatterns,
   trackedFlags,
   type EventsTableUser,
+  type RowPattern,
 } from '../support/database'
 import {
   E2E_TIMEZONE,
@@ -29,7 +31,7 @@ import { waitForFirstLoadSettled } from '../support/first-load'
 
 // cybond-specs#30, #53, #802: /events lists every series and one-off in one
 // scrolling list of three groups (Recurring, Upcoming, Past), each under an h2
-// toggle naming its count, reached from jump chips, with search, Type,
+// toggle naming its count, with search, Type,
 // Tracking and Sort controls and a per-entry track switch. Upcoming shows its
 // first 10 entries and a button for the rest. Search, filters, the sort and
 // an open Past live in the URL; Recurring and Upcoming remember being closed
@@ -78,6 +80,15 @@ const MIN_TITLE_PX = 120
 // The laptop width the uneven two-line rows were reported at (cybond-specs#53).
 const LAPTOP = { width: 1512, height: 749 } as const
 const MIN_TAP_PX = 44
+/** One line of an entry: its 44px targets and the divider. */
+const MAX_ENTRY_PX = 48
+/** One line of title text. */
+const MAX_LINE_PX = 24
+const MIN_ROWS_IN_VIEW = 10
+const EXTRA_SERIES = 10
+const DENSE_PHONE = { width: 390, height: 844 } as const
+/** A phone's dot sits right after the chevron's icon. */
+const MAX_DOT_INSET_PX = 28
 // A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
 const LAYOUT_ROUNDING_PX = 0.01
 const THEMES = ['light', 'dark'] as const
@@ -109,8 +120,11 @@ const PAST_BY_NAME = [
   EVENTS_TABLE_PAST_TITLES.course,
 ]
 // Made-up titles that wrap to two lines on a laptop-width row, one led by an emoji.
-const LONG_EMOJI_TITLE = '🚲 Pick up the replacement bicycle parts from the shop before it closes'
-const LONG_TITLE = 'Return the borrowed camping stove and the folding chairs to the neighbours'
+// Long enough to wrap whatever width the machine's fonts give it.
+const LONG_EMOJI_TITLE =
+  '🚲 Pick up the replacement bicycle parts from the repair shop before it closes for the weekend'
+const LONG_TITLE =
+  'Return the borrowed camping stove and the folding chairs to the neighbours across the road'
 // Whole-pixel layout can leave a line a pixel off centre; the fault measured 25px above, 16 below.
 const CENTRED_TOLERANCE_PX = 2
 const HOUR_MS = 3_600_000
@@ -121,9 +135,7 @@ const SETTLE_TIMEOUT_MS = 10_000
 const PAGE_READY_TIMEOUT_MS = 30_000
 // Each hydration probe waits this long for the URL before retrying.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 2_000
-// Holds a filter's server render long enough for a chip press to land first.
-const SLOW_NAVIGATION_MS = 2_000
-// Short enough that Upcoming's heading can be scrolled out of sight.
+// Short enough that Upcoming's heading starts out of sight.
 const SHORT_DESKTOP = { width: 1280, height: 360 } as const
 
 type GroupName = 'Upcoming' | 'Recurring' | 'Past'
@@ -234,39 +246,46 @@ async function addUpcomingOneOffs(userId: string, titles: readonly string[]): Pr
   )
 }
 
-interface TitleGaps {
-  readonly lines: number
-  /** From what is above (the group heading's label, or the divider over the entry) to the title's text. */
+/** How the entry `title`'s heading sits in its entry, and whether its text is cut. */
+async function titleFit(
+  page: Page,
+  title: string,
+): Promise<{
+  readonly height: number
+  readonly cut: boolean
+  /** From the entry's top to the heading, and from the heading to the entry's divider. */
   readonly above: number
-  /** From the title's text to the entry's divider. */
   readonly below: number
+}> {
+  return entry(page, title).evaluate((item) => {
+    const heading = item.querySelector('h3')!
+    const text = heading.getBoundingClientRect()
+    const outer = item.getBoundingClientRect()
+    return {
+      height: text.height,
+      cut: heading.scrollWidth > heading.clientWidth,
+      above: text.top - outer.top,
+      below: outer.bottom - parseFloat(getComputedStyle(item).borderBottomWidth) - text.bottom,
+    }
+  })
 }
 
-/** How far the entry `title`'s text sits from what is above and below it, by its line boxes. */
-async function titleGaps(page: Page, title: string): Promise<TitleGaps> {
-  return page.evaluate((text) => {
-    const textRects = (node: Node): DOMRect[] => {
-      const range = document.createRange()
-      range.selectNodeContents(node)
-      return [...range.getClientRects()]
-    }
-    const heading = [...document.querySelectorAll('h3')].find((h) => h.textContent === text)!
-    const item = heading.closest('li')!
-    const lines = textRects(heading)
-    const label = [...item.closest('section')!.querySelector('h2 button')!.childNodes].find(
-      (node) => node.nodeType === Node.TEXT_NODE,
-    )!
-    const top = item.previousElementSibling
-      ? item.getBoundingClientRect().top
-      : Math.max(...textRects(label).map((rect) => rect.bottom))
-    const divider =
-      item.getBoundingClientRect().bottom - parseFloat(getComputedStyle(item).borderBottomWidth)
-    return {
-      lines: lines.length,
-      above: lines[0]!.top - top,
-      below: divider - lines.at(-1)!.bottom,
-    }
-  }, title)
+/** Daily series with long names, each with a session tomorrow, beside the seeded three. */
+async function addSeries(userId: string, count: number): Promise<void> {
+  const start = new Date(Date.now() + 24 * HOUR_MS).toISOString()
+  const end = new Date(Date.now() + 25 * HOUR_MS).toISOString()
+  const names = Array.from({ length: count }, (_, index) => `'${index + 1}. ${LONG_TITLE}'`)
+  await executeRaw(
+    `with added as (
+       insert into event_series
+         (user_id, title, time_zone, generated_through, freq, start_minutes, duration_min)
+       select '${userId}', title, 'UTC', now() + interval '70 days', 'daily', 540, 30
+       from unnest(array[${names.join(', ')}]) as title
+       returning id, title
+     )
+     insert into events (user_id, series_id, title, start_at, end_at)
+     select '${userId}', id, title, '${start}', '${end}' from added`,
+  )
 }
 
 /** Asserts `target` lies wholly inside the viewport's width and is at least 44px both ways. */
@@ -337,129 +356,26 @@ test('Upcoming shows its first 10, and a button says how many more it holds', as
   ).toHaveCount(1)
 })
 
-test('the jump chips count each group and lead to it', async ({ page }) => {
+test('the Type choice narrows the list to one kind, and Past alone', async ({ page }) => {
   await openEvents(page)
-  const chips = page.getByRole('navigation', { name: 'Event groups' }).getByRole('link')
-  await expect(chips).toHaveText([
-    `Recurring ${RECURRING_TITLES.length}`,
-    `Upcoming ${EVENTS_TABLE_ONE_OFFS}`,
-    `Past ${PAST_TITLES.length}`,
-  ])
-  await chips.filter({ hasText: 'Upcoming' }).click()
-  await expect(page).toHaveURL(/\/events#events-upcoming$/)
-  await expect(toggle(page, 'Upcoming')).toBeInViewport()
-
-  // A jump is a history entry of the router's own: leaving and coming Back
-  // shows Events again, not the page left.
-  await page.getByRole('link', { name: 'Goals', exact: true }).first().click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Goals' })).toBeVisible({
-    timeout: PAGE_READY_TIMEOUT_MS,
-  })
-  await page.goBack()
-  await expect(page).toHaveURL(/\/events#events-upcoming$/)
-  await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
-  await expect(page.getByRole('heading', { level: 1, name: 'Goals' })).toBeHidden()
-
-  // A closed Past opens on the way.
-  await chips.filter({ hasText: 'Past' }).click()
-  await expect(page).toHaveURL(/\/events\?past=1#events-past$/)
-  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
-  await expect(toggle(page, 'Past')).toBeInViewport()
-})
-
-/** A jump chip, by its group. */
-function chip(page: Page, group: GroupName): Locator {
-  return page
-    .getByRole('navigation', { name: 'Event groups' })
-    .getByRole('link', { name: new RegExp(`^${group} \\d+$`) })
-}
-
-/** Holds every re-render of the list from here on, as a slow server would. */
-async function slowNavigations(page: Page): Promise<void> {
-  await page.route(/\/events\?/, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, SLOW_NAVIGATION_MS))
-    await route.continue()
-  })
-}
-
-/** Picks a Type while its navigation is held, returning once the request is out. */
-async function chooseSlowType(page: Page, option: string): Promise<void> {
-  await slowNavigations(page)
-  const sent = page.waitForRequest(/\/events\?.*type=/)
-  await page.getByRole('combobox', { name: 'Type' }).click()
-  await page.getByRole('option', { name: option, exact: true }).click()
-  await sent
-}
-
-test('a jump chip pressed while a filter is still on its way keeps the filter', async ({
-  page,
-}) => {
-  await openEvents(page)
-  await chooseSlowType(page, 'Repeating')
-  await chip(page, 'Recurring').click()
-  await expect(page).toHaveURL(/[?&]type=repeating/)
-  await expect(page.getByRole('combobox', { name: 'Type' })).toHaveText('Repeating')
+  await choose(page, 'Type', 'Recurring', /[?&]type=repeating$/)
   await expectGroups(page, [`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
+
+  await choose(page, 'Type', 'Past', /\/events\?type=past$/)
+  await expectGroups(page, [`Past, ${PAST_TITLES.length}`])
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+  await press(page, 'Past', false)
+  await press(page, 'Past', true)
+  await expect(page).toHaveURL(/\/events\?type=past$/)
+
+  await choose(page, 'Type', 'All events', /\/events$/)
+  await expect(toggle(page, 'Past')).toHaveAttribute('aria-expanded', 'false')
 })
 
-test('the chip for a closed Past keeps a filter still on its way', async ({ page }) => {
-  await openEvents(page)
-  await chooseSlowType(page, 'Repeating')
-  await chip(page, 'Past').click()
-  await expect(page).toHaveURL(/\/events\?type=repeating&past=1#events-past$/)
-  await expect(page.getByRole('combobox', { name: 'Type' })).toHaveText('Repeating')
-  await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.course])
-  await expect(toggle(page, 'Past')).toBeInViewport()
-})
-
-test('pressing the same jump chip again scrolls back to its group', async ({ page }) => {
+test('an old #events- address still lands on its group', async ({ page }) => {
   await page.setViewportSize(SHORT_DESKTOP)
-  await openEvents(page)
-  await chip(page, 'Upcoming').click()
-  await expect(page).toHaveURL(/#events-upcoming$/)
+  await openEvents(page, '/events#events-upcoming')
   await expect(toggle(page, 'Upcoming')).toBeInViewport()
-
-  await page.getByRole('heading', { level: 1, name: 'Events' }).scrollIntoViewIfNeeded()
-  await expect(toggle(page, 'Upcoming')).not.toBeInViewport()
-  await chip(page, 'Upcoming').click()
-  await expect(toggle(page, 'Upcoming')).toBeInViewport()
-})
-
-test('a jump chip pressed by keyboard moves focus into its group', async ({ page }) => {
-  await openEvents(page)
-  for (const group of ['Upcoming', 'Past'] as const) {
-    await chip(page, group).focus()
-    await page.keyboard.press('Enter')
-    const section = page.locator(`#events-${group.toLowerCase()}`)
-    await expect(section).toBeFocused()
-    // The keyboard user sees where focus went.
-    await expect(section).not.toHaveCSS('box-shadow', 'none')
-    await page.keyboard.press('Tab')
-    await expect(toggle(page, group)).toBeFocused()
-  }
-})
-
-test('Back and Forward step through a jump with the query kept', async ({ page }) => {
-  // Instant scrolling, so each position is read where it ends up.
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.setViewportSize(SHORT_DESKTOP)
-  await openEvents(page, '/events?sort=name')
-  // AppShell's main is the scroller, not the window.
-  const scrollTop = (): Promise<number> => page.locator('main').evaluate((main) => main.scrollTop)
-  expect(await scrollTop()).toBe(0)
-  await chip(page, 'Upcoming').click()
-  await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
-  const jumped = await scrollTop()
-  expect(jumped).toBeGreaterThan(0)
-
-  await page.goBack()
-  await expect(page).toHaveURL(/\/events\?sort=name$/)
-  await expect(page.getByRole('combobox', { name: 'Sort' })).toHaveText('Sort: Name')
-  await expect.poll(scrollTop).toBe(0)
-  await page.goForward()
-  await expect(page).toHaveURL(/\/events\?sort=name#events-upcoming$/)
-  await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_BY_NAME)
-  await expect.poll(scrollTop).toBe(jumped)
 })
 
 test('sorts each group by name from the toolbar, kept in the URL', async ({ page }) => {
@@ -550,7 +466,7 @@ test('searches titles across the groups once typing pauses', async ({ page }) =>
 
 test('filters by type and by tracking across the groups', async ({ page }) => {
   await openEvents(page, '/events?past=1')
-  await choose(page, 'Type', 'Repeating', /[?&]type=repeating&past=1$/)
+  await choose(page, 'Type', 'Recurring', /[?&]type=repeating&past=1$/)
   await expectGroups(page, [`Recurring, ${RECURRING_TITLES.length}`, 'Past, 1'])
   await expect(titlesOf(page, 'Past')).toHaveText([EVENTS_TABLE_PAST_TITLES.course])
 
@@ -568,7 +484,9 @@ test('shows a habit’s week and its streak', async ({ page }) => {
   await openEvents(page)
   const mobility = entry(page, EVENTS_TABLE_TITLES.mobility)
   await expect(mobility.getByText('1 of 3')).toBeVisible()
+  await pressSeriesEvents(page, EVENTS_TABLE_TITLES.mobility, true)
   await expect(mobility.getByText('2-week streak')).toBeVisible()
+  await pressSeriesEvents(page, EVENTS_TABLE_TITLES.reading, true)
   const reading = entry(page, EVENTS_TABLE_TITLES.reading)
   await expect(reading.getByText('No streak yet')).toBeVisible()
 })
@@ -679,7 +597,6 @@ for (const width of PHONE_WIDTHS) {
       }
       const habit = entry(page, EVENTS_TABLE_TITLES.mobility)
       await expect(habit.getByText('1 of 3')).toBeVisible()
-      await expect(habit.getByText('2-week streak')).toBeVisible()
       const habitSwitch = habit.getByRole('switch', {
         name: `Track ${EVENTS_TABLE_TITLES.mobility}`,
       })
@@ -697,6 +614,421 @@ for (const width of PHONE_WIDTHS) {
           oneOff.getByRole('button', { name: `${name}: ${eventsTableOneOffTitle(1)}` }),
         )
       }
+      await pressSeriesEvents(page, EVENTS_TABLE_TITLES.mobility, true)
+      await expect(habit.getByText('2-week streak')).toBeVisible()
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+  })
+}
+
+/** Where the parts of an entry's lines are: horizontal edges, and each text's vertical middle. */
+async function lineGeometry(row: Locator): Promise<{
+  readonly row: number
+  readonly chevron: number | null
+  readonly dot: number
+  readonly name: number
+  readonly words: number | null
+  readonly week: number | null
+}> {
+  return row.evaluate((item) => {
+    const box = (selector: string): DOMRect | null =>
+      item.querySelector(selector)?.getBoundingClientRect() ?? null
+    const middle = (selector: string): number | null => {
+      const found = box(selector)
+      return found === null ? null : found.top + found.height / 2
+    }
+    return {
+      row: item.getBoundingClientRect().left,
+      chevron: box('[data-part="expander"] svg')?.left ?? null,
+      dot: box('[data-part="title"] > span')!.left,
+      name: box('h3')!.left,
+      words: middle('[data-part="meta"]'),
+      week: middle('[data-part="tracking"] > span'),
+    }
+  })
+}
+
+for (const viewport of [PHONE, LAPTOP]) {
+  test.describe(`the slim line at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    test('keeps the week’s count level with the rest of its line', async ({ page }) => {
+      await openEvents(page)
+      const row = await lineGeometry(entry(page, EVENTS_TABLE_TITLES.mobility))
+      expect(Math.abs(row.week! - row.words!)).toBeLessThanOrEqual(1)
+    })
+
+    test('starts each line at the left edge below xl, and lines the dots up from xl', async ({
+      page,
+    }) => {
+      await openEvents(page)
+      const series = await lineGeometry(entry(page, EVENTS_TABLE_TITLES.mobility))
+      const oneOff = await lineGeometry(entry(page, eventsTableOneOffTitle(1)))
+      if (viewport === LAPTOP) {
+        expect(oneOff.dot).toBeCloseTo(series.dot, 0)
+        return
+      }
+      expect(series.chevron! - series.row).toBeCloseTo(0, 0)
+      expect(series.dot - series.row).toBeLessThanOrEqual(MAX_DOT_INSET_PX)
+      expect(oneOff.dot - oneOff.row).toBeCloseTo(0, 0)
+      await expectTapTargetInView(page, seriesEventsToggle(page, EVENTS_TABLE_TITLES.mobility))
+    })
+  })
+}
+
+test('fits ten one-line entries in view at 1512x749', async ({ page, eventsUser }) => {
+  await addSeries(eventsUser.id, EXTRA_SERIES)
+  await page.setViewportSize(LAPTOP)
+  await openEvents(page)
+  await expect(entries(page, 'Recurring')).toHaveCount(RECURRING_TITLES.length + EXTRA_SERIES)
+  const boxes = await page.locator('[data-group-rows] > li').evaluateAll((items) =>
+    items.map((item) => {
+      const box = item.getBoundingClientRect()
+      return { top: box.top, bottom: box.bottom, height: box.height }
+    }),
+  )
+  const inView = boxes.filter((box) => box.top >= 0 && box.bottom <= LAPTOP.height)
+  expect(inView.length).toBeGreaterThanOrEqual(MIN_ROWS_IN_VIEW)
+  expect(Math.max(...boxes.map((box) => box.height))).toBeLessThanOrEqual(MAX_ENTRY_PX)
+})
+
+// The slim line: days, first time, length, "+N more" and the zone note are never cut; only
+// the variants and end date after them may end in "…". The rows below are the longest
+// patterns `series-pattern-words.ts` can word. Times are 12-hour, the default.
+const ROW_WIDTHS = [1280, 1366, 1512, 390, 320] as const
+/** From here an entry is one line of columns. */
+const WIDE_PX = 1280
+const MAX_ORDINARY_ROW_PX = 46
+const FAR_ZONE = 'America/Argentina/ComodRivadavia'
+const FAR_ZONE_NOTE = 'ComodRivadavia time'
+const ELEVEN_AM = 11 * 60
+const NOON = 12 * 60
+const NINE_AM = 9 * 60
+const LAST_WEDNESDAY = { freq: 'monthly', nthOrdinal: -1, nthWeekday: 3 } as const
+const SIX_DAYS = [1, 2, 3, 4, 5, 6]
+/** The most times a day a series takes beside its own, half an hour apart. */
+const MANY_SLOTS = Array.from({ length: 12 }, (_, index) => ({
+  slot: index + 1,
+  startMinutes: ELEVEN_AM + (index + 1) * 30,
+  durationMin: 30,
+}))
+const VARIANTS = [2, 4].map((weekday) => ({ weekday, title: 'Other' }))
+const NEXT_YEAR_END = new Date(Date.UTC(new Date().getUTCFullYear() + 1, 11, 30, 12))
+const LAST_YEAR_END = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 11, 30, 12))
+
+interface PatternRow extends RowPattern {
+  /** What the line must show whole, in the order it says them. */
+  readonly parts: readonly string[]
+  /** A short pattern, whose entry stays one line high from `xl`. */
+  readonly ordinary?: boolean
+}
+
+const PATTERN_ROWS: readonly PatternRow[] = [
+  {
+    title: 'Fit ordinary',
+    rule: { freq: 'weekly', weekdays: [1, 3, 5] },
+    startMinutes: NINE_AM,
+    durationMin: 30,
+    parts: ['Mon, Wed, Fri', '9:00 AM', '30m'],
+    ordinary: true,
+  },
+  {
+    title: 'Fit weekdays',
+    rule: { freq: 'weekly', weekdays: [1, 2, 3, 4, 5] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every weekday', '11:00 AM', '30m'],
+    ordinary: true,
+  },
+  {
+    title: 'Fit monthly',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit yearly',
+    rule: { freq: 'yearly', month: 9, dayOfMonth: 30 },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    parts: ['Yearly on September 30', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit four days',
+    rule: { freq: 'weekly', weekdays: [1, 2, 3, 4] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 600,
+    parts: ['Mon, Tue, Wed, Thu', '11:00 AM', '600m'],
+  },
+  {
+    title: 'Fit six days',
+    rule: { freq: 'weekly', weekdays: SIX_DAYS },
+    startMinutes: NOON,
+    durationMin: 1440,
+    parts: ['Mon, Tue, Wed, Thu, Fri, Sat', '12:00 PM', '1440m'],
+  },
+  {
+    title: 'Fit many times',
+    rule: { freq: 'daily', slots: MANY_SLOTS },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every day', '11:00 AM', '30m', '+12 more'],
+  },
+  // An earlier time on two days: the first time's length then names the other five.
+  {
+    title: 'Fit day suffix',
+    rule: {
+      freq: 'daily',
+      slots: [{ slot: 1, startMinutes: 600, durationMin: 45, weekdays: [0, 1, 3, 5, 6] }],
+    },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every day', '10:00 AM', '45m (Sun/Mon/Wed/Fri/Sat)', '+1 more'],
+  },
+  {
+    title: 'Fit far zone',
+    rule: { freq: 'weekly', weekdays: [3] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    parts: ['Every Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit variants and end',
+    rule: { freq: 'weekly', weekdays: [2, 4] },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    dayVariants: VARIANTS,
+    until: NEXT_YEAR_END,
+    parts: ['Tue, Thu', '11:00 AM', '1440m'],
+  },
+  {
+    title: 'Fit all weekly',
+    rule: { freq: 'weekly', weekdays: SIX_DAYS, slots: MANY_SLOTS },
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    dayVariants: VARIANTS,
+    until: NEXT_YEAR_END,
+    parts: ['Mon, Tue, Wed, Thu, Fri, Sat', '11:00 AM', '1440m', '+12 more', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit all monthly',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    until: NEXT_YEAR_END,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+  {
+    title: 'Fit ended',
+    rule: LAST_WEDNESDAY,
+    startMinutes: ELEVEN_AM,
+    durationMin: 1440,
+    timeZone: FAR_ZONE,
+    until: LAST_YEAR_END,
+    parts: ['Monthly on the last Wednesday', '11:00 AM', '1440m', FAR_ZONE_NOTE],
+  },
+]
+
+/**
+ * What is wrong with one entry's line: a part that is cut, outside the entry or over another
+ * part, a press that another entry takes, or a line starting with "·". Read from the text's own boxes, whatever elements hold it.
+ */
+async function lineFaults(row: Locator, parts: readonly string[]): Promise<readonly string[]> {
+  return row.evaluate((item, wanted) => {
+    const faults: string[] = []
+    const line = item.querySelector('[data-part="meta"] > div')!
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    const chars: { node: Text; offset: number }[] = []
+    let text = ''
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text
+      if (node.parentElement!.closest('.sr-only')) continue
+      for (let offset = 0; offset < node.length; offset += 1) chars.push({ node, offset })
+      text += node.data.replaceAll('\u00a0', ' ')
+    }
+    const rectsOf = (from: number, to: number): DOMRect[] => {
+      const range = document.createRange()
+      range.setStart(chars[from]!.node, chars[from]!.offset)
+      range.setEnd(chars[to]!.node, chars[to]!.offset + 1)
+      return [...range.getClientRects()].filter((rect) => rect.width > 0)
+    }
+    const outer = item.getBoundingClientRect()
+    const boxes: { owner: string; rect: DOMRect }[] = []
+    let from = 0
+    for (const part of wanted) {
+      const start = text.indexOf(part, from)
+      if (start < 0) {
+        faults.push(`"${part}" is not on the line: "${text}"`)
+        continue
+      }
+      from = start + part.length
+      const rects = rectsOf(start, from - 1)
+      for (
+        let held = chars[start]!.node.parentElement!;
+        held !== item;
+        held = held.parentElement!
+      ) {
+        const style = getComputedStyle(held)
+        if (style.overflowX === 'visible') continue
+        const box = held.getBoundingClientRect()
+        if (rects.some((rect) => rect.bottom > box.bottom + rect.height / 2)) {
+          faults.push(`"${part}" is cut below`)
+        }
+        // An ellipsis takes about one letter's height from the end of a cut box.
+        const dots =
+          style.textOverflow === 'ellipsis' && held.scrollWidth > held.clientWidth
+            ? parseFloat(style.fontSize)
+            : 0
+        const over = Math.max(
+          ...rects.map((rect) => Math.max(rect.right - (box.right - dots), box.left - rect.left)),
+        )
+        if (over > 0.5) {
+          faults.push(`"${part}" is cut by ${Math.ceil(over)}px in ${Math.round(box.width)}px`)
+        }
+      }
+      for (const rect of rects) {
+        if (rect.left < outer.left - 0.5 || rect.right > outer.right + 0.5) {
+          faults.push(`"${part}" runs outside the entry`)
+        }
+        boxes.push({ owner: part, rect })
+      }
+    }
+    const others = '[data-part="title"] h3, [data-part="meta"] > p, [data-part="tracking"] > span'
+    const controls = '[data-part="switch"] label, [data-part="actions"] button'
+    for (const element of item.querySelectorAll(`${others}, ${controls}`)) {
+      boxes.push({
+        owner: element.textContent || element.tagName,
+        rect: element.getBoundingClientRect(),
+      })
+    }
+    for (const [index, a] of boxes.entries()) {
+      for (const b of boxes.slice(index + 1)) {
+        const across = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left)
+        const down = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+        if (a.owner !== b.owner && across > 0.5 && down > 0.5 && wanted.includes(a.owner)) {
+          faults.push(`"${a.owner}" lies over "${b.owner}"`)
+        }
+      }
+    }
+    // A press on any letter belongs to this entry, not to the one above or below.
+    item.scrollIntoView({ block: 'center', behavior: 'instant' })
+    const taken = new Set<string>()
+    for (const [index, letter] of [...text].entries()) {
+      const rect = letter === ' ' ? undefined : rectsOf(index, index)[0]
+      if (rect === undefined) continue
+      for (const y of [rect.top + 1, rect.bottom - 1]) {
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, y)
+        const owner = hit?.closest('[data-group-rows] > li')
+        if (owner && owner !== item) taken.add(owner.querySelector('h3')!.textContent)
+      }
+    }
+    for (const owner of taken) faults.push(`a press on the line lands in "${owner}"`)
+    const glyphs = [...text]
+      .map((letter, index) => ({
+        letter,
+        rect: letter === ' ' ? undefined : rectsOf(index, index)[0],
+      }))
+      .filter((glyph) => glyph.rect !== undefined)
+    for (const { letter, rect } of glyphs) {
+      if (letter !== '·') continue
+      const middle = rect!.top + rect!.height / 2
+      const led = glyphs.some(
+        (glyph) =>
+          glyph.letter !== '·' &&
+          glyph.rect!.left < rect!.left &&
+          glyph.rect!.top < middle &&
+          glyph.rect!.bottom > middle,
+      )
+      if (!led) faults.push('a line starts with "·"')
+    }
+    return faults
+  }, parts)
+}
+
+for (const width of ROW_WIDTHS) {
+  test(`never cuts days, time or length in a slim entry at ${width}px`, async ({
+    page,
+    eventsUser,
+  }) => {
+    await seedRowPatterns(eventsUser.id, PATTERN_ROWS)
+    await page.setViewportSize({ width, height: LAPTOP.height })
+    await openEvents(page, '/events?past=1')
+    await expect(entry(page, 'Fit ended')).toBeVisible()
+    const faults: string[] = []
+    for (const { title, parts, ordinary } of PATTERN_ROWS) {
+      const row = entry(page, title)
+      faults.push(...(await lineFaults(row, parts)).map((fault) => `${title}: ${fault}`))
+      const height = (await row.boundingBox())!.height
+      if (ordinary && width >= WIDE_PX && height > MAX_ORDINARY_ROW_PX) {
+        faults.push(`${title}: ${height}px high`)
+      }
+    }
+    expect(faults).toEqual([])
+    expect(await fitsWidth(page)).toEqual([true, true])
+  })
+}
+
+test('gives a series with nothing next the next date’s column too', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedRowPatterns(eventsUser.id, PATTERN_ROWS)
+  await openEvents(page, '/events?past=1')
+  const spare = await entry(page, 'Fit ended').evaluate((item) => {
+    const meta = item.querySelector('[data-part="meta"]')!
+    return meta.clientWidth - meta.firstElementChild!.getBoundingClientRect().width
+  })
+  expect(spare).toBeLessThanOrEqual(1)
+})
+
+test('keeps every control at 44px on a 390px phone, no sideways scroll', async ({
+  page,
+  eventsUser,
+}) => {
+  await addSeries(eventsUser.id, EXTRA_SERIES)
+  await page.setViewportSize(DENSE_PHONE)
+  await openEvents(page, '/events?past=1')
+  await expect(titlesOf(page, 'Past')).toHaveText(PAST_TITLES)
+  expect(await fitsWidth(page)).toEqual([true, true])
+  const small = await page.locator('main').evaluate((main, min) => {
+    const controls = [...main.querySelectorAll('button, input, a[href]')]
+    return controls.flatMap((control) => {
+      // A switch is pressed through its label.
+      const target = control.getAttribute('role') === 'switch' ? control.closest('label')! : control
+      const box = target.getBoundingClientRect()
+      if (box.width <= 1 || control.closest('[aria-hidden="true"]')) return []
+      // The days' words take presses on a taller ::after.
+      const after = parseFloat(getComputedStyle(target, '::after').height) || 0
+      const height = Math.max(box.height, after)
+      if (box.width >= min && height >= min) return []
+      return [`${target.getAttribute('aria-label') ?? target.textContent}: ${box.width}x${height}`]
+    })
+  }, MIN_TAP_PX - LAYOUT_ROUNDING_PX)
+  expect(small).toEqual([])
+})
+
+for (const width of [320, 375, 390] as const) {
+  test.describe(`one-off dates on a ${width}px phone`, () => {
+    test.use({ viewport: { width, height: PHONE_HEIGHT } })
+
+    test('read in full beside "Not done"', async ({ page, eventsUser }) => {
+      await executeRaw(
+        `update events set tracked = true where user_id = '${eventsUser.id}' and series_id is null`,
+      )
+      await openEvents(page)
+      await expect(entries(page, 'Upcoming').first().getByText('Not done')).toBeVisible()
+      const cut = await entries(page, 'Upcoming')
+        .locator('[data-part="meta"] p:last-child')
+        .evaluateAll((dates) =>
+          dates
+            .filter((date) => date.scrollWidth > date.clientWidth)
+            .map((date) => date.textContent),
+        )
+      expect(cut).toEqual([])
     })
   })
 }
@@ -725,7 +1057,7 @@ test.describe('on a 375px phone', () => {
 
   test('filters from the wrapped toolbar', async ({ page }) => {
     await openEvents(page)
-    await choose(page, 'Type', 'Repeating', /[?&]type=repeating$/)
+    await choose(page, 'Type', 'Recurring', /[?&]type=repeating$/)
     await expect(titlesOf(page, 'Recurring')).toHaveText(RECURRING_TITLES)
     await expect(toggle(page, 'Upcoming')).toHaveCount(0)
     expect(await fitsWidth(page)).toEqual([true, true])
@@ -735,20 +1067,23 @@ test.describe('on a 375px phone', () => {
 test.describe('at a 1512px laptop width', () => {
   test.use({ viewport: LAPTOP, deviceScaleFactor: 2 })
 
-  test('a two-line title sits centred in its entry, emoji-led or not, first or not', async ({
-    page,
-    eventsUser,
-  }) => {
+  test('a long one-off title wraps in full, centred in its entry', async ({ page, eventsUser }) => {
     await addUpcomingOneOffs(eventsUser.id, [LONG_EMOJI_TITLE, LONG_TITLE])
     await openEvents(page)
     // The emoji-led title leads Upcoming, right under the group heading.
     await expect(titlesOf(page, 'Upcoming').first()).toHaveText(LONG_EMOJI_TITLE)
     for (const title of [LONG_EMOJI_TITLE, LONG_TITLE]) {
-      const gaps = await titleGaps(page, title)
-      expect(gaps.lines, title).toBe(2)
+      const fit = await titleFit(page, title)
+      // No expander holds a one-off's title, so the line shows all of it.
+      expect(fit.height, title).toBeGreaterThan(MAX_LINE_PX)
+      expect(fit.cut, title).toBe(false)
+      await expect(entry(page, title).getByRole('heading', { level: 3 })).toHaveAttribute(
+        'title',
+        title,
+      )
       expect(
-        Math.abs(gaps.above - gaps.below),
-        `${title}: ${gaps.above}px above, ${gaps.below}px below`,
+        Math.abs(fit.above - fit.below),
+        `${title}: ${fit.above}px above, ${fit.below}px below`,
       ).toBeLessThanOrEqual(CENTRED_TOLERANCE_PX)
     }
   })
@@ -776,11 +1111,8 @@ for (const viewport of [TABLET, SMALL_LAPTOP]) {
       await openEvents(page, '/events?past=1')
       const completed = entry(page, EVENTS_TABLE_PAST_TITLES.swap)
       await expect(completed.getByText('completed', { exact: true })).toBeVisible()
-      const gaps = await titleGaps(page, EVENTS_TABLE_PAST_TITLES.swap)
-      const title = await completed.getByRole('heading', { level: 3 }).boundingBox()
-      expect(title).not.toBeNull()
-      // Either on one line, or wrapped with most of the column to itself.
-      expect(gaps.lines === 1 || title!.width > MIN_TITLE_PX).toBe(true)
+      // The badge takes its room from the empty part of the column, not from the words.
+      expect((await titleFit(page, EVENTS_TABLE_PAST_TITLES.swap)).cut).toBe(false)
       expect(await fitsWidth(page)).toEqual([true, true])
     })
   })
@@ -1054,6 +1386,57 @@ test('the merge toast’s Undo restores the sources', async ({ page, eventsUser 
   ])
 })
 
+// With one series left "Merge series" goes away: focus moves to the merged row, not the page.
+test('merging the last two running series moves focus to the merged row', async ({
+  page,
+  eventsUser,
+}) => {
+  await executeRaw(
+    `delete from events where user_id = '${eventsUser.id}' and series_id is not null`,
+  )
+  await executeRaw(`delete from event_series where user_id = '${eventsUser.id}'`)
+  await seedMergePair(eventsUser.id)
+  await openEvents(page)
+  await mergeSwims(page)
+  await expect(page.getByRole('button', { name: 'Merge series', exact: true })).toHaveCount(0)
+  await expect(seriesEventsToggle(page, MERGED_NAME)).toBeFocused()
+})
+
+// With Merge series and the merged row both out of reach, focus still lands somewhere.
+for (const { name, path, folded, lands } of [
+  // Folded, the merged row is hidden: the Past group is the next place on the page.
+  { name: 'with Recurring folded', path: '/events', folded: true, lands: '#events-past' },
+  {
+    name: 'with Past alone and nothing in it',
+    path: '/events?type=past&q=Swim',
+    folded: false,
+    lands: '#events-heading',
+  },
+]) {
+  test(`merging the last two series ${name} keeps focus on the page`, async ({
+    page,
+    eventsUser,
+  }) => {
+    await executeRaw(
+      `delete from events where user_id = '${eventsUser.id}' and series_id is not null`,
+    )
+    await executeRaw(`delete from event_series where user_id = '${eventsUser.id}'`)
+    await seedMergePair(eventsUser.id)
+    if (folded) {
+      await openEvents(page, path)
+      await press(page, 'Recurring', false)
+    } else {
+      // Past alone has no group toggle for `openEvents` to wait on.
+      await page.goto(path)
+      await waitForHydration(page, '[data-merge-series]')
+      await waitForFirstLoadSettled(page, COLD_ROUTE_TIMEOUT_MS)
+    }
+    await mergeSwims(page)
+    await expect(page.getByRole('button', { name: 'Merge series', exact: true })).toHaveCount(0)
+    await expect(page.locator(lands)).toBeFocused()
+  })
+}
+
 test('an opened series lists its days when they differ', async ({ page, eventsUser }) => {
   await seedMergePair(eventsUser.id)
   await openEvents(page)
@@ -1151,8 +1534,10 @@ for (const theme of THEMES) {
     })
     const row = entry(page, MERGED_NAME)
     await expect(words).toBeVisible()
-    await expect(row.getByRole('listitem').filter({ hasText: '7:00 AM · 30m' })).toHaveCount(1)
-    await expect(row.getByRole('listitem').filter({ hasText: /^2 variants$/ })).toHaveCount(1)
+    await pressSeriesEvents(page, MERGED_NAME, true)
+    const times = row.getByRole('listitem')
+    await expect(times.filter({ hasText: /^7:00 AM · 30m$/ })).toHaveCount(1)
+    await expect(times.filter({ hasText: /^2 variants$/ })).toHaveCount(1)
     expect((await fitsWidth(page)).every(Boolean)).toBe(true)
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,

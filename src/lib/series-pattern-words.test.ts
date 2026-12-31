@@ -448,15 +448,29 @@ describe('seriesRowWords', () => {
     until: null,
   } as const
 
-  it('is null for one time a day with no variants', () => {
-    expect(seriesRowWords({ ...base, slots: [], dayVariants: [] }, false)).toBeNull()
+  it('gives one time a day with no variants and no end as days and one time', () => {
+    expect(seriesRowWords({ ...base, slots: [], dayVariants: [] }, false)).toEqual({
+      days: 'Tue, Thu',
+      times: ['7:00 AM · 30m'],
+      notes: [],
+    })
+  })
+
+  it('keeps the variant count and the end date apart from the times', () => {
+    const until = new Date('2026-08-01T12:00:00.000Z')
+    const dayVariants = [{ weekday: 2 }]
+    expect(seriesRowWords({ ...base, until, slots: [], dayVariants }, false)?.notes).toEqual([
+      '1 variant',
+      'ends 8/1/2026',
+    ])
   })
 
   it('splits variants from the days and the time', () => {
     const dayVariants = [{ weekday: 2 }, { weekday: 4 }]
     expect(seriesRowWords({ ...base, slots: [], dayVariants }, false)).toEqual({
       days: 'Tue, Thu',
-      pieces: ['7:00 AM · 30m', '2 variants'],
+      times: ['7:00 AM · 30m'],
+      notes: ['2 variants'],
     })
   })
 
@@ -464,7 +478,8 @@ describe('seriesRowWords', () => {
     const slots = [{ slot: 1, startMinutes: 360, durationMin: 15 }]
     expect(seriesRowWords({ ...base, slots, dayVariants: [] }, false)).toEqual({
       days: 'Tue, Thu',
-      pieces: ['6:00 AM · 15m', '7:00 AM · 30m'],
+      times: ['6:00 AM · 15m', '7:00 AM · 30m'],
+      notes: [],
     })
   })
 })

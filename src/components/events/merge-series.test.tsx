@@ -8,13 +8,21 @@ import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
-import { seriesActionsRow } from '../../../tests/mocks/events-table-fixtures'
+import { seriesActionsRow, seriesTableRow } from '../../../tests/mocks/events-table-fixtures'
+import { EventCard } from './event-card'
 import { MergeSeriesButton, UndoMergeButton, type MergeCandidate } from './merge-series'
 
 const refreshMock = vi.fn()
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
+}))
+vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
+vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
+// The row's own edit and delete wiring is tested with its hooks.
+vi.mock('@/components/habits/use-row-actions', () => ({
+  useSeriesActions: () => ({ isPending: false, openEdit: vi.fn(), openDelete: vi.fn() }),
+  useEventActions: vi.fn(),
 }))
 vi.mock('@/server/actions/series-merge', () => ({
   previewSeriesMerge: vi.fn(),
@@ -586,15 +594,59 @@ describe('MergeSeriesButton', () => {
     expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
   })
 
-  it('moves focus to the merged series’ Undo merge once Merge series is gone', async () => {
+  // The real row: its Undo merge is there only once the row is opened.
+  it.each([
+    [false, 'Events, Upper body'],
+    [true, 'Undo merge, Upper body'],
+  ])(
+    'moves focus into the merged row once Merge series is gone (opened: %s)',
+    async (open, focused) => {
+      const user = userEvent.setup()
+      const merged = seriesTableRow({
+        undoMergeId: MERGE_ID,
+        series: seriesActionsRow({ id: MERGED, title: 'Upper body' }),
+      })
+      const page = (series: readonly MergeCandidate[], listed: boolean): React.JSX.Element => (
+        <main>
+          <MergeSeriesButton series={series} use24h={false} />
+          {listed && (
+            <ul>
+              <EventCard
+                row={merged}
+                use24h={false}
+                shareDetailsByDefault
+                timeZone="UTC"
+                seriesEvents={{ open, panel: null, onToggle: vi.fn() }}
+              />
+            </ul>
+          )}
+        </main>
+      )
+      const { rerender } = render(page(CANDIDATES.slice(0, 2), false))
+      await preview(user)
+      await user.click(screen.getByRole('button', { name: 'Merge' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      rerender(page([candidate(MERGED, 'Gym')], true))
+      expect(screen.queryByRole('button', { name: 'Merge series' })).toBeNull()
+      expect(screen.getByRole('button', { name: focused })).toHaveFocus()
+    },
+  )
+
+  // Past chosen alone lists no running series, so no merged row.
+  it('moves focus to the Past group when the merged row is not listed', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<Page series={CANDIDATES.slice(0, 2)} mergedRow={false} />)
+    const page = (series: readonly MergeCandidate[]): React.JSX.Element => (
+      <main>
+        <MergeSeriesButton series={series} use24h={false} />
+        <section id="events-past" tabIndex={-1} aria-label="Past" />
+      </main>
+    )
+    const { rerender } = render(page(CANDIDATES.slice(0, 2)))
     await preview(user)
     await user.click(screen.getByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<Page series={[candidate(MERGED, 'Gym')]} mergedRow />)
-    expect(screen.queryByRole('button', { name: 'Merge series' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Undo merge, Upper body' })).toHaveFocus()
+    rerender(page([candidate(MERGED, 'Gym')]))
+    expect(screen.getByRole('region', { name: 'Past' })).toHaveFocus()
   })
 
   it('brings focus back to Merge series after the toast’s Undo', async () => {
