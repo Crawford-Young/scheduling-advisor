@@ -215,17 +215,11 @@ export interface EventFormValues {
   readonly keepPrivate?: boolean
 }
 
-/** What a create form opens with. */
-export interface EventFormSeed extends Partial<EventFormValues> {
-  /** The Events page's "New habit" button alone: the form is titled so. */
-  readonly asNewHabit?: true
-}
-
 export interface EventFormDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onSubmit: (values: EventFormValues) => void
-  readonly initialValues?: EventFormSeed
+  readonly initialValues?: Partial<EventFormValues>
   /**
    * The STORED event or series an edit compares with, when `initialValues` is
    * not it: a draft kept after a refused save (#49) seeds the fields, but
@@ -1079,9 +1073,7 @@ export function EventFormDialog({
   )
   const repeatOnShown = showRepeatOn && !isEdit && showRecurrence && freq === 'none'
   const editedThing = editsSeries ? 'series' : 'event'
-  const newHabit = !isEdit && initialValues?.asNewHabit === true
-  const newTitle = newHabit ? 'New habit' : 'New event'
-  const dialogTitle = isEdit ? `Edit ${editedThing}` : newTitle
+  const dialogTitle = isEdit ? `Edit ${editedThing}` : 'New event'
 
   const formId = React.useId()
   const keepPrivateHintId = `${formId}-keep-private`
@@ -1488,13 +1480,7 @@ export function EventFormDialog({
       onCloseAutoFocus={onCloseAutoFocus}
       onSubmit={handleSubmit}
       title={dialogTitle}
-      description={
-        isEdit
-          ? `Edit ${editedThing} details.`
-          : newHabit
-            ? 'A repeating event with a weekly target.'
-            : 'Create an event.'
-      }
+      description={isEdit ? `Edit ${editedThing} details.` : 'Create an event.'}
       // A disabled Save names its reason via aria-describedby.
       // One row (the library footer is flex-col-reverse with no gap, so bare
       // buttons touched on phones): the reason first, then the buttons, 12px

@@ -3,11 +3,7 @@
 // the calendar's Add button, the Events page and the first run. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
-import type {
-  EventFormRecurrence,
-  EventFormSeed,
-  EventFormValues,
-} from '@/components/forms/event-form-dialog'
+import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -112,11 +108,6 @@ export function repeatingTrackedSeed(dayWindows?: readonly DayWindow[]): Partial
     tracked: true,
     recurrence: { freq: 'weekly', weekdays: [new Date(range.startAt).getDay()] },
   }
-}
-
-/** For the Events page's "New habit" button alone, which titles the form so. */
-export function newHabitDefaults(dayWindows?: readonly DayWindow[]): EventFormSeed {
-  return { ...repeatingTrackedSeed(dayWindows), asNewHabit: true }
 }
 
 /** The time fields of an edit save; empty when the save must not touch the time. */

@@ -6,7 +6,9 @@ import { UnrecognizedActionError } from 'next/dist/client/components/unrecognize
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { EARLIER_TRY_REFUSED, NOT_SENT_AGAIN } from '@/components/forms/create-once'
-import { NewSeriesButton } from './new-series-button'
+import { forgetSentView } from '@/components/events/sent-view'
+import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
+import { NewEventButton } from './new-event-button'
 
 /** What a notice of more than one short line is shown with. */
 const LONG = { duration: 15_000, className: 'whitespace-pre-line' }
@@ -16,14 +18,20 @@ const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const createSeriesMock = vi.fn()
 const toastErrorMock = vi.fn()
+const toastSuccessMock = vi.fn()
+const createEventsMock = vi.fn()
+const replaceMock = vi.fn()
 
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
-  useRouter: () => ({ refresh: refreshMock }),
+  useRouter: () => ({ refresh: refreshMock, replace: replaceMock }),
 }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
   updateEvent: (input: unknown) => updateEventMock(input),
+}))
+vi.mock('@/server/actions/chat-mutations', () => ({
+  createEvents: (input: unknown) => createEventsMock(input),
 }))
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
@@ -34,6 +42,7 @@ vi.mock('@/lib/ui', () => ({
   ),
   toast: {
     error: (...args: unknown[]) => toastErrorMock(...args),
+    success: (...args: unknown[]) => toastSuccessMock(...args),
   },
 }))
 
@@ -47,6 +56,7 @@ interface MockValues {
   readonly descriptionVisible?: boolean
   readonly remindMinutesBefore?: number | null
   readonly recurrence?: { readonly freq: string; readonly weekdays?: readonly number[] }
+  readonly repeatOn?: readonly number[]
 }
 
 const START = new Date(2026, 0, 7, 7, 0).toISOString()
@@ -72,7 +82,15 @@ const ONE_OFF_SUBMIT: MockValues = {
   remindMinutesBefore: 0,
 }
 
+// A day that has not ended when these tests run, and one that has.
+const AHEAD: MockValues = {
+  ...ONE_OFF_SUBMIT,
+  startAt: new Date(2099, 0, 7, 7).toISOString(),
+  endAt: new Date(2099, 0, 7, 8).toISOString(),
+}
+
 let mountCount = 0
+let oneOff: MockValues = ONE_OFF_SUBMIT
 
 vi.mock('@/components/forms/event-form-dialog', () => ({
   EventFormDialog: (props: {
@@ -82,6 +100,8 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     defaultVisibility?: string
     shareDetailsByDefault?: boolean
     initialValues?: MockValues
+    showRepeatOn?: boolean
+    myTemplates?: readonly { readonly name: string }[]
     onOpenChange: (open: boolean) => void
     onSubmit: (values: MockValues) => void
   }) => {
@@ -99,11 +119,13 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-tracked={String(props.initialValues?.tracked)}
         data-freq={props.initialValues?.recurrence?.freq}
         data-start={props.initialValues?.startAt}
+        data-repeat-on={String(props.showRepeatOn)}
+        data-templates={props.myTemplates?.map((template) => template.name).join()}
       >
         <button type="button" onClick={() => props.onSubmit(SERIES_SUBMIT)}>
           save-series
         </button>
-        <button type="button" onClick={() => props.onSubmit(ONE_OFF_SUBMIT)}>
+        <button type="button" onClick={() => props.onSubmit(oneOff)}>
           save-one-off
         </button>
         <button type="button" onClick={() => props.onOpenChange(false)}>
@@ -117,21 +139,24 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
   },
 }))
 
-describe('NewSeriesButton', () => {
+describe('NewEventButton', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mountCount = 0
+    forgetSentView()
+    oneOff = ONE_OFF_SUBMIT
+    createEventsMock.mockResolvedValue({ data: [] })
     createEventMock.mockResolvedValue({ data: { id: 'e' } })
     createSeriesMock.mockResolvedValue({ data: { id: 's' } })
   })
 
-  it("offers the habit inside the person's waking hours", async () => {
+  it("offers a start inside the person's waking hours", async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
     const user = userEvent.setup()
-    render(<NewSeriesButton dayWindows={Array(7).fill({ wake: 7, sleep: 23 })} />)
+    render(<NewEventButton dayWindows={Array(7).fill({ wake: 7, sleep: 23 })} />)
 
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'New event' }))
 
     expect(screen.getByRole('dialog')).toHaveAttribute(
       'data-start',
@@ -140,25 +165,101 @@ describe('NewSeriesButton', () => {
     vi.useRealTimers()
   })
 
-  it('opens a create dialog seeded as a weekly tracked habit', async () => {
+  it('opens the create form with no repeat and no tracking chosen', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton use24h defaultVisibility="friends" />)
+    render(<NewEventButton use24h defaultVisibility="friends" />)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'New event' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog).toHaveAttribute('data-mode', 'create')
     expect(dialog).toHaveAttribute('data-use24h', 'true')
     expect(dialog).toHaveAttribute('data-default-visibility', 'friends')
-    expect(dialog).toHaveAttribute('data-tracked', 'true')
-    expect(dialog).toHaveAttribute('data-freq', 'weekly')
+    expect(dialog).toHaveAttribute('data-tracked', 'undefined')
+    expect(dialog).not.toHaveAttribute('data-freq')
+  })
+
+  it('offers "Repeat on" and the person\'s own templates, as the calendar does', async () => {
+    const user = userEvent.setup()
+    const templates = [{ id: 't', name: 'Warm up' }] as unknown as React.ComponentProps<
+      typeof NewEventButton
+    >['myTemplates']
+    render(<NewEventButton myTemplates={templates} />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-repeat-on', 'true')
+    expect(dialog).toHaveAttribute('data-templates', 'Warm up')
+  })
+
+  it('makes one event per "Repeat on" day in one call', async () => {
+    oneOff = { ...AHEAD, repeatOn: [5] }
+    const user = userEvent.setup()
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(createEventsMock).toHaveBeenCalledOnce()
+    expect(createEventMock).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#87: what was just made is not left to vanish behind a filter.
+  describe('when the list is narrowed', () => {
+    async function save(view: Partial<EventsView>, button = 'save-one-off'): Promise<void> {
+      const user = userEvent.setup()
+      render(<NewEventButton view={{ ...DEFAULT_EVENTS_VIEW, ...view }} />)
+      await user.click(screen.getByRole('button', { name: 'New event' }))
+      await user.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    }
+
+    it('says a one-off is not in this view and shows it on request', async () => {
+      oneOff = AHEAD
+      await save({ type: 'repeating', sort: 'name' })
+
+      expect(toastSuccessMock).toHaveBeenCalledExactlyOnceWith(
+        'Added, but not shown in this view.',
+        { action: { label: 'Show it', onClick: expect.any(Function) } },
+      )
+      const [, options] = toastSuccessMock.mock.calls[0] as [
+        string,
+        { readonly action: { readonly onClick: () => void } },
+      ]
+      options.action.onClick()
+      expect(replaceMock).toHaveBeenCalledWith('/events?sort=name', { scroll: false })
+    })
+
+    it('opens Past for one that has already ended', async () => {
+      await save({})
+
+      const [, options] = toastSuccessMock.mock.calls[0] as [
+        string,
+        { readonly action: { readonly onClick: () => void } },
+      ]
+      options.action.onClick()
+      expect(replaceMock).toHaveBeenCalledWith('/events?past=1', { scroll: false })
+    })
+
+    it('says so for a series the One-off view leaves out', async () => {
+      await save({ type: 'one-off' }, 'save-series')
+
+      expect(toastSuccessMock).toHaveBeenCalledOnce()
+    })
+
+    it('says nothing when the view lists it', async () => {
+      oneOff = AHEAD
+      await save({ type: 'one-off', tracking: 'untracked', q: 'hik' })
+
+      expect(toastSuccessMock).not.toHaveBeenCalled()
+    })
   })
 
   it('threads shareDetailsByDefault to the create dialog (seeds the Shared toggles)', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton shareDetailsByDefault />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
       'true',
@@ -167,8 +268,8 @@ describe('NewSeriesButton', () => {
 
   it('carries the Shared flags into createSeries', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
     await waitFor(() =>
       expect(createSeriesMock).toHaveBeenCalledWith(
@@ -180,15 +281,15 @@ describe('NewSeriesButton', () => {
   // cybond-specs#5: the Remind me choice rides into either create action.
   it('carries the reminder lead time into createSeries and createEvent', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
     await waitFor(() =>
       expect(createSeriesMock).toHaveBeenCalledWith(
         expect.objectContaining({ remindMinutesBefore: 30 }),
       ),
     )
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-one-off' }))
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith(
@@ -197,10 +298,10 @@ describe('NewSeriesButton', () => {
     )
   })
 
-  it('creates a repeating habit through createSeries, then closes and refreshes', async () => {
+  it('creates a repeating series through createSeries, then closes and refreshes', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
 
     await waitFor(() =>
@@ -215,8 +316,8 @@ describe('NewSeriesButton', () => {
 
   it('creates a plain, untracked event when Repeat was turned off', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-one-off' }))
 
     await waitFor(() =>
@@ -230,11 +331,11 @@ describe('NewSeriesButton', () => {
   it('keeps the dialog open and toasts when the create fails', async () => {
     createSeriesMock.mockResolvedValueOnce({ error: 'Too many requests' })
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'save-series' }))
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not create habit'))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not create event'))
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
@@ -247,8 +348,8 @@ describe('NewSeriesButton', () => {
     async (button, mock) => {
       mock.mockRejectedValueOnce(new UnrecognizedActionError('Server Action not found'))
       const user = userEvent.setup()
-      render(<NewSeriesButton />)
-      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      render(<NewEventButton />)
+      await user.click(screen.getByRole('button', { name: 'New event' }))
       await user.click(screen.getByRole('button', { name: button }))
 
       await waitFor(() =>
@@ -274,8 +375,8 @@ describe('NewSeriesButton', () => {
         .mockRejectedValueOnce(new TypeError('Failed to fetch'))
         .mockResolvedValueOnce({ error: 'refused' })
       const user = userEvent.setup()
-      render(<NewSeriesButton />)
-      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      render(<NewEventButton />)
+      await user.click(screen.getByRole('button', { name: 'New event' }))
       await user.click(screen.getByRole('button', { name: 'save-series' }))
       await waitFor(() =>
         expect(toastErrorMock).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything()),
@@ -310,8 +411,8 @@ describe('NewSeriesButton', () => {
           }),
         )
       const user = userEvent.setup()
-      render(<NewSeriesButton />)
-      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      render(<NewEventButton />)
+      await user.click(screen.getByRole('button', { name: 'New event' }))
       await user.click(screen.getByRole('button', { name: 'save-one-off' }))
       await waitFor(() => expect(refreshMock).toHaveBeenCalledOnce())
 
@@ -332,8 +433,8 @@ describe('NewSeriesButton', () => {
       createEventMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
       createEventMock.mockResolvedValueOnce({ error: 'refused' })
       const user = userEvent.setup()
-      render(<NewSeriesButton />)
-      await user.click(screen.getByRole('button', { name: 'New habit' }))
+      render(<NewEventButton />)
+      await user.click(screen.getByRole('button', { name: 'New event' }))
       await user.click(screen.getByRole('button', { name: 'save-one-off' }))
       await waitFor(() => expect(toastErrorMock).toHaveBeenCalledOnce())
       for (const presses of [1, 2]) {
@@ -355,12 +456,12 @@ describe('NewSeriesButton', () => {
   it('says only that it was not created after refusals, with nothing about an earlier try', async () => {
     createEventMock.mockResolvedValue({ error: 'refused' })
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     for (const times of [1, 2]) {
       await user.click(screen.getByRole('button', { name: 'save-one-off' }))
       await waitFor(() => expect(toastErrorMock).toHaveBeenCalledTimes(times))
-      expect(toastErrorMock).toHaveBeenLastCalledWith('Could not create habit')
+      expect(toastErrorMock).toHaveBeenLastCalledWith('Could not create event')
     }
     await user.click(screen.getByRole('button', { name: 'save-series' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -368,19 +469,19 @@ describe('NewSeriesButton', () => {
 
   it('stays open on an onOpenChange(true) no-op', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'open-noop' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('remounts the dialog fresh on each open (no stale draft)', async () => {
     const user = userEvent.setup()
-    render(<NewSeriesButton />)
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    render(<NewEventButton />)
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     await user.click(screen.getByRole('button', { name: 'close' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'New event' }))
     expect(mountCount).toBe(2)
   })
 })

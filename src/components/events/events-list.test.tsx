@@ -556,6 +556,7 @@ describe('EventsList — empty', () => {
     render(<EventsList {...props({ groups: { upcoming: none, recurring: none, past: none } })} />)
     expect(screen.queryByRole('list')).toBeNull()
     expect(screen.getByText('No events yet')).toBeInTheDocument()
+    expect(screen.getByText('Add an event or ask Cy to plan your week.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Plan with Cy' })).toBeInTheDocument()
   })
 

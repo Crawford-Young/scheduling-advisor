@@ -146,3 +146,22 @@ export function hasActiveFilters(view: EventsView): boolean {
     view.tracking !== DEFAULT_EVENTS_VIEW.tracking
   )
 }
+
+/** What was just made, as far as the list's controls care. */
+export interface NewEntry {
+  readonly title: string
+  readonly repeats: boolean
+  readonly tracked: boolean
+  /** A one-off that has already ended: it is listed under Past. */
+  readonly over: boolean
+}
+
+/** Whether the list, as `view` shows it, leaves `entry` out or folded away in Past. */
+export function viewHides(view: EventsView, entry: NewEntry): boolean {
+  if (!entry.title.toLowerCase().includes(view.q.toLowerCase())) return true
+  if (view.tracking !== 'all' && (view.tracking === 'tracked') !== entry.tracked) return true
+  if (view.type === 'repeating') return !entry.repeats
+  if (view.type === 'one-off' && entry.repeats) return true
+  if (view.type === 'past') return !entry.over
+  return entry.over && !view.past
+}

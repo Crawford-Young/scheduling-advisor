@@ -398,7 +398,7 @@ export function EventsList({
             <EmptyPanel
               icon={CalendarRange}
               title="No events yet"
-              description="Add a habit or ask Cy to plan your week."
+              description="Add an event or ask Cy to plan your week."
               action={<OpenChatButton label="Plan with Cy" />}
             />
           )}

@@ -12,6 +12,7 @@ import {
   parseEventsView,
   type EventsView,
   showsPast,
+  viewHides,
 } from './events-view'
 
 const DEFAULTS: EventsView = {
@@ -220,5 +221,31 @@ describe('hasActiveFilters', () => {
 describe('EVENTS_GROUP_LIMIT', () => {
   it('bounds each group to a few hundred rows', () => {
     expect(EVENTS_GROUP_LIMIT).toBe(200)
+  })
+})
+
+describe('viewHides', () => {
+  const made = { title: 'Morning Swim', repeats: false, tracked: false, over: false }
+  const hides = (view: Partial<EventsView>, entry: Partial<typeof made> = {}): boolean =>
+    viewHides({ ...DEFAULT_EVENTS_VIEW, ...view }, { ...made, ...entry })
+
+  it.each<[string, Partial<EventsView>, Partial<typeof made>, boolean]>([
+    ['All lists what is ahead', {}, {}, false],
+    ['All keeps an ended one behind closed Past', {}, { over: true }, true],
+    ['an open Past shows the ended one', { past: true }, { over: true }, false],
+    ['Recurring leaves a one-off out', { type: 'repeating' }, {}, true],
+    ['Recurring lists a series', { type: 'repeating' }, { repeats: true }, false],
+    ['One-off lists a one-off', { type: 'one-off' }, {}, false],
+    ['One-off leaves a series out', { type: 'one-off' }, { repeats: true }, true],
+    ['One-off keeps an ended one behind closed Past', { type: 'one-off' }, { over: true }, true],
+    ['Past leaves what is ahead out', { type: 'past' }, {}, true],
+    ['Past lists an ended one', { type: 'past' }, { over: true }, false],
+    ['Tracked leaves an untracked one out', { tracking: 'tracked' }, {}, true],
+    ['Tracked lists a tracked one', { tracking: 'tracked' }, { tracked: true }, false],
+    ['Not tracked leaves a tracked one out', { tracking: 'untracked' }, { tracked: true }, true],
+    ['a search matches inside the title, in any case', { q: 'swim' }, {}, false],
+    ['a search the title does not match hides it', { q: 'run' }, {}, true],
+  ])('%s', (_name, view, entry, hidden) => {
+    expect(hides(view, entry)).toBe(hidden)
   })
 })

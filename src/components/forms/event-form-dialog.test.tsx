@@ -1855,7 +1855,7 @@ describe('habit tracking', () => {
     expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
   })
 
-  it('seeds tracking on with weekly recurrence and titles the dialog "New habit" when asked', async () => {
+  it('seeds tracking on with weekly recurrence and keeps the title "New event"', async () => {
     const onSubmit = vi.fn()
     render(
       <EventFormDialog
@@ -1867,13 +1867,12 @@ describe('habit tracking', () => {
             endAt: END_AT,
             tracked: true,
             recurrence: { freq: 'weekly', weekdays: [3] },
-            asNewHabit: true,
           },
         })}
       />,
     )
-    expect(screen.getByRole('heading', { name: 'New habit' })).toBeInTheDocument()
-    expect(screen.getByText('A repeating event with a weekly target.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'New event' })).toBeInTheDocument()
+    expect(screen.getByText('Create an event.')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
 

@@ -6,7 +6,6 @@ import {
   UNTIL_END_SECOND,
   editTimeFields,
   newEventSeed,
-  newHabitDefaults,
   repeatingTrackedSeed,
   nextFullHourRange,
   toEventCreateInput,
@@ -148,7 +147,7 @@ describe('repeatingTrackedSeed', () => {
   })
 })
 
-describe('newEventSeed and newHabitDefaults', () => {
+describe('newEventSeed', () => {
   afterEach(() => vi.useRealTimers())
 
   it('keeps the plain seed untracked and unrepeated, inside waking hours when given', () => {
@@ -163,15 +162,9 @@ describe('newEventSeed and newHabitDefaults', () => {
     })
     expect(newEventSeed().startAt).toBe(new Date(2026, 0, 8, 0).toISOString())
   })
-
-  it('marks the Events page seed alone', () => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date(2026, 0, 7, 9, 30))
-    expect(newHabitDefaults()).toEqual({ ...repeatingTrackedSeed(), asNewHabit: true })
-  })
 })
 
-// Habits are only offered inside waking hours; windows are in hours, Sunday first.
+// A repeating start is only offered inside waking hours; windows are in hours, Sunday first.
 describe('repeatingTrackedSeed with wake and sleep hours', () => {
   const week = (wake: number, sleep: number) => Array.from({ length: 7 }, () => ({ wake, sleep }))
 
