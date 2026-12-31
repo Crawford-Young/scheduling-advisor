@@ -302,6 +302,31 @@ describe('a range', () => {
       expect(shown.map((item) => item.title)).toEqual(titles)
     })
 
+    it('drops it, in a view of the later week alone, when the week before lost it since', async () => {
+      const { result, rerender } = await openAndSettle(LATER)
+      await pass(2 * MINUTE)
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query),
+      )
+      await act(() => result.current.range.refresh())
+      await pass(2_000)
+      // The later week stays as it is while the first one is loaded anew.
+      calls.getSchedule.mockImplementation(async (query) =>
+        query.from >= NEXT_WEEK ? bad('refused') : answerTo(query, false, []),
+      )
+      await rerender(TODAY)
+      await pass(2_000)
+      calls.getSchedule.mockImplementation(async (query) =>
+        isFirstWeek(query) ? bad('refused') : answerTo(query),
+      )
+
+      await rerender(LATER)
+      await pass(2_000)
+
+      expect(result.current.range.incomplete).toBe(true)
+      expect(ids(result.current)).toEqual(['mon'])
+    })
+
     it('still shows the kept copy when that is the fresher one', async () => {
       calls.getSchedule.mockImplementation(async (query) =>
         query.from >= NEXT_WEEK ? bad('refused') : answerTo(query, false, [sat('Old')]),

@@ -329,6 +329,23 @@ describe('a tap that is not for these data', () => {
   })
 })
 
+describe('an event that waits for the calendar', () => {
+  it.each([
+    ['a session', SWIM.id],
+    ['one that is still loading', 'unknown'],
+  ])('is dropped by a later tap on %s', async (_, eventId) => {
+    await keep([SWIM, DENTIST])
+    await open()
+    await tap(DENTIST.id)
+    expect(useEventToOpen.getState().event?.id).toBe(DENTIST.id)
+    getEvent.mockImplementation(() => new Promise(() => undefined))
+
+    await tap(eventId)
+
+    expect(useEventToOpen.getState().event).toBeNull()
+  })
+})
+
 describe('over a session that is open', () => {
   let alert: jest.SpyInstance<void, Parameters<typeof Alert.alert>>
   const answer = async (text: string): Promise<void> => {

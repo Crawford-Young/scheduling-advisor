@@ -10,7 +10,7 @@ import type { EventTime } from '@/pure/event-times'
 import { judgeMove, type Move } from '@/pure/move'
 import { refusalText } from '@/pure/refusal-text'
 import type { EventDetail, ScheduleEvent } from '@/pure/types'
-import { createKeptMove } from '@/storage/kept-move'
+import { createKeptMove, type SentMove } from '@/storage/kept-move'
 import { useChangeQuestions, type ChangeQuestions, type Stage } from './ChangeFlow'
 import type { DropEvent } from './useEventDrag'
 
@@ -20,10 +20,16 @@ const NEWS = 'There is something to read about the move of an event. Close this 
 
 /**
  * A request can still land after its answer was given up, so one look at the old time is not enough.
- * The phone gives up after 15 s and the server after 30, so after a full wait the
- * second look comes when it is over. After a quick failure the server may still have some seconds left.
+ * The server gives up 30 s after a request reaches it, and this long after the sending it is done.
  */
-const SECOND_LOOK_MS = 16_000
+const SERVER_DONE_MS = 31_000
+
+const sentNow = (move: SentMove): SentMove => ({ ...move, sentAtMs: Date.now() })
+
+/** How long until the server is done with the move, which was sent at some time before now. */
+function serverBusyMs({ sentAtMs = Date.now() }: SentMove): number {
+  return Math.min(Math.max(sentAtMs + SERVER_DONE_MS - Date.now(), 0), SERVER_DONE_MS)
+}
 
 type Told = Extract<Stage, { readonly name: 'told' }>
 
@@ -71,7 +77,7 @@ type Step =
   | { readonly name: 'told'; readonly stage: Told }
 
 interface Current {
-  readonly move: Move
+  readonly move: SentMove
   readonly step: Step
 }
 
@@ -85,12 +91,14 @@ export interface UnsureMove {
 interface LoadedEvents {
   readonly events: readonly ScheduleEvent[]
   readonly loadedAtMs: number | null
+  /** All of `events` was asked for at this time or later; null when some may be older. */
+  readonly freshSinceMs: number | null
 }
 
 export interface Moving {
   /** Until a move is over, no event can be moved, edited or deleted. */
   readonly isLocked: boolean
-  /** Why not, for the details of an event. */
+  /** Why not, for the details of an event; null also while what is kept is still read. */
   readonly trouble: string | null
   readonly onDrop: DropEvent
   /** The events, with the one that is being moved where it was dropped. */
@@ -104,7 +112,7 @@ export interface Moving {
 }
 
 /** `events`: those that are loaded for what is on show. */
-export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
+export function useMove({ events, loadedAtMs, freshSinceMs }: LoadedEvents): Moving {
   const { mode, store, timeZone } = useData()
   const writes = useEventWrites()
   // The demo starts afresh, and with it the event: there would be nothing true to say.
@@ -120,7 +128,11 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
   const isWorthAnother = useRef(false)
 
   const questions = useChangeQuestions({
-    beforeSend: async () => kept?.save(currentRef.current!.move),
+    beforeSend: async () => {
+      const move = sentNow(currentRef.current!.move)
+      go({ ...currentRef.current!, move })
+      await kept?.save(move)
+    },
     onSaved: over,
     onUnknown: () => void check(currentRef.current!.move, false),
   })
@@ -141,12 +153,15 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
     questions.ask(event, { startAt: time.startAt, endAt: time.endAt })
   }
 
-  async function check(move: Move, again: boolean, isSecond = false): Promise<void> {
+  async function check(move: SentMove, again: boolean, isSecond = false): Promise<void> {
     go({ move, step: { name: 'checking', again, waits: false } })
     isWorthAnother.current = false
+    const mayStillLand = serverBusyMs(move) > 0
     const now = await writes.loadAgain(move.event)
     // What is kept has it looked up when the calendar is back.
     if (!isShown.current) return
+    // Newer lists may have settled it meanwhile.
+    if (currentRef.current?.move !== move || currentRef.current.step.name !== 'checking') return
     if (now === null) {
       if (isWorthAnother.current) return check(move, true)
       return go({ move, step: { name: 'unsure' } })
@@ -154,7 +169,7 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
     const verdict = now === 'gone' ? now : judgeMove(move, now)
     if (verdict === 'saved') return over()
     const isAsBefore = verdict === 'not_saved'
-    if (isAsBefore && !isSecond) {
+    if (isAsBefore && !isSecond && mayStillLand) {
       return go({ move, step: { name: 'checking', again, waits: true } })
     }
     go({ move, step: { name: 'told', stage: toldOf(move, now, isAsBefore) } })
@@ -175,9 +190,10 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
     begin({ ...event, ...told.step.stage.event, startAt: event.startAt }, time)
   }
 
-  const start = useEffectEvent((move: Move | null): void => {
+  const start = useEffectEvent((move: SentMove | null): void => {
     if (move === null) over()
-    else void check(move, false)
+    // Without its time of sending it counts as sent just now.
+    else void check({ ...move, sentAtMs: move.sentAtMs ?? Date.now() }, false)
   })
   const unlock = useEffectEvent(() => go(null))
   useEffect(() => {
@@ -205,8 +221,10 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
   const lookTwice = useEffectEvent(() => void check(current!.move, isCheckedAgain, true))
   useEffect(() => {
     if (!isWaiting) return
-    const timer = setTimeout(() => lookTwice(), SECOND_LOOK_MS)
+    const timer = setTimeout(() => lookTwice(), serverBusyMs(current!.move))
     return () => clearTimeout(timer)
+    // Only the start of the wait sets the timer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isWaiting])
 
   const checkByItself = useEffectEvent(checkAgain)
@@ -221,6 +239,21 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
   }, [isNotKnown])
   // Newer events mean that the server answers. They may be without this one, if it was deleted.
   useEffect(() => checkByItself(), [loadedAtMs])
+
+  /** For when the event itself keeps failing to load: what newer lists show of it says enough. */
+  const settle = useEffectEvent((): void => {
+    if (step?.name !== 'unsure' && !isCheckedAgain) return
+    const { move } = current!
+    // A list asked for while the server could still write proves nothing.
+    const doneAtMs = move.sentAtMs! + SERVER_DONE_MS
+    const listed = events.find(({ id }) => id === move.event.id)
+    if (freshSinceMs === null || freshSinceMs < doneAtMs || listed === undefined) return
+    const verdict = judgeMove(move, listed)
+    if (verdict === 'saved') return over()
+    const now = { ...listed, description: null, plan: null }
+    go({ move, step: { name: 'told', stage: toldOf(move, now, verdict === 'not_saved') } })
+  })
+  useEffect(() => settle(), [events, freshSinceMs, step])
 
   /** It landed after all, later than the second look: what was told is not true any more. */
   const takeBack = useEffectEvent((): void => {
@@ -252,7 +285,8 @@ export function useMove({ events, loadedAtMs }: LoadedEvents): Moving {
 
   return {
     isLocked,
-    trouble: isLocked ? (hasSheet ? NEWS : BUSY) : null,
+    // Undefined: what the phone keeps is not read yet, so nothing is known to be moved.
+    trouble: current ? (hasSheet ? NEWS : BUSY) : null,
     onDrop: (event, time) => {
       if (currentRef.current === null) begin(event, time)
     },

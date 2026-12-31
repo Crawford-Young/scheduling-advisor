@@ -133,6 +133,8 @@ export function OpenedReminder(): ReactElement | null {
   useEffect(() => {
     const stop = getPhoneNotifications()?.onOpened((opened) => {
       if (opened.mode !== mode) return
+      // The last tap wins: one the calendar has not opened yet gives way.
+      setEventToOpen(null)
       setTap((last) => ({ eventId: opened.eventId, count: last.count + 1 }))
     })
     return () => {
