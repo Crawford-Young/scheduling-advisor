@@ -86,7 +86,7 @@ describe('getCyTemplates', () => {
         details: ['checklist: Pages (1 item)'],
       },
     ])
-    // The read takes no argument: it binds the session user itself.
+    // The read is bound to the person it was given.
     expect(getMyTemplatesFor).toHaveBeenCalledWith('owner')
   })
 

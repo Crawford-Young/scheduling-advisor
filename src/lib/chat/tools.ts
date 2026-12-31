@@ -417,12 +417,12 @@ export function buildChatTools(
       },
     }),
     getGoals: tool({
-      // No input: the query binds the session user, so there is no id to pass.
+      // No input: the query is bound to the turn's own person.
       ...CHAT_TOOL_DEFINITIONS.getGoals,
       execute: () => getCyGoals(userId, timeZone),
     }),
     getTemplates: tool({
-      // No input: the read binds the session user, so there is no id to pass.
+      // No input: the read is bound to the turn's own person.
       ...CHAT_TOOL_DEFINITIONS.getTemplates,
       execute: async () => {
         const templates = await getCyTemplates(userId)
@@ -431,7 +431,7 @@ export function buildChatTools(
       },
     }),
     getGear: tool({
-      // No input and no read: the route read the session user's list already.
+      // No input and no read: the turn read its person's list already.
       ...CHAT_TOOL_DEFINITIONS.getGear,
       execute: async () => ({ gear: turn.gear ?? null, note: GEAR_RESULT_NOTE }),
     }),
