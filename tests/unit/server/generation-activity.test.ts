@@ -32,6 +32,8 @@ const DAILY = {
   timeZone: 'UTC',
   until: null,
   generatedThrough: null,
+  importFrom: null,
+  importSkips: null,
   dayVariants: [],
   slots: [],
   createdAt: new Date('2026-01-01T00:00:00.000Z'),

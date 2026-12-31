@@ -2685,7 +2685,9 @@ describe("Google's private flag holds a master's hand-loosened rows", () => {
 
     it('the person made public becomes private when Google marks the master private', () => {
       const p = adopt(open, 'private')
-      expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId: p.seriesInserts[0]!.id }])
+      expect(p.adoptions).toEqual([
+        { eventId: 'i1', seriesId: p.seriesInserts[0]!.id, importDay: '2027-02-01' },
+      ])
       expect(p.eventUpdates).toEqual([privately])
     })
 
@@ -2788,7 +2790,7 @@ describe('planSync: kind changes', () => {
     )
     const seriesId = p.seriesInserts[0]!.id
     expect(p.eventDeletes).toEqual([])
-    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId, importDay: '2027-02-01' }])
     // A delta never says the row's text is the master's: it stays an override.
     expect(p.linkDeletes).toEqual([])
     expect(linkOf(p, 'gym0001_x')).toMatchObject({ kind: 'override', eventId: 'i1' })
@@ -5648,7 +5650,7 @@ describe('planSync: RDATE occurrences (#756)', () => {
       // Only Nov 6 is new; Nov 4's original slot is held by its moved row.
       expect(startsOf(p)).toEqual([nov(6, 14).getTime()])
       expect(p.adoptions).toEqual(
-        ['i2', 'i3', 'i4', 'i5'].map((eventId) => ({ eventId, seriesId })),
+        [2, 3, 4, 5].map((day) => ({ eventId: `i${day}`, seriesId, importDay: `2026-11-0${day}` })),
       )
       for (const [at, eventId] of [
         [nov(2, 14), 'i2'],
@@ -5794,7 +5796,10 @@ describe('planSync: RDATE occurrences (#756)', () => {
       const seriesId = linkOf(p, 'weekend0001')!.seriesId!
       expect(p.eventDeletes).toEqual([])
       expect(p.eventUpdates).toEqual([])
-      expect(p.adoptions).toEqual(['ex', 'i2'].map((eventId) => ({ eventId, seriesId })))
+      expect(p.adoptions).toEqual([
+        { eventId: 'ex', seriesId, importDay: '2026-11-07' },
+        { eventId: 'i2', seriesId, importDay: '2026-11-02' },
+      ])
       expect(p.linkDeletes).toEqual([])
       for (const [at, eventId] of [
         [saturday, 'ex'],
@@ -5970,9 +5975,17 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     expect(p.seriesInserts).toHaveLength(1)
     expect(linkOf(p, 'twice0001')).toMatchObject({ kind: 'series', seriesId })
     expect(p.adoptions).toEqual(
-      ['e_plain', 'e_past', 'e_done', 'e_fixed', 'e_moved', 'e_edit'].map((eventId) => ({
+      [
+        ['e_plain', '2027-01-07'],
+        ['e_past', '2026-12-29'],
+        ['e_done', '2026-12-31'],
+        ['e_fixed', '2027-01-12'],
+        ['e_moved', '2027-01-14'],
+        ['e_edit', '2027-01-21'],
+      ].map(([eventId, importDay]) => ({
         eventId,
         seriesId,
+        importDay,
       })),
     )
     expect(p.eventInserts).toEqual([])
@@ -6347,9 +6360,17 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(p.adoptions).toHaveLength(6)
       expect(p.adoptions).toEqual(
         expect.arrayContaining(
-          ['e_plain', 'e_past', 'e_done', 'e_fixed', 'e_moved', 'e_edit'].map((eventId) => ({
+          [
+            ['e_plain', '2027-01-07'],
+            ['e_past', '2026-12-29'],
+            ['e_done', '2026-12-31'],
+            ['e_fixed', '2027-01-12'],
+            ['e_moved', '2027-01-14'],
+            ['e_edit', '2027-01-21'],
+          ].map(([eventId, importDay]) => ({
             eventId,
             seriesId,
+            importDay,
           })),
         ),
       )
@@ -6614,7 +6635,7 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
     )
     const seriesId = p.seriesInserts[0]!.id
     expect(p.seriesInserts[0]).toMatchObject({ title: 'Gym (renamed)' })
-    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId, importDay: '2027-02-01' }])
     expect(p.linkDeletes).toEqual([INSTANCE])
     expect(p.eventUpdates).toEqual([
       {
@@ -6705,7 +6726,7 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
       const p = planSync(state({ firstSync: false, items: [ENDED], links, events }))
       const seriesId = p.seriesInserts[0]!.id
       expect(linkOf(p, 'ended1')).toMatchObject({ kind: 'series', seriesId })
-      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId, importDay: '2026-05-25' }])
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
       expect(p.eventDeletes).toEqual([])
     })
@@ -6734,7 +6755,7 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
         state({ firstSync: false, items: [ENDED], links: stored, events: withUpcoming }),
       )
       const seriesId = p.seriesInserts[0]!.id
-      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId, importDay: '2026-05-25' }])
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
       expect(p.eventDeletes).toEqual(['e-new'])
       expect(linkOf(p, IN_WINDOW)).toMatchObject({ state: 'suppressed', eventId: null })

@@ -35,6 +35,7 @@ import {
   type ImportDisconnectMode,
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { restoreDeletedDays } from '@/server/generation'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
@@ -520,19 +521,33 @@ export async function disconnectImport(
 }
 
 /**
- * Restore for one calendar: clears its deletes (the `suppressed` links marked
- * `deleted`, whose rows the person or Google's delete removed, and the held
- * non-fallback links with no target the sync has not marked yet), resets its
- * fallback masters' `expanded_through` and etag (`RESTORED_ETAG`) and clears
- * its token, so the next run is a full list that imports those items again. A
- * first-sync match, or a suppression of no known kind, stays (#406): a row the
- * import does not own stands for it, so clearing it would import a second
- * copy. It also frees the lease: an in-flight sync's guard then matches no row
- * and its batch rolls back (lost-lease), never storing its token over
- * Restore's.
+ * Restore for one calendar. First the deleted days of its series come back
+ * (`restoreDeletedDays`, cybond-specs#90). Then it clears its deletes (the
+ * `suppressed` links marked `deleted`, whose rows the person or Google's
+ * delete removed, and the held non-fallback links with no target the sync has
+ * not marked yet), resets its fallback masters' `expanded_through` and etag
+ * (`RESTORED_ETAG`) and clears its token, so the next run is a full list that
+ * imports those items again. A first-sync match, or a suppression of no known
+ * kind, stays (#406): a row the import does not own stands for it, so clearing
+ * it would import a second copy. It also frees the lease: an in-flight sync's
+ * guard then matches no row and its batch rolls back (lost-lease), never
+ * storing its token over Restore's.
  */
 export async function restoreImport(userId: string, calendarId: string, now: Date): Promise<void> {
   const own = and(userLinks(userId), eq(googleEventLinks.calendarId, calendarId))
+  // Before the links go: a day Google itself moved or cancelled is still known
+  // from them, so no session is made that the next run would make as well.
+  const named = await db
+    .select({ seriesId: googleEventLinks.seriesId, state: googleEventLinks.state })
+    .from(googleEventLinks)
+    .where(and(own, eq(googleEventLinks.kind, 'series'), isNotNull(googleEventLinks.seriesId)))
+  const idsOf = (links: typeof named) => new Set(links.map(({ seriesId }) => seriesId!))
+  await restoreDeletedDays(
+    userId,
+    idsOf(named),
+    idsOf(named.filter(({ state }) => state === 'active')),
+    now,
+  )
   await db.batch([
     lockPerson(userId),
     db

@@ -42,6 +42,9 @@ vi.mock('@/db', async () => {
 const read = vi.hoisted(() => ({ listGoogleCalendars: vi.fn() }))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
+const restoreDeletedDays = vi.hoisted(() => vi.fn())
+vi.mock('@/server/generation', () => ({ restoreDeletedDays }))
+
 import { DESELECTED_ETAG } from '@/lib/google-import'
 import {
   disconnectImport,
@@ -230,8 +233,30 @@ describe('disconnectImport', () => {
 })
 
 describe('restoreImport', () => {
+  it('first brings back the deleted days of its series, made anew only where the link lives', async () => {
+    proxy.rows.push([
+      ['series-a', 'active'],
+      ['series-b', 'detached'],
+      ['series-b', 'suppressed'],
+    ])
+    let before = -1
+    restoreDeletedDays.mockImplementationOnce(() => (before = proxy.calls.length))
+    await restoreImport(USER, CAL, NOW)
+    expect(proxy.calls[0]!.params).toEqual([USER, CAL, 'series'])
+    // Before the links go, which name the days Google itself moved.
+    expect(proxy.calls[before]!.sql).toBe(BATCH)
+    expect(restoreDeletedDays).toHaveBeenCalledExactlyOnceWith(
+      USER,
+      new Set(['series-a', 'series-b']),
+      new Set(['series-a']),
+      NOW,
+    )
+  })
+
   it("clears one calendar's deleted suppressions and target-less links, its token and fallback expansion", async () => {
     await restoreImport(USER, CAL, NOW)
+    // The read of the series' links, held by the test above.
+    proxy.calls.shift()
     const [clear, reset, token, ...rest] = batchStatements()
     expect(rest).toEqual([])
     // Only what the person deleted comes back: a first-sync match, or a

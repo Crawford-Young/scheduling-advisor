@@ -22,6 +22,13 @@ import {
   type MappedGoogleSeries,
   type RruleUnsupportedReason,
 } from '@/lib/google-rrule'
+import {
+  changedZoneSkips,
+  googleDay,
+  importKey,
+  importSkip,
+  type ImportStamp,
+} from '@/lib/import-origin'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -87,6 +94,8 @@ type SeriesFields = Pick<
 >
 type EventInsert = (typeof events)['$inferInsert']
 
+/** The zone a series with none is read in. */
+const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 86_400_000
 const MS_PER_WEEK = 7 * MS_PER_DAY
@@ -429,6 +438,8 @@ export interface SeriesGeneration {
 export interface Adoption {
   readonly eventId: string
   readonly seriesId: string
+  /** Its Google day in the series' zone, which can differ from the calendar's. */
+  readonly importDay: string
 }
 
 /** A row this run rewrites from Google. */
@@ -452,6 +463,11 @@ export interface SyncPlan {
    * occurrences named by no check-in are deleted (#771); the rest stay.
    */
   readonly seriesClears: string[]
+  /**
+   * The rebuilt series Google gave another zone: the sessions that stay lose
+   * their Google day, which the old zone gave them.
+   */
+  readonly rezoned: string[]
   /**
    * Series this run ends (`endSeries`): their upcoming, pending, unfixed,
    * unlinked occurrences are deleted, since nothing of an ended series stands
@@ -1549,6 +1565,7 @@ export function planSync(input: SyncState): SyncPlan {
     seriesInserts: [],
     seriesUpdates: [],
     seriesClears: [],
+    rezoned: [],
     seriesEnds: [],
     eventDeletes: [],
     eventInserts: [],
@@ -1765,8 +1782,48 @@ export function planSync(input: SyncState): SyncPlan {
     }
   }
 
+  /** The zone a series' Google days are read in, as this run leaves it; UTC when it has none. */
+  const zoneOf = (seriesId: string): string | null => {
+    const stored = state.series.get(seriesId)
+    const planned =
+      plan.seriesInserts.find((row) => row.id === seriesId) ??
+      plan.seriesUpdates.find((update) => update.id === seriesId)?.fields
+    return planned?.timeZone ?? stored?.timeZone ?? null
+  }
+
+  /** The marks of the row of `googleEventId` at Google's own `original` start. */
+  const stampOf = (googleEventId: string, original: Date, zone: string | null): ImportStamp => ({
+    importKeys: [importKey(googleEventId)],
+    importDay: googleDay(original, zone),
+  })
+
+  /**
+   * The days the person deleted of `masterId`'s Google series, in `zone`: those
+   * of every part of it this calendar's links still name a series for. A part
+   * Google makes by "this and following" takes them over.
+   */
+  const deletedDays = (masterId: string, zone: string | null): string[] => {
+    const days = new Set<string>()
+    for (const link of state.links.values()) {
+      if (link.seriesId === null || link.kind !== 'series') continue
+      if (importKey(link.googleEventId) !== importKey(masterId)) continue
+      const series = state.series.get(link.seriesId)
+      for (const skip of (series && changedZoneSkips(series, zone)) ?? []) days.add(skip)
+    }
+    return [...days]
+  }
+
+  /** Whether the person deleted the day of `masterId`'s occurrence at `original`. */
+  const isDeletedDay = (masterId: string, original: Date | null, zone: string | null): boolean =>
+    original !== null &&
+    deletedDays(masterId, zone).includes(importSkip(googleDay(original, zone), importKey(masterId)))
+
   /** Inserts a pending Cybond row for an imported item; its id. */
-  const insertEvent = (fields: EventFields, seriesId: string | null): string => {
+  const insertEvent = (
+    fields: EventFields,
+    seriesId: string | null,
+    stamp: ImportStamp,
+  ): string => {
     const id = state.newId()
     plan.eventInserts.push({
       id,
@@ -1785,6 +1842,7 @@ export function planSync(input: SyncState): SyncPlan {
       weeklyTarget: null,
       createdAt: now,
       updatedAt: now,
+      ...stamp,
     })
     counts.created++
     return id
@@ -1797,7 +1855,13 @@ export function planSync(input: SyncState): SyncPlan {
     extra: Partial<LinkWrite> = {},
     seriesId: string | null = null,
   ): void => {
-    const id = insertEvent(fields, seriesId)
+    const original = extra.originalStartAt ?? fields.startAt!
+    const zone = seriesId === null ? timeZone : zoneOf(seriesId)
+    const id = insertEvent(
+      fields,
+      seriesId,
+      stampOf(extra.recurringEventId ?? item.id, original, zone),
+    )
     if (kind === 'instance') counts.fallbackEvents++
     write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
   }
@@ -1982,6 +2046,7 @@ export function planSync(input: SyncState): SyncPlan {
 
   const createSeries = (item: Item, mapped: MappedGoogleSeries, fallback?: LinkRow): void => {
     const id = state.newId()
+    const deleted = deletedDays(item.id, mapped.timeZone)
     const row: PlannedSeries = {
       id,
       userId: state.userId,
@@ -2000,8 +2065,8 @@ export function planSync(input: SyncState): SyncPlan {
       mergedIntoId: null,
       slots: [],
       wasImported: true,
-      importFrom: null,
-      importSkips: null,
+      importFrom: [{ key: importKey(item.id) }],
+      importSkips: deleted.length > 0 ? deleted : null,
       ...seriesFields(item, mapped),
     }
     if (fallback) adoptRows(item, mapped, row, fallback.etag !== item.etag)
@@ -2097,7 +2162,8 @@ export function planSync(input: SyncState): SyncPlan {
         continue
       }
       hold(at)
-      plan.adoptions.push({ eventId: row.id, seriesId: series.id })
+      const importDay = googleDay(at, series.timeZone)
+      plan.adoptions.push({ eventId: row.id, seriesId: series.id, importDay })
       // Unlisted in a full list, a row on its slot the person left is Google's
       // unmodified instance: when the master changed, its end is the new one.
       const sameEnd = row.endAt?.getTime() === end.getTime()
@@ -2156,8 +2222,19 @@ export function planSync(input: SyncState): SyncPlan {
       const id = instanceIdOf(item.id, at)
       const prior = current(id)
       if (!prior) {
-        const eventId = insertEvent(rdateFields(item, mapped, at), seriesId)
         const extra = { recurringEventId: item.id, originalStartAt: at }
+        if (isDeletedDay(item.id, at, mapped.timeZone)) {
+          write(
+            fresh(id, 'override', RDATE_ETAG, {
+              ...extra,
+              ...DELETED,
+              icalUid: item.iCalUID ?? null,
+            }),
+          )
+          continue
+        }
+        const stamp = stampOf(item.id, at, mapped.timeZone)
+        const eventId = insertEvent(rdateFields(item, mapped, at), seriesId, stamp)
         write(
           fresh(id, 'override', RDATE_ETAG, { ...extra, eventId, icalUid: item.iCalUID ?? null }),
         )
@@ -2197,13 +2274,20 @@ export function planSync(input: SyncState): SyncPlan {
       write(linkWrite(link, current ? { state: 'detached' } : DELETED, item.etag))
       return
     }
-    const fields = { ...seriesFields(item, mapped), ...googlePrivacy(item) }
+    const importSkips = changedZoneSkips(current, mapped.timeZone)
+    const rezoned = (current.timeZone ?? DEFAULT_SERIES_TIME_ZONE) !== mapped.timeZone
+    const fields = {
+      ...seriesFields(item, mapped),
+      ...googlePrivacy(item),
+      ...(rezoned && { importSkips }),
+    }
     const exdates = mapped.exdates.map((d) => d.toISOString())
     const donated = merge.donated.has(link.googleEventId)
     const rewritten = !donated || !importedAs(current, fields, link.exdates, exdates)
     if (rewritten) {
       rewrittenSeries.add(current.id)
       clearSeries(current.id)
+      if (rezoned) plan.rezoned.push(current.id)
       plan.seriesUpdates.push({ id: current.id, fields })
       counts.updated++
     }
@@ -2400,6 +2484,12 @@ export function planSync(input: SyncState): SyncPlan {
       write(fresh(item.id, 'override', item.etag, { ...base, ...MATCH }))
       return
     }
+    // The person deleted that day: wherever Google moves its occurrence, it stays
+    // deleted, and Restore brings it back (cybond-specs#90).
+    if (!atSlot && isDeletedDay(masterId, original, zoneOf(seriesId))) {
+      write(fresh(item.id, 'override', item.etag, { ...base, ...DELETED }))
+      return
+    }
     createEvent(item, fields, 'override', base, seriesId)
     clearSlot(seriesId, fields.startAt!)
   }
@@ -2425,6 +2515,11 @@ export function planSync(input: SyncState): SyncPlan {
     // Matched as a one-off is (#415): the person's own event stands for it.
     if (state.firstSync && state.matches.has(matchKey(fields.title, fields.startAt!))) {
       write(fresh(item.id, 'instance', item.etag, { ...base, ...MATCH }))
+      return
+    }
+    // Deleted while its master still was a series here (cybond-specs#90).
+    if (isDeletedDay(masterId, original, timeZone)) {
+      write(fresh(item.id, 'instance', item.etag, { ...base, ...DELETED }))
       return
     }
     createEvent(item, fields, 'instance', base)

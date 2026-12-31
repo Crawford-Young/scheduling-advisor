@@ -60,6 +60,8 @@ function seriesRow(overrides: Record<string, unknown>): never {
     timeZone: null,
     until: null,
     generatedThrough: null,
+    importFrom: null,
+    importSkips: null,
     slots: [],
     dayVariants: [],
     createdAt: new Date('2026-01-01T00:00:00.000Z'),

@@ -490,6 +490,13 @@ function variantsUnshared(
 // details list included.
 const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
 
+/**
+ * Text of an imported series written into its sessions: each stays known as
+ * imported, one that had no mark yet too (cybond-specs#90).
+ */
+const importMark = (series: Pick<SeriesRow, 'importFrom'>): PgUpdateSetSource<typeof events> =>
+  series.importFrom ? { importKeys: sql`coalesce(${events.importKeys}, '{}')` } : {}
+
 /** The edited row's time, and the weekdays it gives its own title up on. */
 interface EditedTime {
   readonly slot: number
@@ -914,6 +921,7 @@ export async function updateSeriesOccurrencesFor(
       descriptionVisible: eventSeries.descriptionVisible,
       details: eventSeries.details,
       mergedIntoId: eventSeries.mergedIntoId,
+      importFrom: eventSeries.importFrom,
       ...seriesSessions(seriesId, userId),
       title: eventSeries.title,
       ...(startAt === undefined
@@ -1274,6 +1282,7 @@ export async function updateSeriesOccurrencesFor(
     ),
     ...time,
     ...rearm,
+    ...importMark(series),
     updatedAt: now,
   }
   // What the save opens leaves the other sessions set by hand as they are.
@@ -1649,7 +1658,7 @@ export async function updateSeriesDayFor(userId: string, input: unknown): Promis
         ...titles.before,
         db
           .update(events)
-          .set({ ...fill, updatedAt: now })
+          .set({ ...fill, ...importMark(series), updatedAt: now })
           .where(targets)
           .returning({ id: events.id }),
         ...titles.after,

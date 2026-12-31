@@ -12,6 +12,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import { dropMarks } from '@/lib/edited-marks'
+import { importStamp, isSkippedDay } from '@/lib/import-origin'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails, storedBlockShares } from '@/lib/schemas/detail-blocks'
 import { mergeRoots } from '@/lib/series-merge'
@@ -22,7 +23,11 @@ import {
   importedSkipSlots,
   keptInstanceStarts,
 } from '@/server/google-import/skip-slots'
-import { writeGuardedGenerations, type GuardedWrite } from '@/server/guarded-generation'
+import {
+  writeRestored,
+  writeGuardedGenerations,
+  type GuardedWrite,
+} from '@/server/guarded-generation'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 import {
   countedSessions,
@@ -40,6 +45,7 @@ import {
   onStoredSlot,
   plansDayOf,
   resolveGenerationWindow,
+  ruleEditWindow,
   skippedDays,
   type GenerationWindow,
   type KeptSlotStart,
@@ -80,6 +86,8 @@ interface WindowRow {
   readonly checkedIn: unknown
   readonly seriesId: string | null
   readonly seriesSlot: number
+  /** The Google day it stands for (cybond-specs#90); null when not known. */
+  readonly importDay: string | null
   /** Where it began before a person first moved it; null when nobody did. */
   readonly movedFromAt?: Date | null
   readonly visibility: SharedParts['visibility']
@@ -94,7 +102,7 @@ interface StartedRows {
   readonly dayStart: Date
   readonly rows: readonly StartedRow[]
 }
-type StartedRow = Omit<WindowRow, 'status' | 'checkedIn' | keyof SharedParts>
+type StartedRow = Omit<WindowRow, 'status' | 'checkedIn' | 'importDay' | keyof SharedParts>
 
 /** The columns a window row is read with. */
 function windowColumns() {
@@ -115,6 +123,7 @@ function windowColumns() {
     seriesId: events.seriesId,
     seriesSlot: events.seriesSlot,
     movedFromAt: events.movedFromAt,
+    importDay: events.importDay,
   }
 }
 
@@ -570,6 +579,16 @@ function planFromRows(
     if (options.skipStartAtMs?.has(startAtMs) !== true) existingStartAtMs.delete(startAtMs)
   }
   for (const startAtMs of blockedStarts) existingStartAtMs.add(startAtMs)
+  // An imported day the person deleted stays empty, whoever plans it. Never one a
+  // session of it still stands on: that session keeps its place.
+  const standing = existingRows.filter((row) => row.seriesId === series.id)
+  const leftOut = (startAt: Date): boolean =>
+    isSkippedDay(series, startAt) &&
+    !standing.some(
+      (row) =>
+        row.startAt?.getTime() === startAt.getTime() ||
+        row.importDay === importStamp(series, startAt).importDay,
+    )
   const seedsIn = (
     within: GenerationWindow,
     generatedThrough: Date | null,
@@ -585,7 +604,7 @@ function planFromRows(
       skipLocalDays: options.skipLocalDays,
       onlyWeekday: options.onlyWeekday,
       onlySlots,
-    })
+    }).filter(({ startAt }) => !leftOut(startAt))
   const upcoming = seedsIn(window, series.generatedThrough)
   const begun =
     started === undefined ? [] : seedsIn({ from: started.dayStart, to: window.from }, null)
@@ -645,6 +664,8 @@ function planFromRows(
     sharingByHand: false,
     // `heldBeside` says where a moved session stands.
     madeBesideMoved: false,
+    // Null included: an insert reads its columns off the first row.
+    ...importStamp(series, seed.startAt),
   }))
   const held = applyChoices({
     rule: series,
@@ -709,6 +730,113 @@ function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
   )
 }
 
+interface PlanningReads {
+  readonly options: GenerationOptions
+  readonly stored: readonly WindowRow[]
+  readonly shared: readonly SharedSession[]
+}
+
+/**
+ * What each of `series`, all of `userId`'s, is planned from in `window` with no
+ * rebuild: its stored rows, the slots Google does not hold and its sharing
+ * choices. One read of each kind for all of them.
+ */
+async function planningReads(
+  userId: string,
+  series: readonly SeriesRow[],
+  window: GenerationWindow,
+  now: Date,
+): Promise<(one: SeriesRow) => PlanningReads> {
+  const fixedRows = importedFixedRows(userId)
+  const [windowRows, skipSlots, kept, spans, choices] = await Promise.all([
+    seriesWindowRows(userId, window, mergeRoots(series)),
+    importedSkipSlots(userId, fixedRows),
+    keptInstanceStarts(userId),
+    importedAllDaySpans(fixedRows),
+    sharingChoicesOf(userId, series, now),
+  ])
+  const shared = await storedSessionsOf(
+    userId,
+    series.filter(({ id }) => choices.has(id)),
+    now,
+  )
+  return (one) => {
+    const slots = skipSlots.get(one.id)
+    const keptStarts = kept.get(one.id)
+    const sharingChoices = choices.get(one.id) ?? []
+    return {
+      options: {
+        sharingChoices,
+        skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
+        skipLocalDays: skippedDays(one.timeZone, slots),
+        keptAllDaySpans: spans.get(one.id),
+      },
+      stored: windowRows.get(one.id) ?? [],
+      shared: countedSessions(one, sharingChoices, shared.get(one.id) ?? []),
+    }
+  }
+}
+
+/** How often Restore plans a series again that changed under it. */
+const RESTORE_TRIES = 3
+/** A window is exclusive at its end; the mark is inclusive. */
+const INCLUSIVE_END_MS = 1
+
+/**
+ * Restore's own part (cybond-specs#90): empties the list of deleted imported
+ * days of `userId`'s series `ids`, and makes the missing sessions of those days
+ * on the ones in `standing`, up to the series' mark: the sweep makes the later
+ * ones once the list is empty. It plans as the sweep does, and holds the days a
+ * rebuild holds too: a Fixed session's, and today's once a session of it began.
+ * A series that changed in between is planned again. Throws when one keeps
+ * changing: its list then stays, and Restore can run again.
+ */
+export async function restoreDeletedDays(
+  userId: string,
+  ids: ReadonlySet<string>,
+  standing: ReadonlySet<string>,
+  now: Date,
+): Promise<void> {
+  const left = new Set(ids)
+  for (let tries = 0; tries < RESTORE_TRIES; tries++) {
+    const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+    const listed = rows.filter(({ id, importSkips }) => left.has(id) && importSkips !== null)
+    if (listed.length === 0) return
+    const marks = listed.map(({ generatedThrough }) => Number(generatedThrough))
+    const reach = { from: now, to: new Date(Math.max(...marks) + INCLUSIVE_END_MS) }
+    const readOf = await planningReads(userId, rows, reach, now)
+    for (const series of listed) {
+      const { generatedThrough } = series
+      const made = standing.has(series.id) ? await deletedRows(series, readOf(series), now) : []
+      const plan = { rows: made, generatedThrough }
+      if (await writeRestored({ series, plan })) left.delete(series.id)
+    }
+    if (listed.every(({ id }) => !left.has(id))) return
+  }
+  throw new Error('A series kept changing while its deleted days were restored')
+}
+
+/** The sessions `series` has no more on the days in its list, from `now` to its mark. */
+async function deletedRows(
+  series: SeriesRow,
+  { options, stored, shared }: PlanningReads,
+  now: Date,
+): Promise<EventInsert[]> {
+  const window = {
+    from: ruleEditWindow(now, series).from,
+    to: new Date(Number(series.generatedThrough) + INCLUSIVE_END_MS),
+  }
+  const { rows } = planFromRows(
+    { ...series, importSkips: null, generatedThrough: null },
+    window,
+    { ...options, skipFixedDays: true, skipStartedDay: true },
+    stored,
+    await readStartedRows(series, window),
+    shared,
+  )
+  return rows.filter(({ startAt }) => isSkippedDay(series, startAt!))
+}
+
 /**
  * Bulk sliding-window sweep: regenerates every one of `userId`'s series.
  * `userId` is passed explicitly (no auth here) — this module is import-only,
@@ -755,39 +883,12 @@ export async function generateEvents(
   const now = new Date()
   const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
-  const fixedRows = importedFixedRows(userId)
-  const [windowRows, skipSlots, kept, spans, choices] = await Promise.all([
-    seriesWindowRows(userId, window, mergeRoots(rows)),
-    importedSkipSlots(userId, fixedRows),
-    keptInstanceStarts(userId),
-    importedAllDaySpans(fixedRows),
-    sharingChoicesOf(userId, rows, now),
-  ])
-  const shared = await storedSessionsOf(
-    userId,
-    rows.filter(({ id }) => choices.has(id)),
-    now,
-  )
+  const readOf = await planningReads(userId, rows, window, now)
 
   const writes: GuardedWrite[] = []
   for (const series of rows) {
-    const slots = skipSlots.get(series.id)
-    const keptStarts = kept.get(series.id)
-    const sharingChoices = choices.get(series.id) ?? []
-    const options: GenerationOptions = {
-      sharingChoices,
-      skipStartAtMs: keptStarts ? new Set([...(slots ?? []), ...keptStarts]) : slots,
-      skipLocalDays: skippedDays(series.timeZone, slots),
-      keptAllDaySpans: spans.get(series.id),
-    }
-    const plan = planFromRows(
-      series,
-      window,
-      options,
-      windowRows.get(series.id) ?? [],
-      undefined,
-      countedSessions(series, sharingChoices, shared.get(series.id) ?? []),
-    )
+    const { options, stored, shared } = readOf(series)
+    const plan = planFromRows(series, window, options, stored, undefined, shared)
     if (changesNothing(series, plan)) continue
     writes.push({ series, plan })
   }
