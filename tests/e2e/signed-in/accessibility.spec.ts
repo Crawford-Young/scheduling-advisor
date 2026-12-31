@@ -185,6 +185,23 @@ for (const theme of THEMES) {
       timeout: SETTLE_TIMEOUT_MS,
     })
   })
+
+  test(`the open Add form has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/calendar')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'New event' })
+    await dialog.getByRole('combobox', { name: 'Repeat' }).click()
+    await page.getByRole('option', { name: 'Weekly' }).click()
+    await expect(dialog.getByRole('switch', { name: 'Track this series' })).toBeChecked()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
 }
 
 // The weekday pills stay 32px circles; a centred 40px ::after takes the

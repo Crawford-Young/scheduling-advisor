@@ -618,12 +618,6 @@ test.describe('at 375px', () => {
 
     await add.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
-    await page.keyboard.press('ArrowDown')
-    await expect(page.getByRole('menuitem', { name: 'Habit' })).toBeFocused()
-    await page.keyboard.press('ArrowUp')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
-    await page.keyboard.press('Enter')
 
     await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
   })
@@ -633,8 +627,6 @@ test.describe('at 375px', () => {
     await openView(page, '3day')
     const add = page.getByRole('button', { name: 'Add', exact: true })
     await add.focus()
-    await page.keyboard.press('Enter')
-    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
     await page.keyboard.press('Enter')
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await expect(dialog).toBeVisible()

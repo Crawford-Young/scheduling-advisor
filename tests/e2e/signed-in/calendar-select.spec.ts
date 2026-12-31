@@ -279,7 +279,6 @@ test.describe('at 1280px', () => {
     await openCalendar(page, 'week', await sundayOf(FIRST_FREE_WEEK + WEEKS.trackingDefaults))
 
     await page.getByRole('button', { name: 'Add', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await expect(dialog.getByRole('combobox', { name: 'Repeat' })).toHaveText('Does not repeat')
     await expect(dialog.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
@@ -287,7 +286,7 @@ test.describe('at 1280px', () => {
 
     await dialog.getByRole('combobox', { name: 'Repeat' }).click()
     await page.getByRole('option', { name: 'Weekly' }).click()
-    await expect(dialog.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    await expect(dialog.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     await expect(dialog.getByLabel('Weekly target')).toBeVisible()
   })
 
@@ -563,7 +562,6 @@ test.describe('at 375px', () => {
     const calls = recordServerActions(page)
 
     await page.getByRole('button', { name: 'Add', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await dialog.getByLabel('Title').fill(prefix)
     const days = dialog.getByRole('group', { name: 'Repeat on' })

@@ -258,8 +258,8 @@ test.describe('first run', () => {
         await expectNoAxeViolations(page)
         await page.getByRole('button', { name: 'Next', exact: true }).click()
         await expect(page.getByRole('heading', { level: 2, name: 'Start' })).toBeVisible()
-        await page.getByRole('button', { name: /Add a habit/ }).click()
-        await expect(page.getByRole('group', { name: 'Habit suggestions' })).toBeVisible()
+        await page.getByRole('button', { name: /Add something that repeats/ }).click()
+        await expect(page.getByRole('group', { name: 'Suggestions' })).toBeVisible()
         await expectNoAxeViolations(page)
       } finally {
         await deleteUser(userId)
