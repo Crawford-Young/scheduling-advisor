@@ -18,6 +18,7 @@ vi.mock('@/db', async () => {
 })
 
 import type { SQL } from 'drizzle-orm'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { MERGED_ETAG } from '@/lib/google-import'
 import {
@@ -26,6 +27,7 @@ import {
   keepLinks,
   linksMark,
   takeOffImport,
+  withoutMergedParts,
 } from '@/server/google-import/merge-links'
 
 const USER = 'user-a'
@@ -83,5 +85,46 @@ describe('followedSeries', () => {
     proxy.rows = [[WALK]]
     expect(await followedSeries(USER, [WALK, SWIM])).toEqual(new Set([WALK]))
     expect(proxy.params).toEqual([USER, 'series', 'active', WALK, SWIM])
+  })
+})
+
+describe('withoutMergedParts', () => {
+  const later = (id: string, fields: object = {}): GoogleEvent =>
+    ({ id, iCalUID: `${id}@google.com`, ...fields }) as GoogleEvent
+  const first = later('walk_R20990105T060000')
+  const next = later('walk_R20990109T060000')
+
+  it('reads nothing when no later part is listed', async () => {
+    proxy.params = ['untouched']
+    const items = [later('walk'), later('walk_20990105T060000Z', { recurringEventId: 'walk' })]
+    expect(await withoutMergedParts(USER, items)).toBe(items)
+    expect(proxy.params).toEqual(['untouched'])
+  })
+
+  it.each([
+    ['merged', [['walk', 'walk@google.com', MERGED_ETAG]], []],
+    ['merged, known by its id alone', [['walk', null, MERGED_ETAG]], []],
+    ['followed', [['walk', 'walk@google.com', '"1"']], [first, next]],
+    ['unknown', [], [first, next]],
+    [
+      'merged, with a followed part after it',
+      [
+        ['walk', null, MERGED_ETAG],
+        ['walk_R20990105T060000', null, '"1"'],
+      ],
+      [first, next],
+    ],
+    [
+      'followed, with a merged part after it',
+      [
+        ['walk_R20990107T060000', null, MERGED_ETAG],
+        ['walk', null, '"1"'],
+      ],
+      [first],
+    ],
+  ])('goes by the part before it: %s', async (_, rows, left) => {
+    proxy.rows = rows
+    expect(await withoutMergedParts(USER, [first, next])).toEqual(left)
+    expect(proxy.params).toContain(USER)
   })
 })

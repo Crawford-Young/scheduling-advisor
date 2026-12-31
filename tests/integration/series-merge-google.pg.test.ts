@@ -427,6 +427,90 @@ describe('every sync after the merge', () => {
   })
 })
 
+/** What Google makes of "this and following" on `days`: the new series' id, and its fields. */
+const tailId = (days: number): string => `${MASTER}_R${compact(at(days))}`
+const compact = (when: Date): string => when.toISOString().replace(/[-:]|\.\d+|Z/g, '')
+const tail = (days: number, fields: Record<string, unknown> = {}): GoogleEvent =>
+  item(
+    {
+      ...DAILY,
+      id: tailId(days),
+      iCalUID: `${tailId(days)}@google.com`,
+      summary: 'Hike',
+      ...fields,
+    },
+    at(days, 3 * HOUR),
+  )
+const endedAt = (days: number, master = walk): GoogleEvent => ({
+  ...master,
+  etag: `"ended-${days}"`,
+  recurrence: [`RRULE:FREQ=DAILY;UNTIL=${compact(new Date(at(days).getTime() - 1000))}Z`],
+})
+const tailChild = (
+  days: number,
+  on: number,
+  fields: Record<string, unknown>,
+  start = at(on, 3 * HOUR),
+): GoogleEvent =>
+  item(
+    {
+      // Google names the instances of the later part by the first id.
+      id: `${MASTER}_${compact(at(on, 3 * HOUR))}Z`,
+      recurringEventId: tailId(days),
+      iCalUID: `${tailId(days)}@google.com`,
+      originalStartTime: googleTime(at(on, 3 * HOUR)),
+      ...fields,
+    },
+    start,
+  )
+
+describe('"this and following" in Google after the merge', () => {
+  const split = [endedAt(5), cancelled, tail(5)]
+
+  it.each([
+    ['the later part', split],
+    ['a later part of the later part', [endedAt(5), endedAt(9, tail(5)), tail(9)]],
+    ['a later part named after both', [tail(9, { id: `${tailId(5)}_R${compact(at(9))}` })]],
+    ['a later part of all-day dates', [tail(5, { id: `${MASTER}_R20990101` })]],
+    ['a changed occurrence of it', [tailChild(5, 8, { summary: 'Far' }, at(8, 5 * HOUR))]],
+    ['a cancelled occurrence of it', [...split, tailChild(5, 8, { status: 'cancelled' })]],
+  ])('holds %s, on a delta and on a full list', async (_, listed) => {
+    await merge(google, own)
+    const before = await standing()
+    await sync(listed)
+    expect(await standing()).toEqual(before)
+    await expireToken()
+    await sync(listed)
+    expect(await standing()).toEqual(before)
+  })
+
+  it('follows it after Undo as if no merge had been', async () => {
+    const { mergeId } = await merge(google, own)
+    await sync(split)
+    await undo(mergeId)
+    await sync(split)
+    const titles = (await standing()).series.map((row) => row.title).sort()
+    expect(titles).toEqual(['Hike', 'Stretch', 'Walk'])
+    const after = (await standing()).rows.filter((row) => row.startAt! > at(5))
+    expect(after.some((row) => row.title === 'Hike')).toBe(true)
+    expect(after.filter((row) => row.title === 'Walk')).toEqual([])
+    const starts = (await standing()).rows.map((row) => `${row.title}${row.startAt!.getTime()}`)
+    expect(new Set(starts).size).toBe(starts.length)
+  })
+
+  it('follows it in a series that is not merged', async () => {
+    await sync(split)
+    expect((await standing()).series.map((row) => row.title)).toContain('Hike')
+  })
+
+  it('goes by the part it was cut from when only another part is merged', async () => {
+    await sync(split)
+    await merge(google, own)
+    await sync([tail(9, { summary: 'Climb' })])
+    expect((await standing()).series.map((row) => row.title)).toContain('Climb')
+  })
+})
+
 describe('Undo', () => {
   it('gives each series, session and link back as it was', async () => {
     const [before, links] = [await shape(), await linksNow()]

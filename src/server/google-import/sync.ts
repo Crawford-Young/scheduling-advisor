@@ -79,6 +79,7 @@ import {
   type SyncState,
   type TargetEvent,
 } from '@/server/google-import/plan'
+import { withoutMergedParts } from '@/server/google-import/merge-links'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { ruleAsRead, type SeriesRule } from '@/server/core/series'
 import { setByHand } from '@/server/core/sharing-by-hand'
@@ -1221,12 +1222,13 @@ async function withCalendarZones(
 async function needsRelist(
   userId: string,
   calendarId: string,
-  items: readonly GoogleEvent[],
+  listed: readonly GoogleEvent[],
   links: ReadonlyMap<string, LinkRow>,
   timeZone: string,
   now: Date,
 ): Promise<boolean> {
-  if (!items.some(isListedMaster)) return false
+  if (!listed.some(isListedMaster)) return false
+  const items = await withoutMergedParts(userId, listed)
   const copies = await readCopies(userId, calendarId, items)
   const owned = await readUidOwners(userId, calendarId, items)
   const released = await readReleasedKept(userId, items, now)
@@ -2092,7 +2094,8 @@ async function run(
   const adoptable: Adoptable =
     page === null || fullList ? { uids: [], ids: [], cursor: null } : page
   const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable))
-  const listedItems = withAdopted(listedChanges.items, lookedUp.items)
+  const foundItems = withAdopted(listedChanges.items, lookedUp.items)
+  const listedItems = await at('read', () => withoutMergedParts(userId, foundItems))
   // Each meeting Google answered for is listed whole: an unlisted child of it is
   // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
   const wholeUids = new Set(lookedUp.found)
@@ -2228,7 +2231,7 @@ async function run(
       adoptLookupsSkipped: lookedUp.skipped,
       adoptionList,
       adoptionRelist,
-      adopted: listedItems.length - listedChanges.items.length,
+      adopted: foundItems.length - listedChanges.items.length,
       copies: listedItems.length - items.length,
       expansions: expansions.length,
       fallbackReasons: plan.fallbackReasons,
