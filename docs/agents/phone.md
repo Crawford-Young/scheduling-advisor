@@ -199,3 +199,16 @@ pre-commit tasks; `just phone` checks them.
 - `storage/kept-move.ts` keeps a move on the phone from before the request goes out until it is known to be saved or the person closed what was said of it. The next start checks it the same way, and counts the 31 s from the time of sending kept with it. A record that makes no sense is removed, one the phone could not read stays for the next start. Signing out removes it, and so does a sign-in that ends by itself. The demo keeps none, because it starts afresh.
 - What is told of a move waits until the Calendar tab is in front and nothing else is open there.
 - A tap on an empty place of the grid is a `Pressable` behind the events, hidden from screen readers: they have the "Add event" button. `useSwipe` drops the press a browser sends at the end of a mouse swipe.
+
+## Chats with Cy
+
+- The tab is not built yet. What it will stand on is: `source.cy` (`src/data/cy-source.ts`), the
+  rules in `src/pure/chat-turns.ts`, `cy-text.ts` and `rich-text.ts`, and a made-up Cy for the demo
+  (`src/demo/demo-cy.ts`), which sends no request.
+- A reply is read line by line as it comes (`src/api/json-lines.ts`). A stream that stops without
+  an `end` line, or is silent for `SILENCE_MS`, is `lost`: the server may still be writing, so load
+  the chat and never send the message again by yourself.
+- A message gets its id once. Trying again sends the same id and text.
+- A chat that is loaded again holds a card only as its `Proposed:` or `Confirmed:` line. `rowsOf`
+  puts the cards still in memory back in the place of those lines, so they can still be answered.
+- An unknown role, kind, action or outcome from a newer server is read as a plain one, never an error.

@@ -8,6 +8,7 @@ import { createWeekCache } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from './source'
+import { noCy } from './testing-cy'
 import { joined, useCalendarRange, type CalendarData } from './useCalendarRange'
 import { useWeek } from './useWeek'
 import type { WeekState } from './week-state'
@@ -90,6 +91,7 @@ function makeCalls() {
     editEvent: jest.fn(),
     deleteEvent: jest.fn(),
     getSeriesDeletePreview: jest.fn(),
+    cy: noCy,
   }
 }
 

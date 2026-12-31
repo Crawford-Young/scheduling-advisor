@@ -9,6 +9,7 @@ import { createWeekCache } from '@/storage/week-cache'
 import { DataProvider } from './DataProvider'
 import { weekKey } from './queries'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from './source'
+import { noCy } from './testing-cy'
 import { useHabits, type HabitsState } from './useHabits'
 import { useWeek } from './useWeek'
 import type { WeekState } from './week-state'
@@ -71,6 +72,7 @@ const calls = {
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
   getSeriesDeletePreview: jest.fn(),
+  cy: noCy,
 }
 const makeSource = (): CybondSource => calls
 

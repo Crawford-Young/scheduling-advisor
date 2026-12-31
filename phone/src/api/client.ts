@@ -6,6 +6,7 @@ import type { z } from 'zod'
 
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
 
+import { createChatClient } from './chat-client'
 import {
   createEventResponseSchema,
   deleteEventResponseSchema,
@@ -18,6 +19,7 @@ import {
   scheduleSchema,
   seriesDeletePreviewSchema,
 } from './contract'
+import { openLines } from './json-lines'
 import { sendInTime, type Answer, type FetchInit, type FetchLike } from './transport'
 
 export type { FetchInit, FetchLike, FetchResponse } from './transport'
@@ -46,13 +48,13 @@ export interface ApiClientOptions {
 
 export type ApiClient = CybondSource
 
-interface Call {
+export interface Call {
   readonly method: FetchInit['method']
   readonly path: string
   readonly body?: string
 }
 
-function failureOf({ status, retryAfterSec, body }: Answer): ApiFailure {
+export function failureOf({ status, retryAfterSec, body }: Answer): ApiFailure {
   const kind =
     status === UNAUTHORIZED
       ? 'unauthorized'
@@ -85,21 +87,30 @@ function withQuery(path: string, query: object): string {
 export function createApiClient(options: ApiClientOptions): ApiClient {
   const { baseUrl, fetch, getAccessToken, onUnauthorized } = options
 
+  const partsOf = (call: Call, token: string) => ({
+    method: call.method,
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(call.body !== undefined && { 'Content-Type': 'application/json' }),
+    },
+    ...(call.body !== undefined && { body: call.body }),
+  })
+
   const send = (call: Call, token: string): Promise<Answer> =>
-    sendInTime(
-      fetch,
-      `${baseUrl}${call.path}`,
-      {
-        method: call.method,
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${token}`,
-          ...(call.body !== undefined && { 'Content-Type': 'application/json' }),
-        },
-        ...(call.body !== undefined && { body: call.body }),
-      },
-      TIMEOUT_MS,
-    )
+    sendInTime(fetch, `${baseUrl}${call.path}`, partsOf(call, token), TIMEOUT_MS)
+
+  /** Sends with the token, and once more with a renewed one. Null when signed out. */
+  async function signed<T extends { readonly status: number }>(
+    sendWith: (token: string) => Promise<T>,
+  ): Promise<T | null> {
+    const token = await getAccessToken()
+    if (token === null) return null
+    const answer = await sendWith(token)
+    if (answer.status !== UNAUTHORIZED) return answer
+    const renewed = await onUnauthorized(token)
+    return renewed === null ? answer : sendWith(renewed)
+  }
 
   async function request<S extends z.ZodType>(
     build: () => Call,
@@ -113,14 +124,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       return { ok: false, error: { kind: 'refused', status: NOT_FOUND, code: 'not_found' } }
     }
     try {
-      const token = await getAccessToken()
-      if (token === null) return { ok: false, error: { kind: 'unauthorized' } }
-
-      let answer = await send(call, token)
-      if (answer.status === UNAUTHORIZED) {
-        const renewed = await onUnauthorized(token)
-        if (renewed !== null) answer = await send(call, renewed)
-      }
+      const answer = await signed((token) => send(call, token))
+      if (answer === null) return { ok: false, error: { kind: 'unauthorized' } }
 
       if (answer.status !== OK) return { ok: false, error: failureOf(answer) }
       const read = reader.safeParse(answer.body)
@@ -171,5 +176,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         () => ({ method: 'GET', path: `${eventPath(eventId)}/series-delete-preview` }),
         seriesDeletePreviewSchema,
       ),
+    cy: createChatClient({
+      request,
+      open: (call) =>
+        signed((token) => openLines(fetch, `${baseUrl}${call.path}`, partsOf(call, token))),
+    }),
   }
 }

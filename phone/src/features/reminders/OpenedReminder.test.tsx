@@ -8,6 +8,7 @@ import { ScreenModal } from '@/components/ScreenModal'
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
+import { noCy } from '@/data/testing-cy'
 import { at, makeEvent } from '@/features/calendar/testing'
 import type { EventDetail, ScheduleEvent } from '@/pure/types'
 import { loadedEvent } from '@/data/check-in-changes'
@@ -59,6 +60,7 @@ const source: CybondSource = {
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
   getSeriesDeletePreview: jest.fn(),
+  cy: noCy,
 }
 
 let store: KeyValueStore

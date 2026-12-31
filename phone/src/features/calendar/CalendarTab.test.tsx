@@ -7,6 +7,7 @@ import { AccessibilityInfo } from 'react-native'
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
 import type { ApiResult, CybondSource } from '@/data/source'
+import { noCy } from '@/data/testing-cy'
 import type { EventDetail, ScheduleEvent } from '@/pure/types'
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
 
@@ -68,6 +69,7 @@ const source: CybondSource = {
   editEvent: jest.fn(),
   deleteEvent: jest.fn(),
   getSeriesDeletePreview: jest.fn(),
+  cy: noCy,
 }
 
 let store: KeyValueStore

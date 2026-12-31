@@ -3,7 +3,15 @@
 export interface FetchResponse {
   readonly status: number
   readonly headers: { get(name: string): string | null }
+  /** What came so far, for an answer read while it is written. */
+  readonly body?: FetchBody | null
   text(): Promise<string>
+}
+
+export interface FetchBody {
+  getReader(): {
+    read(): Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>
+  }
 }
 
 export interface FetchInit {
@@ -26,11 +34,20 @@ export interface Answer {
   readonly body: unknown
 }
 
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text)
   } catch {
     return undefined
+  }
+}
+
+export async function readAnswer(response: FetchResponse): Promise<Answer> {
+  const retryAfter = response.headers.get('Retry-After')
+  return {
+    status: response.status,
+    ...(retryAfter !== null && /^\d+$/.test(retryAfter) && { retryAfterSec: Number(retryAfter) }),
+    body: parseJson(await response.text()),
   }
 }
 
@@ -44,13 +61,7 @@ export async function sendInTime(
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), timeoutMs)
   try {
-    const response = await fetch(url, { ...init, signal: abort.signal, redirect: 'error' })
-    const retryAfter = response.headers.get('Retry-After')
-    return {
-      status: response.status,
-      ...(retryAfter !== null && /^\d+$/.test(retryAfter) && { retryAfterSec: Number(retryAfter) }),
-      body: parseJson(await response.text()),
-    }
+    return await readAnswer(await fetch(url, { ...init, signal: abort.signal, redirect: 'error' }))
   } finally {
     clearTimeout(timer)
   }

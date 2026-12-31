@@ -14,6 +14,7 @@ import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiResult, CybondSource } from './source'
+import { noCy } from './testing-cy'
 
 const MINUTE_MS = 60_000
 /** Longer than a load stays fresh, so every way back to the screen loads again. */
@@ -234,6 +235,7 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
+        cy: noCy,
       }
       const failing: CybondSource = {
         getSchedule: ask,
@@ -245,6 +247,7 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
+        cy: noCy,
       }
       const source: CybondSource =
         only === undefined ? failing : { ...loading, [CALL_OF[only]]: ask }

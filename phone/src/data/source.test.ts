@@ -11,6 +11,14 @@ const CALLS = [
   'deleteEvent',
   'getSeriesDeletePreview',
 ] as const
+const CY_CALLS = [
+  'getChats',
+  'createChat',
+  'getChat',
+  'sendMessage',
+  'confirmCard',
+  'declineCard',
+] as const
 
 const NEW_EVENT = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -89,4 +97,66 @@ it('sends nothing once the sign-in it belongs to is over', async () => {
 
   expect(answers).toEqual(CALLS.map(() => CLOSED))
   expect(send).toHaveBeenCalledTimes(0)
+})
+
+describe('the chats with Cy', () => {
+  const REQUEST = { id: 'm1', text: 'Hi', timeZone: 'Etc/UTC' }
+  const CARD = { id: 'k1', kind: 'habit', proposal: {} } as const
+  const DECLINE = { card: CARD, timeZone: 'Etc/UTC' }
+  const askAll = ({ cy }: CybondSource): Promise<unknown[]> =>
+    Promise.all([
+      cy.getChats(),
+      cy.createChat('c1'),
+      cy.getChat('c1'),
+      cy.sendMessage('c1', REQUEST, () => undefined),
+      cy.confirmCard('c1', CARD),
+      cy.declineCard('c1', DECLINE),
+    ])
+  const clientOf = () =>
+    Object.fromEntries(
+      CY_CALLS.map((name) => [
+        name,
+        jest.fn<Promise<object>, unknown[]>(async () => ({ ok: true, data: name })),
+      ]),
+    )
+
+  it('come from the client', async () => {
+    const cy = clientOf()
+    const answers = await askAll(createLiveSource({ cy } as unknown as CybondSource, () => true))
+
+    expect(answers).toEqual(CY_CALLS.map((name) => ({ ok: true, data: name })))
+    expect(CY_CALLS.map((name) => cy[name]!.mock.calls[0])).toEqual([
+      [],
+      ['c1'],
+      ['c1'],
+      ['c1', REQUEST, expect.any(Function)],
+      ['c1', CARD],
+      ['c1', DECLINE],
+    ])
+  })
+
+  it('answer nothing, and are not asked for, once the sign-in is over', async () => {
+    const cy = clientOf()
+    const answers = await askAll(createLiveSource({ cy } as unknown as CybondSource, () => false))
+
+    expect(answers).toEqual(CY_CALLS.map(() => CLOSED))
+    for (const name of CY_CALLS) expect(cy[name]).not.toHaveBeenCalled()
+  })
+
+  it('hand on no more of a reply once the sign-in it belongs to is over', async () => {
+    let open = true
+    const sendMessage: CybondSource['cy']['sendMessage'] = async (_, __, onLine) => {
+      onLine({ type: 'text', text: 'Yours' })
+      open = false
+      onLine({ type: 'text', text: 'not for the next one' })
+      return { ok: true, data: 'done' }
+    }
+    const client = { cy: { sendMessage } } as unknown as CybondSource
+    const seen = jest.fn()
+
+    const answer = await createLiveSource(client, () => open).cy.sendMessage('c1', REQUEST, seen)
+
+    expect(answer).toEqual(CLOSED)
+    expect(seen.mock.calls).toEqual([[{ type: 'text', text: 'Yours' }]])
+  })
 })
