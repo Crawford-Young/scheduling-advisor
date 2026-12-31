@@ -769,18 +769,16 @@ test.describe('on a 375px phone', () => {
 test.describe('at a 1512px laptop width', () => {
   test.use({ viewport: LAPTOP, deviceScaleFactor: 2 })
 
-  test('a long title is cut to one line, centred in its entry and whole on hover', async ({
-    page,
-    eventsUser,
-  }) => {
+  test('a long one-off title wraps in full, centred in its entry', async ({ page, eventsUser }) => {
     await addUpcomingOneOffs(eventsUser.id, [LONG_EMOJI_TITLE, LONG_TITLE])
     await openEvents(page)
     // The emoji-led title leads Upcoming, right under the group heading.
     await expect(titlesOf(page, 'Upcoming').first()).toHaveText(LONG_EMOJI_TITLE)
     for (const title of [LONG_EMOJI_TITLE, LONG_TITLE]) {
       const fit = await titleFit(page, title)
-      expect(fit.height, title).toBeLessThanOrEqual(MAX_LINE_PX)
-      expect(fit.cut, title).toBe(true)
+      // No expander holds a one-off's title, so the line shows all of it.
+      expect(fit.height, title).toBeGreaterThan(MAX_LINE_PX)
+      expect(fit.cut, title).toBe(false)
       await expect(entry(page, title).getByRole('heading', { level: 3 })).toHaveAttribute(
         'title',
         title,
