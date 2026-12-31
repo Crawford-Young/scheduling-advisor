@@ -29,7 +29,6 @@ import { DayOverridesSection } from './day-overrides-section'
 import { changedValues, settleFields } from '@/lib/field-changes'
 import { ProfileSection, type ProfileDraft } from './profile-section'
 import { noticeActionError } from '@/lib/action-error-notice'
-import { mayBeStored } from '@/lib/may-be-stored'
 import { BIRTH_YEAR_SAVE_FAILED } from '@/lib/refusals'
 import { UnsureSave } from '@/components/forms/unsure-save'
 import { cn } from '@/lib/utils'
@@ -216,13 +215,9 @@ export function SettingsForm({
       let unclear = false
       // A call that threw either got no answer, so nobody knows what is stored, or
       // was turned away, which the notice explains (signed out, an older build).
-      const threw = (error: unknown): void => {
-        if (mayBeStored(error)) {
-          unclear = true
-        } else {
-          noticeActionError(error)
-          noticed = true
-        }
+      const threw = (explained: boolean): void => {
+        if (explained) noticed = true
+        else unclear = true
       }
       if (profileChanges.name?.trim() === '') {
         failed.profile = BLANK_NAME
@@ -232,7 +227,7 @@ export function SettingsForm({
           storedProfile = { name: name ?? '', bio: bio ?? '', massUnit, distanceUnit }
           saved = { ...saved, profile: { ...saved.profile, ...storedProfile } }
         } catch (error) {
-          threw(error)
+          threw(noticeActionError(error))
         }
       }
       if (usernameDirty) {
@@ -244,7 +239,7 @@ export function SettingsForm({
             saved = { ...saved, profile: { ...saved.profile, username: sent.profile.username } }
           }
         } catch (error) {
-          threw(error)
+          threw(noticeActionError(error))
         }
       }
       if (birthYearDirty) {
@@ -265,7 +260,7 @@ export function SettingsForm({
               failed.birthYear = BIRTH_YEAR_ERROR
             }
           } catch (error) {
-            threw(error)
+            threw(noticeActionError(error))
           }
         }
       }
@@ -286,7 +281,7 @@ export function SettingsForm({
             failed.calendar = CALENDAR_ERROR
           }
         } catch (error) {
-          threw(error)
+          threw(noticeActionError(error))
         }
       }
       if (timeZoneDirty) {
@@ -298,7 +293,7 @@ export function SettingsForm({
             failed.timeZone = TIME_ZONE_ERROR
           }
         } catch (error) {
-          threw(error)
+          threw(noticeActionError(error))
         }
       }
       // A zone the page re-rendered with mid-save stays the baseline's unless
