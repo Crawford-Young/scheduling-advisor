@@ -10,6 +10,7 @@ import { createGate } from '@/features/check-in-queue/testing'
 import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 import { createKeptMove } from '@/storage/kept-move'
+import { createKeptOutbox, type KeptMessages } from '@/storage/kept-outbox'
 import { at, makeEvent } from '@/features/calendar/testing'
 
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
@@ -123,6 +124,41 @@ it('leaves no kept move to the next person, nor one saved after signing out', as
   await signIn(app)
 
   expect(await createKeptMove(app.openData().store, 'live').read()).toBeNull()
+})
+
+describe('messages to Cy that were not sent', () => {
+  const messages: KeptMessages = {
+    account: 'own',
+    outbox: [
+      {
+        chatId: 'chat-a',
+        id: 'm1',
+        text: 'Made up',
+        state: 'not_sent',
+        why: { kind: 'offline' },
+        above: null,
+      },
+    ],
+  }
+
+  it('wait for the same account when a sign-in ends by itself', async () => {
+    const { app, data } = await signedInPhone()
+    const outbox = createKeptOutbox(data.store)
+    await outbox.save(messages)
+    await app.clearData()
+    expect(await outbox.read()).toEqual({ account: null, outbox: [] })
+    expect(await outbox.readAside('own')).toEqual(messages.outbox)
+  })
+
+  it('are gone after a sign-out, those of an earlier sign-in too', async () => {
+    const { phone, app, data } = await signedInPhone()
+    const outbox = createKeptOutbox(data.store)
+    await outbox.save(messages)
+    await app.clearData()
+    await outbox.save(messages)
+    await app.clearAll()
+    expect(phone.store.entries.size).toBe(0)
+  })
 })
 
 it('says so when the week cannot be emptied', async () => {

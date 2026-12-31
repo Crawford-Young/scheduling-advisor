@@ -5,6 +5,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { DataProvider } from '@/data/DataProvider'
 import type { ApiFailure, ApiResult, CybondSource } from '@/data/source'
+import { noCy } from '@/data/testing-cy'
 import { friendsNotAsked } from '@/data/testing'
 import { PHONE, PROFILE } from '@/data/testing-stays'
 import type { Friend, FriendRequest, Friends } from '@/pure/types'
@@ -51,6 +52,7 @@ export const calls = {
   deleteEvent: failed,
   getSeriesDeletePreview: failed,
   ...friendsNotAsked,
+  cy: noCy,
 }
 const makeSource = (): CybondSource => calls
 

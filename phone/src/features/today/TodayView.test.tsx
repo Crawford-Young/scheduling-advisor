@@ -73,6 +73,14 @@ describe('the header and Cy', () => {
     ).toBeOnTheScreen()
   })
 
+  it("opens the chat from Cy's line", async () => {
+    await show({ events: [STRETCH, STRENGTH, READING] })
+
+    await fireEvent.press(screen.getByRole('button', { name: /^One down, two to go/ }))
+
+    expect(router.navigate).toHaveBeenCalledWith('/cy')
+  })
+
   it('says it alone when nothing at all is planned', async () => {
     await show({ events: [makeEvent('other', at('09:00', TOMORROW))] })
 

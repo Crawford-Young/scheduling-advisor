@@ -88,13 +88,14 @@ describe('the app', () => {
     expect(screen.getByRole('button', { name: /^Morning stretch, / })).toBeOnTheScreen()
   })
 
-  it('opens Cy, which is not here yet', async () => {
+  it('opens Cy on the newest chat', async () => {
     await openApp()
 
     await userEvent.press(screen.getByRole('button', { name: spoken('Cy') }))
 
     expect(screen.getByRole('header', { name: 'Cy' })).toBeOnTheScreen()
-    expect(screen.getByText('Not here yet')).toBeOnTheScreen()
+    await settle()
+    expect(screen.getByLabelText('You: When can I take a walk today?')).toBeOnTheScreen()
   })
 
   it.each(['light', 'dark'] as const)(

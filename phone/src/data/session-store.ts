@@ -208,7 +208,7 @@ export function createSessionStore(
             isCurrent: () => session.isCurrent(mark),
             show: (signOutQuestion) => set({ signOutQuestion }),
           })
-        const result = await session.signOut({ confirm: [agree], clearCaches: app.clearData })
+        const result = await session.signOut({ confirm: [agree], clearCaches: app.clearAll })
         set({ signingOut: false })
         if (result.kind === 'kept') return
         // The sign-in ended by itself meanwhile, and perhaps the demo or another one began.

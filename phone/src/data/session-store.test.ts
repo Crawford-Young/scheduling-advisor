@@ -1,4 +1,6 @@
 import { createMemoryStore, type KeyValueStore } from '@/storage/key-value'
+import type { Unsent } from '@/pure/outbox'
+import { createKeptOutbox } from '@/storage/kept-outbox'
 import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -478,6 +480,32 @@ describe('on a phone', () => {
     expect(session()).toMatchObject({ mode: 'signed-out', notice: { kind: 'ended' } })
     // Nobody waits for it: the sign-in screen is there already.
     await nextTick()
+    expect(phone.store.entries.size).toBe(0)
+  })
+
+  it('keeps a message to Cy for the same account when the sign-in ends, not over a sign-out', async () => {
+    const { phone, session, app } = await signedIn()
+    const outbox = createKeptOutbox(phone.store)
+    const message: Unsent = {
+      chatId: 'chat-a',
+      id: 'm1',
+      text: 'Made up',
+      state: 'not_sent',
+      why: { kind: 'offline' },
+      above: null,
+    }
+    await outbox.save({ account: 'own', outbox: [message] })
+    jest.spyOn(phone.server, 'accepts').mockReturnValue(false)
+    phone.server.next({ status: 400, headers: { get: () => null }, text: async () => ENDED })
+    await app.openData().source.getProfile()
+    await nextTick()
+    expect(session().mode).toBe('signed-out')
+    expect(await outbox.readAside('own')).toEqual([message])
+
+    await session().signIn()
+    await outbox.save({ account: 'own', outbox: [message] })
+    await session().signOut()
+    expect(session()).toMatchObject({ mode: 'signed-out', notice: null })
     expect(phone.store.entries.size).toBe(0)
   })
 

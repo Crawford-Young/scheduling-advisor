@@ -20,6 +20,7 @@ import { createReminderHome, type ReminderKeeper } from '@/features/reminders/re
 import { allDone } from '@/storage/all-done'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { createKeptMove } from '@/storage/kept-move'
+import { createKeptOutbox } from '@/storage/kept-outbox'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -43,10 +44,13 @@ export interface SignedIn {
   readonly openData: () => SignedInData
   /**
    * Removes the kept week, a kept move, the running sessions and the reminders with the choice to
-   * have them, after any save that had begun.
+   * have them, after any save that had begun. Messages to Cy that were not sent are put aside for
+   * the same account.
    * Rejects when one stays behind, once all were tried: nothing is still being removed then.
    */
   readonly clearData: () => Promise<void>
+  /** For a sign-out: also the messages to Cy that were not sent. */
+  readonly clearAll: () => Promise<void>
   /** Only the reminders, with the choice to have them. */
   readonly clearReminders: () => Promise<void>
 }
@@ -120,6 +124,16 @@ export function createSignedIn({ auth, store, fetch, notifications }: SignedInOp
     }
   }
 
+  async function clearData(): Promise<void> {
+    await allDone([
+      clearRuns(store, 'live'),
+      inTurn(() => createWeekCache(store, 'live').clear()),
+      inTurn(() => createKeptMove(store, 'live').clear()),
+      inTurn(() => createKeptOutbox(store).putAside()),
+      reminders.clear(),
+    ])
+  }
+
   return {
     auth,
     openData() {
@@ -129,14 +143,8 @@ export function createSignedIn({ auth, store, fetch, notifications }: SignedInOp
       }
       return open.data
     },
-    async clearData() {
-      await allDone([
-        clearRuns(store, 'live'),
-        inTurn(() => createWeekCache(store, 'live').clear()),
-        inTurn(() => createKeptMove(store, 'live').clear()),
-        reminders.clear(),
-      ])
-    },
+    clearData,
+    clearAll: () => allDone([clearData(), inTurn(() => createKeptOutbox(store).clear())]),
     clearReminders: reminders.clear,
   }
 }

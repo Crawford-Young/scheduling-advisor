@@ -15,6 +15,7 @@ import {
   type FriendWrites,
 } from './friends'
 import type { ApiFailure, ApiResult, CybondSource } from './source'
+import { noCy } from './testing-cy'
 import { friendsNotAsked } from './testing'
 
 /** A Tuesday at noon. */
@@ -58,6 +59,7 @@ const calls = {
   deleteEvent: jest.fn(),
   getSeriesDeletePreview: jest.fn(),
   ...friendsNotAsked,
+  cy: noCy,
 }
 const makeSource = (): CybondSource => calls
 

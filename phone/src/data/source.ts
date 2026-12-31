@@ -18,6 +18,7 @@ import type {
   SeriesDeletePreview,
 } from '@/pure/types'
 
+import { createLiveCy, type CySource } from './cy-source'
 import type { FriendsSource } from './friends-source'
 
 export interface ApiFailure {
@@ -54,6 +55,8 @@ export interface CybondSource extends FriendsSource {
   editEvent(eventId: string, request: EditEventRequest): Promise<ApiResult<EditEventResponse>>
   deleteEvent(eventId: string, query: DeleteEventQuery): Promise<ApiResult<DeleteEventResponse>>
   getSeriesDeletePreview(eventId: string): Promise<ApiResult<SeriesDeletePreview>>
+  /** The chats with Cy. */
+  readonly cy: CySource
 }
 
 const CLOSED = { ok: false, error: { kind: 'unauthorized' } } as const
@@ -86,5 +89,6 @@ export function createLiveSource(client: CybondSource, isOpen: () => boolean): C
     editEvent: (eventId, edit) => whileOpen(() => client.editEvent(eventId, edit)),
     deleteEvent: (eventId, query) => whileOpen(() => client.deleteEvent(eventId, query)),
     getSeriesDeletePreview: (eventId) => whileOpen(() => client.getSeriesDeletePreview(eventId)),
+    cy: createLiveCy(client.cy, isOpen, whileOpen),
   }
 }

@@ -8,6 +8,7 @@ import { createGestureController } from 'react-native-gesture-handler/jest-utils
 import { friendsNotAsked } from '@/data/testing'
 import { DataProvider } from '@/data/DataProvider'
 import type { ApiFailure, ApiResult, CybondSource, ScheduleQuery } from '@/data/source'
+import { noCy } from '@/data/testing-cy'
 import { createDemoSource } from '@/demo/demo-source'
 import { localDateOf } from '@/pure/days'
 import type { EventDetail, Schedule, ScheduleEvent } from '@/pure/types'
@@ -112,6 +113,7 @@ function makeSource(): jest.Mocked<CybondSource> {
     }),
     ...friendsNotAsked,
     getSeriesDeletePreview: jest.fn(),
+    cy: noCy,
   }
 }
 

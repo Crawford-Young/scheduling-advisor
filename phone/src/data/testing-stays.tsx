@@ -8,12 +8,14 @@ import type { ReactElement } from 'react'
 import { AppState } from 'react-native'
 import { SafeAreaProvider, type Metrics } from 'react-native-safe-area-context'
 
+import type { Chat } from '@/pure/chat-types'
 import type { Friends, FriendWeek, Habits, Profile } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
 
 import { DataProvider } from './DataProvider'
 import type { ApiResult, CybondSource } from './source'
+import { createFakeCy, noCy } from './testing-cy'
 
 const MINUTE_MS = 60_000
 /** Longer than a load stays fresh, so every way back to the screen loads again. */
@@ -68,7 +70,7 @@ interface Trouble {
   readonly name: string
   readonly answer: () => Promise<ApiResult<never>>
   /** The other parts load, and only this one comes to `answer`. */
-  readonly only?: Part
+  readonly only?: Part | 'chats'
   /** Everything loads once, and the app is closed and opened again before this begins. */
   readonly restarts?: boolean
   readonly offersToTryAgain: boolean
@@ -135,6 +137,17 @@ const TROUBLES: readonly Trouble[] = [
   },
 ]
 
+/** Only for screens that are given chats: no other asks for them. */
+const CHAT_TROUBLES: readonly Trouble[] = [
+  {
+    name: 'only the chats fail',
+    answer: () => Promise.resolve({ ok: false, error: { kind: 'server' } }),
+    only: 'chats',
+    offersToTryAgain: true,
+    endsItsCalls: true,
+  },
+]
+
 /** Only for screens that are given friends: no other asks for them. */
 const FRIEND_TROUBLES: readonly Trouble[] = [
   {
@@ -153,13 +166,17 @@ const FRIEND_TROUBLES: readonly Trouble[] = [
   },
 ]
 
-const isInMemory = ({ friends, friendWeek }: StaysOptions['saved']): boolean =>
-  friends !== undefined || friendWeek !== undefined
+/** Chats and friends are held in memory only: the phone never has them from before. */
+const isInMemory = ({ chats, friends, friendWeek }: StaysOptions['saved']): boolean =>
+  chats !== undefined || friends !== undefined || friendWeek !== undefined
 
 function troublesFor(saved: StaysOptions['saved']): readonly Trouble[] {
   if (!isInMemory(saved)) return TROUBLES
   // What is in memory only is gone after a restart, as it should be.
-  return [...TROUBLES.filter(({ restarts }) => restarts !== true), ...FRIEND_TROUBLES]
+  return [
+    ...TROUBLES.filter(({ restarts }) => restarts !== true),
+    ...(saved.chats === undefined ? FRIEND_TROUBLES : CHAT_TROUBLES),
+  ]
 }
 
 /** A source that answers with the saved data again, and refuses what there is none of. */
@@ -193,13 +210,14 @@ export interface StaysOptions {
   readonly name: string
   readonly screen: ReactElement
   /**
-   * What the phone holds from before. Leave out what it doesn't have. With `friends` or
+   * What the phone holds from before. Leave out what it doesn't have. With `chats`, `friends` or
    * `friendWeek`, which it never keeps, everything loads once before the trouble begins.
    */
   readonly saved: {
     readonly week?: KeptWeek
     readonly profile?: Profile
     readonly habits?: Habits
+    readonly chats?: readonly Chat[]
     readonly friends?: Friends
     readonly friendWeek?: FriendWeek
   }
@@ -268,6 +286,8 @@ export function describeStays(options: StaysOptions): void {
       const inMemory = isInMemory(saved)
       let hasFailed = false
       const ask = jest.fn(answer)
+      const { getChats, getChat } = createFakeCy(...(saved.chats ?? [])).source
+      const noChats = { ...noCy, getChats: ask, getChat: ask }
       const good = answersWith(saved)
       const loads = jest.fn()
       const loading: CybondSource = {
@@ -285,6 +305,11 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
+        cy: {
+          ...noCy,
+          getChats: () => (loads(), getChats()),
+          getChat: (id) => (loads(), getChat(id)),
+        },
       }
       const failing: CybondSource = {
         getFriends: ask,
@@ -301,9 +326,14 @@ export function describeStays(options: StaysOptions): void {
         editEvent: ask,
         deleteEvent: ask,
         getSeriesDeletePreview: ask,
+        cy: noChats,
       }
       const source: CybondSource =
-        only === undefined ? failing : { ...loading, [CALL_OF[only]]: ask }
+        only === undefined
+          ? failing
+          : only === 'chats'
+            ? { ...loading, cy: noChats }
+            : { ...loading, [CALL_OF[only]]: ask }
       const store = createMemoryStore()
       for (const [key, value] of Object.entries(settings)) await store.setItem(key, value)
       const cache = createWeekCache(store, 'live')
