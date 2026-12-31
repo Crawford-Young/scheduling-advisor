@@ -31,7 +31,8 @@ import {
   users,
 } from '@/db/schema'
 import { MERGED_ETAG } from '@/lib/google-import'
-import { createSeriesFor, deleteSeriesFor } from '@/server/core/series'
+import { updateEventFor } from '@/server/core/events'
+import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import {
   mergeSeriesFor,
   previewSeriesMergeFor,
@@ -500,6 +501,33 @@ describe('what the merge never does', () => {
 })
 
 describe('sharing', () => {
+  it('keeps a session made private by hand private, through a new time and through Undo', async () => {
+    const day = (row: { startAt: Date | null }) => row.startAt!.toISOString().slice(0, 10)
+    await db.update(eventSeries).set({ visibility: 'friends' }).where(eq(eventSeries.userId, OWNER))
+    await db.update(events).set({ visibility: 'friends' }).where(eq(events.userId, OWNER))
+    const [, chosen] = await upcomingOf(google)
+    await updateEventFor(OWNER, { id: chosen!.id, visibility: 'private' })
+    const levels = async (seriesId: string) =>
+      new Map(
+        (await upcomingOf(seriesId))
+          .filter((row) => day(row) === day(chosen!))
+          .map((row) => [row.startAt!.getUTCHours(), row.visibility]),
+      )
+
+    const first = await merge(google, own)
+    const rows = (await upcomingOf(first.seriesId)).map((row) => row.visibility)
+    expect(rows.filter((level) => level === 'private')).toHaveLength(1)
+    await undo(first.mergeId)
+    // Google moves the series an hour on: its sessions are made anew, the choice holds.
+    await sync([item(DAILY, at(-7, HOUR))])
+    expect(await levels(google)).toEqual(new Map([[7, 'private']]))
+
+    const second = await merge(google, own)
+    const edited = await updateSeriesFor(OWNER, { id: second.seriesId, startMinutes: 9 * HOUR })
+    expect(edited).toHaveProperty('data')
+    expect((await levels(second.seriesId)).get(9)).toBe('private')
+  })
+
   it('holds every session to the stricter of the two, and Undo gives each its own back', async () => {
     await db.update(eventSeries).set({ visibility: 'friends' }).where(eq(eventSeries.id, google))
     await db.update(events).set({ visibility: 'friends' }).where(eq(events.seriesId, google))
