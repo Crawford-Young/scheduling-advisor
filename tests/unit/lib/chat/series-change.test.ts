@@ -277,6 +277,11 @@ describe('seriesChangeCard', () => {
       ])
     })
 
+    it('says nothing of an extra time that already ran on no day', () => {
+      const slots = [{ slot: 1, startMinutes: 1140, durationMin: 30, weekdays: [5] as [number] }]
+      expect(notesOf({ weekdays: ['Thu'] }, { weekdays: [1, 3], slots })).toEqual([UPCOMING])
+    })
+
     it('names an extra time that ran on no other day, at the time it ran', () => {
       const slot = { startMinutes: 1140, durationMin: 30 }
       const slots = [
