@@ -168,7 +168,7 @@ describe('disconnectImport', () => {
     expect(detachCheckedIn!.sql).toContain(
       'not exists (select "id" from "event_series" where ("event_series"."id" = "events"."series_id" and "event_series"."user_id" = "events"."user_id" and "event_series"."fixed" = ',
     )
-    expect(detachCheckedIn!.params.slice(0, 10)).toEqual([
+    expect(detachCheckedIn!.params.slice(0, 11)).toEqual([
       null,
       NOW.toISOString(),
       USER,
@@ -212,7 +212,7 @@ describe('disconnectImport', () => {
       /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and \("google_event_links"\."state" in \(\$2, \$3\) and "google_event_links"\."etag" <> \$4\)\) and \("google_event_links"\."kind" = \$5 or \("google_event_links"\."kind" in \(\$6, \$7\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
     )
     expect(freeMasters!.sql).toContain(
-      '("event_series"."user_id" = $7 and "event_series"."fixed" = $8 and "event_series"."until" = $9 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $10 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
+      '("event_series"."user_id" = $8 and "event_series"."fixed" = $9 and "event_series"."until" = $10 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $11 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
     )
     expect(freeMasters!.params).toEqual([
       USER,
@@ -242,7 +242,11 @@ describe('restoreImport', () => {
     // suppression of no known kind, stays suppressed, so Restore never imports
     // a second copy of an event the person already has (#406).
     expect(clear!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \(\("google_event_links"\."state" in \(\$5, \$6\) and "google_event_links"\."etag" <> \$7\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)\)\)$/,
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \(\("google_event_links"\."state" in \(\$5, \$6\) and "google_event_links"\."etag" <> \$7\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\) or \("google_event_links"\."etag" = \$9 and "google_event_links"\."kind" in \(\$10, \$11, \$12\) and not exists \(select "id" from "google_event_links" "merged_master" where \(/,
+    )
+    // What a merge took off the import comes back only once its master names no merged series.
+    expect(clear!.sql).toMatch(
+      /"event_series"\."user_id" = \$13 and "event_series"\."merged_into_id" is not null\)/,
     )
     expect(clear!.params).toEqual([
       USER,
@@ -253,6 +257,11 @@ describe('restoreImport', () => {
       'detached',
       'merged',
       'fallback',
+      'merged',
+      'series',
+      'override',
+      'cancelled',
+      USER,
     ])
     // The stored etag is reset too, so the next run re-expands an unchanged
     // fallback master and a restored instance returns on that first run.
@@ -460,7 +469,6 @@ describe('setImportCalendarSelected', () => {
       CAL,
       'active',
       'detached',
-      'merged',
       DESELECTED_ETAG,
       'fallback',
     ])
