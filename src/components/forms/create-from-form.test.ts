@@ -31,7 +31,7 @@ describe('prepareCreate', () => {
     expect(createSeries).not.toHaveBeenCalled()
   })
 
-  it('makes one event per "Repeat on…" day in one call', async () => {
+  it('makes one event per "Copy to other days" day in one call', async () => {
     const prepared = prepareCreate(openCreateForm(), { ...VALUES, repeatOn: [4] })
 
     expect(prepared.kind).toBe('events')

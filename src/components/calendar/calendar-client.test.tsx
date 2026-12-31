@@ -530,7 +530,7 @@ const STUB_TRACKED_VALUES: MockEventFormValues = {
   remindMinutesBefore: 0,
 }
 
-// A one-off "New event" on Tue 6 Jan, 9:30-10:15 local, with Repeat on Thu
+// A one-off "New event" on Tue 6 Jan, 9:30-10:15 local, with a copy on Thu
 // and Sat picked (cybond-specs#19): three independent events, one per day.
 const STUB_REPEAT_ON_VALUES: MockEventFormValues = {
   title: 'Lift',
@@ -3308,9 +3308,9 @@ describe('CalendarClient — Add button', () => {
   })
 })
 
-// ── Add menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
+// ── Add: Event — Copy to other days (cybond-specs#19) ───────────────────────
 
-describe('CalendarClient — Add menu Event Repeat on', () => {
+describe('CalendarClient — copy to other days', () => {
   beforeEach(resetMocks)
 
   function repeatOnInput(day: number): Record<string, unknown> {
@@ -3328,7 +3328,7 @@ describe('CalendarClient — Add menu Event Repeat on', () => {
     }
   }
 
-  it('offers Repeat on in the Add dialog but not in the edit dialog', async () => {
+  it('offers copy days in the Add dialog but not in the edit dialog', async () => {
     const user = userEvent.setup()
     renderClient()
 

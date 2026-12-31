@@ -155,7 +155,7 @@ export interface EventFormValues {
    */
   readonly remindMinutesBefore?: RemindMinutesBefore | null
   /**
-   * "Repeat on…" (cybond-specs#19): extra Sunday-first weekdays of the event's
+   * "Copy to other days" (cybond-specs#19): extra Sunday-first weekdays of the event's
    * own week, each saved as a separate one-off copy. Emitted only where
    * `showRepeatOn` is set, the event does not repeat, and a day is picked.
    * In `initialValues` it seeds the picked days.
@@ -288,7 +288,7 @@ export interface EventFormDialogProps {
    */
   readonly showUsesGear?: boolean
   /**
-   * Offers "Repeat on…" (cybond-specs#19) in create mode while Repeat is
+   * Offers "Copy to other days" (cybond-specs#19) in create mode while Repeat is
    * "Does not repeat": extra weekdays of the event's week, each saved as its own
    * one-off copy (`toRepeatOnCreateInputs`). Default false; only callers that
    * submit through `createEvents` pass it.
@@ -434,7 +434,7 @@ const TIME_ORDER_ERROR = "End time can't be the same as the start time."
 const NEXT_DAY_HINT = 'Ends the next day'
 /** A one-off time a spring-forward skips (#615); the calendar toasts it for "This event" (#616). */
 export const TIME_GAP_ERROR = "This time doesn't exist on this day."
-/** A ticked "Repeat on…" day whose copy's time a spring-forward skips (#624). */
+/** A ticked "Copy to other days" day whose copy's time a spring-forward skips (#624). */
 function repeatOnGapError(day: number): string {
   return `This time doesn't exist on ${DAY_FULL[day]}.`
 }
@@ -688,7 +688,7 @@ function buildTime(
 }
 
 /**
- * The first ticked "Repeat on…" weekday whose copy's typed start or end does not
+ * The first ticked "Copy to other days" weekday whose copy's typed start or end does not
  * exist on its own day (#624), else null. `toRepeatOnCreateInputs` keeps the
  * typed time on each weekday of the picked day's Sunday-first week, so a copy on
  * a spring-forward day would land up to an hour later than typed, like a one-off
@@ -920,6 +920,8 @@ export function EventFormDialog({
   // ── Repeat (recurrence) ─────────────────────────────────────────────────
   const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(shown.freq)
   const [weekdays, setWeekdays] = React.useState<number[]>(() => [...shown.weekdays])
+  // Days the person has set are theirs: switching Repeat leaves them.
+  const [weekdaysTouched, setWeekdaysTouched] = React.useState(false)
   const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(shown.monthlyMode)
   const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(shown.nthOrdinal)
   const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(shown.nthWeekday)
@@ -932,7 +934,7 @@ export function EventFormDialog({
   // "Times a day" (cybond-specs#58), kept as the full stored list too.
   const seededSlots = baseline?.slots ?? []
   const [slots, setSlots] = React.useState<readonly SeriesSlot[]>(() => initialValues?.slots ?? [])
-  // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
+  // "Copy to other days" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
   // Seeded from `initialValues`, so a draft kept after a failed save (#49) keeps its days.
   const [repeatOn, setRepeatOn] = React.useState<number[]>(() =>
     [...(initialValues?.repeatOn ?? [])].sort((a, b) => a - b),
@@ -1195,7 +1197,7 @@ export function EventFormDialog({
   // and for a series occurrence, whose "All in series" stores the slot (#616).
   const keepsSlot = (showRecurrence && freq !== 'none') || seriesOccurrence
   const timeInGap = !keepsSlot && !(storedFixed && fixed) && built?.slot != null
-  // Each ticked "Repeat on…" copy is a one-off on its own day, refused the same way (#624).
+  // Each ticked "Copy to other days" copy is a one-off on its own day, refused the same way (#624).
   const repeatOnGapDay =
     repeatOnShown && taskDate
       ? firstRepeatOnGapDay(taskDate, repeatOn, startTime, endTime, allDay)
@@ -1349,7 +1351,12 @@ export function EventFormDialog({
     // its state, so a Repeat round trip never silently untracks a habit being edited.
     if (!trackedTouched) setTracked(nextFreq !== 'none')
     if (nextFreq === 'weekly') {
-      setWeekdays([anchor.getDay()])
+      // In a form that offers copy days, the days pressed there are the week's (#87).
+      const offersCopies = showRepeatOn && !isEdit
+      if (!(offersCopies && weekdaysTouched)) {
+        const copies = offersCopies ? repeatOn : []
+        setWeekdays([...new Set([anchor.getDay(), ...copies])].sort((a, b) => a - b))
+      }
     } else if (nextFreq === 'monthly') {
       setMonthlyMode('day')
     }
@@ -1365,6 +1372,7 @@ export function EventFormDialog({
   }
 
   function toggleWeekday(day: number): void {
+    setWeekdaysTouched(true)
     setWeekdays((prev) =>
       prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b),
     )

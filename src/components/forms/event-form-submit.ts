@@ -365,7 +365,7 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
 }
 
 /**
- * A one-off create plus one copy per "Repeat on…" weekday (cybond-specs#19),
+ * A one-off create plus one copy per "Copy to other days" weekday (cybond-specs#19),
  * each on that weekday of the event's Sunday-first week at the same local
  * time, in day order. Every copy is an independent event, never a series.
  */

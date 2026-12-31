@@ -30,7 +30,7 @@ export function prepareOneOffs(
 
 /**
  * A repeating submit makes a series; any other makes one event, or one per
- * "Repeat on…" day (cybond-specs#19).
+ * "Copy to other days" day (cybond-specs#19).
  */
 export function prepareCreate(form: CreateForm, values: EventFormValues): PreparedCreate {
   if (!values.recurrence) return prepareOneOffs(form, toRepeatOnCreateInputs(values))
