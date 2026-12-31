@@ -1,10 +1,11 @@
 import { cleanPersonText, MAX_GEAR_NAME_CHARACTERS } from '@/lib/chat/person-text'
-import { getMyGear } from '@/server/queries/gear'
+import { getMyGearFor } from '@/server/queries/gear'
 
 /**
- * Cy's one reader of the signed-in person's gear (docs/agents/gear.md). It
- * hands back text, never a row, an id or a suggestion, and only the chat route
- * may import it (tests/unit/gear-privacy.test.ts).
+ * Cy's one reader of a person's gear (docs/agents/gear.md). It hands back
+ * text, never a row, an id or a suggestion, and only the shared chat turn
+ * (src/server/chat-turn-inputs.ts), which has the person's id from its
+ * caller's own authentication, may import it (tests/unit/gear-privacy.test.ts).
  *
  * Titles and names are the person's own text, and a title was never under the
  * gear name rules, so nothing here trusts either: each is cut to one line with
@@ -37,11 +38,11 @@ function readableNames(items: ReadonlyArray<{ readonly name: string }>): string[
 }
 
 /**
- * The signed-in person's gear, one line per group that has any; null when they
+ * The gear of `userId`, one line per group that has any; null when they
  * list none. A failed read throws.
  */
-export async function getGearSummary(): Promise<string | null> {
-  const { sections, other } = await getMyGear()
+export async function getGearSummary(userId: string): Promise<string | null> {
+  const { sections, other } = await getMyGearFor(userId)
   const groups: GearGroup[] = [
     ...sections.map(({ title, items }) => {
       const name = cleanPersonText(title, MAX_TITLE_CHARACTERS)

@@ -7,6 +7,7 @@ import {
   confirmedLine,
   confirmedLines,
   confirmLine,
+  deniedParts,
   denyLine,
   DENY_SIGNAL,
   eventCardSummary,
@@ -243,6 +244,17 @@ describe('card lines (cybond-specs#52)', () => {
   it('falls back to the bare word when there is nothing to name', () => {
     expect(denyLine('', '')).toBe(DENY_SIGNAL)
     expect(denyLine('', 'later')).toBe('[DENY] reason: later')
+  })
+
+  it.each([
+    ['Pay reason: rent', '[DENY] Pay reason rent'],
+    ['reason: rent', '[DENY] reason rent'],
+    ['Pay reason: reason: rent', '[DENY] Pay reason reason rent'],
+  ])('a title that reads like a reason (%s) gives none', (title, line) => {
+    expect(denyLine(title, '')).toBe(line)
+    expect(isRecordOnlySignal(line)).toBe(true)
+    expect(deniedParts(line)).toEqual({ summary: line.slice('[DENY] '.length), reason: '' })
+    expect(deniedParts(denyLine(title, 'late'))).toEqual({ summary: title, reason: 'late' })
   })
 
   it('fits the longest event and measure lines a card builds under the record-only cap', () => {

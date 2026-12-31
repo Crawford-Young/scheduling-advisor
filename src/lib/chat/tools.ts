@@ -5,12 +5,12 @@ import { events } from '@/db/schema'
 import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/weekly-fit'
 import { listTrackedSeries, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
-import { getUserEvents } from '@/server/queries/events'
+import { getUserEventsFor } from '@/server/queries/events'
 import { getCyEntriesSince, getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
-import { createEvent } from '@/server/actions/events'
+import { createChatEvent, createChatEvents } from '@/server/chat-event-creates'
+import type { EventResult } from '@/server/core/events'
 import { CHAT_FIXED_REFUSAL, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
-import { createEvents } from '@/server/actions/chat-mutations'
 import {
   appendDetails,
   eventVersion,
@@ -129,22 +129,20 @@ function isToolError(value: object): value is ToolError {
   return 'error' in value
 }
 
-type EventActionResult = Awaited<ReturnType<typeof createEvent>>
 interface EventToolData {
   readonly data: WeekScheduleEvent
 }
 
 /** An event action's result with its row replaced by the built shape; an error passes through. */
 function toEventToolResult(
-  result: EventActionResult,
+  result: EventResult,
   reported: (row: EventRow) => WeekScheduleEvent,
-): EventToolData | Exclude<EventActionResult, { data: unknown }> {
+): EventToolData | Exclude<EventResult, { data: unknown }> {
   return 'data' in result ? { data: reported(result.data) } : result
 }
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
 const UNKNOWN_REF: ToolError = { error: UNKNOWN_EVENT_REF }
-const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
 const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
 const TEMPLATE_NOT_FOUND: ToolError = { error: 'Template not found' }
 
@@ -319,22 +317,20 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * data for Cy (tests/unit/goals-privacy.test.ts).
  */
 export async function retryNote(turn: RetryTurn): Promise<string> {
-  return buildRetryNote(turn, await getCyEntriesSince(turn.since))
+  return buildRetryNote(turn, await getCyEntriesSince(turn.userId, turn.since))
 }
 
 /**
- * Chat tool factory. `userId` is the route's already-authenticated session id
- * (never client-supplied). It scopes the reads (getWeekSchedule, getHabits,
- * updateEvent's and deleteEvent's read of their target, and the user's
- * sharing default for model-written blocks) and is the identity of
- * updateEvent's and deleteEvent's writes, which go through
- * src/server/chat-event-writes.ts with the fixed check in the statement's own
- * WHERE (#257). `timeZone` is the viewer's validated zone (the route's
- * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it,
+ * Chat tool factory. `userId` is the id the turn's caller authenticated
+ * (never client-supplied). It scopes every read and is the identity of every
+ * write, so a turn needs no session. updateEvent's and deleteEvent's writes go
+ * through src/server/chat-event-writes.ts with the fixed check in the
+ * statement's own WHERE (#257). `timeZone` is the turn's validated zone
+ * (#85): getWeekSchedule and getHabits count weeks in it,
  * proposeMeasureEntry reads "today" in it, updateEvent and deleteEvent read
  * their target's start in it, and every reported event's `start` is written in
- * it (cybond-specs#51). createEvent and createEvents go
- * through a 'use server' action that re-derives identity from auth() itself;
+ * it (cybond-specs#51). createEvent and createEvents write
+ * through the cores in src/server/core, after the shared limiter;
  * the propose tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows. `requestStartedMs`
  * is when the chat request began: getWeekSchedule's Google sync ends its leases
@@ -410,7 +406,10 @@ export function buildChatTools(
     getHabits: tool({
       ...CHAT_TOOL_DEFINITIONS.getHabits,
       execute: async () => {
-        const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
+        const [series, allEvents] = await Promise.all([
+          getSeriesForUser(userId),
+          getUserEventsFor(userId),
+        ])
         return listTrackedSeries(series, allEvents, new Date(), timeZone).map((habit) => ({
           ...toHabitToolSummary(habit),
           id: refs.series.refFor(habit.id),
@@ -418,21 +417,21 @@ export function buildChatTools(
       },
     }),
     getGoals: tool({
-      // No input: the query binds the session user, so there is no id to pass.
+      // No input: the query is bound to the turn's own person.
       ...CHAT_TOOL_DEFINITIONS.getGoals,
-      execute: async () => (await getCyGoals()) ?? NOT_SIGNED_IN,
+      execute: () => getCyGoals(userId, timeZone),
     }),
     getTemplates: tool({
-      // No input: the read binds the session user, so there is no id to pass.
+      // No input: the read is bound to the turn's own person.
       ...CHAT_TOOL_DEFINITIONS.getTemplates,
       execute: async () => {
-        const templates = await getCyTemplates()
+        const templates = await getCyTemplates(userId)
         if (!templates.some(({ needs }) => needs !== undefined)) return { templates }
         return { templates, note: turn.gear ? TEMPLATE_NEEDS_NOTE : TEMPLATE_NEEDS_NO_GEAR_NOTE }
       },
     }),
     getGear: tool({
-      // No input and no read: the route read the session user's list already.
+      // No input and no read: the turn read its person's list already.
       ...CHAT_TOOL_DEFINITIONS.getGear,
       execute: async () => ({ gear: turn.gear ?? null, note: GEAR_RESULT_NOTE }),
     }),
@@ -547,7 +546,7 @@ export function buildChatTools(
         const saved = retry === null ? null : await savedProposal(retry, props)
         if (saved !== null) return saved
         if (templateId === undefined) return props
-        const template = await applyCyTemplate(templateId)
+        const template = await applyCyTemplate(userId, templateId)
         if (template === null) return TEMPLATE_NOT_FOUND
         return {
           ...props,
@@ -583,11 +582,11 @@ export function buildChatTools(
       ...CHAT_TOOL_DEFINITIONS.proposeMeasureEntry,
       execute: async (input) => {
         // The session-bound lookup: an id that is not the caller's reads as not found.
-        const measure = await getCyMeasure(input.measureId)
+        const measure = await getCyMeasure(userId, input.measureId)
         if (measure === null) return MEASURE_NOT_FOUND
         const proposal = buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
         if (retry === null || isToolError(proposal)) return proposal
-        const entries = await getCyEntriesSince(retry.since)
+        const entries = await getCyEntriesSince(userId, retry.since)
         return savedEntry(entries, answeredEntries, measure, proposal) ?? proposal
       },
       toModelOutput: ({ output }) => ({
@@ -604,7 +603,8 @@ export function buildChatTools(
         if (retry !== null) return RETRY_WRITE
         const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
         const input = withCleanDetails(props, sharedDefault)
-        return isToolError(input) ? input : toEventToolResult(await createEvent(input), reported)
+        if (isToolError(input)) return input
+        return toEventToolResult(await createChatEvent(userId, input), reported)
       },
     }),
     createEvents: tool({
@@ -621,7 +621,7 @@ export function buildChatTools(
           if (isToolError(input)) return { error: `Event ${index + 1}: ${input.error}` }
           cleaned.push(input)
         }
-        const result = await createEvents({ ...props, events: cleaned })
+        const result = await createChatEvents(userId, { ...props, events: cleaned })
         return 'data' in result ? { data: result.data.map(reported) } : result
       },
     }),

@@ -27,7 +27,7 @@ import {
 
 // What a Retry of a cut-off Cy reply checks before it draws a card, and the
 // note it opens with (docs/agents/chat.md). A PLAIN module, never a server
-// action and never client-reachable: `userId` is the chat route's session id.
+// action and never client-reachable: `userId` is the chat turn's own person.
 // It writes nothing. Each check answers `AlreadyDone` only when the whole
 // requested change is there; anything less is still proposed.
 

@@ -41,6 +41,10 @@ describe('the /api/v1 JSON Schema', () => {
       'SaveDayCheckInRequest',
       'SaveSessionCheckInRequest',
       'HabitsQuery',
+      'CreateChatRequest',
+      'SendChatMessageRequest',
+      'ConfirmChatCardsRequest',
+      'DeclineChatCardRequest',
       'FriendWeekQuery',
     ])
   })

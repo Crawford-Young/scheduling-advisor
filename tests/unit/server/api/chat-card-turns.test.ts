@@ -178,7 +178,7 @@ vi.mock('@/server/queries/tokens', async () => {
 })
 // The block shows the standup, so the turn's ref table names it e1 (cybond-specs#52).
 vi.mock('@/lib/chat/context-builder', () => ({
-  buildContextBlock: vi.fn(async (_zone: string, refs: TurnRefs) => {
+  buildContextBlock: vi.fn(async (_userId: string, _zone: string, refs: TurnRefs) => {
     refs.events.refFor('6c1f9d2a-8b3e-4f5a-9d7c-1e2b3c4d5e6f')
     return 'test-context-block'
   }),
@@ -190,12 +190,6 @@ vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolved
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 // proposeAction reads the event it names (cybond-specs#52): the caller's standup.
