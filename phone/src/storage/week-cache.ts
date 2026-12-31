@@ -23,6 +23,8 @@ export interface KeptWeek extends Schedule {
   readonly incomplete?: boolean
   /** When incomplete: when the days before the week that it does hold were loaded. */
   readonly earlierAtMs?: number
+  /** Whether the days before the week were cut short, whatever the week itself was. */
+  readonly earlierTruncated?: boolean
 }
 
 export interface Kept<T> {
@@ -67,6 +69,7 @@ export function createWeekCache(store: KeyValueStore, mode: CacheMode): WeekCach
         askedAtMs: z.number().optional(),
         incomplete: z.boolean().optional(),
         earlierAtMs: z.number().optional(),
+        earlierTruncated: z.boolean().optional(),
       }),
     }),
     profile: z.object({ ...head, profile: profileSchema }),

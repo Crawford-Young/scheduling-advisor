@@ -153,6 +153,9 @@ importers:
       jest-expo:
         specifier: ~58.0.18
         version: 58.0.18(@babel/core@7.29.21(supports-color@8.1.1))(@react-native/jest-preset@0.88.2(@babel/core@7.29.21(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(@types/react@19.3.4)(expo@58.1.5)(jest@30.5.2(@types/node@26.6.12)(supports-color@8.1.1))(react-native@0.88.2(@babel/core@7.29.21(supports-color@8.1.1))(@react-native/metro-config@0.88.2(@babel/core@7.29.21(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.4)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)
+      postcss:
+        specifier: 8.5.35
+        version: 8.5.35
       prettier:
         specifier: ^3.10.3
         version: 3.10.3
