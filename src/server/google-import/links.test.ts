@@ -246,7 +246,8 @@ describe('importedRowIds', () => {
     expect(proxy.calls).toHaveLength(1)
     expect(proxy.calls[0]!.sql).toContain('from "google_event_links"')
     expect(proxy.calls[0]!.sql).toContain('"google_event_links"."user_id" = $')
-    expect(proxy.calls[0]!.params).toContain(USER)
+    // The links, the merge records, and the records that list sessions.
+    expect(proxy.calls[0]!.params).toEqual([USER, USER, USER])
   })
 
   it('narrows by no link state or kind, and by no row status or time', async () => {
@@ -262,7 +263,11 @@ describe('importedRowIds', () => {
   it('returns an event id and a series id only: no Google id, calendar or etag', async () => {
     await importedRowIds(USER)
     const columns = selected(proxy.calls[0]!.sql)
-    expect(columns).toMatch(/^select [^,]+, [^,]+$/)
+    // Two columns, from the links and from the merge records alike.
+    expect(columns).toMatch(/^\(?select [^,]+, [^,]+$/)
+    expect(proxy.calls[0]!.sql).toContain(
+      'union all (select merged.event_id, merged.series_id from',
+    )
     expect(columns).not.toMatch(/google_event_id|calendar_id|etag|exdates|ical_uid/)
   })
 

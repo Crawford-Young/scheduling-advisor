@@ -30,6 +30,7 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
+import { importedRowIds } from '@/server/google-import/links'
 import { MERGED_ETAG } from '@/lib/google-import'
 import { updateEventFor } from '@/server/core/events'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -642,6 +643,43 @@ describe('Restore through a chain of merges', () => {
     expect(await standing()).toEqual(before)
     await deleted(again.seriesId)
     expect((await restored()).length).toBeGreaterThan(0)
+  })
+})
+
+describe('what counts as imported', () => {
+  const upcomingOut = async (): Promise<string[]> => {
+    const imported = await importedRowIds(OWNER)
+    const { rows } = await standing()
+    return rows
+      .filter((row) => row.startAt! > new Date())
+      .filter((row) => !imported.events.has(row.id) && !imported.series.has(row.seriesId ?? ''))
+      .map((row) => row.title)
+  }
+
+  it('is a merged series that holds one from Google, at any depth, until Undo', async () => {
+    const before = await importedRowIds(OWNER)
+    const first = await merge(google, own)
+    expect((await importedRowIds(OWNER)).series).toEqual(new Set([google, first.seriesId]))
+    expect(await upcomingOut()).toEqual([])
+    const second = await merge(first.seriesId, await ownSeries('Other'))
+    expect((await importedRowIds(OWNER)).series).toContain(second.seriesId)
+    expect(await upcomingOut()).toEqual([])
+    await undo(second.mergeId)
+    expect(new Set(await upcomingOut())).toEqual(new Set(['Other']))
+    await undo(first.mergeId)
+    expect(await importedRowIds(OWNER)).toEqual(before)
+  })
+
+  it('is each planned session it lists', async () => {
+    await sync([item({ recurrence: ['RRULE:FREQ=MONTHLY'] }, at(3))])
+    await merge(await importedId(), own)
+    expect((await standing()).rows.some((row) => row.seriesId === null)).toBe(true)
+    expect(await upcomingOut()).toEqual([])
+  })
+
+  it('is no merged series of the person alone', async () => {
+    const { seriesId } = await merge(own, await ownSeries('Other'))
+    expect((await importedRowIds(OWNER)).series).not.toContain(seriesId)
   })
 })
 

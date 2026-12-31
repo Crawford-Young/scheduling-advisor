@@ -691,6 +691,21 @@ describe('buildContextBlock and Google imports', () => {
       expect(noteCount(ctx)).toBe(1)
     }
 
+    // An Undo between the two would hide a merged series from both reads otherwise.
+    it('reads no row before the first link read is done', async () => {
+      rows(EVENTS, SERIES)
+      let finish!: (ids: RowIds) => void
+      vi.mocked(importedRowIds)
+        .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+        .mockResolvedValueOnce(NONE)
+      vi.mocked(getUserEventsFor).mockClear()
+      const built = expectFiltered()
+      await Promise.resolve()
+      expect(getUserEventsFor).not.toHaveBeenCalled()
+      finish(LINKED)
+      await built
+    })
+
     // The link was deleted while the rows were read: the later read misses it.
     it('leaves out rows whose link only the first read finds', async () => {
       rows(EVENTS, SERIES)

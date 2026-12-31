@@ -82,17 +82,17 @@ export async function buildContextBlock(
   refs: TurnRefs,
   now: Date = new Date(),
 ): Promise<string> {
-  // The links are read twice, and a row either read names is imported. A sync
-  // writes a row and its link in one batch, so the read after the rows finds the
-  // link of every imported row read here. The read beside them is for a link
-  // deleted before that later read, whose row was already read.
-  const [events, balance, allSeries, linkedBefore] = await Promise.all([
+  // What is imported is read twice, and a row either read names is imported. A
+  // sync writes a row and its link in one batch, and a merge its series and its
+  // record, so the read after the rows finds every one read here. The read before
+  // them is for a link deleted, or a merge undone, before that later read.
+  const importedBefore = await importedRowIds(userId)
+  const [events, balance, allSeries] = await Promise.all([
     getUserEventsFor(userId),
     getTokenBalance(userId),
     getSeriesForUser(userId),
-    importedRowIds(userId),
   ])
-  const imported = eitherRead(linkedBefore, await importedRowIds(userId))
+  const imported = eitherRead(importedBefore, await importedRowIds(userId))
 
   const clock = contextClock(now, timezone)
   const { weekStart, weekEnd } = clock

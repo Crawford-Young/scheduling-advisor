@@ -291,6 +291,34 @@ export function standingSources(userId: string, now: Date): SQL {
           and made.sources -> 0 ->> 'takenInBy' is not null)))`
 }
 
+/**
+ * The rows (`event_id`, `series_id`) that count as imported through a standing
+ * merge: each merged series that holds, at any depth, a source the import had
+ * links for, the sessions its merge moved or that it lists, and each occurrence
+ * a source's link named.
+ */
+export function mergedImportRows(userId: string): SQL {
+  return sql`(with recursive record (source, target, links) as (
+      select (source.entry ->> 'seriesId')::uuid, made.target_series_id, source.entry -> 'links'
+      from ${seriesMerges} as made, jsonb_array_elements(made.sources) as source (entry)
+      where made.user_id = ${userId} and made.target_created and made.undone_at is null
+    ), held (target) as (
+      select target from record where jsonb_array_length(links) > 0
+      union
+      select record.target from record join held on record.source = held.target
+    )
+    select null::uuid as event_id, target as series_id from held
+    union
+    select listed.event_id, null from held
+    join ${seriesMerges} as made on made.target_series_id = held.target
+      and made.user_id = ${userId} and made.undone_at is null
+    join ${seriesMergeEvents} as listed on listed.merge_id = made.id
+    union
+    select (link.entry ->> 'eventId')::uuid, null
+    from record, jsonb_array_elements(record.links) as link (entry)
+    where link.entry ->> 'eventId' is not null)`
+}
+
 // "This and following" in Google ends a series and gives its later part a new
 // id and iCalUID: the first ones with `_R<date or instant>` added, and a cut of
 // a later part may add another. The database strips the same suffixes.

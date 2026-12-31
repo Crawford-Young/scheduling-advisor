@@ -12,6 +12,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
+import { mergedImportRows } from '@/server/google-import/merge-links'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
@@ -227,7 +228,8 @@ export interface ImportedRowIds {
  * Cy's context block can leave them out. Wider than `importedTargets` on
  * purpose: a kept (detached), past, completed or fixed row still holds Google's
  * text, so no state, kind, status or time narrows it. An occurrence usually has
- * no link of its own; it is imported when its series is. A row whose link is
+ * no link of its own; it is imported when its series is. A merged series has no
+ * link: it counts through its merge records (`mergedImportRows`). A row whose link is
  * gone cannot be told from the person's own (docs/agents/google-import.md,
  * "Cy's context block"). One statement.
  */
@@ -236,6 +238,14 @@ export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
     .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
     .from(googleEventLinks)
     .where(eq(googleEventLinks.userId, userId))
+    .unionAll(
+      db
+        .select({
+          eventId: sql<string | null>`merged.event_id`,
+          seriesId: sql<string | null>`merged.series_id`,
+        })
+        .from(sql`${mergedImportRows(userId)} as merged`),
+    )
   const eventIds = new Set<string>()
   const seriesIds = new Set<string>()
   for (const { eventId, seriesId } of rows) {
