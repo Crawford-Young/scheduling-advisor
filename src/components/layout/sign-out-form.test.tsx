@@ -52,9 +52,9 @@ function pushBrowser(ready?: Promise<never>): PushBrowser {
   return browser
 }
 
-function renderForm() {
+function renderForm(props: Partial<React.ComponentProps<typeof SignOutForm>> = {}) {
   return render(
-    <SignOutForm action={signOutAction} className="h-10">
+    <SignOutForm action={signOutAction} className="h-10" {...props}>
       Sign out
     </SignOutForm>,
   )
@@ -331,6 +331,39 @@ describe('SignOutForm', () => {
     await wait(0)
 
     expect(assign).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
+  it('leaves it there when the action answers without a redirect', async () => {
+    signOutAction.mockReset().mockResolvedValue(undefined)
+    renderForm()
+    await press()
+
+    expect(signOutAction).toHaveBeenCalledOnce()
+    expect(authSignOut).not.toHaveBeenCalled()
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it('goes to the address it is given when it signs out directly', async () => {
+    const signInPath = '/login?callbackUrl=%2Fevents'
+    signOutAction.mockRejectedValue(offline)
+    renderForm({ signInPath })
+    await press()
+
+    expect(assign).toHaveBeenCalledExactlyOnceWith(signInPath)
+  })
+
+  it('tells its page when a sign-out starts, and when it has failed', async () => {
+    const onSigningOut = vi.fn()
+    signOutAction.mockReturnValue(never)
+    authSignOut.mockRejectedValue(offline)
+    renderForm({ onSigningOut })
+    expect(onSigningOut).not.toHaveBeenCalled()
+
+    await press()
+    expect(onSigningOut.mock.calls).toEqual([[true]])
+
+    await wait(SIGN_OUT_TIMEOUT_MS)
+    expect(onSigningOut.mock.calls).toEqual([[true], [false]])
   })
 
   describe('the notice of a failed sign-out', () => {

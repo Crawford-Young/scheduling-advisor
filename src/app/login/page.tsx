@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { auth, signIn, signOut } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
-import { loginCallbackTarget } from '@/lib/login-callback'
+import { CHOOSE_ACCOUNT, LOGIN_ACCOUNT_PARAM, loginCallbackTarget } from '@/lib/login-callback'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { Button, MagneticButton } from '@/lib/ui'
 import { ensureDefaultUsername } from '@/server/default-username'
@@ -26,6 +26,9 @@ const FEATURES = [
   { icon: Users, text: 'Habits with weekly targets; friends see only what you share' },
   { icon: Bell, text: 'Reminders on your phone' },
 ] as const
+
+/** Google's own parameter: ask which account, even in a browser that holds only one. */
+const ASK_WHICH_ACCOUNT = { prompt: 'select_account' } as const
 
 // 44px tall, so each policy link is a full phone tap target.
 const POLICY_LINK_CLASS = 'inline-flex min-h-11 items-center underline-offset-4 hover:underline'
@@ -151,12 +154,22 @@ export default async function LoginPage({
             action={async (formData: FormData) => {
               'use server'
               const back = formData.get('callbackUrl')
-              await signIn('google', {
+              const options = {
                 redirectTo: loginCallbackTarget(typeof back === 'string' ? back : undefined),
-              })
+              }
+              // After "Not you?" on the consent page: Google would otherwise sign
+              // the same person straight back in.
+              if (formData.get(LOGIN_ACCOUNT_PARAM) === CHOOSE_ACCOUNT) {
+                await signIn('google', options, ASK_WHICH_ACCOUNT)
+              } else {
+                await signIn('google', options)
+              }
             }}
           >
             <input type="hidden" name="callbackUrl" value={callbackUrl} />
+            {params[LOGIN_ACCOUNT_PARAM] === CHOOSE_ACCOUNT && (
+              <input type="hidden" name={LOGIN_ACCOUNT_PARAM} value={CHOOSE_ACCOUNT} />
+            )}
             <MagneticButton
               type="submit"
               variant="outline"

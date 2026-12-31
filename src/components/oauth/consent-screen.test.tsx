@@ -13,13 +13,20 @@ import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 
 const { mockDecide } = vi.hoisted(() => ({ mockDecide: vi.fn() }))
 vi.mock('@/server/actions/oauth-consent', () => ({ decideAuthorization: mockDecide }))
+vi.mock('@/server/actions/push-subscriptions', () => ({ unsubscribeFromPush: vi.fn() }))
+const authSignOut = vi.hoisted(() => vi.fn())
+vi.mock('next-auth/react', () => ({ signOut: authSignOut }))
 const toastErrorMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
-  toast: { error: toastErrorMock },
+  toast: { error: toastErrorMock, dismiss: vi.fn() },
 }))
 
 import { ConsentScreen, type ConsentScreenProps } from './consent-screen'
+
+const SWITCH_NAME = 'Not you? Use another account'
+const SWITCH_PATH = '/login?account=choose&callbackUrl=%2Foauth%2Fauthorize%3Fstate%3Dst-1'
+const switchAccount = vi.fn()
 
 const PROPS: ConsentScreenProps = {
   clientName: 'Claude',
@@ -29,6 +36,9 @@ const PROPS: ConsentScreenProps = {
   scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
   planActive: true,
   nonce: 'nonce-1',
+  signedInAs: '@maya_4821',
+  switchAccount,
+  switchAccountPath: SWITCH_PATH,
 }
 
 let assign: ReturnType<typeof vi.spyOn>
@@ -334,6 +344,69 @@ describe('ConsentScreen for Cybond’s own phone app', () => {
   })
 })
 
+describe('ConsentScreen: whose account', () => {
+  const never = new Promise<never>(() => {})
+  const switchButton = (): HTMLElement => screen.getByRole('button', { name: SWITCH_NAME })
+
+  beforeEach(() => {
+    switchAccount.mockReset().mockReturnValue(never)
+    authSignOut.mockReset()
+  })
+
+  it.each<[string, Partial<ConsentScreenProps>]>([
+    ['another app', {}],
+    ['an app of Cybond’s own', { firstParty: true, scopes: ['app:use'] }],
+    ['a person with no plan', { planActive: false }],
+  ])('names the account and offers another: %s', (_name, overrides) => {
+    renderScreen(overrides)
+    expect(screen.getByText('@maya_4821').closest('p')).toHaveTextContent(
+      /^Signed in as @maya_4821$/,
+    )
+    expect(switchButton()).toBeEnabled()
+  })
+
+  it('shows an odd name as text, never as markup', () => {
+    const { container } = renderScreen({ signedInAs: '"<img src=x>"@example.test' })
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText('"<img src=x>"@example.test')).toBeInTheDocument()
+  })
+
+  it('signs this browser out, decides nothing and holds Allow and Deny meanwhile', async () => {
+    renderScreen()
+    await userEvent.setup().click(switchButton())
+    expect(switchAccount).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeDisabled()
+    expect(mockDecide).not.toHaveBeenCalled()
+  })
+
+  it('comes back to this request when only the direct sign-out works', async () => {
+    switchAccount.mockRejectedValue(new TypeError('Failed to fetch'))
+    authSignOut.mockResolvedValue({ url: 'https://app.example.com/login' })
+    renderScreen()
+    await userEvent.setup().click(switchButton())
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(SWITCH_PATH))
+  })
+
+  it('gives Allow and Deny back when the sign-out failed', async () => {
+    switchAccount.mockRejectedValue(new TypeError('Failed to fetch'))
+    authSignOut.mockRejectedValue(new TypeError('Failed to fetch'))
+    renderScreen()
+    await userEvent.setup().click(switchButton())
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Deny' })).toBeEnabled()
+  })
+
+  it('cannot be pressed once a decision is on its way', async () => {
+    mockDecide.mockReturnValue(never)
+    renderScreen()
+    expect(switchButton().closest('[inert]')).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(screen.getByText(SWITCH_NAME).closest('[inert]')).not.toBeNull()
+  })
+})
+
 describe('ConsentScreen with an inactive plan (§8)', () => {
   it('replaces the permissions with the plan notice, an Upgrade link and Cancel only', async () => {
     mockDecide.mockResolvedValue({ redirectTo: 'https://claude.ai/cb?error=access_denied' })
@@ -369,13 +442,23 @@ describe('ConsentScreen before the page is running', () => {
   ])('holds its buttons (plan active: %s)', (planActive, names) => {
     const container = document.createElement('div')
     container.innerHTML = renderToString(<ConsentScreen {...PROPS} planActive={planActive} />)
-    const buttons = [...container.querySelectorAll('button:not([role])')]
+    const buttons = [...container.querySelectorAll('button[type="button"]:not([role])')]
 
     expect(buttons.map((button) => button.textContent)).toEqual(names)
     for (const button of buttons) {
       expect(button).toHaveAttribute('aria-disabled', 'true')
       expect(button).toBeDisabled()
     }
+  })
+
+  it('leaves the change of account live: its form signs out without scripts', () => {
+    const container = document.createElement('div')
+    container.innerHTML = renderToString(<ConsentScreen {...PROPS} />)
+    const [submit, ...others] = container.querySelectorAll('form button[type="submit"]')
+    expect(others).toEqual([])
+    expect(submit).toHaveTextContent(SWITCH_NAME)
+    expect(submit).toBeEnabled()
+    expect(submit).not.toHaveAttribute('aria-disabled')
   })
 
   it.each([true, false])('releases them once running (plan active: %s)', (planActive) => {

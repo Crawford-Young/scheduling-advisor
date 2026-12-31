@@ -1,3 +1,4 @@
+import { CHOOSE_ACCOUNT, LOGIN_ACCOUNT_PARAM } from '@/lib/login-callback'
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { ISSUER, MAX_CLIENT_ID_LENGTH, type OAuthScope } from './config'
 import {
@@ -155,11 +156,36 @@ async function provenClient(
   return { client, redirectUri }
 }
 
-function loginRedirect(url: URL): Response {
+/** The login page, then the authorize request `query` spells. */
+function loginThenAuthorize(
+  query: URLSearchParams,
+  extra: Readonly<Record<string, string>> = {},
+): string {
   // Re-serialised: every `/`, `:` and `\` in a value is percent-encoded, so
   // the callbackUrl passes /login's open-redirect rule (`loginCallbackTarget`).
-  const callback = `/oauth/authorize?${new URLSearchParams(url.searchParams).toString()}`
-  return seeOther(`/login?${new URLSearchParams({ callbackUrl: callback }).toString()}`)
+  const callback = `/oauth/authorize?${new URLSearchParams(query).toString()}`
+  return `/login?${new URLSearchParams({ ...extra, callbackUrl: callback }).toString()}`
+}
+
+/**
+ * Where "Not you?" on the consent page goes: the login page, asking which Google
+ * account to use, then the same request again for whoever signs in. Spelled from
+ * the validated request, so it holds only what its authorize URL held; the
+ * person, the nonce and the expiry of a ticket stay out, and GET
+ * /oauth/authorize checks it all again.
+ */
+export function switchAccountPath(request: AuthorizationRequest): string {
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id: request.clientId,
+    redirect_uri: request.redirectUri,
+    code_challenge: request.codeChallenge,
+    code_challenge_method: 'S256',
+    scope: request.scopes.join(' '),
+    resource: request.resource,
+  })
+  if (request.state !== null) query.set('state', request.state)
+  return loginThenAuthorize(query, { [LOGIN_ACCOUNT_PARAM]: CHOOSE_ACCOUNT })
 }
 
 export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Response> {
@@ -177,7 +203,7 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
   if (!checked.ok) return back(checked.error)
 
   const userId = await deps.sessionUserId()
-  if (userId === null) return loginRedirect(url)
+  if (userId === null) return seeOther(loginThenAuthorize(query))
 
   const limit = await deps.rateLimit()
   if (limit === 'limited') return errorPage(TOO_MANY)

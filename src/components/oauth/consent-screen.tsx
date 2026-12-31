@@ -6,6 +6,7 @@ import { useId, useState, useTransition } from 'react'
 import { NOTICED, noticeStaleBuild } from '@/lib/action-error-notice'
 import { Checkbox, Label } from '@/lib/ui'
 import { HeldButton } from '@/components/common/held-button'
+import { SignOutForm } from '@/components/layout/sign-out-form'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { OAuthScope } from '@/server/oauth/config'
 import { firstPartyCopyOf } from './first-party-copy'
@@ -25,10 +26,20 @@ export interface ConsentScreenProps {
   readonly scopes: readonly OAuthScope[]
   readonly planActive: boolean
   readonly nonce: string
+  /** The signed-in person as they know themselves (`ownAccountName`): whose account is connected. */
+  readonly signedInAs: string
+  /** The server action behind "Not you?": signs this browser out, then goes to `switchAccountPath`. */
+  readonly switchAccount: () => Promise<void>
+  /** Sign-in as someone else, then this same request. */
+  readonly switchAccountPath: string
 }
 
 /** Ticked, disabled and always granted (Q3); so is the one scope of a client of Cybond's own. */
 const ALWAYS_LOCKED: OAuthScope = 'cybond.read'
+
+// 44px tall, a full phone tap target.
+const SWITCH_CLASS =
+  'text-foreground focus-visible:ring-ring inline-flex min-h-11 items-center rounded-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none'
 
 type Decision = 'allow' | 'deny'
 
@@ -50,12 +61,16 @@ export function ConsentScreen({
   scopes,
   planActive,
   nonce,
+  signedInAs,
+  switchAccount,
+  switchAccountPath,
 }: ConsentScreenProps): React.JSX.Element {
   const baseId = useId()
   const [ticked, setTicked] = useState<ReadonlySet<OAuthScope>>(() => new Set(scopes))
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
   const [leaving, setLeaving] = useState(false)
+  const [switching, setSwitching] = useState(false)
   const offered = scopeCopyOf(scopes)
   const own = firstParty ? firstPartyCopyOf(scopes) : null
 
@@ -85,7 +100,8 @@ export function ConsentScreen({
     })
   }
 
-  const busy = pending || leaving
+  const deciding = pending || leaving
+  const busy = deciding || switching
 
   return (
     <section aria-labelledby={`${baseId}-title`} className="flex w-full max-w-md flex-col gap-6">
@@ -96,6 +112,22 @@ export function ConsentScreen({
         >
           {own === null ? `Connect ${clientName} to Cybond?` : own.heading}
         </h1>
+        <div className="flex flex-wrap items-center gap-x-4 text-sm">
+          <p className="text-foreground min-w-0 wrap-anywhere">
+            Signed in as <strong className="font-semibold">{signedInAs}</strong>
+          </p>
+          {/* A decision on its way is this person's: no change of account under it. */}
+          <div inert={deciding}>
+            <SignOutForm
+              action={switchAccount}
+              signInPath={switchAccountPath}
+              onSigningOut={setSwitching}
+              className={SWITCH_CLASS}
+            >
+              Not you? Use another account
+            </SignOutForm>
+          </div>
+        </div>
         {own !== null ? (
           <p className="text-foreground text-sm leading-relaxed">{own.intro}</p>
         ) : (
