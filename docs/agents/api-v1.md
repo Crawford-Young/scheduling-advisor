@@ -1,6 +1,6 @@
 # The phone app's API (`/api/v1`)
 
-The phone app reads a person's week, one session with its plan, their habits and their profile basics, saves check-ins (cybond-specs#67), and creates, edits and deletes events (cybond-specs#69). Everything answers JSON to a bearer token; nothing here makes a series, turns an event into one, or changes sharing.
+The phone app reads a person's week, one session with its plan, their habits and their profile basics, saves check-ins (cybond-specs#67), creates, edits and deletes events (cybond-specs#69), and lists friends, answers their requests and reads a friend's week (cybond-specs#81). Everything answers JSON to a bearer token; nothing here makes a series, turns an event into one, or changes what an event shares.
 
 | Route                                                | Answers                                                         | Core                                                           |
 | ---------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------- |
@@ -144,7 +144,7 @@ The person's friends, the requests on either side, and one friend's week. Sendin
 
 - **A person is named by `friendshipId`.** No answer carries their user id or email. The id is the same for a request and the friendship it becomes.
 - **Order.** Friends by name (username without one, letter case ignored), requests newest first, a week's events by start; the id breaks a tie.
-- **One 404.** An id that does not exist, is malformed, is someone else's, is pending or has ended answers the same status, headers and body on the week, and so does every write on a row it does not reach. An answer never tells the caller about a friendship they are not in.
+- **One 404.** An id that does not exist, is malformed, is someone else's, is pending, has ended or names a friend without a username (no profile page, so no week on the website either) answers the same status, headers and body on the week, and so does every write on a row it does not reach. An answer never tells the caller about a friendship they are not in.
 - **A repeat.** Accept again answers 200 `unchanged`, to the person the request was sent to only. Decline and delete leave no row, so the second one answers `not_found`: a client takes that as done.
 - **The writes are the web app's.** `src/server/core/friends.ts` holds each statement once, for the web actions and for these routes; every statement binds the caller. They count against the write limit, take no query and read no body.
 - **The week's events come from `getProfileWeekEvents` alone,** called with the caller as viewer: the sharing rules live there (`docs/agents/profiles-visibility-friends.md`), and this reader neither adds a query on events nor filters. It maps each event field by field. A `busy` event is `kind`, `startAt` and `endAt`, with no id: a list keys it by its place. It sits outside `src/server/core` because no core file may reach the profile queries (`tests/unit/server-core-boundary.test.ts`).

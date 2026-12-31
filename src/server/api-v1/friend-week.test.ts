@@ -45,7 +45,7 @@ beforeEach(() => {
 describe('getAppFriendWeekFor', () => {
   beforeEach(() => {
     getFriends.mockResolvedValue([
-      { friendshipId: ID_1, userId: FRIEND, username: null, name: 'Ada', image: null },
+      { friendshipId: ID_1, userId: FRIEND, username: 'ada', name: 'Ada', image: null },
     ])
   })
 
@@ -58,13 +58,23 @@ describe('getAppFriendWeekFor', () => {
     expect(getProfileWeekEvents).toHaveBeenCalledWith(USER, FRIEND, '2027-01-03', 'Asia/Tokyo')
     expect(result).toEqual({
       data: {
-        friend: { friendshipId: ID_1, username: null, name: 'Ada', image: null },
+        friend: { friendshipId: ID_1, username: 'ada', name: 'Ada', image: null },
         timeZone: 'Asia/Tokyo',
         weekStart: '2027-01-03',
         weekEnd: '2027-01-09',
         events: [],
       },
     })
+  })
+
+  it('answers not found for a friend without a username, who has no profile page', async () => {
+    vi.mocked(getFriends).mockResolvedValue([
+      { friendshipId: ID_1, userId: FRIEND, username: null, name: 'Ada', image: null },
+    ])
+    expect(await getAppFriendWeekFor(USER, ID_1, { week: WEDNESDAY })).toEqual({
+      error: NOT_FOUND,
+    })
+    expect(getProfileWeekEvents).not.toHaveBeenCalled()
   })
 
   it("uses the caller's stored zone when none is asked for", async () => {

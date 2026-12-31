@@ -21,8 +21,9 @@ import { getFriends, getIncomingRequests, getOutgoingRequests } from '@/server/q
 // The phone app's friends core (docs/agents/api-v1.md). A PLAIN module, never
 // 'use server' and never client-reachable: `userId` must come from a verified
 // token. A friend's week is not read here: no core file reaches the profile
-// queries (`src/server/api-v1/friend-week.ts` does). Every refusal is the same `not_found`, so an answer never tells a friendship
-// the caller is not in from one that does not exist.
+// queries (`src/server/api-v1/friend-week.ts` does). Every refusal is the same
+// `not_found`, so an answer never tells a friendship the caller is not in from
+// one that does not exist.
 
 /** Sorts names the same on every server, letter case ignored. */
 const NAME_ORDER = new Intl.Collator('en', { sensitivity: 'accent' })

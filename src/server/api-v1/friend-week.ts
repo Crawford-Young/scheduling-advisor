@@ -57,7 +57,8 @@ export async function getAppFriendWeekFor(
   return guarded<ApiFriendWeek>('getAppFriendWeek', userId, async () => {
     const wanted = id.data.toLowerCase()
     const friend = (await getFriends(userId)).find((row) => row.friendshipId === wanted)
-    if (friend === undefined) return { error: NOT_FOUND }
+    // Without a username there is no profile page, so the website shows no week either.
+    if (friend === undefined || friend.username === null) return { error: NOT_FOUND }
     const timeZone = asked ?? (await storedTimeZone(userId))
     const weekStart = resolveWeekStart(week, timeZone)
     const events = await getProfileWeekEvents(userId, friend.userId, weekStart, timeZone)

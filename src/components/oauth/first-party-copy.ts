@@ -29,9 +29,9 @@ const FIRST_PARTY_COPY: Readonly<Record<FirstPartyScope, FirstPartyCopy>> = {
     intro:
       "This is Cybond's own app for your phone. Only continue if you just chose to sign in from the app.",
     never:
-      'see your friends or their events, see your email or payment details, use your Cy tokens, or change your sharing settings.',
+      'see your email or payment details, use your Cy tokens, or change your sharing settings.',
     disconnected:
-      'It can no longer see your calendar or log check-ins, on any phone you signed in on.',
+      'It can no longer see or change your calendar, check-ins or friends, on any phone you signed in on.',
   },
 }
 
