@@ -45,6 +45,12 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
+import {
+  holdFocus,
+  isOnEventOrMonthDay,
+  restoreFocus,
+  type HeldFocus,
+} from '@/components/calendar/calendar-focus'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
@@ -184,6 +190,9 @@ const MARKED_IN_GROUP = [
   '[&>button:is([aria-checked=true],[aria-pressed=true])]:after:border-accent-text',
 ].join(' ')
 
+// Left and Right belong to whatever has focus on an event or a month day.
+const ARROW_KEYS: ReadonlySet<string> = new Set(['ArrowLeft', 'ArrowRight'])
+
 // The switcher option that is showing now.
 const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
@@ -298,6 +307,7 @@ export function CalendarNavigator({
   const skipRefocus = React.useRef(false)
   const hoverTimer = React.useRef<number | undefined>(undefined)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const sheetOpener = React.useRef<HTMLElement | null>(null)
   const sleepSwitchId = React.useId()
   const titleRef = React.useRef<HTMLButtonElement>(null)
   // Bumped by openDay: a Month day or pill opens Day view and unmounts with
@@ -307,6 +317,17 @@ export function CalendarNavigator({
   React.useEffect(() => {
     if (titleFocusRequest > 0) titleRef.current?.focus()
   }, [titleFocusRequest])
+
+  // A view or date key can unmount the focused event or day; what had focus is
+  // noted at the press and restored once the new range is drawn.
+  const [heldFocus, setHeldFocus] = React.useState<HeldFocus | null>(null)
+  const restoreHeldFocus = React.useEffectEvent((held: HeldFocus): void => {
+    restoreFocus(held, view, anchor, titleRef.current)
+  })
+
+  React.useEffect(() => {
+    if (heldFocus) restoreHeldFocus(heldFocus)
+  }, [heldFocus])
 
   React.useEffect(forgetRetiredView, [])
 
@@ -465,17 +486,24 @@ export function CalendarNavigator({
   }
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
+    if (action.type === 'view' || action.type === 'today' || action.type === 'step') {
+      setHeldFocus(holdFocus(view, anchor))
+    }
     if (action.type === 'view') switchView(action.view)
     else if (action.type === 'today') goToday()
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
-    else setSheetOpen(true)
+    else {
+      sheetOpener.current = document.activeElement as HTMLElement | null
+      setSheetOpen(true)
+    }
   })
 
   React.useEffect(() => {
     function onKeyDown(event: KeyboardEvent): void {
       if (!isShortcutPress(event)) return
+      if (ARROW_KEYS.has(event.key) && isOnEventOrMonthDay(event.target)) return
       const action = shortcutFor(event.key)
       if (action === undefined) return
       event.preventDefault()
@@ -506,7 +534,12 @@ export function CalendarNavigator({
       <div className="@container flex min-w-0 grow flex-col">
         {/* One row at every width (#803): the steps, the title, the view
             controls and Add. */}
-        <div className={cn('mb-4 flex items-center', phone ? 'gap-0.5' : 'gap-2')}>
+        <div
+          className={cn(
+            'mb-4 flex items-center max-[20rem]:flex-wrap',
+            phone ? 'gap-0.5' : 'gap-2',
+          )}
+        >
           <div
             role="group"
             aria-label="Move the date"
@@ -561,7 +594,7 @@ export function CalendarNavigator({
               row sets it a step smaller). A flex slot: as an inline box on a
               text line the button would sit on the baseline and the strut's
               descender would make the row 45-46px. */}
-          <div className="flex min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 max-[20rem]:basis-full">
             <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
               <PopoverTrigger
                 asChild
@@ -720,7 +753,14 @@ export function CalendarNavigator({
           onExpandedDayChange,
         })}
       </div>
-      <CalendarShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />
+      <CalendarShortcutSheet
+        open={sheetOpen}
+        onOpenChange={setSheetOpen}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          sheetOpener.current?.focus()
+        }}
+      />
     </div>
   )
 }

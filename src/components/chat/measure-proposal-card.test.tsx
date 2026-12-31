@@ -2,6 +2,8 @@ import * as React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+import { UNSURE_LOG } from '@/components/goals/unsure-log'
+import { ENTRY_SAVE_FAILED } from '@/lib/schemas/goals'
 import { MeasureProposalCard } from './measure-proposal-card'
 import { logMeasureEntry } from '@/server/actions/measures'
 import { HIT_AREA_44_CLASS } from '@/lib/hit-area'
@@ -120,12 +122,26 @@ describe('MeasureProposalCard', () => {
     expect(screen.queryByRole('button', { name: /deny/i })).toBeNull()
   })
 
-  it('re-enables Confirm and shows the error when the action throws', async () => {
-    logMeasureEntryMock.mockRejectedValue(new Error('network down'))
-    render(<MeasureProposalCard proposal={proposal()} />)
+  it.each([
+    [
+      'no answer came',
+      () => logMeasureEntryMock.mockRejectedValue(new TypeError('Failed to fetch')),
+    ],
+    [
+      'the write answered that it failed',
+      () => logMeasureEntryMock.mockResolvedValue({ error: ENTRY_SAVE_FAILED }),
+    ],
+  ])('says it cannot tell and offers no second log when %s', async (_name, answer) => {
+    answer()
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
-    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_LOG)
+    // Nothing left to press but Reload: no Confirm, Deny or Retry.
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Reload'])
+    expect(logMeasureEntryMock).toHaveBeenCalledOnce()
+    expect(append).not.toHaveBeenCalled()
+    expect(screen.queryByText('Logged')).toBeNull()
   })
 
   it('says the app was updated and keeps the proposal open when the tab runs an older build (cybond-specs#49)', async () => {
@@ -249,11 +265,11 @@ describe('MeasureProposalCard', () => {
   })
 
   it("shows the action's refusal, appends nothing and offers a retry", async () => {
-    logMeasureEntryMock.mockResolvedValueOnce({ error: 'Failed to save entry' })
+    logMeasureEntryMock.mockResolvedValueOnce({ error: 'Too many requests' })
     const append = vi.fn()
     render(<MeasureProposalCard proposal={proposal()} append={append} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to save entry')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
     expect(append).not.toHaveBeenCalled()
     expect(screen.queryByText('Logged')).toBeNull()
 

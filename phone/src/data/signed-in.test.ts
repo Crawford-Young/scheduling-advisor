@@ -9,6 +9,8 @@ import type { TappedCheckIn } from '@/features/check-in-queue/check-in-queue'
 import { createGate } from '@/features/check-in-queue/testing'
 import { keepRun, runKeyOf } from '@/storage/kept-runs'
 import { createWeekCache, type KeptWeek } from '@/storage/week-cache'
+import { createKeptMove } from '@/storage/kept-move'
+import { at, makeEvent } from '@/features/calendar/testing'
 
 import { getSignedIn, type SignedIn, type SignedInData } from './signed-in'
 import { createFakePhone, PROFILE, type FakePhone } from './testing'
@@ -106,6 +108,21 @@ it('empties the week after a save that had begun', async () => {
   finish()
   await Promise.all([saved, cleared])
   expect(phone.store.entries.size).toBe(0)
+})
+
+it('leaves no kept move to the next person, nor one saved after signing out', async () => {
+  const { phone, app, data } = await signedInPhone()
+  const move = {
+    event: makeEvent('Swim', at('13:00'), at('14:00')),
+    time: { startAt: at('17:00'), endAt: at('18:00'), allDay: false },
+  }
+  await createKeptMove(data.store, 'live').save(move)
+  expect(phone.store.entries.has('cybond.move.live')).toBe(true)
+  await signOut(app)
+  await createKeptMove(data.store, 'live').save(move)
+  await signIn(app)
+
+  expect(await createKeptMove(app.openData().store, 'live').read()).toBeNull()
 })
 
 it('says so when the week cannot be emptied', async () => {
@@ -367,5 +384,44 @@ describe('on this device', () => {
     expect(await AsyncStorage.getAllKeys()).toEqual([])
     await app.openData().source.getProfile()
     expect(fetch).toHaveBeenCalledWith(`${API_BASE_URL}/profile`, expect.anything())
+  })
+})
+
+describe('the reminders', () => {
+  const REMINDER = {
+    eventId: 'a',
+    startAt: at('17:30'),
+    fireAtMs: Date.parse(at('17:20')),
+    title: 'Made up',
+    body: 'Starting now',
+  }
+
+  it('go with the sign-in, and the next person starts without them', async () => {
+    const { phone, app, data } = await signedInPhone()
+    await data.reminders!.turnOn()
+    phone.notifications.scheduled.set('live.a', REMINDER)
+    phone.notifications.tray.add('live.b')
+    await signOut(app)
+    expect(phone.notifications.scheduled.size).toBe(0)
+    expect(phone.notifications.tray.size).toBe(0)
+    expect(phone.store.entries.size).toBe(0)
+
+    // A screen that has not gone yet.
+    await data.reminders!.turnOn()
+    expect(phone.store.entries.size).toBe(0)
+
+    await signIn(app)
+    const next = app.openData().reminders!
+    expect(next).not.toBe(data.reminders)
+    await next.start()
+    expect(next.getState().on).toBe(false)
+  })
+
+  it('that stay behind are told, and all else is still removed', async () => {
+    const { phone, app } = await signedInPhone()
+    await phone.store.setItem('cybond.week.live', 'made-up')
+    phone.notifications.broken.add('removeAll live')
+    await expect(app.clearData()).rejects.toThrow('made-up')
+    expect(phone.store.entries.has('cybond.week.live')).toBe(false)
   })
 })

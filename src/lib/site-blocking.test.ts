@@ -17,7 +17,9 @@ import {
   siteDomainSchema,
   storedSiteRule,
   titleKey,
-  updateSiteRuleSchema,
+  changedSiteRule,
+  mergeRuleTitles,
+  siteRuleChangesSchema,
 } from './site-blocking'
 
 // Site blocking's shared rules (#841, docs/agents/site-blocking.md).
@@ -146,16 +148,67 @@ describe('the action schemas', () => {
   it('refuses any extra key, such as a user id', () => {
     const rule = { site: 'example.com', titles: [] }
     expect(addSiteRuleSchema.safeParse({ ...rule, userId: 'u2' }).success).toBe(false)
-    expect(updateSiteRuleSchema.safeParse({ ...rule, id: ID, userId: 'u2' }).success).toBe(false)
+    expect(siteRuleChangesSchema.safeParse({ id: ID, userId: 'u2' }).success).toBe(false)
     expect(removeSiteRuleSchema.safeParse({ id: ID, userId: 'u2' }).success).toBe(false)
   })
 
   it('takes a uuid for a rule', () => {
     expect(removeSiteRuleSchema.safeParse({ id: ID }).success).toBe(true)
     expect(removeSiteRuleSchema.safeParse({ id: 'x' }).success).toBe(false)
+    expect(siteRuleChangesSchema.safeParse({ id: 'x' }).success).toBe(false)
+  })
+})
+
+describe('an edit of a rule', () => {
+  const OPENED = { id: ID, domain: 'example.com', titles: ['Gym', 'Lunch'] }
+
+  it('names the site and the titles added and taken off, each only when changed', () => {
+    const { titles } = OPENED
+    expect(changedSiteRule({ site: 'https://www.Example.com/a', titles }, OPENED)).toEqual({})
+    expect(changedSiteRule({ site: 'other.example', titles }, OPENED)).toEqual({
+      site: 'other.example',
+    })
+    expect(changedSiteRule({ site: 'example.com', titles: ['Lunch', 'Walk'] }, OPENED)).toEqual({
+      titles: { added: ['Walk'], removed: ['Gym'] },
+    })
+    // Spelled again: the same title to match, another one to show.
+    expect(changedSiteRule({ site: 'example.com', titles: ['GYM', 'Lunch'] }, OPENED)).toEqual({
+      titles: { added: ['GYM'], removed: ['Gym'] },
+    })
+  })
+
+  it('is read cleaned, and leaves out what it does not name', () => {
+    expect(siteRuleChangesSchema.parse({ id: ID })).toEqual({ id: ID })
     expect(
-      updateSiteRuleSchema.safeParse({ id: 'x', site: 'example.com', titles: [] }).success,
-    ).toBe(false)
+      siteRuleChangesSchema.parse({
+        id: ID,
+        site: 'https://Example.com/a',
+        titles: { added: [' Walk ', 'walk'], removed: ['Gym'] },
+      }),
+    ).toEqual({ id: ID, site: 'example.com', titles: { added: ['Walk'], removed: ['Gym'] } })
+  })
+
+  it('is never a whole rule, which an older page sends', () => {
+    const whole = { id: ID, site: 'example.com', titles: [] as string[] }
+    expect(siteRuleChangesSchema.safeParse(whole).success).toBe(false)
+    expect(siteRuleChangesSchema.safeParse({ ...whole, titles: ['Gym'] }).success).toBe(false)
+  })
+
+  it('adds to and takes from the titles stored now', () => {
+    expect(mergeRuleTitles({ added: ['Walk'], removed: ['gym'] }, ['Gym', 'Study'])).toEqual([
+      'Study',
+      'Walk',
+    ])
+    expect(mergeRuleTitles({ added: ['study'], removed: ['Lunch'] }, ['Study'])).toEqual(['Study'])
+    expect(mergeRuleTitles({ added: ['GYM'], removed: ['Gym'] }, ['Gym'])).toEqual(['GYM'])
+  })
+
+  it('holds the cap on the list it makes', () => {
+    const full = Array.from({ length: MAX_RULE_TITLES }, (_, i) => `Event ${i}`)
+    expect(mergeRuleTitles({ added: ['One more'], removed: [] }, full)).toBeNull()
+    expect(mergeRuleTitles({ added: ['One more'], removed: ['Event 0'] }, full)).toHaveLength(
+      MAX_RULE_TITLES,
+    )
   })
 })
 

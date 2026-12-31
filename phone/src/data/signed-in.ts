@@ -12,8 +12,14 @@ import { createQueue } from '@/auth/queue'
 import { API_BASE_URL } from '@/config'
 import type { CheckInQueue } from '@/features/check-in-queue/check-in-queue'
 import type { SessionMark } from '@/auth/tokens'
+import {
+  getPhoneNotifications,
+  type PhoneNotifications,
+} from '@/features/reminders/phone-notifications'
+import { createReminderHome, type ReminderKeeper } from '@/features/reminders/reminder-keeper'
 import { allDone } from '@/storage/all-done'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
+import { createKeptMove } from '@/storage/kept-move'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
 
@@ -27,6 +33,8 @@ export interface SignedInData {
   readonly queue: CheckInQueue
   /** What an earlier sign-in left, which needs a yes or a no before anything else happens to it. */
   readonly earlier: EarlierCheckIns
+  /** Null on a device without notifications. It sets none once the sign-in is over. */
+  readonly reminders: ReminderKeeper | null
 }
 
 export interface SignedIn {
@@ -34,25 +42,30 @@ export interface SignedIn {
   /** For whoever is signed in now: the same for as long as that lasts. The next has its own. */
   readonly openData: () => SignedInData
   /**
-   * Removes the kept week and the running sessions, after any save that had begun. Rejects when one
-   * stays behind, once both were tried: nothing is still being removed then.
+   * Removes the kept week, a kept move, the running sessions and the reminders with the choice to
+   * have them, after any save that had begun.
+   * Rejects when one stays behind, once all were tried: nothing is still being removed then.
    */
   readonly clearData: () => Promise<void>
+  /** Only the reminders, with the choice to have them. */
+  readonly clearReminders: () => Promise<void>
 }
 
 export interface SignedInOptions {
   readonly auth: PhoneAuth
   readonly store: KeyValueStore
   readonly fetch: FetchLike
+  readonly notifications: PhoneNotifications | null
 }
 
-export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedIn {
+export function createSignedIn({ auth, store, fetch, notifications }: SignedInOptions): SignedIn {
   /**
    * One write at a time. A run that is saved or removed (kept-runs.ts) has its own turn there and
    * waits for one here at each write, so no job here may ever wait for the runs.
    */
   const inTurn = createQueue()
   const checkIns = createCheckInsOnPhone(store)
+  const reminders = createReminderHome({ mode: 'live', phone: notifications, store })
   let open: { readonly mark: SessionMark; readonly data: SignedInData } | undefined
 
   auth.session.beforeChange(() => {
@@ -86,6 +99,7 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
     return {
       queue,
       earlier,
+      reminders: reminders.open(isOpen),
       source: {
         ...source,
         async getProfile(...args) {
@@ -119,8 +133,11 @@ export function createSignedIn({ auth, store, fetch }: SignedInOptions): SignedI
       await allDone([
         clearRuns(store, 'live'),
         inTurn(() => createWeekCache(store, 'live').clear()),
+        inTurn(() => createKeptMove(store, 'live').clear()),
+        reminders.clear(),
       ])
     },
+    clearReminders: reminders.clear,
   }
 }
 
@@ -133,5 +150,6 @@ export function getSignedIn(): SignedIn | null {
     auth: getPhoneAuth(),
     store: createAsyncStorageStore(),
     fetch: phoneFetch,
+    notifications: getPhoneNotifications(),
   }))
 }

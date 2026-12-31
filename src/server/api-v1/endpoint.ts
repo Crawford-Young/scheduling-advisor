@@ -2,8 +2,10 @@ import { after } from 'next/server'
 import { z } from 'zod'
 import {
   API_ERROR_STATUS,
+  eventSchema,
   type ApiError,
   type ApiErrorCode,
+  type ApiEvent,
   type ApiRoute,
 } from '@/lib/api-v1/contract'
 import { clientIp } from '@/lib/client-ip'
@@ -56,6 +58,16 @@ const API_ERROR_MESSAGES: Readonly<Record<ApiErrorCode, string>> = Object.freeze
   plan_mismatch: 'The session plan has changed; load it again',
   session_check_in_exists: 'This session already has a session check-in',
   clock_ahead: 'The clock of this phone is ahead; set it right and check in again',
+  already_exists: 'An event with this id is stored with other content',
+  not_saved: 'The event could not be saved; send it with a new id',
+  event_changed: 'The event was changed elsewhere; nothing was saved',
+  event_fixed: 'This event is fixed; ask the person first',
+  not_in_series: 'This event is not in a series',
+  series_has_fixed: 'Another upcoming event of this series is fixed; nothing was saved',
+  series_merged: 'This series was merged into another; nothing was saved',
+  series_repeats_by_date: 'This series repeats by date, so it takes a new time but no other day',
+  series_days_differ: 'The days of this series have their own times, so it takes no other day',
+  series_past_midnight: 'The shift would take another day of this series past midnight',
   payload_too_large: 'Request body too large',
   unsupported_media_type: 'Send application/json',
   too_many_requests: 'Too many requests',
@@ -78,6 +90,27 @@ export function apiError(
     status: API_ERROR_STATUS[code],
     headers: { ...NO_STORE_HEADERS, ...EXTRA_HEADERS[code], ...headers },
   })
+}
+
+/** Why a core refuses, by its code; `event` where the contract has the answer carry it. */
+export interface ApiRefusal {
+  readonly refusal: ApiErrorCode
+  readonly event?: ApiEvent
+}
+
+/** A core's refusal as this API's answer; its event as the contract parses it. */
+export function refusalResponse({ refusal, event }: ApiRefusal): Response {
+  if (event === undefined) return apiError(refusal)
+  const parsed = eventSchema.safeParse(event)
+  if (!parsed.success) {
+    reportOffContract(refusal, parsed.error)
+    return apiError('server_error')
+  }
+  const body: ApiError = {
+    error: { code: refusal, message: API_ERROR_MESSAGES[refusal] },
+    event: parsed.data,
+  }
+  return Response.json(body, { status: API_ERROR_STATUS[refusal], headers: NO_STORE_HEADERS })
 }
 
 function apiData(data: unknown): Response {
@@ -149,15 +182,13 @@ export interface QueryRoute<Query, Answer> extends AnsweringRoute<Answer> {
 }
 
 /**
- * Reports an answer that is off the contract by its route and the fields at
+ * Reports an answer that is off the contract by its route, or its code, and the fields at
  * fault: never a value, nor Zod's message, which can hold one.
  */
-function reportOffContract<Answer>(route: AnsweringRoute<Answer>, error: z.ZodError): void {
+function reportOffContract(answerOf: string, error: z.ZodError): void {
   const places = new Set(error.issues.map(({ path }) => path.join('.') || 'answer'))
   const named = [...places].slice(0, MAX_REPORTED_PLACES).join(', ')
-  reportError(
-    new Error(`API answer of ${route.method} ${route.path} is off the contract at ${named}`),
-  )
+  reportError(new Error(`API answer of ${answerOf} is off the contract at ${named}`))
 }
 
 /**
@@ -165,24 +196,28 @@ function reportOffContract<Answer>(route: AnsweringRoute<Answer>, error: z.ZodEr
  * field the contract does not name is never sent; `not_found`; or a fault. Data
  * off the contract is one too, and nothing of it is sent.
  */
-function readResponse<Answer>(route: AnsweringRoute<Answer>, result: ReadResult<Answer>): Response {
+function readResponse<Answer>(
+  route: AnsweringRoute<Answer>,
+  result: ReadResult<Answer> | ApiRefusal,
+): Response {
+  if ('refusal' in result) return refusalResponse(result)
   if ('error' in result) {
     return apiError(result.error === NOT_FOUND ? 'not_found' : 'server_error')
   }
   const answer = route.response.safeParse(result.data)
   if (answer.success) return apiData(answer.data)
-  reportOffContract(route, answer.error)
+  reportOffContract(`${route.method} ${route.path}`, answer.error)
   return apiError('server_error')
 }
 
 /**
  * The answer of a write that ran. Data off the contract is reported and sent as
- * it is: an error here would have the app send a stored check-in again.
+ * it is: an error here would have the app send a stored write again.
  */
 export function writtenResponse<Answer>(route: AnsweringRoute<Answer>, data: Answer): Response {
   const answer = route.response.safeParse(data)
   if (answer.success) return apiData(answer.data)
-  reportOffContract(route, answer.error)
+  reportOffContract(`${route.method} ${route.path}`, answer.error)
   return apiData(data)
 }
 
@@ -206,7 +241,7 @@ function parseQuery<Query>(req: Request, schema: z.ZodType<Query>): z.ZodSafePar
 export function serveQuery<Query, Answer>(
   req: Request,
   route: QueryRoute<Query, Answer>,
-  read: (userId: string, query: Query) => Promise<ReadResult<Answer>>,
+  read: (userId: string, query: Query) => Promise<ReadResult<Answer> | ApiRefusal>,
 ): Promise<Response> {
   // A route without a query leaves `Query` unknown, which `{}` is.
   const schema = route.query ?? (noQuerySchema as z.ZodType<unknown> as z.ZodType<Query>)
@@ -249,6 +284,22 @@ export function serveWrite<Body>(
   })
 }
 
+/**
+ * `serveApi` for a write that says all it has to in its query, and has no body:
+ * a DELETE's is dropped by some clients and proxies. On the user's write limit.
+ */
+export function serveQueryWrite<Query>(
+  req: Request,
+  schema: z.ZodType<Query>,
+  write: (userId: string, query: Query) => Promise<Response>,
+): Promise<Response> {
+  return serveApi(req, async (userId) => {
+    if ((await apiWriteLimit(userId)) !== 'ok') return apiError('too_many_requests')
+    const query = parseQuery(req, schema)
+    return query.success ? write(userId, query.data) : invalidRequest(query.error)
+  })
+}
+
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const
 type Method = (typeof METHODS)[number]
 
@@ -257,10 +308,11 @@ type Method = (typeof METHODS)[number]
  * shape. OPTIONS is one of them, so Next never answers a preflight itself.
  */
 export function refuseAllBut<Allowed extends Method>(
-  allowed: Allowed,
+  ...allowed: readonly Allowed[]
 ): Readonly<Record<Exclude<Method, Allowed>, () => Response>> {
-  const refuse = (): Response => apiError('method_not_allowed', undefined, { Allow: allowed })
-  const refused = METHODS.filter((method) => method !== allowed)
+  const refuse = (): Response =>
+    apiError('method_not_allowed', undefined, { Allow: allowed.join(', ') })
+  const refused = METHODS.filter((method) => !(allowed as readonly Method[]).includes(method))
   return Object.fromEntries(refused.map((method) => [method, refuse])) as Record<
     Exclude<Method, Allowed>,
     () => Response

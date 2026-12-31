@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react-native'
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake'
 import type { Plan, PlanItem } from '@/pure/types'
 import { createMemoryStore } from '@/storage/key-value'
 import { armCircles, calfRaise, planOf, wallSit } from './testing'
@@ -45,6 +46,23 @@ it('goes on with the live run when the same plan is loaded again', async () => {
   await act(async () => undefined)
 
   expect(result.current.moment?.state.doneIds).toEqual(['calf-raise'])
+})
+
+it('leaves the screen on for a session under this one, whose timer still runs', async () => {
+  const store = createMemoryStore()
+  const plan = planOf(wallSit)
+  const start = { type: 'start' } as const
+  const under = await renderHook(() => useSessionRun(plan, store, 'run.demo.event-1'))
+  const over = await renderHook(() => useSessionRun(plan, store, 'run.demo.event-2'))
+  await act(async () => void under.result.current.act(start))
+  await act(async () => void over.result.current.act(start))
+  expect(jest.mocked(activateKeepAwakeAsync).mock.calls).toEqual([
+    ['run.demo.event-1'],
+    ['run.demo.event-2'],
+  ])
+
+  await over.unmount()
+  expect(jest.mocked(deactivateKeepAwake).mock.calls).toEqual([['run.demo.event-2']])
 })
 
 describe('two quick taps', () => {

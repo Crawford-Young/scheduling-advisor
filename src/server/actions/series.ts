@@ -9,6 +9,8 @@ import {
   type KeptFixedCountResult,
   type SeriesResult,
 } from '@/server/core/series'
+import { withSettingNow } from '@/server/details-setting'
+import { cappedCopy } from '@/server/duplicate-sharing'
 import { sessionUserId } from '@/server/session-user'
 
 // Thin wrappers (cybond-specs#37): identity comes only from auth() (through
@@ -16,10 +18,17 @@ import { sessionUserId } from '@/server/session-user'
 // src/server/core/series.ts does the validation and the write. Every export is
 // a client-callable POST endpoint and takes no userId.
 
+/**
+ * One series. With `detailsFollowSetting: true`, or as a habit that names neither
+ * that nor a level, its blocks follow the account's sharing setting as it is
+ * stored now (`withSettingNow`). A Duplicate saved with Repeat on names its source,
+ * as a one-off copy does, and is capped at it last.
+ */
 export async function createSeries(input: unknown): Promise<SeriesResult> {
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
-  return createSeriesFor(userId, input)
+  const filled = await withSettingNow(userId, input)
+  return createSeriesFor(userId, await cappedCopy(userId, filled))
 }
 
 /** A Shift drag across days (cybond-specs#26) as ONE weekly series. */

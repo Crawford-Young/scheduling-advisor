@@ -1,6 +1,8 @@
+import 'react-native-gesture-handler/jestSetup'
 import { focusManager } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { router } from 'expo-router'
+import { AccessibilityInfo } from 'react-native'
 
 import { DataProvider } from '@/data/DataProvider'
 import { useSession } from '@/data/session-store'
@@ -12,7 +14,7 @@ import { CalendarTab } from './CalendarTab'
 import { at, makeEvent } from './testing'
 import type { CalendarProps } from './types'
 
-jest.mock('expo-router', () => ({ router: { navigate: jest.fn() } }))
+jest.mock('expo-router', () => ({ router: { navigate: jest.fn() }, useIsFocused: () => true }))
 /** Every `onDateChange` the screen was drawn with. */
 const mockDateChanges = new Set<unknown>()
 jest.mock('./CalendarScreen', () => {
@@ -62,6 +64,10 @@ const source: CybondSource = {
     }),
   getEvent: async (id) => good(detailOf(id === SWIM.id ? SWIM : READ)),
   saveCheckIn: jest.fn(),
+  createEvent: jest.fn(),
+  editEvent: jest.fn(),
+  deleteEvent: jest.fn(),
+  getSeriesDeletePreview: jest.fn(),
 }
 
 let store: KeyValueStore
@@ -222,6 +228,57 @@ describe('the Calendar tab', () => {
   })
 })
 
+describe('the month picker', () => {
+  const picker = () => screen.queryByTestId('month-picker')
+  async function pick(): Promise<void> {
+    await open()
+    await press(/choose a date$/)
+  }
+
+  it('opens from the month name, picks a day and says what came up', async () => {
+    const say = jest.spyOn(AccessibilityInfo, 'announceForAccessibility')
+    await pick()
+    expect(screen.getByRole('header', { name: 'January 2027' })).toBeOnTheScreen()
+    expect(
+      within(picker()!).getByRole('button', { name: 'Tuesday, January 5, today' }),
+    ).toBeSelected()
+
+    await press('Next month')
+    const day = screen.getByRole('button', { name: 'Sunday, February 14' })
+    expect(day).toHaveStyle({ minHeight: 44 })
+    await press('Sunday, February 14')
+
+    expect(picker()).toBeNull()
+    expect(screen.getByRole('button', { name: /^Sunday, February 14/ })).toBeSelected()
+    expect(say).toHaveBeenCalledWith('Sunday, February 14')
+  })
+
+  it('goes back over the turn of the year', async () => {
+    await pick()
+    await press('Previous month')
+    expect(screen.getByRole('header', { name: 'December 2026' })).toBeOnTheScreen()
+  })
+
+  it.each([
+    ['its button', () => press('Close')],
+    [
+      'the back gesture of the phone',
+      () =>
+        fireEvent(screen.container.queryAll(({ type }) => type === 'Modal')[0]!, 'requestClose'),
+    ],
+    ['the escape of a screen reader', () => fireEvent(picker()!, 'accessibilityEscape')],
+    [
+      'a press beside it',
+      () => userEvent.press(screen.getByTestId('month-backdrop', { includeHiddenElements: true })),
+    ],
+  ])('closes by %s without picking', async (_name, leave) => {
+    await pick()
+    await leave()
+    expect(picker()).toBeNull()
+    expect(screen.getByRole('button', { name: /^Tuesday, January 5, today/ })).toBeSelected()
+  })
+})
+
 describe('an event', () => {
   it('opens with what the list knows, then its description', async () => {
     await open()
@@ -246,7 +303,7 @@ describe('an event', () => {
     await open()
     await press(/^Swim/)
 
-    await fireEvent(screen.getByRole('header', { name: 'Swim' }), 'requestClose')
+    await fireEvent(screen.container.queryAll(({ type }) => type === 'Modal')[0]!, 'requestClose')
 
     expect(screen.queryByRole('header', { name: 'Swim' })).toBeNull()
   })
@@ -325,6 +382,26 @@ describe('an event', () => {
     expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
   })
 
+  it('stays open as it was seen last when a later load leaves it out', async () => {
+    const asked = jest.spyOn(source, 'getSchedule')
+    const answer = asked.getMockImplementation()!
+    await open()
+    await press(/^Swim/)
+    events = [{ ...SWIM, title: 'Laps' }, READ]
+    await comeBack()
+    // Cut short, so nobody knows whether it is gone.
+    events = [READ]
+    asked.mockImplementation(async (query) => {
+      const loaded = await answer(query)
+      return loaded.ok ? good({ ...loaded.data, truncated: true }) : loaded
+    })
+    await comeBack()
+
+    expect(screen.queryByRole('button', { name: /^Laps/ })).toBeNull()
+    expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
+    asked.mockRestore()
+  })
+
   it.each([
     ['Swim', 'Open session', SWIM],
     ['Read', 'Check in', READ],
@@ -334,10 +411,13 @@ describe('an event', () => {
 
     await press(label)
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: event.id },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: event.id },
+      },
+      { dangerouslySingular: true },
+    )
     expect(screen.queryByRole('header', { name: title })).toBeNull()
   })
 })

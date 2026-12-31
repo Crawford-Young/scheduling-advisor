@@ -23,7 +23,13 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { checkInRow, checkInRows, personRow, readsOn24hClock } from '@/server/core/read-rows'
+import {
+  checkInRow,
+  checkInRows,
+  personRow,
+  profilePrefs,
+  readsOn24hClock,
+} from '@/server/core/read-rows'
 
 const USER = 'user-a'
 const EVENT = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -61,6 +67,21 @@ describe('readsOn24hClock', () => {
     await expect(readsOn24hClock(USER)).resolves.toBe(true)
     expect(proxy.calls[1]!.sql).toContain('"calendar_prefs"."user_id" = $1')
     expect(proxy.calls[1]!.params[0]).toBe(USER)
+  })
+})
+
+describe('profilePrefs', () => {
+  it('has both off until the user has a preferences row', async () => {
+    await expect(profilePrefs(USER)).resolves.toEqual({ use24h: false, remindersEnabled: false })
+  })
+
+  it.each([true, false])('reads the user’s own two preferences: reminders %s', async (on) => {
+    proxy.rows = [[!on, on]]
+    await expect(profilePrefs(USER)).resolves.toEqual({ use24h: !on, remindersEnabled: on })
+    expect(proxy.calls[0]!.sql).toMatch(
+      /^select "use_24h", "reminders_enabled" from "calendar_prefs" where "calendar_prefs"."user_id" = \$1 /,
+    )
+    expect(proxy.calls[0]!.params[0]).toBe(USER)
   })
 })
 

@@ -29,6 +29,8 @@ const stored = z.object({
   }),
 })
 
+type StoredRun = z.infer<typeof stored>
+
 function doseSignature(dose: Dose): unknown {
   if (dose.kind !== 'circuit') return dose
   const parts = dose.parts.map((part) => [part.id, part.dose])
@@ -40,6 +42,15 @@ export function planSignature({ routes }: Plan): string {
   return JSON.stringify(
     routes.map(({ id, items }) => [id, items.map((item) => [item.id, doseSignature(item.dose)])]),
   )
+}
+
+/** When a kept run was last written, also one of an older shape. Null when that can't be read. */
+export function savedAtOf(text: string): number | null {
+  try {
+    return stored.shape.savedAtMs.parse((JSON.parse(text) as Partial<StoredRun>).savedAtMs)
+  } catch {
+    return null
+  }
 }
 
 /** Null when there is none to go on with: none kept, unreadable, too old, or of another plan. */

@@ -11,6 +11,7 @@ import {
   Switch,
 } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
+import { isAwakeWindowValid } from '@/lib/first-run'
 import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
 import type { CalendarDayOverrides, UpdateWakeSleep } from '@/lib/schemas/calendar-prefs'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -126,6 +127,23 @@ export function changedCalendarPrefs(from: CalendarDraft, to: CalendarDraft): Up
   }
   const { workingHoursStart, workingHoursEnd } = payload
   return { ...changed, workingHoursStart, workingHoursEnd }
+}
+
+/**
+ * Why a draft's hours can't be saved, naming the setting to change; null when
+ * they can. The schema's own rule: sleep after wake, midnight at the latest.
+ */
+export function hoursProblem({ wake, sleep, dayOverrides }: CalendarDraft): string | null {
+  const windows = [
+    { name: 'Default hours', hours: { wake, sleep } },
+    ...WEEKDAYS.map((name, index) => ({ name, hours: dayOverrides[String(index)] })),
+  ]
+  const wrong = windows.find(
+    ({ hours }) => hours != null && !isAwakeWindowValid(hours.wake, hours.sleep),
+  )
+  return wrong === undefined
+    ? null
+    : `${wrong.name}: pick a Sleep time after Wake, midnight at the latest. Your calendar settings aren’t saved yet.`
 }
 
 /** `settleFields` for the calendar draft: auto-delete's switch and days are one setting. */

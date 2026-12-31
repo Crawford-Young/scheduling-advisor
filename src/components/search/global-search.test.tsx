@@ -1,10 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { GlobalSearch } from '@/components/search/global-search'
+import { GlobalSearch, SEARCH_FAILED_MESSAGE } from '@/components/search/global-search'
 
 const pushMock = vi.fn()
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ push: pushMock }),
+}))
+
+const requestFocusMock = vi.fn()
+vi.mock('@/components/search/event-focus-request', () => ({
+  requestEventFocus: (request: unknown) => requestFocusMock(request),
+}))
 
 const globalSearchMock = vi.fn()
 const searchUsersGlobalMock = vi.fn()
@@ -17,6 +25,8 @@ const EVENT = {
   id: 'ev-1',
   title: 'Team dinner',
   startAt: new Date(2026, 6, 25, 19, 0),
+  endAt: new Date(2026, 6, 25, 20, 0),
+  allDay: false,
   location: 'Downtown',
 }
 const SEARCH_DATA = {
@@ -36,6 +46,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.setSystemTime(new Date(2026, 6, 20, 12, 0))
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   globalSearchMock.mockResolvedValue({ data: SEARCH_DATA })
   searchUsersGlobalMock.mockResolvedValue({ data: USERS })
@@ -114,6 +125,13 @@ describe('GlobalSearch', () => {
     expect(getInput()).not.toHaveFocus()
   })
 
+  it('stays open on a press inside the search', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    fireEvent.pointerDown(getInput())
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('closes on an outside pointerdown', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -190,13 +208,60 @@ describe('GlobalSearch', () => {
     expect(screen.queryByText('STALE EVENT')).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['fails', null],
+    ['finds something', { data: SEARCH_DATA }],
+  ])('drops an answer that %s after the query was cut short', async (_name, answer) => {
+    const late = deferred<{ data: typeof SEARCH_DATA } | null>()
+    globalSearchMock.mockReturnValueOnce(late.promise)
+    searchUsersGlobalMock.mockReturnValueOnce(late.promise.then(() => null))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    await typeQuery('d')
+    await act(async () => late.resolve(answer))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+  })
+
   it('navigates to the event day (?date=) and closes the dropdown on event select', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
     fireEvent.click(screen.getByText('Team dinner'))
     expect(pushMock).toHaveBeenCalledWith('/calendar?date=2026-07-25')
+    expect(requestFocusMock).toHaveBeenCalledWith({
+      title: 'Team dinner',
+      start: expect.any(Date),
+      date: '2026-07-25',
+    })
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+  })
+
+  it('dates an all-day event made in another zone by its own day, and opens that day', async () => {
+    const zone = process.env['TZ']
+    process.env['TZ'] = 'America/Chicago'
+    try {
+      // January 5 in New York.
+      const allDay = {
+        ...EVENT,
+        startAt: new Date('2027-01-05T05:00:00Z'),
+        endAt: new Date('2027-01-06T04:59:00Z'),
+        allDay: true,
+      }
+      globalSearchMock.mockResolvedValue({
+        data: { events: [allDay], habits: [], reflections: [] },
+      })
+      render(<GlobalSearch username="crawford" />)
+      await openViaFocus()
+      await typeQuery('dinner')
+      expect(screen.getByText(/Jan 5/)).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Team dinner'))
+      expect(pushMock).toHaveBeenCalledWith('/calendar?date=2027-01-05')
+    } finally {
+      if (zone === undefined) delete process.env['TZ']
+      else process.env['TZ'] = zone
+    }
   })
 
   it('navigates to bare /calendar for an event without startAt', async () => {
@@ -300,12 +365,37 @@ describe('GlobalSearch', () => {
     expect(screen.getByText('No results found.')).toBeInTheDocument()
   })
 
+  it('says a search failed instead of "No results found.", then clears it on the next one', async () => {
+    globalSearchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    searchUsersGlobalMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('zzzz')
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+    expect(screen.queryByText('No results found.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Searching…')).not.toBeInTheDocument()
+
+    await typeQuery('dinner')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Team dinner')).toBeInTheDocument()
+  })
+
+  it('still lists what one lookup found when the other failed', async () => {
+    globalSearchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('sam')
+    expect(screen.getByText('Sam Lee')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
+  })
+
   it('keeps results absent when an action returns an error shape', async () => {
     globalSearchMock.mockResolvedValue({ error: 'Too many requests' })
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
   })
 
   it('has no axe violations with the dropdown open in dark and light themes', async () => {
@@ -380,6 +470,7 @@ describe('GlobalSearch', () => {
     await openViaFocus()
     await typeQuery('dinner')
     expect(screen.queryByText('Sam Lee')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SEARCH_FAILED_MESSAGE)
   })
 
   it('renders an event result without a location suffix when location is null', async () => {
@@ -393,6 +484,49 @@ describe('GlobalSearch', () => {
     expect(container.textContent).not.toContain('·')
   })
 
+  it('names the year of an event in another year only', async () => {
+    globalSearchMock.mockResolvedValue({
+      data: {
+        events: [
+          EVENT,
+          { ...EVENT, id: 'ev-2', startAt: new Date(2025, 2, 5, 9, 0), location: null },
+        ],
+        habits: [],
+        reflections: [],
+      },
+    })
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    expect(screen.getByText('Jul 25 · Downtown')).toBeInTheDocument()
+    expect(screen.getByText('Mar 5, 2025')).toBeInTheDocument()
+  })
+
+  it('ends a full Events group with a way to the same search on the Events page', async () => {
+    const full = Array.from({ length: 8 }, (_, i) => ({
+      ...EVENT,
+      id: `ev-${i}`,
+      title: `Dinner ${i}`,
+    }))
+    globalSearchMock.mockResolvedValue({ data: { events: full, habits: [], reflections: [] } })
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('fish & chips ')
+    const options = within(screen.getByRole('group', { name: 'Events' })).getAllByRole('option')
+    expect(options).toHaveLength(9)
+    expect(options.at(-1)).toHaveTextContent('Search titles on the Events page')
+    await act(async () => options.at(-1)!.click())
+    expect(pushMock).toHaveBeenCalledWith('/events?q=fish+%26+chips&past=1')
+  })
+
+  it('offers no such way while every event found is listed', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    await typeQuery('dinner')
+    expect(screen.getByText('Team dinner')).toBeInTheDocument()
+    expect(screen.queryByText('Search titles on the Events page')).not.toBeInTheDocument()
+  })
+
   it('shows the username as fallback display text when a user has no name', async () => {
     searchUsersGlobalMock.mockResolvedValue({
       data: [{ username: 'noname', name: null, image: null }],
@@ -401,5 +535,61 @@ describe('GlobalSearch', () => {
     await openViaFocus()
     await typeQuery('zz')
     expect(screen.getByText('noname')).toBeInTheDocument()
+  })
+
+  it('closes once focus leaves the box and its list', async () => {
+    render(
+      <>
+        <GlobalSearch username="crawford" />
+        <button type="button">After</button>
+      </>,
+    )
+    await act(async () => getInput().focus())
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+    await act(async () => screen.getByRole('button', { name: 'After' }).focus())
+    expect(screen.queryByText('Calendar')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+  })
+
+  it('stays open while focus moves inside its own box', async () => {
+    const { container } = render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    await act(async () => container.querySelector<HTMLElement>('[cmdk-root]')!.focus())
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
+  it('stays open when the window, not the box, loses focus', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    // Another tab or app: focusout with nowhere to go, the input still active.
+    fireEvent.focusOut(getInput())
+    await act(async () => {})
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
+  it('stays open when a phone puts its keyboard away', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await act(async () => getInput().focus())
+    await act(async () => getInput().blur())
+    expect(document.body).toHaveFocus()
+    expect(screen.getByText('Calendar')).toBeInTheDocument()
+  })
+
+  it('keeps focus in the input when the list is pressed', async () => {
+    render(<GlobalSearch username="crawford" />)
+    await openViaFocus()
+    expect(fireEvent.mouseDown(screen.getByText('Calendar'))).toBe(false)
+  })
+
+  it('says whether the list is expanded, across closes', async () => {
+    render(<GlobalSearch username="crawford" />)
+    expect(getInput()).toHaveAttribute('aria-expanded', 'false')
+    await openViaFocus()
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+    await typeQuery('di')
+    expect(getInput()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.keyDown(getInput(), { key: 'Escape' })
+    await act(async () => {})
+    expect(getInput()).toHaveAttribute('aria-expanded', 'false')
   })
 })

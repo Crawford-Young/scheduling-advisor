@@ -385,6 +385,16 @@ describe('what a screen reader says', () => {
     ])
   })
 
+  it('says it also of the next step, when the time of that one has passed', () => {
+    const walk = event('Walk', at('06:00'))
+    const run = event('Run', at('07:00'))
+    expect(day([walk]).path.map(stepLabel)).toEqual(['Walk, next, 6:00 AM, not checked in'])
+    expect(day([walk, run]).path.map(stepLabel)).toEqual([
+      'Walk, next, 6:00 AM, not checked in',
+      'Run, 7:00 AM, not checked in',
+    ])
+  })
+
   it('reads a row of the rest of the day, and says when it is fixed', () => {
     const rows = day([
       event('Call', at('20:00'), { tracked: false, fixed: true }),

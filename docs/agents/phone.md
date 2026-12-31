@@ -14,9 +14,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
 - `src/features/habits/`: the Habits tab, read only; it takes its habits from `useHabits`,
   never from the week. The Cy tab is still empty.
 - `src/api/`: the API client, the readers of its answers and `schema.json`, a byte-for-byte copy
-  of `docs/api/api-v1.schema.json`. After `just api-schema`, from the repo root:
-  `cp docs/api/api-v1.schema.json phone/src/api/schema.json` (a test fails until then).
-- `src/features/calendar/`: the Calendar tab, read only. `CalendarTab` holds the view (kept on the
+  of `docs/api/api-v1.schema.json`. `just api-schema` writes both (a test fails while they
+  differ).
+- `src/features/calendar/`: the Calendar tab, where events are made, changed, dragged and deleted. `CalendarTab` holds the view (kept on the
   phone) and the date (today at each app start); `CalendarScreen` and `EventDetails` draw by props.
 - `src/app/(app)/`: everything behind the sign-in screen; `Stack.Protected` in the root
   layout keeps a signed-out phone out, not this layout.
@@ -30,6 +30,12 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   (`week-cache.ts`: the week, the profile and the habits each under their own key and time). Only
   `data/keep-loaded.ts` writes to the copy, as each load comes in; `clear()` removes all of it and
   rejects when something stays behind.
+- A storage call the phone doesn't answer fails after `ANSWER_LIMIT_MS` (`createLimitedStore`
+  in `storage/key-value.ts`, for AsyncStorage and the keychain alike), so no later write, new
+  sign-in, leaving the demo or restart waits for it for ever. The call itself can't be stopped: when a write lands after its limit and a
+  newer change of the same key was made since, the newest one is written again, so an old list of
+  check-ins never takes back a newer one. Phone storage goes through `createAsyncStorageStore`,
+  never through AsyncStorage itself.
 - **What is already loaded stays on screen until newer data replaces it.** A refresh, a failure or
   another screen's state never hides it; a small line says it is old or that the refresh failed.
   Only what was never loaded shows the loading shape or the error, and that includes today when its
@@ -79,9 +85,9 @@ pnpm project: its own lockfile, workspace file, TypeScript, ESLint, Prettier and
   make a second queue. Its API client gets only its own sign-in's tokens, null once that is over.
 - `src/data/check-ins-on-phone.ts` knows whose check-ins are whose. Before the tokens change it
   stops the queue (`stop()`) and moves what is left out of the live list
-  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id` (the API
-  sends none yet), else to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the
-  queue; the next sign-in does the move.
+  (`cybond.check-ins.signed-in`): to `cybond.check-ins.id.<id>` when the profile had an `id`, else
+  to `cybond.check-ins.unknown`. A sign-in that ends by itself only stops the queue; the next
+  sign-in does the move.
 - `openData().earlier` is for the unknown ones, which are never sent before the person says so:
   `asks()` with `subscribe`, `send()`, `remove()`. An account's own go on without a question.
   Today asks, in `EarlierCheckIns`.
@@ -162,6 +168,34 @@ pre-commit tasks; `just phone` checks them.
 - `/session/[eventId]` is one route (`features/session/SessionScreen.tsx`). The exercises, the check-in, the done screen and a refusal are phases inside it, so nothing typed travels in a URL. An event without a plan starts at the day check-in. From the check-in on, the event is the one the form was opened with: a reload never changes a form that is being filled in, and an event on the screen stays there when a reload fails.
 - `features/session/` holds the exercises and the run, `features/session/check-in/` the forms, the done screen and the refusal, `pure/after-check-in.ts` what the done screen says.
 - **Saving a check-in has one seam: `data/useSaveCheckIn.ts`.** No screen calls `source.saveCheckIn` itself. Signed in, every save goes through the queue, which owns the `checkedInAt`; the demo saves straight to its source. It answers `sent`, `waiting` (no final answer, or none within 4 seconds), refused, or not kept when the phone couldn't store it.
-- A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before.
+- A running session is kept on the phone under `runKeyOf(mode, eventId, date)` (`storage/kept-runs.ts`; the day counts in the demo only). `run-store.ts` is the only reader and writer of its shape. `kept-runs.ts` lists the keys, so `clearRuns(store, mode)` removes every run of the demo, or of an account at sign-out. It is cleared once the save is ok, and not before. A run left without a check-in goes 30 days after it was last written (`data/old-runs.ts`, at the start, once the queue is read): never one of a waiting or refused check-in, none at all while a check-in on the phone can't be read, and one whose age can't be read counts from when that was first seen.
 - `setDone`, `markDone`, `skip` and `startOver` say what they were tapped on, and the run ignores one that comes too late. `useSessionRun` also takes two such taps within 400 ms for one (`src/pure/double-tap.ts`), because another button can take the first one's place. A test leaves time between its presses.
 - `gestureEnabled` is off from the check-in on, because the iPhone's swipe can't ask before it leaves. A new way out of a form goes through `useGuardedBack`.
+
+## Reminders
+
+- The phone sets them itself, from the lead time of each event (`remindMinutesBefore`). No push, no push token, nothing for the server to send. The switch is on Me and counts for this phone only; the one for browsers is `remindersEnabled`, and with both on a reminder can come twice.
+- `features/reminders/phone-notifications.ts` is the only file that imports `expo-notifications`. Its `.web.ts` twin answers null, and then Me has no row.
+- `plan.ts` says which reminders to set and which to remove, from the loaded weeks (this one and the next). At most `MOST_AT_ONCE`, the soonest first, because an iPhone keeps 64. A lead time of null means none. A missing one means that the server doesn't say, so a reminder already set stays. No `remindersEnabled` in the profile means a server without reminders: no row.
+- **The text is the title and the time, nothing else:** it shows on a locked phone.
+- `reminder-keeper.ts` holds the choice and does one job at a time. Signing out goes through its `clear()`, which also removes the reminders in the tray. The demo has its own keeper (`demo-reminders.ts`), so its reminders and those of a sign-in never mix.
+- `ReminderSync` tells the keeper what is loaded. `OpenedReminder` goes to the event of a tapped reminder: a session through `way-in.ts`, anything else to the calendar with its details open. Both are mounted once in each `DataProvider`.
+- `event-to-open.ts` hands that event to the calendar, which takes it when its tab is in front. Over a session, a tap that leads to the calendar asks first, and leaves with `dismissTo`: `navigate` would put a second set of tabs on top.
+- A reminder can open a session while another one is open. `openSession` brings one that is already in the stack to the front (`dangerouslySingular`), so there is never a second screen over one kept run. A session under another keeps what was typed: it closes only itself, leaves Android's back button alone (`InFront`), and the done screen above it goes back to it.
+- A form or a question that is open in the calendar stays, also the question of a move and what is told of it. The event of the reminder is shown after it. The last tap wins: a later tap drops an event that still waits.
+
+## Changing events
+
+- `data/event-writes.ts` (`useEventWrites`) sends a create, an edit, a delete and the preview of a series delete. They need a connection and nothing is queued. `data/event-changes.ts` puts the answer into every loaded week before the caller hears of it. The demo does the same in memory.
+- `pure/event-draft.ts` holds what a form or a move would save, and makes the request with only what changed and the time the person saw. `pure/event-times.ts` and `pure/zone*` do the clock work in the profile's zone.
+- `features/calendar/ChangeFlow.tsx` asks before a change: this event or all in the series, a fixed event, each delete. `useChangeQuestions` holds the questions and "Try again", which sends the very same request. `ChangeQuestion` draws them inside a form, `ChangeSheet` those of a move or a delete.
+- `features/calendar/editor/EventEditor.tsx` is the quick sheet and the full form over one `useEventForm`. A new event has one id per form, so sending the same form twice makes one event. When the event was changed elsewhere, the newer one goes under what the person typed (`rebased`): a field the person didn't touch is never sent. `onPropose` tells the grid where to draw an event that isn't saved.
+- One `SheetHost` for the whole calendar, in `CalendarTab`, and its content switches: the month picker, the form, a delete, the details, then what is asked or told of a move. An iPhone that is still closing a modal doesn't show the next, so nothing in it makes a modal of its own, and what comes within 250 ms of its closing waits.
+- An event's time is changed by dragging it or in its form. A tap on an event opens it.
+- `useEventDrag` lifts an event after a hold. **One event moves at a time: `useMove` holds that one move, or none.** Until it is over, no event can be picked up, edited or deleted (`isLocked`, and `trouble` says so in the details). Everything else works. `placed` shows the event where it was dropped, in every view, for as long as it may still be saved there.
+- When no answer comes to a move, `useMove` loads the event again from the server, never from the cache (`loadAgain`), and `pure/move.ts` judges by its times: saved, not saved, or changed elsewhere. The request can still land late, so an event found at its old time counts as not saved only when it was looked at 31 s or more after the sending, when the server has given up too (its `maxDuration` is 30 s). An earlier look is followed by a second one at that time. When a look fails, a line over the calendar says that it isn't known yet, with "Check again". It is also checked when the connection comes back, when the app comes to the front and when newer events were loaded. While loading the event keeps failing, lists asked for after those 31 s settle it (`freshSinceMs` of `useCalendarRange`): the new time means saved, the old one not saved, another one changed elsewhere.
+- What is told of a move names the event. After "changed somewhere else" from a check nobody knows whether the move was saved first, so nothing is said of that. "Was not saved" goes away by itself when newer events show the event where it was dropped.
+- "Try again" after a move that was not saved asks everything anew, of the event as it was just loaded. When the first request landed by then, the server answers `unchanged`, which counts as saved. A form and a delete still send the same request again.
+- `storage/kept-move.ts` keeps a move on the phone from before the request goes out until it is known to be saved or the person closed what was said of it. The next start checks it the same way, and counts the 31 s from the time of sending kept with it. A record that makes no sense is removed, one the phone could not read stays for the next start. Signing out removes it, and so does a sign-in that ends by itself. The demo keeps none, because it starts afresh.
+- What is told of a move waits until the Calendar tab is in front and nothing else is open there.
+- A tap on an empty place of the grid is a `Pressable` behind the events, hidden from screen readers: they have the "Add event" button. `useSwipe` drops the press a browser sends at the end of a mouse swipe.

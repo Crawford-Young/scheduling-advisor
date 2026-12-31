@@ -120,3 +120,10 @@ describe('FriendRow: one long unbroken word', () => {
     expect(name.parentElement?.parentElement).toHaveClass('min-w-0')
   })
 })
+
+describe('FriendRow initials', () => {
+  it('keeps the first grapheme of each word whole', () => {
+    render(<FriendRow user={makeUser({ name: '🌻 👩‍👩‍👧 Person' })} />)
+    expect(screen.getByTestId('avatar-fallback').textContent).toBe('🌻👩‍👩‍👧')
+  })
+})

@@ -176,6 +176,22 @@ export function useHeldReseed(reseed: () => void): HeldReseed {
   }, [reseed])
 }
 
+/**
+ * Runs `next` now, or once no short form is on the page, touched or not: what
+ * it opens would take the place of that form. The returned function stops the wait.
+ */
+export function afterShortForm(next: () => void): () => void {
+  const isOpen = (): boolean => document.querySelector(SHORT_FORM) !== null
+  const observer = new MutationObserver(() => {
+    if (isOpen()) return
+    observer.disconnect()
+    next()
+  })
+  if (isOpen()) observer.observe(document.body, { childList: true, subtree: true })
+  else next()
+  return () => observer.disconnect()
+}
+
 export interface ReseedAfterPress {
   /** A pointer pressed on the grid. */
   readonly press: () => void

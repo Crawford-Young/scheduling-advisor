@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { STALE_BUILD_NOTICE, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
@@ -21,6 +21,14 @@ const refreshMock = vi.fn()
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
+}))
+
+const catchUpMock = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/use-refresh-when-reachable', () => ({
+  useRefreshWhenReachable: (refresh: () => void) => () => {
+    catchUpMock()
+    refresh()
+  },
 }))
 
 vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
@@ -68,10 +76,10 @@ vi.mock('@/components/habits/use-row-actions', () => ({
   }),
 }))
 
-function renderCard(row: EventsListRowData): { readonly container: HTMLElement } {
+function renderCard(row: EventsListRowData, timeZone = 'UTC'): { readonly container: HTMLElement } {
   return render(
     <ul>
-      <EventCard row={row} use24h={false} shareDetailsByDefault timeZone="UTC" />
+      <EventCard row={row} use24h={false} shareDetailsByDefault timeZone={timeZone} />
     </ul>,
   )
 }
@@ -80,7 +88,13 @@ function card(): HTMLElement {
   return screen.getByRole('listitem')
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 beforeEach(() => {
+  // Starts in this year name no year.
+  vi.setSystemTime(new Date('2026-12-07T12:00:00.000Z'))
   vi.clearAllMocks()
   seriesActions.args = []
   eventActions.completeLabel = 'Mark complete'
@@ -96,6 +110,19 @@ describe('EventCard — a series', () => {
     expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
     expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m')
     expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  it('an all-day series is next on its own day, wherever it is read', () => {
+    // Made in Denver: midnight there is 11 PM the day before in Los Angeles.
+    renderCard(
+      seriesTableRow({
+        nextStartIso: '2027-01-05T07:00:00.000Z',
+        nextAllDayEndIso: '2027-01-06T06:59:00.000Z',
+      }),
+      'America/Los_Angeles',
+    )
+    expect(card()).toHaveTextContent('Next Jan 5, 2027 · All day')
+    expect(card()).not.toHaveTextContent('Jan 4')
   })
 
   it('says how many sessions the series has, upcoming and past', () => {
@@ -123,6 +150,25 @@ describe('EventCard — a series', () => {
   it('ends the pattern line with the end date when the series has one', () => {
     renderCard(seriesTableRow({ series: seriesActionsRow({ until: '2026-08-01T12:00:00.000Z' }) }))
     expect(card()).toHaveTextContent('Mon, Wed, Fri · 7:00 AM · 30m · ends 8/1/2026')
+  })
+
+  it('names the clock its times are on when that is not the viewer’s', () => {
+    renderCard(seriesTableRow({ zoneNote: 'Los Angeles time' }))
+    expect(card()).toHaveTextContent('Habit · Mon, Wed, Fri · 7:00 AM · 30m · Los Angeles time')
+  })
+
+  it('names that clock last under a series that lists several times', () => {
+    renderCard(
+      seriesTableRow({
+        zoneNote: 'Los Angeles time',
+        series: seriesActionsRow({
+          slots: [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }],
+        }),
+      }),
+    )
+    const days = screen.getByRole('button', { name: 'Mon, Wed, Fri: Morning run' })
+    const pieces = [...days.parentElement!.parentElement!.querySelectorAll('li')]
+    expect(pieces.at(-1)).toHaveTextContent(/^Los Angeles time$/)
   })
 
   // sa#1173: several times or per-day variants read as short separate pieces.
@@ -320,6 +366,21 @@ describe('EventCard — a series', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('an unanswered change says so, goes back, and catches the page up', async () => {
+    catchUpMock.mockReset()
+    vi.mocked(updateSeries).mockRejectedValue(new TypeError('Failed to fetch'))
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(UNCONFIRMED_NOTICE, expect.anything()),
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked(),
+    )
+    expect(catchUpMock).toHaveBeenCalledOnce()
+  })
+
   it('edits and deletes through the shared series actions, with 44px buttons', async () => {
     const user = userEvent.setup()
     renderCard(seriesTableRow())
@@ -367,6 +428,21 @@ describe('EventCard — a one-off event', () => {
     expect(within(card()).getByRole('heading')).toHaveAccessibleName('Dentist')
     expect(card()).toHaveTextContent('completed')
     expect(within(card()).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('dates an all-day event by its own first day, with no clock time', () => {
+    renderCard(
+      eventTableRow({
+        // New York's 5 March, read in a zone west of it.
+        event: eventActionsRow({
+          startAt: '2026-03-05T05:00:00.000Z',
+          endAt: '2026-03-06T04:59:00.000Z',
+          allDay: true,
+        }),
+      }),
+      'America/Chicago',
+    )
+    expect(card()).toHaveTextContent('Mar 5 · All day')
   })
 
   it('shows "Not done" for a tracked one-off still pending, and no streak', () => {
@@ -432,7 +508,10 @@ describe('EventCard — a one-off event', () => {
     eventActions.isPending = true
     eventActions.completeLabel = 'Mark pending'
     renderCard(eventTableRow())
-    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+    const button = screen.getByRole('button', { name: 'Mark pending: Dentist' })
+    // Not `disabled`, which would drop the focus of whoever pressed it.
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toBeEnabled()
   })
 
   it('holds the delete button while a delete is in flight (#258)', () => {
@@ -569,5 +648,25 @@ describe('EventCard — times in the viewer zone', () => {
       </ul>,
     )
     expect(card()).toHaveTextContent('One-off · Dec 10, 00:00')
+  })
+
+  it('names the year of a start in another year, as the viewer’s zone counts it', () => {
+    // 15:00Z on Dec 31 is already Jan 1, 2027 in Tokyo; 14:59Z is still 2026.
+    const row = (start: string): React.JSX.Element => (
+      <ul>
+        <EventCard
+          row={eventTableRow({ event: eventActionsRow({ startAt: start }) })}
+          use24h
+          shareDetailsByDefault
+          timeZone={TOKYO}
+        />
+      </ul>
+    )
+    const { rerender } = render(row('2026-12-31T15:00:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Jan 1, 2027, 00:00')
+    rerender(row('2026-12-31T14:59:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Dec 31, 23:59')
+    rerender(row('2025-03-05T04:30:00.000Z'))
+    expect(card()).toHaveTextContent('One-off · Mar 5, 2025, 13:30')
   })
 })

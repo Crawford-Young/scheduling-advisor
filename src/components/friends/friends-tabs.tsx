@@ -37,6 +37,8 @@ function matchesQuery(user: FriendUser, needle: string): boolean {
 export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): React.JSX.Element {
   const [query, setQuery] = React.useState('')
   const [addOpen, setAddOpen] = React.useState(false)
+  const addButtonRef = React.useRef<HTMLButtonElement>(null)
+  const focusAddButton = (): void => addButtonRef.current?.focus()
   const showFilter = friends.length + incoming.length + outgoing.length >= FILTER_MIN_TOTAL
   // Once the input is gone its query must not linger (invisible filter) nor
   // return when the total climbs back; reset during render, not in an effect.
@@ -53,15 +55,21 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
       <StaggerReveal className="space-y-6">
         <PageHeader
           title="Friends"
+          className="max-[20rem]:flex-wrap max-[20rem]:gap-3"
           action={
-            <Button type="button" className="min-h-11" onClick={() => setAddOpen(true)}>
+            <Button
+              ref={addButtonRef}
+              type="button"
+              className="min-h-11"
+              onClick={() => setAddOpen(true)}
+            >
               <UserPlus className="h-4 w-4" />
               Add friend
             </Button>
           }
         />
         <Tabs defaultValue="friends" className="space-y-4">
-          <TabsList className="h-auto min-h-11">
+          <TabsList className="h-auto min-h-11 max-[20rem]:flex-wrap">
             <TabsTrigger value="friends" className="min-h-11">
               Friends
               <span className="text-muted-foreground ml-1.5 text-xs tabular-nums">
@@ -95,18 +103,21 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
             <FriendsList
               friends={friends.filter((f) => matchesQuery(f, needle))}
               isFiltered={isFiltered}
+              onEmptied={focusAddButton}
             />
           </TabsContent>
           <TabsContent value="requests">
             <IncomingRequestsList
               requests={incoming.filter((r) => matchesQuery(r, needle))}
               isFiltered={isFiltered}
+              onEmptied={focusAddButton}
             />
           </TabsContent>
           <TabsContent value="sent">
             <OutgoingRequestsList
               requests={outgoing.filter((r) => matchesQuery(r, needle))}
               isFiltered={isFiltered}
+              onEmptied={focusAddButton}
             />
           </TabsContent>
         </Tabs>

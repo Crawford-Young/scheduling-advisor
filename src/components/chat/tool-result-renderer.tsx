@@ -16,6 +16,7 @@ import {
   CheckInProposalCard,
   type CheckInProposalCardProps,
 } from '@/components/chat/check-in-proposal-card'
+import { useUse24h } from '@/components/chat/clock-setting'
 import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
 import { PlanChangeCard, type PlanChangeCardProps } from '@/components/chat/plan-change-card'
 import {
@@ -145,7 +146,14 @@ function WeekCalendarResult({
 }
 
 function WeekCalendarRenderer({ weekStart, events = [] }: WeekCalendarProps): React.JSX.Element {
-  return <ClientWeekCalendar defaultWeekStart={weekStart} events={events.map(toLibraryEvent)} />
+  const use24h = useUse24h()
+  return (
+    <ClientWeekCalendar
+      defaultWeekStart={weekStart}
+      events={events.map(toLibraryEvent)}
+      use24h={use24h}
+    />
+  )
 }
 
 // Keyed exactly by DRAWN_CARD_TOOL_NAMES: a card added on one side only fails to compile.

@@ -23,6 +23,7 @@ vi.mock('@/components/cards/schedule-suggestion', () => ({ ScheduleSuggestion: (
 vi.mock('@/server/actions/day-events', () => ({
   getEventsForDay: async () => day.events,
   getEventsForWeek: async () => [],
+  getPanelWeek: async () => [],
 }))
 vi.mock('@/server/actions/series', () => ({ createSeries: createSeriesMock }))
 vi.mock('@/server/actions/events', () => ({ createEvent: createEventMock }))

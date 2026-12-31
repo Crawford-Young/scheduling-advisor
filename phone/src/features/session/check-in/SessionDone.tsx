@@ -93,6 +93,7 @@ export interface SessionDoneProps {
   readonly delivery: keyof typeof DELIVERY
   /** The event had a newer check-in, and `answer` is that one's. */
   readonly keptNewer?: boolean
+  readonly closeLabel?: string
   readonly onClose: () => void
 }
 
@@ -104,6 +105,7 @@ export function SessionDone({
   next,
   delivery,
   keptNewer = false,
+  closeLabel = 'Back to Today',
   onClose,
 }: SessionDoneProps): ReactElement {
   const insets = useSafeAreaInsets()
@@ -181,7 +183,7 @@ export function SessionDone({
           text={keptNewer ? KEPT_NEWER : DELIVERY[delivery]}
           className="text-center font-sans text-[13px] leading-[18px] text-muted-foreground"
         />
-        <Button size="large" label="Back to Today" onPress={onClose} />
+        <Button size="large" label={closeLabel} onPress={onClose} />
       </View>
     </View>
   )

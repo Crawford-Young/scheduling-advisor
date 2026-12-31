@@ -1,6 +1,6 @@
-import { render, screen, act, within } from '@testing-library/react'
+import { fireEvent, render, screen, act, within } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsForm } from './settings-form'
@@ -322,6 +322,93 @@ describe('the save bar', () => {
     expect(document.activeElement).toHaveAttribute('data-settings-form')
   })
 
+  it('scrolls a field reached by Tab into view, but not one that is clicked', async () => {
+    const user = userEvent.setup()
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    renderForm()
+    const name = screen.getByRole('textbox', { name: 'Name' })
+    await user.click(name)
+    await user.keyboard('a')
+    expect(scroll).not.toHaveBeenCalled()
+    await user.tab()
+    await user.tab({ shift: true })
+    expect(name).toHaveFocus()
+    expect(scroll.mock.contexts.at(-1)).toBe(name)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest' })
+    scroll.mockRestore()
+  })
+
+  it('names the container it falls back to', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    expect(screen.getByRole('group', { name: 'Settings' })).toHaveFocus()
+  })
+
+  it.each(['Save', 'Discard'])(
+    'returns a keyboard press of %s to the field last changed',
+    async (name) => {
+      const user = userEvent.setup()
+      renderForm()
+      await user.type(screen.getByLabelText('Name'), '!')
+      act(() => screen.getByRole('button', { name }).focus())
+      await user.keyboard('{Enter}')
+      expect(bar()).toBeNull()
+      expect(screen.getByLabelText('Name')).toHaveFocus()
+    },
+  )
+
+  describe('after a key press returned focus to a switch', () => {
+    async function discardByKey(keys: string): Promise<{ user: UserEvent; toggle: HTMLElement }> {
+      const user = userEvent.setup()
+      renderForm()
+      const toggle = screen.getByRole('switch', { name: '24-hour time' })
+      const before = toggle.getAttribute('aria-checked')
+      act(() => toggle.focus())
+      await user.keyboard(' ')
+      expect(toggle).not.toHaveAttribute('aria-checked', before)
+      act(() => screen.getByRole('button', { name: 'Discard' }).focus())
+      await user.keyboard(keys)
+      expect(toggle).toHaveAttribute('aria-checked', before)
+      expect(toggle).toHaveFocus()
+      expect(bar()).toBeNull()
+      return { user, toggle }
+    }
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      ['Enter', '{Enter}{Enter}'],
+      ['Space', '  '],
+      ['a held Enter', '{Enter>5/}'],
+    ])('ignores the rest of a double press: %s', async (_name, keys) => {
+      await discardByKey(keys)
+    })
+
+    it('ignores a held key after that moment, and takes a new press', async () => {
+      const { user, toggle } = await discardByKey('{Enter}')
+      const before = toggle.getAttribute('aria-checked')
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 1000 })
+      // False: the press was prevented, so the browser makes no click of it.
+      expect(fireEvent.keyDown(toggle, { key: 'Enter', repeat: true })).toBe(false)
+      await user.keyboard('{Enter}')
+      expect(toggle).not.toHaveAttribute('aria-checked', before)
+    })
+  })
+
+  it('still types into a text field at once', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const name = screen.getByLabelText('Name')
+    await user.type(name, '!')
+    act(() => screen.getByRole('button', { name: 'Discard' }).focus())
+    await user.keyboard('{Enter} b')
+    expect((name as HTMLInputElement).value.endsWith(' b')).toBe(true)
+  })
+
   it('does not take focus on first render', () => {
     renderForm()
     expect(document.body).toHaveFocus()
@@ -359,7 +446,12 @@ describe('the save bar', () => {
     )
     await user.type(screen.getByLabelText('Name'), '!')
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    const saving = screen.getByRole('button', { name: 'Saving…' })
+    // Not `disabled`, which would drop the focus of whoever pressed it.
+    expect(saving).toHaveAttribute('aria-disabled', 'true')
+    expect(saving).toBeEnabled()
+    expect(saving).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Discard' })).toHaveAttribute('aria-disabled', 'true')
     await act(async () => finish())
     expect(bar()).toBeNull()
   })
@@ -849,6 +941,63 @@ describe('Calendar fields', () => {
     })
   })
 
+  it('asks for a name when it was cleared, and sends no profile until there is one', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, '   ')
+    await save(user)
+    expect(profileActions.saveProfile).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Your name can’t be blank. Your name, bio and units aren’t saved yet.',
+    )
+
+    await user.type(name, 'Ada')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('saves another field for someone who has no name yet', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialName: '' })
+    await user.type(screen.getByLabelText('Bio'), 'Runner')
+    await save(user)
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
+  it('sends no calendar setting while default Sleep is before Wake; the rest still saves', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await user.type(screen.getByLabelText('Name'), ' B')
+    await openRange(user, /^Default hours,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      'Default hours: pick a Sleep time after Wake, midnight at the latest. Your calendar settings aren’t saved yet.',
+    )
+
+    await openRange(user, /^Default hours,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '22{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledWith({
+      workingHoursStart: 540,
+      workingHoursEnd: 1320,
+    })
+    expect(profileActions.saveProfile).toHaveBeenCalledOnce()
+    expect(bar()).toBeNull()
+  })
+
   it('describes the default hours as the ones days without an override use', () => {
     renderForm()
     const calendar = screen.getByRole('region', { name: 'Calendar' })
@@ -1031,6 +1180,30 @@ describe('Day overrides section', () => {
     const options = within(await screen.findByRole('listbox')).getAllByRole('option')
     expect(options.map((o) => o.textContent)).not.toContain('Monday')
     expect(options).toHaveLength(WEEKDAYS.length - 1)
+  })
+
+  it('sends no calendar setting while an override has Sleep before Wake, and names its day', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialUse24h: true })
+    await addDay(user, 'Monday')
+    await openRange(user, /^Monday,/)
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '7{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).not.toHaveBeenCalled()
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(
+      /^Monday: pick a Sleep time after Wake/,
+    )
+
+    await openRange(user, /^Monday,/)
+    const again = screen.getByLabelText('Sleep hour')
+    await user.clear(again)
+    await user.type(again, '18{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.saveCalendarPrefs).toHaveBeenCalledOnce()
   })
 
   it('saves only the added day, with its edited hours', async () => {

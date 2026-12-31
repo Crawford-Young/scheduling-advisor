@@ -22,6 +22,7 @@ import { NOT_FOUND } from '@/lib/refusals'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import { resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekKey } from '@/lib/weekly-fit'
+import { appAccountId } from '@/server/core/app-account-id'
 import { toApiCheckIn } from '@/server/core/app-check-in-shape'
 import {
   READ_FAILED,
@@ -30,6 +31,7 @@ import {
   eventRow,
   guarded,
   personRow,
+  profilePrefs,
   readsOn24hClock,
   scheduleRows,
   storedTimeZone,
@@ -47,8 +49,8 @@ import { importedColors } from '@/server/google-import/links'
 // missing one. It shares its queries with the MCP read core (read-rows.ts) and
 // nothing after them: the app gets the person's text as they typed it and the
 // plan as data, where a model gets safe, flattened lines (reads.ts). Answers
-// are built field by field, in the contract's shapes, so sharing and reminder
-// fields never leave. The queries come in parsed by the contract's own
+// are built field by field, in the contract's shapes, so sharing fields never
+// leave. The queries come in parsed by the contract's own
 // schemas (src/server/api-v1/endpoint.ts).
 
 /** One row past the answer is asked for, so a cut is known without a count query. */
@@ -91,6 +93,7 @@ function toEventFields(
     location: row.location,
     color: row.color,
     colorHex: importedEventColor(row, colors),
+    remindMinutesBefore: row.remindMinutesBefore,
     checkIn,
   }
 }
@@ -98,16 +101,18 @@ function toEventFields(
 /** What Today and the session page need to know about the person, and no more. */
 export async function getAppProfileFor(userId: string): Promise<ReadResult<ApiProfile>> {
   return guarded<ApiProfile>('getAppProfileFor', userId, async () => {
-    const [user, use24h] = await Promise.all([personRow(userId), readsOn24hClock(userId)])
+    const [user, prefs] = await Promise.all([personRow(userId), profilePrefs(userId)])
     // Only a person deleted since their token was checked: it is refused from the next call on.
     if (user === undefined) return { error: READ_FAILED }
     return {
       data: {
+        id: appAccountId(userId),
         name: user.name,
         timeZone: resolveViewerTimeZone(user.timezone),
         massUnit: user.massUnit,
         distanceUnit: user.distanceUnit,
-        use24h,
+        use24h: prefs.use24h,
+        remindersEnabled: prefs.remindersEnabled,
       },
     }
   })

@@ -3,8 +3,14 @@ import { ViewTransition } from 'react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
-import { getDoneEventOptions, getGoal, getLinkableSeries } from '@/server/queries/goals'
+import {
+  getDoneEventOptions,
+  getGoal,
+  getLinkableSeries,
+  type DoneEventOption,
+} from '@/server/queries/goals'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { startShownIn } from '@/lib/all-day-span'
 import { localDateKey } from '@/lib/check-in-prompt'
 import { DoneEvent } from '@/components/goals/done-event'
 import { LinkedHabits } from '@/components/goals/linked-habits'
@@ -43,9 +49,12 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
           goal.archived ? [] : getDoneEventOptions(milestoneDate),
           getViewerTimeZone(),
         ])
-  const dayOf = (at: Date): string => localDateKey(at, zone)
+  // An all-day event keeps its own day, whatever zone it was made in.
+  const dayOf = (startAt: Date, { endAt, allDay }: Pick<DoneEventOption, 'endAt' | 'allDay'>) =>
+    localDateKey(startShownIn(zone, { startAt, endAt, allDay }), zone)
   const { doneEvent } = goal
-  const doneDay = doneEvent === null || doneEvent.startAt === null ? null : dayOf(doneEvent.startAt)
+  const doneDay =
+    doneEvent === null || doneEvent.startAt === null ? null : dayOf(doneEvent.startAt, doneEvent)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -99,7 +108,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             options={options.map((o) => ({
               id: o.id,
               title: o.title,
-              dateLabel: formatLocalDate(dayOf(o.startAt)),
+              dateLabel: formatLocalDate(dayOf(o.startAt, o)),
             }))}
           />
         )}

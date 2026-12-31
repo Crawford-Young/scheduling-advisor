@@ -12,6 +12,8 @@ const app = {
       '<rootDir>/node_modules/@react-native-async-storage/async-storage/jest/async-storage-mock.js',
     '^@react-native-community/netinfo$':
       '<rootDir>/node_modules/@react-native-community/netinfo/jest/netinfo-mock.js',
+    // The stand-ins of jest-expo answer nothing, which the package itself does not get past.
+    '^expo-notifications$': '<rootDir>/test/expo-notifications.js',
     '\\.css$': '<rootDir>/test/style-stub.js',
     '^@/(.*)$': '<rootDir>/src/$1',
   },

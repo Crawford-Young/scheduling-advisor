@@ -67,6 +67,10 @@ const calls = {
   getSchedule: jest.fn((query: ScheduleQuery) => answer(says.week, weekOf(query), says.weekMs)),
   getEvent: jest.fn(),
   saveCheckIn: jest.fn(),
+  createEvent: jest.fn(),
+  editEvent: jest.fn(),
+  deleteEvent: jest.fn(),
+  getSeriesDeletePreview: jest.fn(),
 }
 const makeSource = (): CybondSource => calls
 

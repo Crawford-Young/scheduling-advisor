@@ -51,8 +51,18 @@ describe('session counts', () => {
     const data = tableData({
       past: {
         entries: [
-          { kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null },
-          { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+          {
+            kind: 'series',
+            series: seriesRowDb({ id: 'ser-1' }),
+            nextStart: null,
+            nextAllDayEnd: null,
+          },
+          {
+            kind: 'series',
+            series: seriesRowDb({ id: 'ser-2' }),
+            nextStart: null,
+            nextAllDayEnd: null,
+          },
         ],
         count: 2,
       },
@@ -136,7 +146,14 @@ describe('toEventGroups', () => {
           count: 340,
         },
         recurring: {
-          entries: [{ kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null }],
+          entries: [
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-1' }),
+              nextStart: null,
+              nextAllDayEnd: null,
+            },
+          ],
           count: 1,
         },
         past: { entries: [], count: 4 },
@@ -184,6 +201,7 @@ describe('toEventGroups', () => {
               kind: 'series',
               series: seriesRowDb({ weeklyTarget: 2 }),
               nextStart: new Date('2026-12-09T07:00:00.000Z'),
+              nextAllDayEnd: new Date('2026-12-10T06:59:00.000Z'),
             },
           ],
           count: 1,
@@ -205,6 +223,7 @@ describe('toEventGroups', () => {
       completedThisWeek: 2,
       streak: 2,
       nextStartIso: '2026-12-09T07:00:00.000Z',
+      nextAllDayEndIso: '2026-12-10T06:59:00.000Z',
     })
   })
 
@@ -217,6 +236,7 @@ describe('toEventGroups', () => {
               kind: 'series',
               series: seriesRowDb({ tracked: false, weeklyTarget: null }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
           ],
           count: 1,
@@ -245,8 +265,18 @@ describe('toEventGroups', () => {
     const marathon = { id: 'goal-1', title: 'Run a marathon' }
     const rows = pastRows(
       [
-        { kind: 'series', series: seriesRowDb({ id: 'ser-1' }), nextStart: null },
-        { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+        {
+          kind: 'series',
+          series: seriesRowDb({ id: 'ser-1' }),
+          nextStart: null,
+          nextAllDayEnd: null,
+        },
+        {
+          kind: 'series',
+          series: seriesRowDb({ id: 'ser-2' }),
+          nextStart: null,
+          nextAllDayEnd: null,
+        },
         { kind: 'event', event: eventRowDb() },
       ],
       NO_IMPORT,
@@ -262,8 +292,18 @@ describe('toEventGroups', () => {
       tableData({
         past: {
           entries: [
-            { kind: 'series', series: seriesRowDb({ id: 'ser-merged' }), nextStart: null },
-            { kind: 'series', series: seriesRowDb({ id: 'ser-2' }), nextStart: null },
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-merged' }),
+              nextStart: null,
+              nextAllDayEnd: null,
+            },
+            {
+              kind: 'series',
+              series: seriesRowDb({ id: 'ser-2' }),
+              nextStart: null,
+              nextAllDayEnd: null,
+            },
             { kind: 'event', event: eventRowDb() },
           ],
           count: 3,
@@ -279,9 +319,11 @@ describe('toEventGroups', () => {
     expect(other).toMatchObject({ kind: 'series', undoMergeId: null })
     expect(oneOff).not.toHaveProperty('undoMergeId')
     // Without the map, as the ?edit= deep link and older callers build rows, nothing is undoable.
-    expect(pastRows([{ kind: 'series', series: seriesRowDb(), nextStart: null }])[0]).toMatchObject(
-      { undoMergeId: null },
-    )
+    expect(
+      pastRows([
+        { kind: 'series', series: seriesRowDb(), nextStart: null, nextAllDayEnd: null },
+      ])[0],
+    ).toMatchObject({ undoMergeId: null })
   })
 
   it('marks the merged series whose Undo a change closed, and no other row', () => {
@@ -289,6 +331,7 @@ describe('toEventGroups', () => {
       kind: 'series' as const,
       series: seriesRowDb({ id }),
       nextStart: null,
+      nextAllDayEnd: null,
     }))
     const groups = toEventGroups(
       tableData({ past: { entries, count: 2 } }),
@@ -310,7 +353,9 @@ describe('toEventGroups', () => {
     const groups = toEventGroups(
       tableData({
         recurring: {
-          entries: [{ kind: 'series', series: seriesRowDb(), nextStart: null }],
+          entries: [
+            { kind: 'series', series: seriesRowDb(), nextStart: null, nextAllDayEnd: null },
+          ],
           count: 1,
         },
         weekCounts: [week('ser-1', '2026-12-06', 1)],
@@ -367,13 +412,24 @@ describe('the imported flag', () => {
   it('marks an imported series row, fixed or not, and leaves the person’s own unmarked', () => {
     const rows = pastRows(
       [
-        { kind: 'series', series: seriesRowDb({ id: 'ser-g' }), nextStart: null },
+        {
+          kind: 'series',
+          series: seriesRowDb({ id: 'ser-g' }),
+          nextStart: null,
+          nextAllDayEnd: null,
+        },
         {
           kind: 'series',
           series: seriesRowDb({ id: 'ser-g-fixed', fixed: true }),
           nextStart: null,
+          nextAllDayEnd: null,
         },
-        { kind: 'series', series: seriesRowDb({ id: 'ser-own' }), nextStart: null },
+        {
+          kind: 'series',
+          series: seriesRowDb({ id: 'ser-own' }),
+          nextStart: null,
+          nextAllDayEnd: null,
+        },
       ],
       IMPORTED,
     )
@@ -394,5 +450,43 @@ describe('the imported flag', () => {
   it('carries no id of the import across: the row holds the boolean only', () => {
     const row = eventRow({ id: 'evt-g' })
     expect(JSON.stringify(row)).not.toMatch(/eventIds|seriesIds|google/i)
+  })
+})
+
+describe('toEventGroups — the clock a series is on', () => {
+  function zoneNoteOf(
+    timeZone: string | null,
+    weekZone: string,
+    nextStart: Date | null = new Date('2026-12-09T15:00:00.000Z'),
+    nextAllDayEnd: Date | null = null,
+  ): string | null {
+    const series = seriesRowDb({ timeZone })
+    const entry = { kind: 'series' as const, series, nextStart, nextAllDayEnd }
+    const data = tableData({ weekZone, recurring: { entries: [entry], count: 1 } })
+    const groups = toEventGroups(data, NOW, {}, NO_IMPORT)
+    const row = groups.recurring.rows[0]!
+    return row.kind === 'series' ? row.zoneNote : 'not a series'
+  }
+
+  it('names it when the viewer’s clock differs', () => {
+    expect(zoneNoteOf('America/Los_Angeles', 'Europe/Paris')).toBe('Los Angeles time')
+    expect(zoneNoteOf(null, 'Europe/Paris')).toBe('UTC time')
+  })
+
+  it('stays silent for the viewer’s own zone', () => {
+    expect(zoneNoteOf('Europe/Paris', 'Europe/Paris')).toBeNull()
+  })
+
+  it('still names it when the next session is all-day: the row prints the series’ times', () => {
+    const start = new Date('2026-12-09T08:00:00.000Z')
+    const end = new Date('2026-12-10T08:00:00.000Z')
+    expect(zoneNoteOf('America/Los_Angeles', 'Europe/Paris', start, end)).toBe('Los Angeles time')
+  })
+
+  it('compares the clocks at the next session, or now when none is ahead', () => {
+    // Phoenix and Denver share a clock in winter only.
+    const summer = new Date('2027-07-07T15:00:00.000Z')
+    expect(zoneNoteOf('America/Phoenix', 'America/Denver', summer)).toBe('Phoenix time')
+    expect(zoneNoteOf('America/Phoenix', 'America/Denver', null)).toBeNull()
   })
 })

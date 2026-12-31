@@ -3,9 +3,12 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
 import type { ExistingMeasure } from '@/lib/goals/builder'
 import type { StoredGoal, StoredTarget } from '@/lib/goals/builder-form'
+import { GOAL_SAVE_FAILED } from '@/lib/schemas/goals'
 import { KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import { GoalBuilder } from './goal-builder'
 
@@ -13,7 +16,7 @@ import { GoalBuilder } from './goal-builder'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const createGoalMock = vi.hoisted(() => vi.fn())
-const updateGoalMock = vi.hoisted(() => vi.fn())
+const saveGoalChangesMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@/lib/ui', async (importOriginal) => ({
@@ -26,7 +29,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 vi.mock('@/server/actions/goals', () => ({
   createGoal: (input: unknown) => createGoalMock(input),
-  updateGoal: (input: unknown) => updateGoalMock(input),
+  saveGoalChanges: (input: unknown) => saveGoalChangesMock(input),
 }))
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
@@ -97,8 +100,8 @@ const MARATHON: StoredGoal = {
 beforeEach(() => {
   pushMock.mockReset()
   createGoalMock.mockReset()
-  updateGoalMock.mockReset()
-  updateGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+  saveGoalChangesMock.mockReset()
+  saveGoalChangesMock.mockResolvedValue({ data: { id: GOAL_ID } })
   toastErrorMock.mockReset()
 })
 
@@ -131,8 +134,8 @@ function renderEdit(goal: StoredGoal = MARATHON): void {
 
 async function save(): Promise<Record<string, unknown> & { targets: Record<string, unknown>[] }> {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(updateGoalMock).toHaveBeenCalledTimes(1))
-  return updateGoalMock.mock.lastCall?.[0]
+  await waitFor(() => expect(saveGoalChangesMock).toHaveBeenCalledTimes(1))
+  return saveGoalChangesMock.mock.lastCall?.[0]
 }
 
 describe('GoalBuilder editing a goal', () => {
@@ -160,7 +163,7 @@ describe('GoalBuilder editing a goal', () => {
     )
   })
 
-  it('saves through updateGoal, naming each stored target, then opens the goal', async () => {
+  it('saves only what changed through saveGoalChanges, then opens the goal', async () => {
     const user = userEvent.setup()
     renderEdit()
     await user.clear(screen.getByLabelText('Title'))
@@ -169,26 +172,22 @@ describe('GoalBuilder editing a goal', () => {
     await user.type(target(1).getByLabelText('Value (mi)'), '20')
     const input = await save()
 
-    expect(input).toMatchObject({
+    // Only what was changed is sent; the retyped number is converted.
+    expect(input).toEqual({
       id: GOAL_ID,
       title: 'Berlin marathon',
-      kind: 'milestone',
-      targetDate: '2027-10-10',
       measures: [],
+      edited: [{ id: WEEKLY_ID, shown: expect.any(Object), value: 20 * KM_PER_MILE }],
+      added: [],
+      removed: [],
     })
-    expect(input).not.toHaveProperty('templateKeys')
-    expect(input.targets.map((t) => t.id)).toEqual([WEEKLY_ID, CHECKPOINT_ID, LOSS_ID])
-    // The retyped number is converted; the untouched ones are sent as stored.
-    expect(input.targets[0]?.value).toBe(20 * KM_PER_MILE)
-    expect(input.targets[1]).toMatchObject({ value: 10, dueOn: '2027-08-01' })
-    expect(input.targets[2]).toMatchObject({ value: -5, baseline: 82 })
     expect(createGoalMock).not.toHaveBeenCalled()
     await waitFor(() => expect(pushMock).toHaveBeenCalledWith(`/goals/${GOAL_ID}`))
   })
 
   it('keeps the edits and shows only the update notice when an older build saves', async () => {
     const user = userEvent.setup()
-    updateGoalMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    saveGoalChangesMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
     renderEdit()
     await user.clear(screen.getByLabelText('Title'))
     await user.type(screen.getByLabelText('Title'), 'Berlin marathon')
@@ -220,6 +219,8 @@ describe('GoalBuilder editing a goal', () => {
 
   it('keeps checkpoint due dates when the target date moves, unless asked to move them', async () => {
     const user = userEvent.setup()
+    // Refused, so the form stays open for the second save.
+    saveGoalChangesMock.mockResolvedValue({ error: 'Not now' })
     renderEdit()
     const name = MOVE_NAME
     expect(screen.queryByRole('checkbox', { name })).not.toBeInTheDocument()
@@ -229,12 +230,14 @@ describe('GoalBuilder editing a goal', () => {
     expect(move).toHaveAccessibleDescription(moveNote('14 days later'))
     const kept = await save()
     expect(kept).toMatchObject({ targetDate: '2027-10-24' })
-    expect(kept.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-01' })
+    expect(kept.edited).toEqual([])
 
-    updateGoalMock.mockClear()
+    saveGoalChangesMock.mockClear()
     await user.click(move)
     const moved = await save()
-    expect(moved.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-15' })
+    expect(moved.edited).toContainEqual(
+      expect.objectContaining({ id: CHECKPOINT_ID, dueOn: '2027-08-15' }),
+    )
   })
 
   it('moves only the checkpoints this edit left alone', async () => {
@@ -251,8 +254,12 @@ describe('GoalBuilder editing a goal', () => {
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
     await user.click(screen.getByRole('checkbox', { name: MOVE_NAME }))
     const sent = await save()
-    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-15' })
-    expect(sent.targets[2]).toMatchObject({ id: LOSS_ID, dueOn: '2027-09-20' })
+    expect(sent.edited).toContainEqual(
+      expect.objectContaining({ id: CHECKPOINT_ID, dueOn: '2027-08-15' }),
+    )
+    expect(sent.edited).toContainEqual(
+      expect.objectContaining({ id: LOSS_ID, dueOn: '2027-09-20' }),
+    )
   })
 
   it('refuses a move that puts a checkpoint before the goal starts, and saves nothing', async () => {
@@ -270,7 +277,7 @@ describe('GoalBuilder editing a goal', () => {
       'A checkpoint cannot be before the goal starts: moved with the target date, it would be ' +
         'due Dec 21, 2026. Change its due date, or untick the move.',
     )
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
   })
 
   it('counts an earlier target date in days, and hides the choice when nothing would move', () => {
@@ -307,7 +314,7 @@ describe('GoalBuilder editing a goal', () => {
     fireEvent.change(date, { target: { value: '2027-10-17' } })
     expect(screen.getByRole('checkbox', { name: MOVE_NAME })).not.toBeChecked()
     const sent = await save()
-    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-01' })
+    expect(sent.edited).toEqual([])
   })
 
   it('says a moved target date leaves the linked done event on its own date (#279)', () => {
@@ -370,12 +377,13 @@ describe('GoalBuilder editing a goal', () => {
     expect(due).toHaveAccessibleDescription(
       'This target starts today, so its due date must be after today',
     )
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
 
     fireEvent.change(due, { target: { value: '2027-02-18' } })
     const sent = await save()
-    expect(sent.targets[3]).toMatchObject({ measureId: RUNS_ID, dueOn: '2027-02-18' })
-    expect(sent.targets[3]).not.toHaveProperty('id')
+    expect(sent.added).toEqual([
+      expect.objectContaining({ measureId: RUNS_ID, dueOn: '2027-02-18' }),
+    ])
   })
 
   it('refuses a saved checkpoint dated outside the goal, on its Due field, until it is re-dated', async () => {
@@ -387,11 +395,13 @@ describe('GoalBuilder editing a goal', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
     const due = target(2).getByLabelText('Due')
     expect(due).toHaveAccessibleDescription('A checkpoint cannot be after the target date')
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
 
     fireEvent.change(due, { target: { value: '2027-10-10' } })
     const sent = await save()
-    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-10-10' })
+    expect(sent.edited).toContainEqual(
+      expect.objectContaining({ id: CHECKPOINT_ID, dueOn: '2027-10-10' }),
+    )
   })
 
   it('refuses a saved checkpoint dated before the goal started, on its Due field', async () => {
@@ -401,7 +411,7 @@ describe('GoalBuilder editing a goal', () => {
     expect(target(2).getByLabelText('Due')).toHaveAccessibleDescription(
       'A checkpoint cannot be before the goal starts',
     )
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
   })
 
   it('has no checkpoints to move on a goal without one', () => {
@@ -412,6 +422,8 @@ describe('GoalBuilder editing a goal', () => {
 
   it('saves a milestone whose own date has passed, but refuses a changed date that is not after today', async () => {
     const user = userEvent.setup()
+    // Refused, so the form stays open for the second save.
+    saveGoalChangesMock.mockResolvedValue({ error: 'Not now' })
     // A goal already over: its checkpoint is behind today, inside the goal.
     const past = MARATHON.targets.map((t) =>
       t.kind === 'checkpoint' ? { ...t, dueOn: '2026-08-01' } : t,
@@ -419,18 +431,86 @@ describe('GoalBuilder editing a goal', () => {
     renderEdit({ ...MARATHON, startedOn: '2026-01-10', targetDate: '2026-10-10', targets: past })
     const date = screen.getByLabelText('Target date')
     expect(date).not.toHaveAttribute('aria-invalid')
-    expect(await save()).toMatchObject({ targetDate: '2026-10-10' })
+    expect(await save()).not.toHaveProperty('targetDate')
 
-    updateGoalMock.mockClear()
+    saveGoalChangesMock.mockClear()
     fireEvent.change(date, { target: { value: TODAY } })
     expect(date).toHaveAccessibleDescription('The target date must be after the goal starts')
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
+  })
+
+  const saveButton = (): HTMLElement => screen.getByRole('button', { name: 'Save changes' })
+
+  it.each([
+    [
+      'no answer came',
+      () => saveGoalChangesMock.mockRejectedValue(new TypeError('Failed to fetch')),
+    ],
+    [
+      'the write answered that it failed',
+      () => saveGoalChangesMock.mockResolvedValue({ error: GOAL_SAVE_FAILED }),
+    ],
+  ])('sends nothing more until a reload when %s', async (_, answer) => {
+    const user = userEvent.setup()
+    answer()
+    const view = render(
+      <GoalBuilder measures={MEASURES} prefs={IMPERIAL} today={TODAY} edit={MARATHON} />,
+    )
+    const title = screen.getByLabelText('Title')
+    fireEvent.change(title, { target: { value: 'Berlin marathon' } })
+    await save()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
+    await user.click(saveButton())
+    await user.type(title, '{Enter}')
+    // A page read that arrives by itself ends nothing and changes nothing typed.
+    view.rerender(
+      <GoalBuilder
+        measures={MEASURES}
+        prefs={IMPERIAL}
+        today={TODAY}
+        edit={{ ...MARATHON, title: 'Read again' }}
+      />,
+    )
+    await user.click(saveButton())
+    expect(saveGoalChangesMock).toHaveBeenCalledOnce()
+    expect(title).toHaveValue('Berlin marathon')
+    expect(screen.getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['refused', () => saveGoalChangesMock.mockResolvedValueOnce({ error: 'Goal not found' })],
+    [
+      'turned away signed out',
+      () => saveGoalChangesMock.mockRejectedValueOnce(new Error(SIGNED_OUT_ACTION_MESSAGE)),
+    ],
+  ])('takes another save after one was %s', async (_, answer) => {
+    answer()
+    renderEdit()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Berlin marathon' } })
+    await save()
+    await waitFor(() => expect(saveButton()).toBeEnabled())
+    expect(saveButton()).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByRole('button', { name: 'Reload' })).not.toBeInTheDocument()
+    saveGoalChangesMock.mockClear()
+    expect(await save()).toMatchObject({ title: 'Berlin marathon' })
+  })
+
+  it('takes no second save once one is stored', async () => {
+    renderEdit()
+    await save()
+    await waitFor(() => expect(pushMock).toHaveBeenCalled())
+    expect(await screen.findByRole('button', { name: 'Save changes' })).toBeDisabled()
   })
 
   it('shows the server’s refusal and stays on the form', async () => {
-    updateGoalMock.mockResolvedValue({ error: 'Goal not found' })
+    saveGoalChangesMock.mockResolvedValue({ error: 'Goal not found' })
     renderEdit()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Save changes' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Goal not found')
@@ -443,7 +523,7 @@ describe('GoalBuilder editing a goal', () => {
     await user.clear(screen.getByLabelText('Title'))
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(screen.getByLabelText('Title')).toHaveAccessibleDescription('Enter a title')
-    expect(updateGoalMock).not.toHaveBeenCalled()
+    expect(saveGoalChangesMock).not.toHaveBeenCalled()
   })
 
   it('has no accessibility violations, with the move choice and done event note showing', async () => {

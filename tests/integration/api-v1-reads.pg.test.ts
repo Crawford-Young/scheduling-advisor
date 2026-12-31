@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The phone app's read routes on a real Postgres (cybond-specs#67,
 // docs/agents/api-v1.md), from the Authorization header to the JSON: the token
@@ -30,6 +30,7 @@ import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import {
+  calendarPrefs,
   checkIns,
   events,
   eventSeries,
@@ -138,6 +139,58 @@ beforeEach(async () => {
   theirToken = (await tokenFor(OTHER)).token
 })
 
+describe('the reminder fields', () => {
+  const profileOf = async (token: string): Promise<ApiProfile> => {
+    const answer = await getProfile(request('/profile', token))
+    return profileSchema.strict().parse(await answer.json()) as ApiProfile
+  }
+
+  afterAll(async () => {
+    await db.delete(calendarPrefs)
+  })
+
+  it('has reminders off for a person with no preferences row, whatever another chose', async () => {
+    await db.insert(calendarPrefs).values({ userId: OTHER, remindersEnabled: true, use24h: true })
+    await expect(profileOf(myToken)).resolves.toMatchObject({
+      remindersEnabled: false,
+      use24h: false,
+    })
+    await expect(profileOf(theirToken)).resolves.toMatchObject({
+      remindersEnabled: true,
+      use24h: true,
+    })
+  })
+
+  it.each([true, false])('answers the person’s own switch: %s', async (remindersEnabled) => {
+    await db
+      .insert(calendarPrefs)
+      .values({ userId: OWNER, remindersEnabled })
+      .onConflictDoUpdate({ target: calendarPrefs.userId, set: { remindersEnabled } })
+    await expect(profileOf(myToken)).resolves.toMatchObject({ remindersEnabled })
+  })
+
+  it.each([
+    ['none', null, false],
+    ['at the start', 0, false],
+    ['ahead', 15, false],
+    ['on an all-day event', 30, true],
+  ])('answers the lead time as stored: %s', async (_, remindMinutesBefore, allDay) => {
+    const day = '2027-07-01'
+    const id = await seedEvent(OWNER, {
+      startAt: new Date(`${day}T09:00:00Z`),
+      endAt: new Date(`${day}T10:00:00Z`),
+      remindMinutesBefore,
+      allDay,
+    })
+    const one = eventSchema.strict().parse(await (await askEvent(id, myToken)).json())
+    expect(one).toMatchObject({ remindMinutesBefore, allDay })
+    const answer = await getSchedule(request(`/schedule?from=${day}&to=${day}`, myToken))
+    const { events: found } = scheduleSchema.strict().parse(await answer.json())
+    expect(found).toMatchObject([{ id, remindMinutesBefore, allDay }])
+    await db.delete(events).where(eq(events.id, id))
+  })
+})
+
 describe('the reads answer the token’s person and nobody else', () => {
   it('profile', async () => {
     const answer = await getProfile(request('/profile', myToken))
@@ -146,6 +199,24 @@ describe('the reads answer the token’s person and nobody else', () => {
     expect(profile).toMatchObject({ name: 'Owner', timeZone: 'Europe/Paris', use24h: false })
     const other = await getProfile(request('/profile', theirToken))
     expect(await other.json()).toMatchObject({ name: 'Other', timeZone: 'Asia/Tokyo' })
+  })
+
+  it('profile, with one id for each person at every sign-in', async () => {
+    const idFor = async (token: string): Promise<string> => {
+      const answer = await getProfile(request('/profile', token))
+      return profileSchema.parse(await answer.json()).id
+    }
+    const again = (await tokenFor(OWNER)).token
+    expect(again).not.toBe(myToken)
+    const [mine, mineAgain, theirs] = await Promise.all([myToken, again, theirToken].map(idFor))
+    expect(mineAgain).toBe(mine)
+    expect(theirs).not.toBe(mine)
+    for (const id of [mine, theirs]) {
+      expect(id).not.toContain(OWNER)
+      expect(id).not.toContain(OTHER)
+    }
+    const asked = await getProfile(request(`/profile?id=${OTHER}`, myToken))
+    expect(asked.status).toBe(400)
   })
 
   it('schedule, with my check-in to the millisecond and my title as typed', async () => {

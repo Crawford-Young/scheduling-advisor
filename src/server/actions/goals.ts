@@ -2,37 +2,36 @@
 import { randomUUID } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, goalTargets, goals, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { GOAL_NOT_FOUND } from '@/lib/goals/refusals'
+import { mergeGoalEdit } from '@/lib/goals/goal-edit'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
 import {
-  DUE_AFTER_START_ERROR,
+  GOAL_SAVE_FAILED,
   MAX_ACTIVE_GOALS,
   MAX_MEASURES,
   archiveGoalSchema,
-  changeEndError,
   checkpointsError,
   createGoalSchema,
-  editedTargetDateError,
   goalIdSchema,
-  isAchievementKind,
   setGoalDoneEventSchema,
   setGoalShareLevelSchema,
   targetDateError,
   targetStartError,
-  updateGoalSchema,
+  goalChangesSchema,
+  type GoalChanges,
   type CreateGoalInput,
   type GoalShareChoice,
-  type UpdateGoalInput,
-  type UpdateTargetInput,
+  type TargetInput,
 } from '@/lib/schemas/goals'
 import {
   KeyedMeasureNameTaken,
-  replaceGoal,
+  writeGoalEdit,
   resolveKeyedMeasures,
   writeNewGoal,
   type GoalRows,
@@ -47,7 +46,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // write (the composite (measure_id, user_id) FK refuses it in SQL as well).
 // A done event is read back as the caller's own too: its FK is not user-scoped.
 // On an edit, a target id is honoured only when the owner-bound read of the
-// goal's own targets returns it; any other id is treated as a new target. A
+// goal's own targets returns it; any other is refused, or removes nothing. A
 // target's start is server-decided on an edit: a kept one keeps the stored
 // `starts_on`, a new one starts today, and the start the client sent is not stored.
 // "Today" (a new goal's startedOn) is the server's clock in the `tz` zone.
@@ -82,16 +81,18 @@ type DoneEventResult = DoneEventSet | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
-const NOT_FOUND = { error: 'Goal not found' } as const
+const NOT_FOUND = { error: GOAL_NOT_FOUND } as const
 const GOAL_ARCHIVED = { error: 'Restore this goal to edit it' } as const
 const MEASURE_NOT_FOUND = { error: 'Measure not found' } as const
 const EVENT_NOT_FOUND = { error: 'Event not found' } as const
 const NOT_MILESTONE = { error: 'Only a milestone has a done event' } as const
 const NOT_ONE_OFF = { error: 'Pick a one-off event' } as const
-const SAVE_FAILED = { error: 'Failed to save goal' } as const
+const SAVE_FAILED = { error: GOAL_SAVE_FAILED } as const
 const NAME_TAKEN = { error: 'A measure with that name already exists' } as const
 const ACTIVE_CAP = { error: `You can have ${MAX_ACTIVE_GOALS} active goals` } as const
 const MEASURE_CAP = { error: `You can have ${MAX_MEASURES} measures` } as const
+/** How often one edit is merged again when another write to the goal comes first. */
+const MAX_SAVE_TRIES = 3
 const UNIQUE_VIOLATION = '23505'
 /** The `measures` unique index on (user_id, lower(name)). */
 const MEASURE_NAME_INDEX = 'measures_user_name_idx'
@@ -137,16 +138,17 @@ async function measureError(userId: string, input: GoalRows): Promise<Failure | 
     if (owned.length !== existing.length) return MEASURE_NOT_FOUND
   }
   if (fresh.size > 0) {
-    const count = await db.$count(measures, eq(measures.userId, userId))
+    // One a repeated save already stored is not counted twice.
+    const others = and(eq(measures.userId, userId), not(inArray(measures.id, [...fresh])))
+    const count = await db.$count(measures, others)
     if (count + fresh.size > MAX_MEASURES) return MEASURE_CAP
   }
   return null
 }
 
 /** A new goal's targets carry no `id`; an edit's may name the stored target they edit. */
-function toTargetRow(t: UpdateTargetInput): GoalTargetRow {
+function toTargetRow(t: TargetInput): GoalTargetRow {
   return {
-    ...(t.id === undefined ? {} : { id: t.id }),
     measureId: t.measureId,
     label: t.label,
     kind: t.kind,
@@ -161,19 +163,8 @@ function toTargetRow(t: UpdateTargetInput): GoalTargetRow {
   }
 }
 
-type GoalInput = CreateGoalInput | UpdateGoalInput
-
-/** The goal row's own fields, as both writes take them. */
-function goalFields(
-  input: GoalInput,
-): Pick<Parameters<typeof replaceGoal>[1], 'title' | 'kind' | 'targetDate' | 'templateKeys'> {
-  return {
-    title: input.title,
-    kind: input.kind,
-    targetDate: input.targetDate ?? null,
-    templateKeys: input.templateKeys,
-  }
-}
+/** What a write names: new measures, and the targets that use them. */
+type GoalInput = Pick<CreateGoalInput, 'measures' | 'targets'>
 
 /**
  * The measures to create and the targets to write, once each template measure
@@ -222,87 +213,6 @@ function isNameClash(error: unknown): boolean {
     return fields?.code === UNIQUE_VIOLATION && fields.constraint === MEASURE_NAME_INDEX
   }
   return clash(error) || clash((error as { cause?: unknown } | null)?.cause)
-}
-
-interface StoredTarget {
-  readonly id: string
-  readonly measureId: string
-  readonly baseline: number | null
-  readonly startsOn: string | null
-}
-
-/**
- * The targets as an edit writes them (design §2, "Further edge cases"). A sent
- * target naming one of the goal's stored targets, on the same measure, keeps
- * that row, its baseline and its start: the baseline is never re-captured,
- * only captured when the stored target had none, and dropped for a kind that
- * has none; the start is the stored one, whatever was sent. A change of
- * measure, or an id the goal does not hold, is a new target: it starts
- * `today`, so its status and history never reach back to the goal's own start.
- */
-function keepStoredTargets(
-  sent: readonly GoalTargetRow[],
-  stored: readonly StoredTarget[],
-  today: string,
-): GoalTargetRow[] {
-  return sent.map(({ id, ...fresh }) => {
-    const own = stored.find((s) => s.id === id)
-    if (own === undefined || own.measureId !== fresh.measureId) {
-      return { ...fresh, startsOn: today }
-    }
-    const baseline = isAchievementKind(fresh.kind) ? (own.baseline ?? fresh.baseline) : null
-    return { ...fresh, id: own.id, baseline, startsOn: own.startsOn }
-  })
-}
-
-/** Zod judged each change target against the baseline it was sent; the stored one decides. */
-function changeError(targets: readonly GoalTargetRow[]): string | null {
-  const errors = targets.flatMap((t) =>
-    t.kind === 'change' && t.baseline !== null ? [changeEndError(t.value, t.baseline)] : [],
-  )
-  return errors.find((error) => error !== null) ?? null
-}
-
-/** Zod judged each due date against the start it was sent; the start written decides. */
-function dueError(targets: readonly GoalTargetRow[]): string | null {
-  const early = targets.some(
-    (t) => t.startsOn !== null && t.dueOn !== null && t.startsOn >= t.dueOn,
-  )
-  return early ? DUE_AFTER_START_ERROR : null
-}
-
-/**
- * The rows of an edit: keyed measures resolved, then the goal's own stored
- * targets kept and the new ones started today. Only a kept target carries an `id`.
- */
-async function editedRows(
-  userId: string,
-  input: UpdateGoalInput,
-  today: string,
-): Promise<GoalRows> {
-  const rows = await resolvedRows(userId, input)
-  const stored = rows.targets.some((t) => t.id !== undefined)
-    ? await db
-        .select({
-          id: goalTargets.id,
-          measureId: goalTargets.measureId,
-          baseline: goalTargets.baseline,
-          startsOn: goalTargets.startsOn,
-        })
-        .from(goalTargets)
-        .where(and(eq(goalTargets.goalId, input.id), eq(goalTargets.userId, userId)))
-    : []
-  return { measures: rows.measures, targets: keepStoredTargets(rows.targets, stored, today) }
-}
-
-/**
- * What stops an edit's targets, or null. The backfill bound is for a start the
- * client chose, so it judges the new targets only: a kept target's stored
- * start may be older than the bound by now, and the goal stays editable.
- */
-function editedTargetError(input: UpdateGoalInput, rows: GoalRows, today: string): string | null {
-  const added = input.targets.filter((_, index) => rows.targets[index]?.id === undefined)
-  return targetStartError(added, today) ?? changeError(rows.targets) ?? dueError(rows.targets)
 }
 
 async function viewerToday(): Promise<string> {
@@ -356,7 +266,10 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
       goalId,
       startedOn,
       now: new Date(),
-      ...goalFields(parsed.data),
+      title: parsed.data.title,
+      kind: parsed.data.kind,
+      targetDate: targetDate ?? null,
+      templateKeys: parsed.data.templateKeys,
       ...rows,
     })
   } catch (error) {
@@ -367,30 +280,47 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
 }
 
 /**
- * Renames a goal, sets its kind and target date and replaces its targets in
- * one atomic batch. A target naming a stored one is edited in place and keeps
- * its stored start; any other is new and starts today (`keepStoredTargets`).
- * A target date the goal already has is saved as it is,
- * even once it has passed; a changed one must be after today and after the
- * goal's own start (the `goals_target_after_start` CHECK). An archived goal is
- * refused: it is restored before it is edited. The read below answers the
- * usual case; `replaceGoal` holds the same rule inside its batch, so a goal
- * archived between the read and the write is refused with nothing written.
+ * Writes what one edit changed of a goal the caller owns, and nothing else: the
+ * goal fields and targets it names are applied to the goal as stored now
+ * (`mergeGoalEdit`), so another page's changes to the rest stay. An edit that
+ * no longer fits the stored goal is refused with nothing written. When another
+ * write lands between that read and this one, it is read and merged again.
  */
-export async function updateGoal(input: unknown): Promise<GoalResult> {
+export async function saveGoalChanges(input: unknown): Promise<GoalResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
-  const parsed = updateGoalSchema.safeParse(input)
+  const parsed = goalChangesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const today = await viewerToday()
-  const { userId } = caller
-  const { id, targetDate } = parsed.data
+  const { id } = parsed.data
+  try {
+    let result: GoalResult | null = null
+    for (let tries = 0; result === null && tries < MAX_SAVE_TRIES; tries += 1)
+      result = await mergeAndWrite(caller.userId, parsed.data, today)
+    if (result === null) throw new Error('The goal kept changing while an edit was saved')
+    if ('error' in result) return result
+  } catch (error) {
+    return writeFailure(error, 'saveGoalChanges')
+  }
+  revalidateGoals()
+  return { data: { id } }
+}
+
+/** One try at an edit: null, with nothing written, when the goal changed after it was read. */
+async function mergeAndWrite(
+  userId: string,
+  changes: GoalChanges,
+  today: string,
+): Promise<GoalResult | null> {
+  const { id, measures: newMeasures } = changes
+  // The goal is read before its targets: a write between the two is a miss as well.
   const [owned] = await db
     .select({
-      id: goals.id,
+      kind: goals.kind,
       startedOn: goals.startedOn,
       targetDate: goals.targetDate,
       archivedAt: goals.archivedAt,
+      asRead: sql<string>`${goals.updatedAt}::text`,
     })
     .from(goals)
     .where(ownGoal(userId, id))
@@ -398,41 +328,44 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   if (!owned) return NOT_FOUND
   // The edit page is not found for an archived goal; a direct call agrees.
   if (owned.archivedAt !== null) return GOAL_ARCHIVED
-  // A checkpoint is dated within the goal, kept or new, wherever a shift left it.
-  const badDate =
-    editedTargetDateError(targetDate, owned, today) ??
-    checkpointsError(parsed.data.targets, { startedOn: owned.startedOn, targetDate })
-  if (badDate) return { error: badDate }
 
-  try {
-    const rows = await editedRows(userId, parsed.data, today)
-    const badTarget = editedTargetError(parsed.data, rows, today)
-    if (badTarget) return { error: badTarget }
-    const refused = await measureError(userId, rows)
-    if (refused) return refused
-    const replaced = await replaceGoal(db, {
-      userId,
-      goalId: id,
-      now: new Date(),
-      ...goalFields(parsed.data),
-      ...rows,
+  const stored = await db
+    .select({
+      id: goalTargets.id,
+      position: goalTargets.position,
+      measureId: goalTargets.measureId,
+      label: goalTargets.label,
+      kind: goalTargets.kind,
+      window: goalTargets.window,
+      aggregation: goalTargets.aggregation,
+      comparator: goalTargets.comparator,
+      value: goalTargets.value,
+      valueHi: goalTargets.valueHi,
+      baseline: goalTargets.baseline,
+      startsOn: goalTargets.startsOn,
+      dueOn: goalTargets.dueOn,
     })
-    // Archived or deleted since the read above: the batch wrote nothing.
-    if (!replaced) return await goneOrArchived(userId, id)
-  } catch (error) {
-    return writeFailure(error, 'updateGoal')
-  }
-  revalidateGoals()
-  return { data: { id } }
-}
-
-/**
- * Why `replaceGoal` matched no goal after the read found it active: a goal
- * deleted since is gone, one archived since is restored before it is edited.
- */
-async function goneOrArchived(userId: string, id: string): Promise<Failure> {
-  const [still] = await db.select({ id: goals.id }).from(goals).where(ownGoal(userId, id)).limit(1)
-  return still ? GOAL_ARCHIVED : NOT_FOUND
+    .from(goalTargets)
+    .where(and(eq(goalTargets.goalId, id), eq(goalTargets.userId, userId)))
+  const merged = mergeGoalEdit(owned, stored, changes, today)
+  if ('error' in merged) return merged
+  const targets = [...merged.added]
+  const rows = await resolvedRows(userId, { measures: newMeasures, targets })
+  const refused = await measureError(userId, rows)
+  if (refused) return refused
+  const written = await writeGoalEdit(db, {
+    ...merged,
+    userId,
+    goalId: id,
+    asRead: owned.asRead,
+    now: new Date(),
+    measures: rows.measures,
+    added: rows.targets.map((row, index) => {
+      const { id: targetId, position } = targets[index] as (typeof targets)[number]
+      return { ...row, id: targetId, position }
+    }),
+  })
+  return written ? { data: { id } } : null
 }
 
 /** Archives a goal (off every list), or restores it under the active cap. */
@@ -517,7 +450,7 @@ export async function setGoalShareLevel(input: unknown): Promise<ShareLevelResul
  * caller's own milestone and the event as the caller's own one-off, because
  * the `done_event_id` FK alone is not user-scoped; someone else's goal or
  * event reads as not found and nothing is written. An archived goal is refused,
- * set or clear, as `updateGoal` refuses it, and the write itself matches only a
+ * set or clear, as `saveGoalChanges` refuses it, and the write itself matches only a
  * goal that is not archived and still a milestone, so one archived or made
  * ongoing after the read is left alone.
  */

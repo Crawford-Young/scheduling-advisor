@@ -164,4 +164,33 @@ describe('a save that moves the last sessions past the last day generated', () =
       .where(eq(events.startAt, new Date('2027-08-04T18:00:00Z')))
     expect(last!.details.map(({ shared }) => shared)).toEqual([false])
   })
+
+  it('the session of the first day has begun: it stays, and the upcoming ones move', async () => {
+    const seriesId = await seed({
+      freq: 'daily',
+      anchorStartAt: '2027-06-09T07:00:00.000Z',
+      remindMinutesBefore: 10,
+    })
+    const made = async () => {
+      const rows = await db
+        .select()
+        .from(events)
+        .where(eq(events.seriesId, seriesId))
+        .orderBy(asc(events.startAt))
+      return rows.map(
+        ({ startAt, visibility, reminderSentAt }) =>
+          `${startAt!.toISOString().slice(5, 16)} ${visibility}${reminderSentAt ? ' reminded' : ''}`,
+      )
+    }
+    const begun = '06-09T07:00 private reminded'
+    const before = await made()
+    expect(before.slice(0, 2)).toEqual([begun, '06-10T07:00 private'])
+
+    await open(seriesId, { startMinutes: EVENING })
+
+    expect(await made()).toEqual([
+      begun,
+      ...before.slice(1).map((line) => line.replace('T07:00', 'T18:00')),
+    ])
+  })
 })

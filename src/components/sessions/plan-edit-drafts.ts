@@ -1,15 +1,6 @@
-import { initialItemDraft, type ItemDraft } from '@/lib/check-in-draft'
+import { initialItemDraft } from '@/lib/check-in-draft'
+import { type ItemTouches, type RouteTouches, startAgain } from '@/lib/check-in-touches'
 import type { SessionItem, SessionRoute } from '@/lib/schemas/session-plan'
-
-/** Edited check-in drafts of one route, by item id. */
-export type RouteEdits = Readonly<Record<string, ItemDraft>>
-
-interface AfterPlanEdit {
-  /** The drafts of exercises that kept their dose, and a fresh one for each whose dose changed. */
-  readonly edits: RouteEdits
-  /** True when a check-in saved before the plan edit is still what the form holds. */
-  readonly keepsCheckIn: boolean
-}
 
 /**
  * A dose is plain JSON data, so its text with every object's keys in one order
@@ -29,35 +20,32 @@ function doseKey(item: SessionItem): string {
 }
 
 /**
- * What a saved plan edit leaves of the route's check-in (cybond-specs#2). A
- * result fits an exercise with the same id and the same dose, whatever its name
- * or cues. A swapped exercise has a new id, so a result never lands on another
- * exercise. An exercise whose dose changed starts again from its plan, with no
- * result chosen; its note stays, since that is about the person and not the
- * numbers. `shown` is what the form holds for an exercise of `before`.
+ * What a saved plan edit leaves of the route's changed check-in fields
+ * (cybond-specs#2). An answer fits an exercise with the same id and the same
+ * dose, whatever its name or cues. A swapped exercise has a new id, so an answer
+ * never lands on another exercise. An exercise whose dose changed starts again
+ * from its plan, with no result chosen, and a save names all its numbers, since
+ * those stored are for the old dose; its note stays, since that is about the
+ * person and not the numbers.
  */
 export function afterPlanEdit(
   before: SessionRoute,
   after: SessionRoute,
-  edits: RouteEdits,
-  shown: (item: SessionItem) => ItemDraft,
-): AfterPlanEdit {
+  touches: RouteTouches,
+): RouteTouches {
   const olds = new Map(before.items.map((item) => [item.id, item]))
-  const fits = (item: SessionItem): boolean => {
-    const old = olds.get(item.id)
-    return old !== undefined && doseKey(old) === doseKey(item)
-  }
-  const next = after.items.flatMap((item): [string, ItemDraft][] => {
+  const next = after.items.flatMap((item): [string, ItemTouches][] => {
     const old = olds.get(item.id)
     if (old === undefined) return []
-    if (!fits(item)) {
-      return [[item.id, { ...initialItemDraft(item, undefined), note: shown(old).note }]]
-    }
-    const draft = edits[item.id]
-    return draft === undefined ? [] : [[item.id, draft]]
+    const touched = touches[item.id] ?? {}
+    return [
+      [
+        item.id,
+        doseKey(old) === doseKey(item)
+          ? touched
+          : startAgain(initialItemDraft(item, undefined), touched),
+      ],
+    ]
   })
-  return {
-    edits: Object.fromEntries(next),
-    keepsCheckIn: before.items.length === after.items.length && after.items.every(fits),
-  }
+  return Object.fromEntries(next)
 }

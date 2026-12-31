@@ -3,18 +3,25 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Plus } from 'lucide-react'
-import { Button, toast } from '@/lib/ui'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { Button } from '@/lib/ui'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
+import { isAlreadySaved } from '@/lib/already-saved'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
+import {
+  createEventOnce,
+  noticeNotCreated,
+  openCreateForm,
+  sendTry,
+} from '@/components/forms/create-once'
 import {
   newHabitDefaults,
   toEventCreateInput,
   toSeriesSubmitInput,
 } from '@/components/forms/event-form-submit'
-import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
 import { useReturnFocus } from '@/lib/use-return-focus'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 export interface NewSeriesButtonProps {
@@ -42,23 +49,35 @@ export function NewSeriesButton({
   const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)
   const [isPending, startTransition] = useTransition()
   const returnFocus = useReturnFocus()
+  const formRef = React.useRef(openCreateForm(undefined, shareDetailsByDefault))
+  const catchUp = useRefreshWhenReachable(() => startTransition(() => router.refresh()))
   // Always on the Events page, whose editors mount only as they open.
   useBackGuardSweep()
 
   function openDialog(): void {
     returnFocus.remember()
+    formRef.current = openCreateForm(undefined, shareDetailsByDefault)
     setSeed(newHabitDefaults())
   }
 
   function handleSubmit(values: EventFormValues): void {
+    const form = formRef.current
+    const kind = values.recurrence ? 'series' : 'event'
     startTransition(async () => {
-      const save = values.recurrence
-        ? createSeries(toSeriesSubmitInput(values))
-        : createEvent(toEventCreateInput(values))
-      const result = await save.catch(noticeOrThrow)
+      const save = (): Promise<object> =>
+        values.recurrence
+          ? createSeries(toSeriesSubmitInput({ ...values, seriesId: form.seriesId }))
+          : createEventOnce(form, toEventCreateInput(values))
+      const result = await sendTry(form, kind, save).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        catchUp()
+        return
+      }
       if ('error' in result) {
-        toast.error('Could not create habit')
+        noticeNotCreated(result, form, 'Could not create habit', use24h ?? false)
+        // The page then shows the event as it is stored, behind the form.
+        if (isAlreadySaved(result)) router.refresh()
         return
       }
       setSeed(null)

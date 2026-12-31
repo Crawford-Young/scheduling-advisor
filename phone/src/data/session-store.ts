@@ -2,6 +2,7 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 
 import type { SignInResult, SignOutResult } from '@/auth/session'
+import { demoReminders } from '@/features/reminders/demo-reminders'
 import { createAsyncStorageStore, type KeyValueStore } from '@/storage/key-value'
 import { clearRuns } from '@/storage/kept-runs'
 import { createWeekCache } from '@/storage/week-cache'
@@ -60,10 +61,14 @@ async function quietly(job: Promise<void>): Promise<void> {
   }
 }
 
-/** `getSignedIn` answers null where there is only the demo. */
+/**
+ * `getSignedIn` answers null where there is only the demo. `clearDemoReminders` ends the demo's
+ * reminders from the moment it is called.
+ */
 export function createSessionStore(
   store: KeyValueStore,
   getSignedIn: () => SignedIn | null,
+  clearDemoReminders: () => Promise<void> = demoReminders.clear,
 ): UseBoundStore<StoreApi<Session>> {
   return create<Session>()((set, get, api) => {
     let phone: SignedIn | null | undefined
@@ -89,9 +94,12 @@ export function createSessionStore(
     }
 
     async function forgetDemo(): Promise<void> {
+      // Before anything is waited for: the demo can be entered again meanwhile.
+      const reminders = quietly(clearDemoReminders())
       await quietly(store.removeItem(KEY))
       await quietly(createWeekCache(store, 'demo').clear())
       await quietly(clearRuns(store, 'demo'))
+      await reminders
     }
 
     async function follow(result: SignInResult, { auth }: SignedIn): Promise<void> {
@@ -125,20 +133,23 @@ export function createSessionStore(
       const kept = await store.getItem(KEY).catch(() => null)
       if (get().mode !== 'starting') return
       const app = thisPhone()
-      const found = (await app?.auth.session.restore()) ?? 'signed_out'
+      const found = app === null ? 'signed_out' : await app.auth.session.restore()
       if (get().mode !== 'starting') return
       if (found === 'signed_in') {
         set({ mode: 'signed-in' })
         // The app was closed before the sign-in could remove it.
         if (kept === DEMO) await forgetDemo()
+        else void quietly(clearDemoReminders())
         return
       }
+      if (kept !== DEMO && found === 'unreadable') {
+        return set(({ unreadable }) => ({ unreadable: unreadable + 1 }))
+      }
       // Also with a locked keychain, which the demo has no use for.
-      if (kept === DEMO) return set({ mode: 'demo' })
-      if (found === 'unreadable') return set(({ unreadable }) => ({ unreadable: unreadable + 1 }))
-      set({ mode: 'signed-out' })
-      // What a sign-out could not remove.
-      if (app !== null) await quietly(app.clearData())
+      set({ mode: kept === DEMO ? 'demo' : 'signed-out' })
+      // What a sign-out, or leaving the demo, could not remove.
+      if (kept !== DEMO) void quietly(clearDemoReminders())
+      if (app !== null && found === 'signed_out') await quietly(app.clearData())
     }
 
     return {
@@ -156,7 +167,12 @@ export function createSessionStore(
         return restoring
       },
       startOver() {
-        if (get().mode === 'starting') set({ mode: 'signed-out' })
+        if (get().mode !== 'starting') return
+        set({ mode: 'signed-out' })
+        // Reminders of who was signed in must not show now. The rest stays: a start with an open
+        // keychain finds that sign-in again.
+        const app = thisPhone()
+        if (app !== null) void quietly(app.clearReminders())
       },
       async startDemo() {
         set({ mode: 'demo', notice: null })

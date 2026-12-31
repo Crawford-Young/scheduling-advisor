@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   GridSeed,
   useDrawnRows,
+  afterShortForm,
   useHeldReseed,
   useReseedAfterPress,
   type DrawnRow,
@@ -231,5 +232,36 @@ describe('useHeldReseed', () => {
     popover.remove()
     await observed()
     expect(reseed).not.toHaveBeenCalled()
+  })
+})
+
+describe('afterShortForm', () => {
+  it('runs at once with no short form open', () => {
+    const next = vi.fn()
+    afterShortForm(next)()
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for an open one, touched or not, and runs once it goes', async () => {
+    const next = vi.fn()
+    const popover = openShortForm()
+    afterShortForm(next)
+    const other = document.createElement('div')
+    document.body.append(other)
+    await observed()
+    expect(next).not.toHaveBeenCalled()
+    popover.remove()
+    other.remove()
+    await observed()
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('never runs once it is stopped', async () => {
+    const next = vi.fn()
+    const popover = openShortForm()
+    afterShortForm(next)()
+    popover.remove()
+    await observed()
+    expect(next).not.toHaveBeenCalled()
   })
 })

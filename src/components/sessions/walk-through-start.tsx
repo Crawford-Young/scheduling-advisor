@@ -51,7 +51,7 @@ export function WalkThroughStart({ eventId }: WalkThroughStartProps): React.JSX.
         variant="secondary"
         aria-disabled={pending || undefined}
         onClick={start}
-        className="h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        className="h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 max-[20rem]:h-auto max-[20rem]:min-h-11 max-[20rem]:whitespace-normal"
       >
         <MessageSquare className="h-4 w-4" aria-hidden="true" />
         Walk me through it

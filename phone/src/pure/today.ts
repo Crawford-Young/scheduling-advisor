@@ -30,6 +30,8 @@ export type StepIcon = 'check' | 'dumbbell' | 'repeat' | 'circle'
 export interface HabitStep {
   readonly event: ScheduleEvent
   readonly state: StepState
+  /** Its time has passed without an answer, which can be true of the next one too. */
+  readonly overdue: boolean
   readonly icon: StepIcon
   readonly timeText: string
   readonly progress: WeekProgress | null
@@ -201,6 +203,7 @@ export function buildDay(input: DayInput): Day {
     return {
       event,
       state,
+      overdue: state === 'missed' || (state === 'next' && isPast(event, input)),
       icon: iconOf(event, state),
       timeText: stepText(event, state, input),
       progress: progressOf(event, input),
@@ -228,10 +231,10 @@ function uncapitalized(text: string): string {
 }
 
 /** "Strength at home, next, 5:30 PM, 1 of 3 this week", for a screen reader. */
-export function stepLabel({ event, state, timeText, progress }: HabitStep): string {
+export function stepLabel({ event, overdue, timeText, progress }: HabitStep): string {
   const parts = [event.title, uncapitalized(timeText)]
   // To the eye the button under it says so.
-  if (state === 'missed') parts.push('not checked in')
+  if (overdue) parts.push('not checked in')
   if (progress !== null) parts.push(progress.text)
   return parts.join(', ')
 }

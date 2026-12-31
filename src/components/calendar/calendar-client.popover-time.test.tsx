@@ -208,6 +208,53 @@ describe('CalendarClient: a time moved in the popover before the dialog opens', 
     expect(updateEvent.mock.calls[0]![0]).toMatchObject({ startAt: NINE, endAt: SEVEN_NEXT_DAY })
   })
 
+  it.each([
+    ['at the end', '10', 1],
+    ['past the end', '14', 5],
+  ])('moves the end along when only the start is typed, %s', async (_, start, hoursLater) => {
+    const user = userEvent.setup()
+    render(calendar(TEN))
+
+    const dialog = await editInPopover(user, { start })
+    expect(within(dialog).queryByText(NEXT_DAY)).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    const later = (instant: string): string =>
+      new Date(Date.parse(instant) + hoursLater * 3_600_000).toISOString()
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    expect(updateEvent.mock.calls[0]![0]).toMatchObject({ startAt: later(NINE), endAt: later(TEN) })
+  })
+
+  it('keeps an end typed before a typed start as one on the next day', async () => {
+    const user = userEvent.setup()
+    render(calendar(TEN))
+    const dialog = await editInPopover(user, { start: '14', end: '07' })
+    expect(within(dialog).getByText(NEXT_DAY)).toBeInTheDocument()
+  })
+
+  it('leaves the end of an event that runs over midnight', async () => {
+    const user = userEvent.setup()
+    render(calendar(SEVEN_NEXT_DAY))
+    const dialog = await editInPopover(user, { start: '11' })
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    const [sent] = updateEvent.mock.calls[0]! as [{ readonly endAt?: string }]
+    expect(sent.endAt ?? SEVEN_NEXT_DAY).toBe(SEVEN_NEXT_DAY)
+  })
+
+  it('leaves the end of an event over a day long that ends later in the day than it starts', async () => {
+    const user = userEvent.setup()
+    const tenNextDay = new Date(2026, 0, 7, 10).toISOString()
+    render(calendar(tenNextDay))
+    const dialog = await editInPopover(user, { start: '11' })
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateEvent).toHaveBeenCalledTimes(1))
+    expect(updateEvent.mock.calls[0]![0]).toMatchObject({
+      startAt: new Date(2026, 0, 6, 11).toISOString(),
+      endAt: tenNextDay,
+    })
+  })
+
   it('sends no time for an event that ends when it starts, moved and put back', async () => {
     const user = userEvent.setup()
     render(calendar(NINE))

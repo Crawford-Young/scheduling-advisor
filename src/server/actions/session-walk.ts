@@ -15,6 +15,7 @@ import {
   WALK_REFUSALS,
   type WalkRefused,
 } from '@/lib/chat/session-walk'
+import { everyChange } from '@/lib/check-in-merge'
 import { NO_TOKENS_ERROR } from '@/lib/day-check-in'
 import { unwrapQueryError } from '@/lib/db-errors'
 import { errorName } from '@/lib/log-error'
@@ -22,7 +23,7 @@ import { logger } from '@/lib/logger'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { NOT_FOUND, PLAN_CHANGED as PLAN_CHANGED_BY_THEN } from '@/lib/refusals'
 import { checkInResultsSchema, sessionRouteSchema } from '@/lib/schemas/session-plan'
-import { saveCheckIn } from '@/server/actions/check-ins'
+import { saveCheckInChanges } from '@/server/actions/check-ins'
 import { saveSessionPlanFor } from '@/server/core/session-plan'
 import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
 import { getTokenBalance } from '@/server/queries/tokens'
@@ -65,7 +66,16 @@ interface PlanChangeSaved {
   readonly data: { readonly success: true }
 }
 
-type WalkCheckInSave = Awaited<ReturnType<typeof saveCheckIn>> | CardRefused
+/** The card reads only that it was saved, so the stored results are no part of its answer's type. */
+interface WalkCheckInSaved {
+  readonly data: { readonly savedAt: string }
+}
+
+interface WalkCheckInFailed {
+  readonly error: unknown
+}
+
+type WalkCheckInSave = WalkCheckInSaved | WalkCheckInFailed | CardRefused
 
 const eventIdSchema = z.guid()
 
@@ -171,8 +181,8 @@ function cardRefused(error: string): CardRefused {
 
 /**
  * Saves what a check-in card shows, through the session page's own
- * `saveCheckIn` and its validation. That action overwrites an earlier check-in
- * and knows nothing of the card's age, so this first refuses a session that is
+ * `saveCheckInChanges` and its validation. That action saves over an earlier
+ * check-in and knows nothing of the card's age, so this first refuses a session that is
  * gone, already checked in, moved or on an edited plan. Those carry `refused`:
  * trying again can't help. Every other error may be temporary.
  */
@@ -195,7 +205,9 @@ export async function saveWalkCheckIn(input: unknown): Promise<WalkCheckInSave> 
     )
     return { error: SAVE_FAILED }
   }
-  return saveCheckIn({ eventId, routeId, results })
+  // The card is the person's whole answer, its route included.
+  const changed = everyChange(results)
+  return saveCheckInChanges({ eventId, routeId, routeChanged: true, results, changed })
 }
 
 /**

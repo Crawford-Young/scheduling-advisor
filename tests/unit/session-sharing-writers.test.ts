@@ -204,7 +204,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['...sharing', 'details', 'startAt'],
     why: 'new events of no series',
   },
-  'src/server/actions/check-ins.ts saveCheckIn': { writes: [], why: 'no sharing: a status' },
+  'src/server/actions/check-ins.ts saveOnce': { writes: [], why: 'no sharing: a status' },
   'src/server/core/app-check-in.ts writeCheckIn': { writes: [], why: 'no sharing: a status' },
   'src/server/core/check-ins.ts updateStatus': { writes: [], why: 'no sharing: a status' },
   'src/server/core/events.ts createEventFor': {
@@ -257,8 +257,8 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: 'no sharing: a title and a description',
   },
   'src/server/core/series.ts createAndGenerate': {
-    writes: ['...plan.rows'],
-    why: 'the rows of a new series',
+    writes: ['...plan.rows', '...stampBegun()'],
+    why: 'the rows of a new series; one already begun is stored as reminded',
   },
   'src/server/core/series.ts editRule': {
     writes: ['...day?.fill', '...rewrittenRow()', '...run', 'startAt'],

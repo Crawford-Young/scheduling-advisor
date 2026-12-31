@@ -417,6 +417,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'slept well and walked',
           expectedRating: 3,
+          noteFrom: 'slept well',
         })
       })
 
@@ -430,6 +431,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: '',
           expectedRating: 3,
+          noteFrom: 'slept well',
         })
       })
 
@@ -479,6 +481,8 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk home',
           expectedRating: 3,
+          noteFrom: null,
+          noteSent: 'long walk',
         })
       })
 
@@ -526,6 +530,7 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk',
           expectedRating: 3,
+          noteFrom: null,
         })
         setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
         const took = renderEditor(3)
@@ -539,6 +544,7 @@ describe('DayRatingEditor', () => {
           rating: 5,
           note: 'home',
           expectedRating: 5,
+          noteFrom: null,
         })
       })
 
@@ -581,20 +587,23 @@ describe('DayRatingEditor', () => {
           rating: 3,
           note: 'long walk home',
           expectedRating: 3,
+          noteFrom: 'long walk',
         })
       })
     })
 
-    it('takes the server’s note when it changes, and keeps typing when it does not', async () => {
+    it('takes the server’s note when it changes, and keeps what is typed', async () => {
       const user = userEvent.setup()
       const { rerender } = renderEditor(3, 'slept well')
-      await user.type(noteField(), '!')
-      rerender(again(3, 'slept well')) // a refresh with the same note
-      expect(noteField()).toHaveValue('slept well!')
       rerender(again(3, 'edited elsewhere'))
       expect(noteField()).toHaveValue('edited elsewhere')
       rerender(again(3, null))
       expect(noteField()).toHaveValue('')
+      await user.type(noteField(), 'mine')
+      rerender(again(3, null)) // a refresh with the same note
+      expect(noteField()).toHaveValue('mine')
+      rerender(again(3, 'edited again'))
+      expect(noteField()).toHaveValue('mine')
     })
 
     it('clearing the rating drops the field and its text', async () => {

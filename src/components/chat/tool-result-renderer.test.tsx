@@ -7,6 +7,7 @@ import { confirmProposedAction } from '@/server/actions/chat-action'
 import { noticeActionError } from '@/lib/action-error-notice'
 import { localDayRange } from '@/lib/chat/day-range'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
+import { ClockSettingProvider } from './clock-setting'
 import { ToolResultRenderer } from './tool-result-renderer'
 
 // ProposeEventResult looks the proposal's local day up ONCE and passes the
@@ -15,7 +16,9 @@ vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
 const getEventsForDayMock = vi.mocked(getEventsForDay)
 
 vi.mock('@/lib/ui', () => ({
-  WeekCalendarView: () => <div data-testid="week-cal" />,
+  WeekCalendarView: ({ use24h }: { use24h?: boolean }) => (
+    <div data-testid="week-cal" data-use24h={use24h} />
+  ),
   ActivityCard: ({
     title,
     type,
@@ -412,6 +415,20 @@ describe('ToolResultRenderer', () => {
     expect(screen.getByTestId('week-cal')).toBeInTheDocument()
   })
 
+  it.each([true, false])('draws the week on the clock the setting says (24-hour: %s)', (use24h) => {
+    render(
+      <ClockSettingProvider use24h={use24h}>
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('showWeekCalendar', {
+            weekStart: '2026-06-02',
+            events: [],
+          })}
+        />
+      </ClockSettingProvider>,
+    )
+    expect(screen.getByTestId('week-cal')).toHaveAttribute('data-use24h', String(use24h))
+  })
+
   it('renders showWeekCalendar without onScheduleUpdate', () => {
     render(
       <ToolResultRenderer
@@ -614,6 +631,20 @@ describe('ToolResultRenderer', () => {
         '2027-01-05',
         '10:00–10:30',
       )
+    })
+
+    it("sends the card's sharing mark back with its changes", async () => {
+      confirmProposedActionMock.mockResolvedValue({ done: true })
+      renderCard({ ...MOVE, sharingAsked: true })
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+      expect(confirmProposedActionMock).toHaveBeenCalledExactlyOnceWith({
+        entityId: ENTITY_ID,
+        operation: 'update',
+        version: VERSION,
+        changes: MOVE.changes,
+        sharingAsked: true,
+      })
     })
 
     it('makes a delete with no changes', async () => {

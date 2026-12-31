@@ -44,6 +44,12 @@ describe('openedCountUrl and openedCountInput', () => {
     expect(countOpenedSessionsSchema.safeParse(input).success).toBe(true)
   })
 
+  it('leaves out a part that is there without a value', () => {
+    expect(openedCountUrl({ ...ASK, eventId: undefined, locationVisible: undefined })).toBe(
+      openedCountUrl(ASK),
+    )
+  })
+
   it.each([
     ['a user', `seriesId=${SERIES}&userId=user-2`],
     ['a part named twice', `seriesId=${SERIES}&seriesId=${EVENT}`],

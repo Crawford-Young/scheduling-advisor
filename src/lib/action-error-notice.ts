@@ -10,6 +10,7 @@
 // the page is never thrown away.
 import { unstable_isUnrecognizedActionError } from 'next/navigation'
 
+import { reportBoundaryError, sendClientError } from '@/lib/client-error'
 import { noticeSignedOut } from '@/lib/signed-out-notice'
 import { toast } from '@/lib/ui'
 
@@ -17,6 +18,14 @@ export const STALE_BUILD_NOTICE = 'Cybond has been updated. Reload the page to k
 export const RELOAD_LABEL = 'Reload'
 /** One id, so every save failing in a stale tab shows one notice, not a stack. */
 export const STALE_BUILD_TOAST_ID = 'stale-build'
+
+/** Fits any action, and claims neither saved nor not saved: the answer never came. */
+export const UNCONFIRMED_NOTICE =
+  'Could not confirm that it went through. Check your connection, then check what was saved before you try again.'
+/** One id, so several unanswered actions show one notice, not a stack. */
+export const UNCONFIRMED_TOAST_ID = 'action-unconfirmed'
+/** Two sentences to read, and often a reopened form to look at first. */
+export const UNCONFIRMED_DURATION_MS = 15_000
 
 /** True when `error` is an action the server no longer knows: an older build. */
 export function isStaleBuildError(error: unknown): boolean {
@@ -79,6 +88,25 @@ export function noticeElse<T>(value: T): (error: unknown) => T | typeof NOTICED 
 export function noticeOrThrow(error: unknown): typeof NOTICED {
   if (noticeActionError(error)) return NOTICED
   throw error
+}
+
+/** What `noticeUnconfirmed` settles as when nobody knows whether the action went through. */
+export const UNCONFIRMED: unique symbol = Symbol('action-unconfirmed')
+
+/**
+ * A `.catch` handler that keeps the page when an action's request failed (no
+ * connection, a dropped answer, a server error). An ended session or an older
+ * build shows its own notice and settles as `NOTICED`. Any other failure shows
+ * `UNCONFIRMED_NOTICE`, is still reported, and settles as `UNCONFIRMED`: the
+ * action may or may not have been stored, so the caller keeps what was typed and
+ * reads the page's data again through `useRefreshWhenReachable`, never with a
+ * bare `router.refresh()`, which leaves the page when there is no connection.
+ */
+export function noticeUnconfirmed(error: unknown): typeof NOTICED | typeof UNCONFIRMED {
+  if (noticeActionError(error)) return NOTICED
+  toast.error(UNCONFIRMED_NOTICE, { id: UNCONFIRMED_TOAST_ID, duration: UNCONFIRMED_DURATION_MS })
+  reportBoundaryError(error, window.location.pathname, sendClientError)
+  return UNCONFIRMED
 }
 
 /** For a window `error` or `unhandledrejection` listener: an action failure no caller caught. */

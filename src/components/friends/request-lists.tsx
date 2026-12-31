@@ -1,58 +1,74 @@
 'use client'
 import * as React from 'react'
 import { Inbox, SearchX, Send } from 'lucide-react'
-import { Button } from '@/lib/ui'
 import { EmptyPanel } from '@/components/common/empty-panel'
+import { HeldButton } from '@/components/common/held-button'
 import {
   acceptFriendRequest,
   declineFriendRequest,
   cancelFriendRequest,
 } from '@/server/actions/friends'
-import { FriendRow } from './friend-row'
+import { FriendRow, friendDisplayName } from './friend-row'
 import {
   FRIEND_ACTION_ERROR_CLASS,
-  FRIEND_ACTION_ERROR_MESSAGE as ERROR_MESSAGE,
+  FRIEND_ACTION_OUT_OF_DATE_MESSAGE,
   useFriendRequestAction,
 } from './use-friend-action'
+import { useRowFocus } from './use-row-focus'
 import type { FriendRequestEntry } from '@/server/queries/friends'
 
 const NO_MATCHES = 'No matches.'
 
-interface IncomingRequestRowProps {
+interface RequestRowProps {
   readonly request: FriendRequestEntry
+  /** The row is about to go: announce this and take its place. */
+  readonly onLeaving: (announcement: string) => void
 }
 
-function IncomingRequestRow({ request }: IncomingRequestRowProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+function IncomingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+  const { isPending, error, run } = useFriendRequestAction()
+  const name = friendDisplayName(request)
 
   function handleAccept(): void {
-    run(() => acceptFriendRequest({ friendshipId: request.friendshipId }))
+    run(() => acceptFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`You and ${name} are now friends.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   function handleDecline(): void {
-    run(() => declineFriendRequest({ friendshipId: request.friendshipId }))
+    run(() => declineFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`Declined ${name}'s friend request.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   return (
     <FriendRow user={request}>
       <div className="flex flex-col items-end gap-1">
         <div className="flex gap-2">
-          <Button type="button" className="min-h-11" onClick={handleAccept} disabled={isPending}>
+          <HeldButton
+            type="button"
+            className="min-h-11"
+            onClick={handleAccept}
+            busy={isPending}
+            data-row-control
+          >
             Accept
-          </Button>
-          <Button
+          </HeldButton>
+          <HeldButton
             type="button"
             variant="outline"
             className="min-h-11"
             onClick={handleDecline}
-            disabled={isPending}
+            busy={isPending}
           >
             Decline
-          </Button>
+          </HeldButton>
         </div>
-        {hasError && (
+        {error !== null && (
           <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
-            {ERROR_MESSAGE}
+            {error}
           </p>
         )}
       </div>
@@ -60,32 +76,33 @@ function IncomingRequestRow({ request }: IncomingRequestRowProps): React.JSX.Ele
   )
 }
 
-interface OutgoingRequestRowProps {
-  readonly request: FriendRequestEntry
-}
-
-function OutgoingRequestRow({ request }: OutgoingRequestRowProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+function OutgoingRequestRow({ request, onLeaving }: RequestRowProps): React.JSX.Element {
+  const { isPending, error, run } = useFriendRequestAction()
 
   function handleCancel(): void {
-    run(() => cancelFriendRequest({ friendshipId: request.friendshipId }))
+    run(() => cancelFriendRequest({ friendshipId: request.friendshipId }), {
+      onDone: () => onLeaving(`Canceled your request to ${friendDisplayName(request)}.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   return (
     <FriendRow user={request}>
       <div className="flex flex-col items-end gap-1">
-        <Button
+        <HeldButton
           type="button"
           variant="outline"
           className="min-h-11"
           onClick={handleCancel}
-          disabled={isPending}
+          busy={isPending}
+          aria-label="Cancel request"
+          data-row-control
         >
           Cancel
-        </Button>
-        {hasError && (
+        </HeldButton>
+        {error !== null && (
           <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
-            {ERROR_MESSAGE}
+            {error}
           </p>
         )}
       </div>
@@ -96,46 +113,71 @@ function OutgoingRequestRow({ request }: OutgoingRequestRowProps): React.JSX.Ele
 interface RequestListProps {
   readonly requests: readonly FriendRequestEntry[]
   readonly isFiltered: boolean
+  /** Where focus goes once the last row has been answered. */
+  readonly onEmptied?: () => void
 }
 
-export function IncomingRequestsList({
-  requests,
-  isFiltered,
-}: RequestListProps): React.JSX.Element {
-  if (requests.length === 0) {
-    return (
-      <EmptyPanel
-        icon={isFiltered ? SearchX : Inbox}
-        title={isFiltered ? NO_MATCHES : 'No incoming requests.'}
-      />
-    )
-  }
+interface RequestRowsProps extends RequestListProps {
+  readonly Row: React.ComponentType<RequestRowProps>
+  readonly empty: React.ReactNode
+}
+
+function RequestRows({ requests, onEmptied, Row, empty }: RequestRowsProps): React.JSX.Element {
+  const { listRef, announcement, leaving } = useRowFocus(
+    requests.map((request) => request.friendshipId),
+    onEmptied,
+  )
+
   return (
-    <div className="divide-border divide-y">
-      {requests.map((request) => (
-        <IncomingRequestRow key={request.friendshipId} request={request} />
-      ))}
+    <div ref={listRef} className="relative">
+      {requests.length === 0 ? (
+        empty
+      ) : (
+        <div className="divide-border divide-y">
+          {requests.map((request) => (
+            <Row
+              key={request.friendshipId}
+              request={request}
+              onLeaving={(message) => leaving(request.friendshipId, message)}
+            />
+          ))}
+        </div>
+      )}
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
     </div>
   )
 }
 
-export function OutgoingRequestsList({
-  requests,
-  isFiltered,
-}: RequestListProps): React.JSX.Element {
-  if (requests.length === 0) {
-    return (
-      <EmptyPanel
-        icon={isFiltered ? SearchX : Send}
-        title={isFiltered ? NO_MATCHES : 'No sent requests.'}
-      />
-    )
-  }
+export function IncomingRequestsList(props: RequestListProps): React.JSX.Element {
+  const { isFiltered } = props
   return (
-    <div className="divide-border divide-y">
-      {requests.map((request) => (
-        <OutgoingRequestRow key={request.friendshipId} request={request} />
-      ))}
-    </div>
+    <RequestRows
+      {...props}
+      Row={IncomingRequestRow}
+      empty={
+        <EmptyPanel
+          icon={isFiltered ? SearchX : Inbox}
+          title={isFiltered ? NO_MATCHES : 'No incoming requests.'}
+        />
+      }
+    />
+  )
+}
+
+export function OutgoingRequestsList(props: RequestListProps): React.JSX.Element {
+  const { isFiltered } = props
+  return (
+    <RequestRows
+      {...props}
+      Row={OutgoingRequestRow}
+      empty={
+        <EmptyPanel
+          icon={isFiltered ? SearchX : Send}
+          title={isFiltered ? NO_MATCHES : 'No sent requests.'}
+        />
+      }
+    />
   )
 }

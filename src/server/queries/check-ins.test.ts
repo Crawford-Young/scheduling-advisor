@@ -52,10 +52,17 @@ beforeEach(() => {
 })
 
 describe('getCheckInForEvent', () => {
-  it("returns the caller's saved route and results, read owner-scoped", async () => {
-    mockLimit.mockResolvedValueOnce([{ id: 'ci-1', routeId: 'main', results: RESULTS }])
+  it("returns the caller's saved route, results and their moment, read owner-scoped", async () => {
+    const updatedAt = '2026-12-03T10:00:00.000Z'
+    mockLimit.mockResolvedValueOnce([
+      { id: 'ci-1', routeId: 'main', results: RESULTS, updatedAt: new Date(updatedAt) },
+    ])
 
-    expect(await getCheckInForEvent(EVENT_ID)).toEqual({ routeId: 'main', results: RESULTS })
+    expect(await getCheckInForEvent(EVENT_ID)).toEqual({
+      routeId: 'main',
+      results: RESULTS,
+      updatedAt,
+    })
     expect(mockFrom).toHaveBeenCalledWith(checkIns)
     expect(mockWhere).toHaveBeenCalledWith({
       op: 'and',

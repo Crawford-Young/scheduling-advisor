@@ -9,6 +9,9 @@ import { showsDetails, type OpenedParts } from '@/lib/sharing-strictness'
 /** What new sessions do, whatever the answer. */
 export const NEW_SESSIONS_LINE = 'Sessions added later follow the series.'
 
+/** What "All in series" does while the question is not up yet. */
+export const UNCOUNTED_LINE = 'Until they are counted, upcoming sessions keep their sharing.'
+
 /** Who sees the sessions at a level that shows any part of them. */
 const AUDIENCE: Readonly<Record<Exclude<Visibility, 'private'>, string>> = {
   public: 'to anyone who can open your profile',
@@ -27,11 +30,14 @@ export interface UpcomingSharingAsk {
   readonly names: readonly string[]
   /** How many sessions it is about, or null while that is not known. */
   readonly count: number | null
+  /** The save may also take sessions out, so `count` is the most it can be. */
+  readonly atMost?: boolean
 }
 
-function sessionsIn(count: number | null): string {
+function sessionsIn(count: number | null, atMost: boolean): string {
   if (count === null) return 'upcoming sessions'
-  return count === 1 ? '1 upcoming session' : `${count} upcoming sessions`
+  const sessions = count === 1 ? '1 upcoming session' : `${count} upcoming sessions`
+  return atMost ? `up to ${sessions}` : sessions
 }
 
 /** The question beside "Keep them as they are" and "Share them too". */
@@ -40,8 +46,9 @@ export function upcomingSharingQuestion({
   opensLevel,
   names,
   count,
+  atMost = false,
 }: UpcomingSharingAsk): string {
-  const sessions = sessionsIn(count)
+  const sessions = sessionsIn(count, atMost)
   const parts = `the ${AND.format(names)}`
   if (level === 'private' || (!opensLevel && !showsDetails(level))) {
     return `Also turn on Shared for ${parts} of ${sessions}?`

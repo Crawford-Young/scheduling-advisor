@@ -7,7 +7,7 @@ export interface FetchResponse {
 }
 
 export interface FetchInit {
-  readonly method: 'GET' | 'PUT' | 'POST'
+  readonly method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE'
   readonly headers: Record<string, string>
   readonly body?: string
   readonly signal: AbortSignal

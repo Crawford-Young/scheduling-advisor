@@ -7,6 +7,7 @@ import type { CalendarEvent, EventSelectionContext, LockedChangeContext } from '
 import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
 import { NOTHING_MOVED, TIME_CHANGED_ELSEWHERE } from '@/lib/time-changed'
+import { ownDaysOf } from './own-days'
 import { SelectionToolbar } from './selection-toolbar'
 
 // cybond-specs#19: the multi-select toolbar. It calls the bulk server actions
@@ -85,6 +86,9 @@ vi.mock('@/lib/ui', async (importOriginal) => {
         <button type="button" onClick={() => onValueChange(new Date(2026, 0, 6, 18))}>
           pick-tue-6
         </button>
+        <button type="button" onClick={() => onValueChange(new Date(2026, 2, 8))}>
+          pick-sun-8-mar
+        </button>
         <button type="button" onClick={() => onValueChange(undefined)}>
           pick-none
         </button>
@@ -116,17 +120,21 @@ interface Setup {
 }
 
 function setup({
-  events = [WORK, RUN],
+  events: stored = [WORK, RUN],
   lockedIds = [],
   answer = true,
 }: {
+  /** As stored; the toolbar gets them as the calendar shows them. */
   readonly events?: readonly CalendarEvent[]
   /** Ids the LIBRARY holds locked (its own copy, toggled at once by the chip). */
   readonly lockedIds?: readonly string[]
   readonly answer?: boolean
 } = {}): Setup {
+  const ownDays = ownDaysOf(stored)
   const ctx: EventSelectionContext = {
-    selectedEvents: events.map((e) => (lockedIds.includes(e.id) ? { ...e, locked: true } : e)),
+    selectedEvents: ownDays.rows.map((e) =>
+      lockedIds.includes(e.id) ? { ...e, locked: true } : e,
+    ),
     clear: vi.fn(),
     moveByDays: vi.fn(),
     deleteSelected: vi.fn(),
@@ -138,7 +146,12 @@ function setup({
   const onChanged = vi.fn<() => void>()
   render(
     <main>
-      <SelectionToolbar ctx={ctx} confirmFixed={confirmFixed} onChanged={onChanged} />
+      <SelectionToolbar
+        ctx={ctx}
+        confirmFixed={confirmFixed}
+        onChanged={onChanged}
+        ownDays={ownDays}
+      />
     </main>,
   )
   return { ctx, confirmFixed, onChanged }
@@ -162,7 +175,10 @@ beforeEach(() => {
   toastErrorMock.mockReset()
 })
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllEnvs()
+})
 
 describe('SelectionToolbar', () => {
   it('counts the selection and keeps every control at 44px', async () => {
@@ -184,6 +200,30 @@ describe('SelectionToolbar', () => {
   })
 
   describe('Move to…', () => {
+    it('moves an all-day event made in another zone by its own days', async () => {
+      const user = userEvent.setup()
+      // January 7, stored as whole days of a zone two hours ahead of this one.
+      const HOURS = 2 * 60 * 60_000
+      const at = (day: number, minutes: number): number =>
+        new Date(2026, 0, day, 0, minutes).getTime()
+      const start = new Date(at(7, 0) - HOURS).toISOString()
+      const end = new Date(at(8, -1) - HOURS).toISOString()
+      setup({ events: [{ ...RUN, start, end, allDay: true }] })
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+
+      await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          {
+            id: RUN.id,
+            startAt: new Date(at(9, 0)).toISOString(),
+            endAt: new Date(at(10, -1)).toISOString(),
+            timeSeen: { startAt: start, endAt: end, allDay: true },
+          },
+        ],
+      })
+    })
+
     it('shifts every event by the days from the earliest selected start', async () => {
       const user = userEvent.setup()
       const { ctx, confirmFixed, onChanged } = setup()
@@ -209,6 +249,31 @@ describe('SelectionToolbar', () => {
       expect(confirmFixed).not.toHaveBeenCalled()
       expect(ctx.clear).toHaveBeenCalledTimes(1)
       expectNoLibraryFanOut(ctx)
+    })
+
+    it('keeps the length of an event whose hour the clocks skip on the new day', async () => {
+      // New York skips 2:00-3:00 on Sun 8 Mar 2026.
+      vi.stubEnv('TZ', 'America/New_York')
+      const early = {
+        ...RUN,
+        start: new Date(2026, 2, 7, 2).toISOString(),
+        end: new Date(2026, 2, 7, 3).toISOString(),
+      }
+      const user = userEvent.setup()
+      const { onChanged } = setup({ events: [early] })
+      await user.click(screen.getByRole('button', { name: 'pick-sun-8-mar' }))
+
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          {
+            id: 'a',
+            startAt: '2026-03-08T07:00:00.000Z',
+            endAt: '2026-03-08T08:00:00.000Z',
+            timeSeen: seen(early),
+          },
+        ],
+      })
     })
 
     it('does nothing when the picked day is the earliest day, or nothing is picked', async () => {

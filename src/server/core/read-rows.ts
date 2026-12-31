@@ -36,7 +36,8 @@ export type ReadResult<T> = ReadData<T> | Failure
 
 /**
  * Only what a result needs, so a sharing column never leaves the database. The
- * colour is the app's alone: the MCP readers build their answers without it.
+ * colour and the reminder lead time are the app's alone: the MCP readers build
+ * their answers without them.
  */
 export const EVENT_COLUMNS = {
   id: events.id,
@@ -50,6 +51,7 @@ export const EVENT_COLUMNS = {
   seriesId: events.seriesId,
   location: events.location,
   color: events.color,
+  remindMinutesBefore: events.remindMinutesBefore,
   description: events.description,
   details: events.details,
 }
@@ -100,6 +102,24 @@ export async function readsOn24hClock(userId: string): Promise<boolean> {
     .where(eq(calendarPrefs.userId, userId))
     .limit(SINGLE_ROW_LIMIT)
   return prefs?.use24h ?? false
+}
+
+export interface ProfilePrefs {
+  readonly use24h: boolean
+  readonly remindersEnabled: boolean
+}
+
+/** The calendar preferences the app's profile answers; both false until the user has a row. */
+export async function profilePrefs(userId: string): Promise<ProfilePrefs> {
+  const [prefs] = await db
+    .select({
+      use24h: calendarPrefs.use24h,
+      remindersEnabled: calendarPrefs.remindersEnabled,
+    })
+    .from(calendarPrefs)
+    .where(eq(calendarPrefs.userId, userId))
+    .limit(SINGLE_ROW_LIMIT)
+  return prefs ?? { use24h: false, remindersEnabled: false }
 }
 
 /** The user's stored zone; UTC when the row is gone or holds a name Intl does not accept. */

@@ -4,13 +4,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const actions = vi.hoisted(() => ({
   addSiteRule: vi.fn(),
-  updateSiteRule: vi.fn(),
+  saveSiteRuleChanges: vi.fn(),
   removeSiteRule: vi.fn(),
 }))
 vi.mock('@/server/actions/site-blocking', () => actions)
+const refresh = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh }),
+}))
 const noticeActionError = vi.hoisted(() => vi.fn<(error: unknown) => boolean>(() => false))
-vi.mock('@/lib/action-error-notice', () => ({ noticeActionError }))
+vi.mock('@/lib/action-error-notice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/action-error-notice')>()),
+  noticeActionError,
+}))
 
+import { UNSURE_SAVE } from '@/components/forms/unsure-save'
+import { SIGNED_OUT_ACTION_MESSAGE } from '@/lib/login-callback'
+import { NOTHING_SAVED } from '@/lib/refusals'
 import {
   MAX_RULE_TITLES,
   RULE_TITLES_CAP_ERROR,
@@ -54,6 +65,17 @@ async function save(): Promise<void> {
   await act(async () => {
     click('Save site')
   })
+}
+
+/** Radix listens for a press outside only from the tick after the dialog opened. */
+const outsideReady = (): Promise<void> =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+function pressOutside(): void {
+  fireEvent.pointerDown(document.body)
+  fireEvent.click(document.body)
 }
 
 async function remove(domain: string): Promise<void> {
@@ -161,6 +183,15 @@ describe('adding a site', () => {
     expect(site()).not.toBeInvalid()
   })
 
+  it('reads the page again for a site already listed, so the list shows it', async () => {
+    actions.addSiteRule.mockResolvedValue({ error: SITE_DUPLICATE_ERROR, code: 'duplicate' })
+    show()
+    await openAdd()
+    type(site(), 'news.example')
+    await save()
+    expect(refresh).toHaveBeenCalledOnce()
+  })
+
   it('shows a site already listed at its field', async () => {
     actions.addSiteRule.mockResolvedValue({ error: SITE_DUPLICATE_ERROR, code: 'duplicate' })
     show()
@@ -174,8 +205,9 @@ describe('adding a site', () => {
   it.each([
     ['cap', SITE_CAP_ERROR, SITE_CAP_ERROR],
     ['not_found', 'This site is no longer on your list', 'This site is no longer on your list'],
+    ['unsaved', NOTHING_SAVED, NOTHING_SAVED],
     ['rate_limited', 'Too many requests', SAVE_FAILURE],
-    ['failed', 'internal words', SAVE_FAILURE],
+    ['unauthorized', 'internal words', SAVE_FAILURE],
   ])('says why a save was refused (%s), and lets it be sent again', async (code, error, shown) => {
     actions.addSiteRule.mockResolvedValue({ error, code })
     show()
@@ -183,8 +215,10 @@ describe('adding a site', () => {
     type(site(), 'fine.example')
     await save()
     expect(within(dialog).getByRole('alert')).toHaveTextContent(shown)
+    expect(site()).toHaveValue('fine.example')
     await save()
     expect(actions.addSiteRule).toHaveBeenCalledTimes(2)
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('sends one save at a time', async () => {
@@ -201,16 +235,42 @@ describe('adding a site', () => {
     await act(async () => answer({ data: { id: 'f', domain: 'fine.example', titles: [] } }))
   })
 
-  it('says a throw failed, unless a notice already did', async () => {
-    actions.addSiteRule.mockRejectedValue(new Error('offline'))
+  it.each([
+    [
+      'no answer came',
+      () => actions.addSiteRule.mockRejectedValue(new TypeError('Failed to fetch')),
+    ],
+    [
+      'the write answered that it failed',
+      () => actions.addSiteRule.mockResolvedValue({ error: 'x', code: 'failed' }),
+    ],
+  ])('keeps the typed site and adds nothing more when %s', async (_name, arrange) => {
+    arrange()
     show()
     const dialog = await openAdd()
     type(site(), 'fine.example')
     await save()
-    expect(within(dialog).getByRole('alert')).toHaveTextContent(SAVE_FAILURE)
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    await save()
+    expect(actions.addSiteRule).toHaveBeenCalledOnce()
+    expect(site()).toHaveValue('fine.example')
+    // Another site can still be added: one already on the list is refused, never doubled.
+    click('Cancel')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await openAdd()
+    expect(button('Save site')).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('takes another add after one was turned away signed out', async () => {
+    actions.addSiteRule.mockRejectedValue(new Error(SIGNED_OUT_ACTION_MESSAGE))
     noticeActionError.mockReturnValue(true)
+    show()
+    const dialog = await openAdd()
+    type(site(), 'fine.example')
     await save()
     expect(within(dialog).getByRole('alert')).toBeEmptyDOMElement()
+    await save()
+    expect(actions.addSiteRule).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -271,24 +331,24 @@ describe('the titles of a site', () => {
     await save()
     expect(title()).toHaveAccessibleDescription(expect.stringContaining(RULE_TITLES_CAP_ERROR))
     expect(title()).toHaveFocus()
-    expect(actions.updateSiteRule).not.toHaveBeenCalled()
+    expect(actions.saveSiteRuleChanges).not.toHaveBeenCalled()
   })
 })
 
 describe('editing a site', () => {
   it('starts from what is saved, and saves the change to that rule', async () => {
     const saved = { ...VIDEO, domain: 'clips.example', titles: ['Lunch'] }
-    actions.updateSiteRule.mockResolvedValue({ data: saved })
+    actions.saveSiteRuleChanges.mockResolvedValue({ data: saved })
     show()
     await openEdit('video.example')
     expect(site()).toHaveValue('video.example')
     click('Remove title Gym')
     type(site(), 'clips.example')
     await save()
-    expect(actions.updateSiteRule).toHaveBeenCalledExactlyOnceWith({
+    expect(actions.saveSiteRuleChanges).toHaveBeenCalledExactlyOnceWith({
       id: VIDEO.id,
       site: 'clips.example',
-      titles: ['Lunch'],
+      titles: { added: [], removed: ['Gym'] },
     })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const [first] = within(section()).getAllByRole('listitem')
@@ -298,18 +358,116 @@ describe('editing a site', () => {
     expect(within(section()).getByRole('status')).toHaveTextContent('Saved clips.example')
   })
 
-  it('a save answered after its dialog closed updates the list and leaves the next dialog be', async () => {
-    let answer: (value: unknown) => void = () => undefined
-    actions.updateSiteRule.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  it('sends only the site when only that was changed, and shows the titles stored', async () => {
+    const stored = { ...VIDEO, domain: 'clips.example', titles: ['Gym', 'Lunch', 'Study'] }
+    actions.saveSiteRuleChanges.mockResolvedValue({ data: stored })
     show()
-    const dialog = await openEdit('video.example')
+    await openEdit('video.example')
+    type(site(), 'clips.example')
     await save()
-    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(actions.saveSiteRuleChanges).toHaveBeenCalledExactlyOnceWith({
+      id: VIDEO.id,
+      site: 'clips.example',
+    })
+    expect(section()).toHaveTextContent('Open during Gym, Lunch, Study')
+    await openEdit('clips.example')
+    expect(button('Remove title Study')).toBeVisible()
+  })
+
+  it.each([
+    [
+      'no answer came',
+      () => actions.saveSiteRuleChanges.mockRejectedValue(new TypeError('Failed to fetch')),
+    ],
+    [
+      'the write answered that it failed',
+      () => actions.saveSiteRuleChanges.mockResolvedValue({ error: 'x', code: 'failed' }),
+    ],
+  ])('keeps what was typed and sends nothing more when %s', async (_name, arrange) => {
+    arrange()
+    const { rerender } = show()
+    let dialog = await openEdit('video.example')
+    type(site(), 'clips.example')
+    type(title(), 'Walk')
+    await save()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    expect(within(dialog).getByRole('button', { name: 'Reload' })).toBeVisible()
+    expect(button('Save site')).toBeEnabled()
+    expect(button('Save site')).toHaveAttribute('aria-disabled', 'true')
+    await save()
+    fireEvent.submit(dialog.querySelector('form')!)
+    expect(actions.saveSiteRuleChanges).toHaveBeenCalledOnce()
+    expect(site()).toHaveValue('clips.example')
+    expect(title()).toHaveValue('Walk')
+    expect(await axe(dialog)).toHaveNoViolations()
+
+    // Neither a later read of the page nor opening it again ends it; another site saves.
+    rerender(<SiteBlockingSection rules={[NEWS, { ...VIDEO }]} seriesTitles={[]} />)
+    click('Cancel')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    dialog = await openEdit('video.example')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    click('Cancel')
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await openEdit('news.example')
+    expect(button('Save site')).not.toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it.each([
+    [
+      'refused',
+      () => actions.saveSiteRuleChanges.mockResolvedValue({ error: 'x', code: 'rate_limited' }),
+    ],
+    [
+      'turned away signed out',
+      () => actions.saveSiteRuleChanges.mockRejectedValue(new Error(SIGNED_OUT_ACTION_MESSAGE)),
+    ],
+  ])('takes another save after one was %s', async (_name, arrange) => {
+    arrange()
+    show()
+    await openEdit('video.example')
+    await save()
+    await save()
+    expect(actions.saveSiteRuleChanges).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+  })
+
+  it.each([
+    ['Escape', (dialog: HTMLElement) => fireEvent.keyDown(dialog, { key: 'Escape' })],
+    ['a click outside', () => pressOutside()],
+  ])('stays open on %s while a save is out, then says what it can', async (_name, leave) => {
+    let fail: (error: Error) => void = () => undefined
+    actions.saveSiteRuleChanges.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    show()
+    const dialog = await openEdit('video.example')
+    await outsideReady()
+    await save()
+    leave(dialog)
+    expect(screen.getByRole('dialog', { name: 'Edit site' })).toBeVisible()
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(UNSURE_SAVE)
+    // Once the save has settled the same way out closes it.
+    leave(dialog)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('a save answered after its dialog closed updates the list and leaves the next dialog be', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    let fail: (error: Error) => void = () => undefined
+    actions.saveSiteRuleChanges.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    actions.removeSiteRule.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    show()
+    await remove('video.example')
+    await openEdit('video.example')
+    await save()
+    // The one way out during a save: the site's own removal got no clear answer.
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await openEdit('news.example')
+    type(site(), 'typed.example')
     await act(async () => answer({ data: { ...VIDEO, titles: [] } }))
     expect(screen.getByRole('dialog', { name: 'Edit site' })).toBeVisible()
-    expect(site()).toHaveValue('news.example')
+    expect(site()).toHaveValue('typed.example')
   })
 })
 
@@ -337,24 +495,86 @@ describe('removing a site', () => {
     await waitFor(() => expect(document.activeElement).toHaveTextContent('No sites are blocked.'))
   })
 
-  it.each([
-    ['a refusal', () => actions.removeSiteRule.mockResolvedValue({ error: 'x', code: 'failed' })],
-    ['a throw', () => actions.removeSiteRule.mockRejectedValue(new Error('offline'))],
-  ])('keeps the site and says so after %s', async (_name, arrange) => {
-    arrange()
+  it('keeps the site and says so after a refusal, and can be sent again', async () => {
+    actions.removeSiteRule.mockResolvedValue({ error: NOTHING_SAVED, code: 'unsaved' })
     show()
     await remove('news.example')
     expect(within(section()).getByRole('alert')).toHaveTextContent('Could not remove. Try again.')
     expect(within(section()).getAllByRole('listitem')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+    await remove('news.example')
+    expect(actions.removeSiteRule).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    [
+      'no answer came',
+      () => actions.removeSiteRule.mockRejectedValueOnce(new TypeError('Failed to fetch')),
+    ],
+    [
+      'the delete answered that it failed',
+      () => actions.removeSiteRule.mockResolvedValueOnce({ error: 'x', code: 'failed' }),
+    ],
+  ])('says in the row that it cannot tell, until a reload, when %s', async (_name, arrange) => {
+    arrange()
+    const { container, rerender } = show()
+    await remove('news.example')
+    const row = screen.getByText('news.example').closest('li')!
+    const alert = within(row).getByRole('alert')
+    expect(alert).toHaveTextContent("We couldn't tell if this was removed. Reload to see.")
+    expect(within(alert).getByRole('button', { name: 'Reload' })).toBeVisible()
+    expect(within(section()).getAllByRole('alert')).toHaveLength(1)
+
+    // A newer read of the page leaves it standing, and the row sends nothing more.
+    rerender(<SiteBlockingSection rules={[{ ...NEWS }, VIDEO]} seriesTitles={[]} />)
+    for (const name of ['Edit news.example', 'Remove news.example']) {
+      expect(button(name)).toHaveAttribute('aria-disabled', 'true')
+      click(name)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    }
+    expect(await axe(container)).toHaveNoViolations()
+
+    // Another site stays usable.
+    await remove('video.example')
+    expect(actions.removeSiteRule).toHaveBeenLastCalledWith({ id: VIDEO.id })
+    expect(screen.queryByText('video.example')).toBeNull()
+  })
+
+  it('sends nothing from a confirmation left open when the answer was lost', async () => {
+    let fail: (error: Error) => void = () => undefined
+    actions.removeSiteRule.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    show()
+    await remove('news.example')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    click('Remove news.example')
+    const dialog = await screen.findByRole('alertdialog')
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    expect(actions.removeSiteRule).toHaveBeenCalledOnce()
+  })
+
+  it('leaves another site’s open dialog and its typed text be when the answer is lost', async () => {
+    let fail: (error: Error) => void = () => undefined
+    actions.removeSiteRule.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    show()
+    await remove('news.example')
+    await openEdit('video.example')
+    type(site(), 'typed.example')
+    await act(async () => fail(new TypeError('Failed to fetch')))
+    expect(screen.getByRole('dialog', { name: 'Edit site' })).toBeVisible()
+    expect(site()).toHaveValue('typed.example')
   })
 
   it('says nothing more when a notice already did', async () => {
-    actions.removeSiteRule.mockRejectedValue(new Error('older build'))
+    actions.removeSiteRule.mockRejectedValue(new Error(SIGNED_OUT_ACTION_MESSAGE))
     noticeActionError.mockReturnValue(true)
     show()
     await remove('news.example')
+    expect(noticeActionError).toHaveBeenCalledOnce()
     expect(within(section()).queryByRole('alert')).toBeNull()
     expect(within(section()).getAllByRole('listitem')).toHaveLength(2)
+    expect(button('Remove news.example')).not.toHaveAttribute('aria-disabled', 'true')
   })
 })
 

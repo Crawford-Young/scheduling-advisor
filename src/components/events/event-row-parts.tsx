@@ -6,19 +6,24 @@
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { Check, ListPlus, Pencil, Trash2 } from 'lucide-react'
-import { Badge, Button, Progress, Spinner, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { Badge, Progress, Spinner, Switch, eventColorVariants, toast } from '@/lib/ui'
+import { HeldButton } from '@/components/common/held-button'
 import { IconTooltip } from '@/components/ui-shims/icon-tooltip'
 import {
   useEventActions,
   useSeriesActions,
+  type EventActionsRow,
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
+import { startShownIn } from '@/lib/all-day-span'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
+import { ALL_DAY_LABEL } from '@/lib/session-plan-format'
 import { cn } from '@/lib/utils'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { updateEvent } from '@/server/actions/events'
 import { updateSeries } from '@/server/actions/series'
 import { useAddToSeries } from './add-to-series-context'
@@ -49,11 +54,27 @@ export interface EntryDisplayProps {
    * printed in it, so the server render and the browser's hydration agree.
    */
   readonly timeZone: string
+  /** Told when marking a one-off complete (or pending again) has been saved. */
+  readonly onCompleteSaved?: (event: EventActionsRow, completed: boolean) => void
 }
 
-/** "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start. */
+function yearIn(instant: Date, timeZone: string): string {
+  return instant.toLocaleString('en-US', { year: 'numeric', timeZone })
+}
+
+/** A date names its year only when that isn't the current one. */
+function yearOption(start: Date, timeZone: string): 'numeric' | undefined {
+  return yearIn(start, timeZone) === yearIn(new Date(), timeZone) ? undefined : 'numeric'
+}
+
+/**
+ * "Mar 5, 1:30 PM" in `timeZone`, as every Events row prints its start; a start
+ * in another year than now names it ("Mar 5, 2027, 1:30 PM").
+ */
 export function formatDateTime(iso: string, use24h: boolean, timeZone: string): string {
-  return new Date(iso).toLocaleString('en-US', {
+  const start = new Date(iso)
+  return start.toLocaleString('en-US', {
+    year: yearOption(start, timeZone),
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
@@ -61,6 +82,26 @@ export function formatDateTime(iso: string, use24h: boolean, timeZone: string): 
     hour12: !use24h,
     timeZone,
   })
+}
+
+interface RowEvent {
+  readonly startAt: string
+  readonly endAt: string | null
+  readonly allDay: boolean
+}
+
+/** An event's start as `formatDateTime` prints it, or its own first day: "Mar 5 · All day". */
+export function formatEventStart(event: RowEvent, use24h: boolean, timeZone: string): string {
+  if (!event.allDay) return formatDateTime(event.startAt, use24h, timeZone)
+  const endAt = event.endAt === null ? null : new Date(event.endAt)
+  const start = startShownIn(timeZone, { startAt: new Date(event.startAt), endAt, allDay: true })
+  const day = start.toLocaleDateString('en-US', {
+    year: yearOption(start, timeZone),
+    month: 'short',
+    day: 'numeric',
+    timeZone,
+  })
+  return `${day} · ${ALL_DAY_LABEL}`
 }
 
 function fitPercent(completed: number, target: number): number {
@@ -82,7 +123,8 @@ type ActionResult = ActionFailure | object
  * The track switch's state: flips at once (optimistic) while the save runs,
  * refreshes the page on success, and on a refusal toasts and falls back to
  * the server value (the optimistic state ends with the transition). A tab on
- * an older build shows the shared update notice and falls back the same way.
+ * an older build shows the shared update notice and falls back the same way,
+ * as does a request that got no answer, with the shared unconfirmed one.
  */
 function useTrackToggle(
   title: string,
@@ -91,12 +133,17 @@ function useTrackToggle(
 ): readonly [boolean, (next: boolean) => void] {
   const router = useRouter()
   const [optimisticTracked, setOptimisticTracked] = React.useOptimistic(tracked)
+  const catchUp = useRefreshWhenReachable(() => React.startTransition(() => router.refresh()))
 
   function toggle(next: boolean): void {
     React.startTransition(async () => {
       setOptimisticTracked(next)
-      const result = await save(next).catch(noticeOrThrow)
+      const result = await save(next).catch(noticeUnconfirmed)
       if (result === NOTICED) return
+      if (result === UNCONFIRMED) {
+        catchUp()
+        return
+      }
       if ('error' in result) {
         toast.error(`Could not update tracking for ${title}`)
         return
@@ -135,7 +182,7 @@ export function useSeriesEntry(
   row: SeriesListRowData,
   { use24h, shareDetailsByDefault }: EntryDisplayProps,
 ): SeriesEntry {
-  const { series } = row
+  const { series, zoneNote } = row
   const [tracked, toggleTracked] = useTrackToggle(series.title, series.tracked, (next) =>
     updateSeries({ id: series.id, tracked: next }),
   )
@@ -148,14 +195,15 @@ export function useSeriesEntry(
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
+  const timing = formatSeriesTiming(dated, use24h)
   return {
     tracked,
     toggleTracked,
     isPending,
     isCheckingDelete,
     pattern: words?.days ?? describeSeriesPattern(series),
-    timing: formatSeriesTiming(dated, use24h),
-    pieces: words?.pieces ?? [],
+    timing: zoneNote === null ? timing : `${timing} · ${zoneNote}`,
+    pieces: words === null ? [] : [...words.pieces, ...(zoneNote === null ? [] : [zoneNote])],
     openEdit,
     openDelete,
     dialogs,
@@ -163,6 +211,7 @@ export function useSeriesEntry(
 }
 
 export interface OneOffEntry extends EntryActions {
+  readonly id: string
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
   /** The start ("No time set" when it has none). */
@@ -178,7 +227,7 @@ export interface OneOffEntry extends EntryActions {
 /** A one-off entry's tracking, start and complete/edit/delete wiring. */
 export function useOneOffEntry(
   row: EventListRowData,
-  { use24h, shareDetailsByDefault, timeZone }: EntryDisplayProps,
+  { use24h, shareDetailsByDefault, timeZone, onCompleteSaved }: EntryDisplayProps,
 ): OneOffEntry {
   const { event } = row
   const add = useAddToSeries()
@@ -186,11 +235,15 @@ export function useOneOffEntry(
     updateEvent({ id: event.id, tracked: next }),
   )
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event, tracked, use24h, shareDetailsByDefault })
+    useEventActions({ event, tracked, use24h, shareDetailsByDefault, onCompleteSaved })
   return {
+    id: event.id,
     tracked,
     toggleTracked,
-    when: event.startAt === null ? NO_TIME_SET : formatDateTime(event.startAt, use24h, timeZone),
+    when:
+      event.startAt === null
+        ? NO_TIME_SET
+        : formatEventStart({ ...event, startAt: event.startAt }, use24h, timeZone),
     isCompleted: event.status === 'completed',
     completeLabel,
     isPending,
@@ -202,13 +255,15 @@ export function useOneOffEntry(
   }
 }
 
-/** "Next <date>" for a series' next start in `timeZone`, or null when none is scheduled. */
+/** "Next <date>" for a series' next occurrence in `timeZone`, or null when none is scheduled. */
 export function nextStartLabel(
-  nextStartIso: string | null,
+  row: Pick<SeriesListRowData, 'nextStartIso' | 'nextAllDayEndIso'>,
   use24h: boolean,
   timeZone: string,
 ): string | null {
-  return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h, timeZone)}`
+  const { nextStartIso: startAt, nextAllDayEndIso: endAt } = row
+  if (startAt === null) return null
+  return `Next ${formatEventStart({ startAt, endAt, allDay: endAt !== null }, use24h, timeZone)}`
 }
 
 /** "12 upcoming · 34 past": the sessions a series' expanded list holds in each direction. */
@@ -419,6 +474,10 @@ interface IconActionProps {
   readonly disabled?: boolean
   /** Still working on the press: it stays enabled, so focus stays on it. */
   readonly busy?: boolean
+  /** A save is running: looks and acts disabled, but keeps its focus. */
+  readonly saving?: boolean
+  /** Names the event, so the list can find this button again once the row has moved. */
+  readonly completes?: string
   readonly children: React.ReactNode
 }
 
@@ -428,11 +487,15 @@ function IconAction({
   onClick,
   disabled,
   busy,
+  saving,
+  completes,
   children,
 }: IconActionProps): React.JSX.Element {
   return (
     <IconTooltip label={tooltip}>
-      <Button
+      <HeldButton
+        busy={saving}
+        data-complete-id={completes}
         variant="ghost"
         size="icon"
         className={ROW_ACTION_CLASS}
@@ -442,7 +505,7 @@ function IconAction({
         aria-busy={busy}
       >
         {children}
-      </Button>
+      </HeldButton>
     </IconTooltip>
   )
 }
@@ -459,7 +522,7 @@ export function SeriesActions({
   className,
 }: ActionsProps & { readonly entry: SeriesEntry }): React.JSX.Element {
   return (
-    <div className={cn('flex justify-end', className)}>
+    <div className={cn('flex justify-end max-[20rem]:flex-wrap', className)}>
       <IconAction tooltip="Edit" label={`Edit series: ${title}`} onClick={entry.openEdit}>
         <Pencil className="h-4 w-4" aria-hidden />
       </IconAction>
@@ -490,7 +553,7 @@ export function OneOffActions({
   className,
 }: ActionsProps & { readonly entry: OneOffEntry }): React.JSX.Element {
   return (
-    <div className={cn('flex justify-end', className)}>
+    <div className={cn('flex justify-end max-[20rem]:flex-wrap', className)}>
       {entry.addToSeries !== null && (
         <IconAction
           tooltip="Add to series"
@@ -504,7 +567,8 @@ export function OneOffActions({
         tooltip={entry.completeLabel}
         label={`${entry.completeLabel}: ${title}`}
         onClick={entry.handleComplete}
-        disabled={entry.isPending}
+        saving={entry.isPending}
+        completes={entry.id}
       >
         <Check className="h-4 w-4" aria-hidden />
       </IconAction>

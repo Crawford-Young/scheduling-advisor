@@ -81,6 +81,7 @@ describe('FriendsList', () => {
     // friend-button.test.tsx already does) give the async boundary needed.
     await user.click(screen.getByRole('button', { name: 'Options for Ada Lovelace' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove friend' }))
 
     await vi.waitFor(() => {
       expect(removeFriend).toHaveBeenCalledWith({ friendshipId: 'friendship-1' })
@@ -95,6 +96,7 @@ describe('FriendsList', () => {
 
     await user.click(screen.getByRole('button', { name: 'Options for Ada Lovelace' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove friend' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(ERROR_MESSAGE)
@@ -112,12 +114,13 @@ describe('FriendsList', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Options for Ada Lovelace' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove friend' }))
     await screen.findByRole('alert')
 
     expect(await axe(document.body)).toHaveNoViolations()
   })
 
-  it('disables the ⋯ trigger while the action is pending', async () => {
+  it('holds the ⋯ trigger, keeping focus, while the action is pending', async () => {
     const user = userEvent.setup()
     let resolveAction: (value: Awaited<ReturnType<typeof removeFriend>>) => void = () => {}
     vi.mocked(removeFriend).mockImplementation(
@@ -131,12 +134,16 @@ describe('FriendsList', () => {
 
     await user.click(trigger)
     await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+    await user.click(await screen.findByRole('button', { name: 'Remove friend' }))
 
-    await vi.waitFor(() => expect(trigger).toBeDisabled())
+    await vi.waitFor(() => expect(trigger).toHaveAttribute('aria-disabled', 'true'))
+    await vi.waitFor(() => expect(trigger).toHaveFocus())
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
 
     resolveAction({ data: { success: true } })
 
-    await vi.waitFor(() => expect(trigger).not.toBeDisabled())
+    await vi.waitFor(() => expect(trigger).not.toHaveAttribute('aria-disabled'))
   })
 })
 
@@ -152,5 +159,108 @@ describe('FriendsList options tooltip', () => {
 
     expect(await screen.findByRole('menu')).toBeInTheDocument()
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  })
+})
+
+const THREE = [
+  makeFriend({ friendshipId: 'f-1', userId: 'u-1', username: 'ada', name: 'Ada' }),
+  makeFriend({ friendshipId: 'f-2', userId: 'u-2', username: 'bo', name: 'Bo' }),
+  makeFriend({ friendshipId: 'f-3', userId: 'u-3', username: 'cy', name: 'Cy' }),
+]
+
+async function askToRemove(user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> {
+  await user.click(screen.getByRole('button', { name: `Options for ${name}` }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+  await screen.findByRole('alertdialog', { name: `Remove ${name} from your friends?` })
+}
+
+describe('FriendsList removal', () => {
+  beforeEach(() => {
+    vi.mocked(removeFriend)
+      .mockReset()
+      .mockResolvedValue({ data: { success: true } })
+  })
+
+  const list = (friends: typeof THREE, onEmptied?: () => void): React.JSX.Element => (
+    <FriendsList friends={friends} isFiltered={false} onEmptied={onEmptied} />
+  )
+
+  it('asks first, and Cancel hands focus back without removing', async () => {
+    const user = userEvent.setup()
+    render(list(THREE))
+
+    await askToRemove(user, 'Bo')
+    expect(removeFriend).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Options for Bo' })).toHaveFocus(),
+    )
+    expect(removeFriend).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { gone: 'Bo', index: 1, left: [THREE[0]!, THREE[2]!], next: 'Cy' },
+    { gone: 'Cy', index: 2, left: [THREE[0]!, THREE[1]!], next: 'Bo' },
+  ])('removing $gone says so and focuses $next', async ({ gone, left, next }) => {
+    const user = userEvent.setup()
+    const { rerender } = render(list(THREE))
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+
+    await askToRemove(user, gone)
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent(`Removed ${gone} from your friends.`),
+    )
+    rerender(list(left))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: `Options for ${next}` })).toHaveFocus(),
+    )
+  })
+
+  it('says it changed, and focuses the next friend, when the friendship is already gone', async () => {
+    vi.mocked(removeFriend).mockResolvedValue({ error: 'Friendship not found' })
+    const user = userEvent.setup()
+    const { rerender } = render(list(THREE))
+
+    await askToRemove(user, 'Bo')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('This changed since the page loaded.'),
+    )
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    await vi.waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Options for Cy' })).toHaveFocus(),
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('Removed')
+  })
+
+  it('leaves focus where the person has since moved it', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(list(THREE))
+
+    await askToRemove(user, 'Bo')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Removed Bo'))
+    await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    act(() => screen.getByRole('button', { name: 'Options for Ada' }).focus())
+    rerender(list([THREE[0]!, THREE[2]!]))
+
+    expect(screen.getByRole('button', { name: 'Options for Ada' })).toHaveFocus()
+  })
+
+  it('hands off when the only friend is removed', async () => {
+    const user = userEvent.setup()
+    const onEmptied = vi.fn()
+    const { rerender } = render(list([THREE[0]!], onEmptied))
+
+    await askToRemove(user, 'Ada')
+    await user.click(screen.getByRole('button', { name: 'Remove friend' }))
+    await vi.waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Removed Ada'))
+    rerender(list([], onEmptied))
+
+    await vi.waitFor(() => expect(onEmptied).toHaveBeenCalled())
   })
 })

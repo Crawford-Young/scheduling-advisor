@@ -75,6 +75,8 @@ export type EntryUnit = (typeof ENTRY_UNITS)[number]
 export const FUTURE_ENTRY_ERROR = 'You can only log today or an earlier day'
 export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} days`
 export const START_BACKFILL_ERROR = `A target can start at most ${MAX_BACKFILL_DAYS} days before today`
+/** The answer to a save whose own write failed: it alone may have been stored all the same. */
+export const GOAL_SAVE_FAILED = 'Failed to save goal'
 export const TARGET_DATE_ERROR = 'The target date must be after the goal starts'
 export const DUE_AFTER_START_ERROR = 'The due date must be after the start date'
 export const CHECKPOINT_EARLY_ERROR = 'A checkpoint cannot be before the goal starts'
@@ -105,8 +107,8 @@ export type NewMeasureInput = z.infer<typeof newMeasureSchema>
 
 type Issues = z.core.$RefinementCtx
 
-const targetFields = {
-  measureId: z.guid(),
+/** What an edit may change of a stored target: its measure and its start stay. */
+const editableFields = {
   label: text(MAX_TARGET_LABEL),
   kind: z.enum(GOAL_TARGET_KINDS),
   window: z.enum(GOAL_TARGET_WINDOWS),
@@ -116,22 +118,18 @@ const targetFields = {
   value: z.number().gt(-MAX_MEASURE_VALUE).lt(MAX_MEASURE_VALUE),
   valueHi: measureValue.optional(),
   baseline: measureValue.optional(),
+  dueOn: localDate.optional(),
+}
+
+const targetFields = {
+  measureId: z.guid(),
+  ...editableFields,
   // At most MAX_BACKFILL_DAYS back: `targetStartError`, checked against the server's today.
   startsOn: localDate.optional(),
-  dueOn: localDate.optional(),
 }
 
 const targetSchema = z.strictObject(targetFields).superRefine(refineTarget)
 export type TargetInput = z.infer<typeof targetSchema>
-
-/**
- * A target on an edit: `id` names the stored target it edits, which keeps its
- * row (and its baseline) while its measure is unchanged; one without an id is new.
- */
-const updateTargetSchema = z
-  .strictObject({ id: z.guid().optional(), ...targetFields })
-  .superRefine(refineTarget)
-export type UpdateTargetInput = z.infer<typeof updateTargetSchema>
 
 function refineTarget(t: TargetInput, ctx: Issues): void {
   const issue = (path: string, message: string): void => {
@@ -176,21 +174,26 @@ export function changeEndError(value: number, baseline: number): string | null {
   return end < 0 || end >= MAX_MEASURE_VALUE ? CHANGE_END_ERROR : null
 }
 
+/** What is wrong with a target's value for its kind, or null. `baseline` is a change's own. */
+export function targetValueError(
+  kind: TargetInput['kind'],
+  value: number,
+  baseline: number,
+): string | null {
+  if (kind !== 'change') return value < 0 ? 'The value cannot be negative' : null
+  return value === 0 ? 'A change target needs a non-zero change' : changeEndError(value, baseline)
+}
+
 function refineValue(t: Pick<TargetInput, 'kind' | 'value' | 'baseline'>, ctx: Issues): void {
   const issue = (path: string, message: string): void => {
     ctx.addIssue({ code: 'custom', path: [path], message })
   }
-  if (t.kind !== 'change') {
-    if (t.value < 0) issue('value', 'The value cannot be negative')
-    return
-  }
-  if (t.baseline === undefined) {
+  if (t.kind === 'change' && t.baseline === undefined) {
     issue('baseline', 'A change target needs a starting value')
     return
   }
-  if (t.value === 0) issue('value', 'A change target needs a non-zero change')
-  const badEnd = changeEndError(t.value, t.baseline)
-  if (badEnd !== null) issue('value', badEnd)
+  const error = targetValueError(t.kind, t.value, t.baseline ?? 0)
+  if (error !== null) issue('value', error)
 }
 
 const templateKeys = z
@@ -216,6 +219,23 @@ interface GoalShape {
 
 const distinct = (values: readonly unknown[]): boolean => new Set(values).size === values.length
 
+function refineNewMeasures(
+  measures: GoalShape['measures'],
+  targets: readonly { readonly measureId: string }[],
+  ctx: Issues,
+): void {
+  const ids = measures.map((m) => m.id)
+  const names = measures.map((m) => m.name.toLowerCase())
+  const keys = measures.flatMap((m) => (m.key === undefined ? [] : [m.key]))
+  if (!distinct(ids) || !distinct(names) || !distinct(keys)) {
+    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'Each new measure must differ' })
+  }
+  const used = new Set(targets.map((t) => t.measureId))
+  if (ids.some((id) => !used.has(id))) {
+    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'A new measure has no target' })
+  }
+}
+
 function refineGoal(goal: GoalShape, ctx: Issues): void {
   if ((goal.kind === 'milestone') !== (goal.targetDate !== undefined)) {
     ctx.addIssue({
@@ -227,16 +247,7 @@ function refineGoal(goal: GoalShape, ctx: Issues): void {
   if (goal.kind !== 'milestone' && goal.targets.some((t) => t.kind === 'checkpoint')) {
     ctx.addIssue({ code: 'custom', path: ['targets'], message: 'Only a milestone has checkpoints' })
   }
-  const ids = goal.measures.map((m) => m.id)
-  const names = goal.measures.map((m) => m.name.toLowerCase())
-  const keys = goal.measures.flatMap((m) => (m.key === undefined ? [] : [m.key]))
-  if (!distinct(ids) || !distinct(names) || !distinct(keys)) {
-    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'Each new measure must differ' })
-  }
-  const used = new Set(goal.targets.map((t) => t.measureId))
-  if (ids.some((id) => !used.has(id))) {
-    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'A new measure has no target' })
-  }
+  refineNewMeasures(goal.measures, goal.targets, ctx)
 }
 
 export const createGoalSchema = z
@@ -247,25 +258,75 @@ export type CreateGoalInput = z.infer<typeof createGoalSchema>
 export type CreateGoalRequest = z.input<typeof createGoalSchema>
 
 /**
- * Replaces the title, kind, target date and the whole target list. A target
- * naming a stored one by `id` edits it in place; a change of measure is a
- * delete and an add. `templateKeys` is replaced only when sent.
+ * The fields of one stored target the person changed. `shown` is how the page
+ * showed it: it names the target in a refusal, and says what a sent number means.
+ * `amount` is there when only a change's direction was turned: the size it showed.
  */
-export const updateGoalSchema = z
+const editedTargetSchema = z.strictObject({
+  id: z.guid(),
+  shown: z.strictObject({
+    label: text(MAX_TARGET_LABEL),
+    kind: targetFields.kind,
+    aggregation: targetFields.aggregation,
+    amount: measureValue.optional(),
+  }),
+  ...z.strictObject(editableFields).partial().shape,
+  dueOn: localDate.nullable().optional(),
+})
+export type EditedTarget = z.infer<typeof editedTargetSchema>
+
+/**
+ * A new target; the server starts it today. Its id is the page's, so a save sent
+ * twice adds it once. `replaces` names the stored target whose measure changed.
+ */
+const addedTargetSchema = z
   .strictObject({
     id: z.guid(),
-    ...goalFields,
-    targets: z.array(updateTargetSchema).min(1).max(MAX_TARGETS_PER_GOAL),
-    templateKeys: templateKeys.optional(),
+    replaces: z.guid().optional(),
+    measureId: targetFields.measureId,
+    ...editableFields,
   })
-  .superRefine(refineGoal)
-  .refine((goal) => distinct(goal.targets.flatMap((t) => (t.id === undefined ? [] : [t.id]))), {
-    message: 'Each target is named once',
-    path: ['targets'],
+  .superRefine(refineTarget)
+
+const targetList = <T extends z.ZodType>(item: T): z.ZodDefault<z.ZodArray<T>> =>
+  z.array(item).max(MAX_TARGETS_PER_GOAL).default([])
+
+/** What one edit changed, and nothing else: a key not sent was not touched. */
+export const goalChangesSchema = z
+  .strictObject({
+    id: z.guid(),
+    title: goalFields.title.optional(),
+    kind: z.enum(GOAL_KINDS).optional(),
+    targetDate: localDate.optional(),
+    measures: goalFields.measures,
+    edited: targetList(editedTargetSchema),
+    added: targetList(addedTargetSchema),
+    removed: targetList(z.guid()),
   })
-export type UpdateGoalInput = z.infer<typeof updateGoalSchema>
-/** What a client sends on an edit: the defaulted keys are optional. */
-export type UpdateGoalRequest = z.input<typeof updateGoalSchema>
+  .superRefine((goal, ctx) => {
+    if (
+      goal.kind !== undefined &&
+      (goal.kind === 'milestone') !== (goal.targetDate !== undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['targetDate'],
+        message: 'A milestone needs a target date, and only a milestone has one',
+      })
+    }
+    refineNewMeasures(goal.measures, goal.added, ctx)
+    const named = [
+      ...goal.edited.map((t) => t.id),
+      ...goal.added.flatMap((t) => (t.replaces === undefined ? [t.id] : [t.id, t.replaces])),
+      ...goal.removed,
+    ]
+    if (!distinct(named)) {
+      ctx.addIssue({ code: 'custom', path: ['edited'], message: 'Each target is named once' })
+    }
+  })
+export type GoalChanges = z.infer<typeof goalChangesSchema>
+/** What the edit page sends: an empty list may be left out. */
+export type GoalChangesRequest = z.input<typeof goalChangesSchema>
 
 /** Sets (or, with null, clears) a milestone's done event: the race itself. */
 export const setGoalDoneEventSchema = z.strictObject({
@@ -345,16 +406,29 @@ export const logMeasureEntrySchema = z.strictObject({
 export type LogMeasureEntryInput = z.infer<typeof logMeasureEntrySchema>
 
 /**
- * Replaces an entry's value, day and note. `measureId`, when sent, must be the
- * entry's own measure (an entry never moves between measures); the source is
- * kept as it was.
+ * What an edit changes in an entry: a field it does not name keeps what is
+ * stored, and a null (or blank) note takes the note off. A whole entry, as an
+ * older page sends, is refused.
  */
-export const updateMeasureEntrySchema = z.strictObject({
+export const measureEntryChangesSchema = z.strictObject({
   id: z.guid(),
-  measureId: z.guid().optional(),
-  ...entryFields,
+  value: z.strictObject({ amount: measureValue, unit: z.enum(ENTRY_UNITS).optional() }).optional(),
+  date: localDate.optional(),
+  note: z
+    .string()
+    .trim()
+    .max(MAX_ENTRY_NOTE)
+    .nullable()
+    .transform((note) => note || null)
+    .optional(),
 })
-export type UpdateMeasureEntryInput = z.infer<typeof updateMeasureEntrySchema>
+export type MeasureEntryChanges = z.infer<typeof measureEntryChangesSchema>
+/** What a write of an entry that failed answers: it may be stored. */
+export const ENTRY_SAVE_FAILED = 'Failed to save entry'
+/** What an edit or delete of an entry that is no longer there answers. */
+export const ENTRY_GONE = 'Entry not found'
+/** What a delete of an entry that failed answers: it may be gone. */
+export const ENTRY_DELETE_FAILED = 'Failed to delete entry'
 
 /** Null when `date` is in [today - MAX_BACKFILL_DAYS, today], else the refusal. */
 export function entryDateError(date: string, today: string): string | null {

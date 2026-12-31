@@ -7,6 +7,7 @@ import { useSession } from '@/data/session-store'
 import type { ApiResult, CybondSource } from '@/data/source'
 import { createDemoSource } from '@/demo/demo-source'
 import type { Profile } from '@/pure/types'
+import { useReminders } from '@/features/reminders/useReminders'
 import { createMemoryStore } from '@/storage/key-value'
 
 import { MeScreen } from './MeScreen'
@@ -14,6 +15,7 @@ import { MeScreen } from './MeScreen'
 const mockConstants: { expoConfig: { version: string } | null } = { expoConfig: null }
 
 jest.mock('@/auth/phone-auth', () => ({ getPhoneAuth: jest.fn() }))
+jest.mock('@/features/reminders/useReminders', () => ({ useReminders: jest.fn() }))
 jest.mock('expo-constants', () => ({
   __esModule: true,
   get default() {
@@ -50,11 +52,20 @@ async function renderMe(profile?: ApiResult<Profile>): Promise<void> {
       </DataProvider>
     </SafeAreaProvider>,
   )
+  // The profile comes in.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
 }
 
 beforeEach(() => {
   mockConstants.expoConfig = { version: '9.8.7' }
   signOut.mockClear()
+  jest.mocked(useReminders).mockReturnValue({
+    available: true,
+    on: false,
+    allowed: 'yes',
+    turnOn: async () => undefined,
+    turnOff: async () => undefined,
+  })
   useSession.setState({ mode: 'demo', signingOut: false, signOut })
 })
 afterEach(() => jest.restoreAllMocks())
@@ -80,6 +91,22 @@ describe('MeScreen', () => {
 
     expect(useSession.getState().mode).toBe('signed-out')
   })
+})
+
+it.each([
+  ['the demo', 'demo', 'Leave demo'],
+  ['a signed-in person', 'signed-in', 'Sign out'],
+] as const)('has the reminders above the account of %s', async (_who, mode, leave) => {
+  useSession.setState({ mode })
+  await renderMe(mode === 'demo' ? undefined : { ok: true, data: PROFILE })
+
+  const row = screen.getByRole('switch', { name: 'Reminders on this phone' })
+  const named = screen.container.queryAll((node) => node.props.accessibilityLabel !== undefined)
+  expect(row).toBeOnTheScreen()
+  expect(named.map(({ props }) => props.accessibilityLabel as string)).toEqual([
+    'Reminders on this phone',
+    leave,
+  ])
 })
 
 describe('MeScreen, signed in', () => {

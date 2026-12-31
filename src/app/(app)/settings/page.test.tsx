@@ -88,7 +88,7 @@ vi.mock('@/server/actions/account', () => ({ deleteMyAccount: vi.fn() }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/actions/site-blocking', () => ({
   addSiteRule: vi.fn(),
-  updateSiteRule: vi.fn(),
+  saveSiteRuleChanges: vi.fn(),
   removeSiteRule: vi.fn(),
 }))
 const siteRulesMock = vi.hoisted(() =>

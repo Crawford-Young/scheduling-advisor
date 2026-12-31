@@ -19,7 +19,7 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from './support/e2e-config'
 
-// Signed-in routes the specs visit. Requesting each once here compiles it in
+// Signed-in routes the specs visit or wait for. Requesting each once here compiles it in
 // the dev server, so no spec spends its own timeout on a cold compile.
 const WARM_ROUTES = [
   '/calendar',
@@ -49,6 +49,8 @@ const WARM_ROUTES = [
   '/oauth/consent',
   // Signed in, /login offers Continue and Sign out (one Google account per person).
   '/login',
+  // The count of upcoming sessions: the forms wait 5 seconds for it. An id with no series answers 0.
+  '/api/series/opened-count?seriesId=00000000-0000-4000-8000-000000000000&visibility=public',
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200

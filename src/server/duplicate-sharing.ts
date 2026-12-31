@@ -2,7 +2,7 @@
 // takes a caller-supplied `userId`, so it must never be a client-callable
 // endpoint. Import-only, from create paths that already derived the id from a
 // verified identity (src/server/core/events.ts, src/server/core/series.ts,
-// src/server/actions/chat-mutations.ts).
+// src/server/actions/chat-mutations.ts, src/server/actions/series.ts).
 //
 // The calendar's Duplicate sends the source event's id (`duplicateOf`). The
 // sharing the client sends is what it saw when the page loaded, so each field
@@ -12,9 +12,15 @@
 // as a missing source does: private with both switches off. The cap only
 // ever tightens.
 import { and, eq, inArray } from 'drizzle-orm'
+import { z } from 'zod'
 import { db } from '@/db'
 import { events } from '@/db/schema'
-import type { Visibility } from '@/lib/schemas/visibility'
+import {
+  detailVisibilityShape,
+  duplicateSourceShape,
+  visibilitySchema,
+  type Visibility,
+} from '@/lib/schemas/visibility'
 import {
   resolveSharingFor,
   type ResolvedSharing,
@@ -108,4 +114,21 @@ export async function createSharingFor(
   if (input.duplicateOf === undefined) return sharing
   const sources = await sourceSharings(userId, sourceIds([input.duplicateOf]))
   return capAt(sources, { sharing, duplicateOf: input.duplicateOf })
+}
+
+const copySchema = z.object({
+  ...duplicateSourceShape,
+  ...detailVisibilityShape,
+  visibility: visibilitySchema.optional(),
+})
+
+/**
+ * A create's unparsed input, with the sharing of a Duplicate capped at its source
+ * (`createSharingFor`). Any other input, one the create will refuse included, is
+ * returned as it is.
+ */
+export async function cappedCopy(userId: string, input: unknown): Promise<unknown> {
+  const copy = copySchema.safeParse(input)
+  if (!copy.success || copy.data.duplicateOf === undefined) return input
+  return { ...(input as object), ...(await createSharingFor(userId, copy.data)) }
 }

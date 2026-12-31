@@ -640,6 +640,7 @@ for (const width of [390, 1280]) {
       const all = question.getByRole('button', { name: 'All in series' })
       await expect.poll(counts.waiting).toBeGreaterThan(0)
       await expect(question.getByRole('radiogroup')).toBeHidden()
+      await expect(question.getByText(/^Until they are counted, /)).toBeVisible()
       const stood = await settledBox(all)
 
       counts.release()

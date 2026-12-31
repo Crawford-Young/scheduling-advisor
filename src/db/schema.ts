@@ -459,7 +459,8 @@ export const events = pgTable(
     remindMinutesBefore: integer('remind_minutes_before'),
     // When this occurrence's reminder went out; null = not sent. updateEvent
     // clears it when the start or the lead time changes, so a moved event
-    // reminds again.
+    // reminds again. A session that had already begun when its series was created
+    // is stamped then, so no reminder goes out for it.
     reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),

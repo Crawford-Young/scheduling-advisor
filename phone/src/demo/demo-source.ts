@@ -1,16 +1,18 @@
 /**
  * The demo: made-up events kept in memory, answering as the API would. Nothing leaves the phone,
- * and what is checked in is forgotten with the source.
+ * and what is changed or checked in is forgotten with the source.
  */
 import { z } from 'zod'
 
-import type { ErrorCode, SaveCheckInRequest } from '@/api/contract'
+import type { SaveCheckInRequest } from '@/api/contract'
 import type { ApiResult, CybondSource } from '@/data/source'
 import type { CheckIn, Dose, EventDetail, ItemActual, ScheduleEvent } from '@/pure/types'
 import { addDays, localDateOf, todayIn, weekStartOf } from '@/pure/days'
+import { daysBetween } from '@/pure/zone'
 
+import { invalid, notFound, ok, refused } from './demo-answers'
 import { createDemoData, type DemoEvent } from './demo-data'
-import { daysBetween } from './zone'
+import { createDemoWrites, shown } from './demo-writes'
 
 // The server's limits (docs/api/api-v1.schema.json and the save itself).
 const LONGEST_SPAN_DAYS = 6
@@ -29,15 +31,6 @@ export interface DemoSourceOptions {
   readonly timeZone?: string
 }
 
-const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data })
-
-const refused = <T>(status: number, code: ErrorCode): ApiResult<T> => ({
-  ok: false,
-  error: { kind: 'refused', status, code },
-})
-
-const invalid = <T>(): ApiResult<T> => refused(400, 'invalid_request')
-const notFound = <T>(): ApiResult<T> => refused(404, 'not_found')
 const planMismatch = <T>(): ApiResult<T> => refused(409, 'plan_mismatch')
 
 function isDate(value: string): boolean {
@@ -137,6 +130,7 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
   const zone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
   const data = createDemoData(now(), zone)
   const events = new Map(data.events.map((event) => [event.id, event]))
+  const series = new Map(data.habits.map((habit) => [habit.id, habit]))
   const inStartOrder = (): DemoEvent[] =>
     [...events.values()].sort((a, b) => a.startAt.localeCompare(b.startAt))
 
@@ -150,15 +144,15 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
       const found = inStartOrder().flatMap((event): ScheduleEvent[] => {
         const localDate = localDateOf(event.startAt, timeZone)
         if (localDate < from || localDate > to) return []
-        const { description: _description, plan: _plan, ...fields } = event
+        const { description: _description, plan: _plan, ...fields } = shown(event)
         return [{ ...fields, localDate }]
       })
       return ok({ timeZone, from, to, events: found, truncated: false })
     },
 
     async getEvent(eventId) {
-      const event: EventDetail | undefined = events.get(eventId)
-      return event ? ok(event) : notFound()
+      const event = events.get(eventId)
+      return event ? ok<EventDetail>(shown(event)) : notFound()
     },
 
     async getHabits({ timeZone = zone } = {}) {
@@ -167,8 +161,8 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
       const today = todayIn(at.getTime(), timeZone)
       const weekStart = weekStartOf(today)
       const weekEnd = addDays(weekStart, LONGEST_SPAN_DAYS)
-      const habits = data.habits
-        .map((habit) => {
+      const habits = [...series.values()]
+        .map(({ fixed: _fixed, ...habit }) => {
           const sessions = inStartOrder().filter((event) => event.seriesId === habit.id)
           const completedThisWeek = sessions.filter((event) => {
             const date = localDateOf(event.startAt, timeZone)
@@ -203,5 +197,7 @@ export function createDemoSource(options: DemoSourceOptions = {}): CybondSource 
       events.set(eventId, { ...event, status, checkIn })
       return ok({ outcome: 'saved', checkIn })
     },
+
+    ...createDemoWrites({ events, series, now, zone }),
   }
 }

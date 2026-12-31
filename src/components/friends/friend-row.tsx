@@ -1,6 +1,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Avatar, AvatarFallback, AvatarImage } from '@/lib/ui'
+import { firstGrapheme } from '@/lib/first-grapheme'
 
 const INITIALS_WORD_COUNT = 2
 const USERNAME_INITIALS_LENGTH = 2
@@ -24,7 +25,7 @@ function initialsFromName(name: string): string {
   const words = name.trim().split(/\s+/)
   return words
     .slice(0, INITIALS_WORD_COUNT)
-    .map((word) => word.charAt(0))
+    .map((word) => firstGrapheme(word))
     .join('')
     .toUpperCase()
 }

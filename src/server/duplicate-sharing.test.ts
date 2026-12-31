@@ -34,6 +34,7 @@ import {
   SHARES_NOTHING,
   capAtSources,
   capSharing,
+  cappedCopy,
   createSharingFor,
 } from '@/server/duplicate-sharing'
 import type { ResolvedSharing } from '@/server/sharing-defaults'
@@ -160,6 +161,24 @@ describe('createSharingFor', () => {
       locationVisible: false,
       descriptionVisible: false,
     })
+  })
+})
+
+describe('cappedCopy', () => {
+  it.each([
+    ['no duplicate', { title: 'Swim', ...OPEN }],
+    ['not an object', 'x'],
+    ['sharing no create takes', { ...OPEN, visibility: 'all', duplicateOf: SOURCE_ID }],
+  ])('leaves an input that is %s as it is, with no read', async (_, input) => {
+    expect(await cappedCopy(USER, input)).toBe(input)
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it("caps a duplicate at its source's stored sharing and leaves the rest", async () => {
+    const source: ResolvedSharing = { ...OPEN, visibility: 'busy', locationVisible: false }
+    mockWhere.mockResolvedValueOnce([stored(SOURCE_ID, source)])
+    const input = { title: 'Swim', ...OPEN, duplicateOf: SOURCE_ID }
+    expect(await cappedCopy(USER, input)).toEqual({ ...input, ...source })
   })
 })
 

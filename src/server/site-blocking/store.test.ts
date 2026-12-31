@@ -9,7 +9,8 @@ interface Sent {
   readonly sql: string
   readonly params: readonly unknown[]
 }
-const mocks = vi.hoisted(() => ({ query: vi.fn() }))
+const mocks = vi.hoisted(() => ({ query: vi.fn(), logError: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: mocks.logError } }))
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const db = drizzle((sql, params) => mocks.query({ sql, params }))
@@ -22,7 +23,7 @@ vi.mock('@/db', async () => {
   }
 })
 
-import { MAX_SITE_RULES } from '@/lib/site-blocking'
+import { MAX_RULE_TITLES, MAX_SITE_RULES } from '@/lib/site-blocking'
 import {
   changeSiteRule,
   deleteSiteRule,
@@ -45,6 +46,7 @@ function sent(call = 0): Sent {
 
 beforeEach(() => {
   mocks.query.mockReset()
+  mocks.logError.mockReset()
 })
 
 describe('listSiteRules', () => {
@@ -78,43 +80,119 @@ describe('insertSiteRule', () => {
 
   it('says duplicate when the caller has the domain already', async () => {
     answer()
-    answer([ID])
+    answer(['news.example'], ['example.com'])
     expect(await insertSiteRule(USER, 'example.com', [])).toBe('duplicate')
-    expect(sent(1).params).toEqual([USER, 'example.com'])
+    expect(sent(1).params).toEqual([USER])
   })
 
-  it('says cap when nothing else kept it out', async () => {
+  it('says nothing was written when the look for a duplicate fails', async () => {
     answer()
+    mocks.query.mockRejectedValueOnce(new Error('down'))
+    expect(await insertSiteRule(USER, 'example.com', [])).toBe('unsaved')
+    expect(mocks.logError).toHaveBeenCalledOnce()
+  })
+
+  it('passes a failed insert on, since it may have been written', async () => {
+    mocks.query.mockRejectedValueOnce(new Error('down'))
+    await expect(insertSiteRule(USER, 'example.com', [])).rejects.toThrow()
+  })
+
+  it('says cap when the caller has that many', async () => {
     answer()
+    answer(...Array.from({ length: MAX_SITE_RULES }, (_, index) => [`site-${index}.example`]))
     expect(await insertSiteRule(USER, 'example.com', [])).toBe('cap')
+  })
+
+  it('says nothing was written when what kept it out has gone since', async () => {
+    answer()
+    answer(['news.example'])
+    expect(await insertSiteRule(USER, 'example.com', [])).toBe('unsaved')
+    expect(mocks.logError).not.toHaveBeenCalled()
   })
 })
 
 describe('changeSiteRule', () => {
-  it('changes the row that is both this one and the caller’s', async () => {
-    answer([ID, 'example.com', []])
-    expect(await changeSiteRule(USER, ID, 'example.com', [])).toEqual({
+  const ADD_WALK = { titles: { added: ['Walk'], removed: [] } }
+
+  it('reads and changes the row that is both this one and the caller’s', async () => {
+    answer([ID, 'example.com', ['Gym']])
+    answer([ID, 'other.example', ['Gym']])
+    expect(await changeSiteRule(USER, ID, { site: 'other.example' })).toEqual({
       id: ID,
-      domain: 'example.com',
-      titles: [],
+      domain: 'other.example',
+      titles: ['Gym'],
     })
-    expect(sent().sql).toMatch(/"id" = \$\d+ and .*"user_id" = \$\d+/)
-    expect(sent().params).toEqual(expect.arrayContaining([ID, USER]))
+    for (const call of [0, 1]) {
+      expect(sent(call).sql).toMatch(/"id" = \$\d+ and .*"user_id" = \$\d+/)
+      expect(sent(call).params).toEqual(expect.arrayContaining([ID, USER]))
+    }
+    expect(sent(1).sql).not.toContain('"unblock_titles" =')
   })
 
-  it('says not_found when no row was the caller’s', async () => {
+  it('merges the titles over those stored, and writes them only while those stand', async () => {
+    answer([ID, 'example.com', ['Gym']])
+    answer([ID, 'example.com', ['Gym', 'Walk']])
+    await changeSiteRule(USER, ID, ADD_WALK)
+    expect(sent(1).sql).not.toContain('"domain" =')
+    expect(sent(1).sql).toMatch(/where .*"unblock_titles" is not distinct from \$\d+::jsonb/)
+    expect(sent(1).params).toEqual(expect.arrayContaining(['["Gym","Walk"]', '["Gym"]']))
+  })
+
+  it('works the titles out again when they changed under it', async () => {
+    answer([ID, 'example.com', ['Gym']])
     answer()
-    expect(await changeSiteRule(USER, ID, 'example.com', [])).toBe('not_found')
+    answer([ID, 'example.com', ['Study']])
+    answer([ID, 'example.com', ['Study', 'Walk']])
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toMatchObject({ titles: ['Study', 'Walk'] })
+    expect(sent(3).params).toContain('["Study","Walk"]')
   })
 
-  it('says duplicate when another rule of theirs has the domain', async () => {
-    mocks.query.mockRejectedValueOnce(Object.assign(new Error('x'), { code: '23505' }))
-    expect(await changeSiteRule(USER, ID, 'example.com', [])).toBe('duplicate')
+  it('gives up when they keep changing', async () => {
+    for (let call = 0; call < 6; call++)
+      answer(...(call % 2 === 0 ? [[ID, 'example.com', []]] : []))
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toBe('unsaved')
+    expect(mocks.logError).toHaveBeenCalledOnce()
   })
 
-  it('passes any other fault on', async () => {
+  it.each([
+    ['the first read', 0],
+    ['a read after a write that matched nothing', 1],
+  ])('says nothing was written when %s fails', async (_name, tries) => {
+    if (tries === 1) {
+      answer([ID, 'example.com', ['Gym']])
+      answer()
+    }
     mocks.query.mockRejectedValueOnce(new Error('down'))
-    await expect(changeSiteRule(USER, ID, 'example.com', [])).rejects.toThrow()
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toBe('unsaved')
+    expect(mocks.logError).toHaveBeenCalledOnce()
+  })
+
+  it('answers what is stored, writing nothing, when nothing was changed', async () => {
+    answer([ID, 'example.com', ['Gym']])
+    expect(await changeSiteRule(USER, ID, {})).toMatchObject({ titles: ['Gym'] })
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+  })
+
+  it('says full when the titles no longer fit', async () => {
+    answer([ID, 'example.com', Array.from({ length: MAX_RULE_TITLES }, (_, i) => `Event ${i}`)])
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toBe('full')
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+  })
+
+  it('says not_found when no row was the caller’s, or it is no rule', async () => {
+    answer()
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toBe('not_found')
+    answer([ID, 'example.com', [7]])
+    expect(await changeSiteRule(USER, ID, ADD_WALK)).toBe('not_found')
+  })
+
+  it('says duplicate when another rule of theirs has the domain, and passes other faults on', async () => {
+    answer([ID, 'example.com', []])
+    mocks.query.mockRejectedValueOnce(Object.assign(new Error('x'), { code: '23505' }))
+    expect(await changeSiteRule(USER, ID, { site: 'other.example' })).toBe('duplicate')
+    answer([ID, 'example.com', []])
+    mocks.query.mockRejectedValueOnce(new Error('down'))
+    await expect(changeSiteRule(USER, ID, { site: 'other.example' })).rejects.toThrow()
   })
 })
 

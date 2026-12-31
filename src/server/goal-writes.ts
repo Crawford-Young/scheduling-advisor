@@ -1,8 +1,9 @@
-import { and, eq, inArray, isNull, notExists, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, notExists, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
 import { goalSeriesLinks, goalTargets, goals, measureEntries, measures } from '@/db/schema'
+import type { AddedTarget, GoalEditWrites } from '@/lib/goals/goal-edit'
 import type { GoalKind, MeasureKey } from '@/lib/schemas/goals'
 
 // A plain module (never 'use server'): the multi-row goal writes. It takes
@@ -65,83 +66,84 @@ export interface GoalWritePlan {
 
 type Query = BatchItem<'pg'>
 
-function measureInserts(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
+/** A measure sent again under its id is the one already there, so a repeated save adds none. */
+function measureInserts(
+  db: GoalWriteDb,
+  plan: Pick<GoalWritePlan, 'userId' | 'measures' | 'now'>,
+): Query[] {
   if (plan.measures.length === 0) return []
   const { userId, now } = plan
   return [
-    db.insert(measures).values(
-      plan.measures.map((m) => ({
-        ...m,
-        key: m.key ?? null,
-        userId,
-        createdAt: now,
-        updatedAt: now,
-      })),
-    ),
+    db
+      .insert(measures)
+      .values(
+        plan.measures.map((m) => ({
+          ...m,
+          key: m.key ?? null,
+          userId,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      )
+      .onConflictDoNothing({ target: measures.id }),
   ]
 }
 
-interface PlacedTarget {
-  readonly target: GoalTargetRow
-  /** Its index in the goal's whole target list. */
-  readonly position: number
-}
+export interface AddedTargetRow
+  extends Omit<GoalTargetRow, 'id'>, Pick<AddedTarget, 'id' | 'position'> {}
 
-function placed(plan: GoalWritePlan, kept: boolean): PlacedTarget[] {
-  return plan.targets
-    .map((target, position) => ({ target, position }))
-    .filter(({ target }) => (target.id !== undefined) === kept)
-}
-
-/** The new targets (those naming no stored row), each at its place in the list. */
-function targetInserts(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
-  const { userId, goalId, now } = plan
-  const fresh = placed(plan, false)
-  if (fresh.length === 0) return []
-  return [
-    db.insert(goalTargets).values(
-      fresh.map(({ target, position }) => ({
-        ...target,
-        userId,
-        goalId,
-        position,
-        createdAt: now,
-        updatedAt: now,
-      })),
-    ),
-  ]
-}
-
-/** Past every position a goal's targets can end at (smallint; the cap is 12). */
-const POSITION_PARK = 1000
-
-function ownTargets(plan: GoalWritePlan): ReturnType<typeof and> {
-  return and(eq(goalTargets.goalId, plan.goalId), eq(goalTargets.userId, plan.userId))
+/** One edit's writes: only what it names is touched. */
+export interface GoalEditPlan extends Omit<GoalEditWrites, 'added'> {
+  readonly added: readonly AddedTargetRow[]
+  readonly userId: string
+  readonly goalId: string
+  /**
+   * The goal's `updated_at` when this edit was merged with it, as Postgres writes
+   * it: a JS Date would drop its microseconds and never match.
+   */
+  readonly asRead: string
+  /** New measures the added targets use. */
+  readonly measures: readonly GoalMeasureRow[]
+  readonly now: Date
 }
 
 /**
- * Drops every stored target the plan does not keep, then edits the kept ones
- * in place. They are first parked past every final position, so no order of
- * updates can trip the (goal_id, position) unique constraint. Each statement
- * binds the goal AND the user; a kept id that is no longer there matches no row.
+ * Deletes, edits and adds the targets the plan names, each bound to the goal
+ * AND the user; the rest keep their rows and places. An added one takes the
+ * place the merge gave it, still free because the goal is as it was read (the
+ * guard below). An id already stored is left as it is, so one request that
+ * arrives twice adds nothing.
  */
-function keptTargetWrites(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
-  const kept = placed(plan, true)
-  const own = ownTargets(plan)
-  if (kept.length === 0) return [db.delete(goalTargets).where(own)]
-  const ids = kept.map(({ target }) => target.id as string)
+function targetEdits(db: GoalWriteDb, plan: GoalEditPlan): Query[] {
+  const { userId, goalId, now } = plan
+  const own = and(eq(goalTargets.goalId, goalId), eq(goalTargets.userId, userId))
   return [
-    db.delete(goalTargets).where(and(own, notInArray(goalTargets.id, ids))),
-    db
-      .update(goalTargets)
-      .set({ position: sql`${goalTargets.position} + ${POSITION_PARK}` })
-      .where(own),
-    ...kept.map(({ target: { id, ...fields }, position }) =>
+    ...(plan.removed.length === 0
+      ? []
+      : [db.delete(goalTargets).where(and(own, inArray(goalTargets.id, [...plan.removed])))]),
+    ...measureInserts(db, plan),
+    ...plan.edited.map(({ id, set }) =>
       db
         .update(goalTargets)
-        .set({ ...fields, position, updatedAt: plan.now })
-        .where(and(eq(goalTargets.id, id as string), own)),
+        .set({ ...set, updatedAt: now })
+        .where(and(eq(goalTargets.id, id), own)),
     ),
+    ...(plan.added.length === 0
+      ? []
+      : [
+          db
+            .insert(goalTargets)
+            .values(
+              plan.added.map((target) => ({
+                ...target,
+                userId,
+                goalId,
+                createdAt: now,
+                updatedAt: now,
+              })),
+            )
+            .onConflictDoNothing({ target: goalTargets.id }),
+        ]),
   ]
 }
 
@@ -246,12 +248,21 @@ export async function writeNewGoal(
       updatedAt: now,
     }),
     ...measureInserts(db, plan),
-    ...targetInserts(db, plan),
+    db.insert(goalTargets).values(
+      plan.targets.map((target, position) => ({
+        ...target,
+        userId: plan.userId,
+        goalId: plan.goalId,
+        position,
+        createdAt: plan.now,
+        updatedAt: plan.now,
+      })),
+    ),
   ])
 }
 
 /**
- * `replaceGoal`'s guard: when the goal UPDATE returned no row it casts this
+ * `writeGoalEdit`'s guard: when the goal UPDATE returned no row it casts this
  * marker to an integer, which Postgres refuses with `invalid_text_representation`
  * naming the marker. No other statement in the batch casts it, so the refusal is
  * the guard's alone; a division by zero elsewhere is not read as one (#279).
@@ -273,37 +284,38 @@ function isGuardRefusal(error: unknown): boolean {
 }
 
 /**
- * Renames the goal, sets its kind and target date and replaces its whole
- * target list, atomically: a target carrying an `id` is edited in place (same
- * row, same `created_at`), the rest of the stored ones are deleted and the
- * ones without an id inserted. An ongoing goal has no done event, so turning
- * a milestone into one clears it.
+ * Writes one edit of a goal, atomically: the goal fields it names and the
+ * targets it edits, adds and removes. An ongoing goal has no target date and no
+ * done event, so an edit that makes a milestone ongoing clears both.
  *
  * Answers false, with nothing written, when the goal is not the user's own
- * active one (archived, deleted or someone else's). The caller's read of
- * `archived_at` cannot decide that: neon-http has no interactive transaction,
- * so the batch cannot look at one statement's row count before sending the
- * next. Instead the goal UPDATE, matching only `archived_at IS NULL`, is a CTE
+ * active one as it was read (`asRead`): every writer of a goal or its targets
+ * bumps `goals.updated_at`, so a change, an archive or a delete since then does
+ * not match. The caller's read cannot decide that: neon-http has no interactive
+ * transaction, so the batch cannot look at one statement's row count before
+ * sending the next. Instead the goal UPDATE, matching only that row, is a CTE
  * whose own statement casts `GUARD_MARKER` to an integer when it returned no
  * row: that raises, which fails the batch's one transaction before any target
  * or measure statement can apply. A matched row is locked until the commit,
- * so the goal cannot be archived under the statements that follow.
+ * so the goal cannot change under the statements that follow.
  */
-export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise<boolean> {
-  const { userId, goalId, title, now } = plan
-  const kind = plan.kind ?? 'ongoing'
+export async function writeGoalEdit(db: GoalWriteDb, plan: GoalEditPlan): Promise<boolean> {
   const edited = db.$with('edited').as(
     db
       .update(goals)
       .set({
-        title,
-        kind,
-        targetDate: plan.targetDate ?? null,
-        ...(kind === 'ongoing' ? { doneEventId: null } : {}),
-        ...(plan.templateKeys ? { templateKeys: [...plan.templateKeys] } : {}),
-        updatedAt: now,
+        ...plan.goal,
+        ...(plan.goal.kind === 'ongoing' ? { targetDate: null, doneEventId: null } : {}),
+        updatedAt: plan.now,
       })
-      .where(and(eq(goals.id, goalId), eq(goals.userId, userId), isNull(goals.archivedAt)))
+      .where(
+        and(
+          eq(goals.id, plan.goalId),
+          eq(goals.userId, plan.userId),
+          isNull(goals.archivedAt),
+          sql`${goals.updatedAt} = ${plan.asRead}::timestamptz`,
+        ),
+      )
       .returning({ id: goals.id }),
   )
   try {
@@ -314,9 +326,7 @@ export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise
           matched: sql<null>`(case when count(*) = 0 then ${sql.raw(`'${GUARD_MARKER}'`)} end)::int`,
         })
         .from(edited),
-      ...keptTargetWrites(db, plan),
-      ...measureInserts(db, plan),
-      ...targetInserts(db, plan),
+      ...targetEdits(db, plan),
     ])
   } catch (error) {
     if (isGuardRefusal(error)) return false

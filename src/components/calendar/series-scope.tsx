@@ -15,6 +15,7 @@ import {
   UpcomingSharingSpace,
   useUpcomingSharing,
 } from '@/components/forms/upcoming-sharing'
+import { UNCOUNTED_LINE } from '@/lib/upcoming-sharing-line'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { cn } from '@/lib/utils'
 import { useBackCloses } from '@/lib/use-back-closes'
@@ -148,9 +149,12 @@ export function useSeriesScope(): SeriesScopeAsk {
               </span>
             )}
             {sharing.awaited !== null && (
-              // Its room, so that the buttons stay where they are when it comes.
-              <span aria-hidden="true" className="invisible mt-3 block">
-                {aboutAll(sharing.awaited)}
+              // In the room of the question, so that the buttons stay where they are when it comes.
+              <span className="mt-3 grid *:col-start-1 *:row-start-1">
+                <span>{UNCOUNTED_LINE}</span>
+                <span aria-hidden="true" className="invisible">
+                  {aboutAll(sharing.awaited)}
+                </span>
               </span>
             )}
           </AlertDialogDescription>

@@ -24,8 +24,11 @@ export const DAY_DIDNT_LABEL = "Didn't"
 /** `startReflectionChat`'s refusal without a token; the chat route's own code for it. */
 export const NO_TOKENS_ERROR = 'insufficient_tokens'
 
-/** `saveDayCheckIn`'s refusal for an event a detailed session check-in answers. */
+/** `saveDayCheckInChanges`' refusal for an event a detailed session check-in answers. */
 export const SESSION_CHECK_IN_ERROR = 'Check this session in on its session page'
+
+/** A goal value was sent for an event with no stored answer. */
+export const CHECK_IN_FIRST_ERROR = 'Save the check-in first'
 
 export type DayAnswer = 'did' | 'didnt'
 
@@ -94,11 +97,21 @@ export function formatDayLabel(now: Date, timeZone: string): string {
   })
 }
 
-/** "9:30 AM" in the viewer's zone, or "All day". */
-export function formatEventTime(startAt: Date, allDay: boolean, timeZone: string): string {
+/** "9:30 AM" (or "09:30" on the 24-hour clock) in the viewer's zone, or "All day". */
+export function formatEventTime(
+  startAt: Date,
+  allDay: boolean,
+  timeZone: string,
+  use24h: boolean,
+): string {
   if (allDay) return 'All day'
   return plainSpaces(
-    startAt.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }),
+    startAt.toLocaleTimeString('en-US', {
+      timeZone,
+      hour: 'numeric',
+      minute: '2-digit',
+      hourCycle: use24h ? 'h23' : 'h12',
+    }),
   )
 }
 
@@ -119,17 +132,33 @@ const dayEntrySchema = z.strictObject({
   note: z.string().trim().max(MAX_NOTE_LENGTH).optional(),
 })
 
+const onePerEvent = (entries: readonly { readonly eventId: string }[]): boolean =>
+  new Set(entries.map((e) => e.eventId)).size === entries.length
+const ONE_PER_EVENT_ERROR = 'Each event may appear at most once'
+
+/** Whole answers: an entry replaces the event's answer and its note (none sent clears it). */
 export const saveDayCheckInSchema = z.strictObject({
   entries: z
     .array(dayEntrySchema)
     .min(1)
     .max(MAX_DAY_EVENTS)
-    .refine(
-      (entries) => new Set(entries.map((e) => e.eventId)).size === entries.length,
-      'Each event may appear at most once',
-    ),
+    .refine(onePerEvent, ONE_PER_EVENT_ERROR),
 })
 export type SaveDayCheckInInput = z.infer<typeof saveDayCheckInSchema>
+
+const dayChangeSchema = dayEntrySchema
+  .partial({ answer: true })
+  .refine((e) => e.answer !== undefined || e.note !== undefined, 'Nothing to save')
+
+/** Changes: an entry names its answer, its note or both; a part it leaves out is kept as stored. */
+export const saveDayCheckInChangesSchema = z.strictObject({
+  entries: z
+    .array(dayChangeSchema)
+    .min(1)
+    .max(MAX_DAY_EVENTS)
+    .refine(onePerEvent, ONE_PER_EVENT_ERROR),
+})
+export type DayCheckInChange = z.infer<typeof dayChangeSchema>
 
 /** The stored results of a whole-event check-in; an empty note is dropped. */
 export function wholeEventResults(answer: DayAnswer, note: string | undefined): CheckInResults {
@@ -178,11 +207,12 @@ export function toReflectionEvent(
   row: DayEventRow,
   checkIn: StoredCheckIn | null,
   timeZone: string,
+  use24h: boolean,
 ): DayReflectionEvent {
   const base = {
     id: row.id,
     title: row.title,
-    timeLabel: formatEventTime(row.startAt, row.allDay, timeZone),
+    timeLabel: formatEventTime(row.startAt, row.allDay, timeZone, use24h),
   }
   if (checkIn === null) return { ...base, ...UNANSWERED, sessionCheckIn: false }
   if (checkIn.routeId !== null) {

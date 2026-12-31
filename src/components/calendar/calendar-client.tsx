@@ -37,6 +37,7 @@ import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skelet
 import {
   GridSeed,
   useDrawnRows,
+  afterShortForm,
   useHeldReseed,
   useReseedAfterPress,
 } from '@/components/calendar/drawn-rows'
@@ -45,9 +46,11 @@ import { scopeSharing } from '@/components/calendar/scope-sharing'
 import { useSeriesScope, type ScopeWeekday } from '@/components/calendar/series-scope'
 import { useEditedPlansConfirm } from '@/components/calendar/edited-plans-confirm'
 import { editedPlansOf } from '@/lib/edited-plans'
+import { ownDaysOf } from '@/components/calendar/own-days'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
+import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import { useReturnFocus } from '@/lib/use-return-focus'
 import type { AsleepRowsByWidth } from '@/lib/calendar-asleep-rows'
 import {
@@ -69,8 +72,17 @@ import {
   rebaseTime,
   toRepeatOnCreateInputs,
   toSeriesSubmitInput,
+  type EventCreateInput,
   type TypedTime,
 } from '@/components/forms/event-form-submit'
+import {
+  createEventOnce,
+  noticeNotCreated,
+  openCreateForm,
+  sendTry,
+  type CreateForm,
+  type CreateKind,
+} from '@/components/forms/create-once'
 import {
   saveMovesOnCurrentTime,
   saveOnCurrentTime,
@@ -80,11 +92,12 @@ import {
   type CurrentTimeSave,
   type TimeRefusal,
 } from '@/components/forms/save-on-current-time'
-import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
+import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
+import { dropKeepingClock, type MovedTime } from '@/lib/calendar-shift'
 import { moveEvents, updateSeriesDay, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
-import { NOTICED, noticeOrThrow } from '@/lib/action-error-notice'
+import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
 import {
@@ -113,6 +126,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import type { MenuTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { officialTemplate, type OfficialTemplate } from '@/lib/official-templates'
+import { browserTimeZone } from '@/lib/profile-hour-window'
 import { weekdayName, type SeriesPatternLink } from '@/lib/series-pattern-words'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import {
@@ -385,7 +399,8 @@ function toEventFormValues(
  * `opening`, the event as the library's popover opened its form over it, with
  * what the form handed over, which is how the grid draws the event from then on.
  * A time left alone there stays the opening's own: the popover re-builds it to
- * the minute.
+ * the minute. The popover puts an end clock before the start's on the next day:
+ * when only the start was typed, the end moves along and the length stays.
  */
 function handedOver(
   e: LibraryCalendarEvent,
@@ -393,7 +408,11 @@ function handedOver(
   seed: EditSeed,
 ): AppCalendarEvent {
   const { startAt } = editTimeFields(toEventFormValues(e, opening, seed), false, opening)
-  const typed = { startAt: e.start, endAt: e.end, allDay: e.allDay ?? false }
+  const typed = {
+    startAt: e.start,
+    endAt: endFollowsStart(e, opening) ? movedEnd(e.start, opening) : e.end,
+    allDay: e.allDay ?? false,
+  }
   return {
     ...(startAt === undefined ? opening : withTime(opening, typed)),
     title: e.title,
@@ -401,6 +420,28 @@ function handedOver(
     location: e.location,
     description: e.description,
   }
+}
+
+/** Whether only the start clock was typed, to `opening`'s end or later on its one day. */
+function endFollowsStart(e: LibraryCalendarEvent, opening: AppCalendarEvent): boolean {
+  const clock = (instant: string): number => localMinuteOfDay(new Date(instant))
+  const day = (instant: string): string => new Date(instant).toDateString()
+  if (day(opening.start) !== day(opening.end)) return false
+  const start = clock(e.start)
+  const end = clock(opening.end)
+  return clock(opening.start) < end && clock(e.end) === end && start >= end
+}
+
+function movedEnd(start: string, opening: AppCalendarEvent): string {
+  const length = Date.parse(opening.end) - Date.parse(opening.start)
+  return new Date(Date.parse(start) + length).toISOString()
+}
+
+/** Whether a drop leaves the event at the times its chip showed. */
+function isAt(row: Pick<AppCalendarEvent, 'start' | 'end'>, to: MovedTime): boolean {
+  return (
+    Date.parse(row.start) === Date.parse(to.startAt) && Date.parse(row.end) === Date.parse(to.endAt)
+  )
 }
 
 function sameTime(a: AppCalendarEvent, b: AppCalendarEvent): boolean {
@@ -716,7 +757,7 @@ function focusAddButton(): void {
 export function CalendarClient({
   view,
   date,
-  events,
+  events: storedEvents,
   wakeHour,
   sleepHour,
   dayWindows,
@@ -733,6 +774,10 @@ export function CalendarClient({
   myTemplates,
   saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
+  // `events` are the rows as shown: an all-day one on its own days in this zone.
+  // A save names the stored time behind the shown one (`ownDays`).
+  const ownDays = React.useMemo(() => ownDaysOf(storedEvents), [storedEvents])
+  const events = ownDays.rows
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
   const hourCount = showFullDay ? 24 : sleepHour - wakeHour
@@ -797,11 +842,26 @@ export function CalendarClient({
   // The edit dialog's twin of confirmedRef: a save vs a close without saving.
   const editSavedRef = React.useRef(false)
   const drawnRows = useDrawnRows()
-  // Whether an edit dialog is open now, for a save that settles later.
-  const editOpenRef = React.useRef(false)
-  React.useEffect(() => {
-    editOpenRef.current = editTarget !== null
-  }, [editTarget])
+  // Whether an edit or new-event form is open now, for a save that settles
+  // later: the drafts it kept wait for that form, and for a short form on the
+  // grid (`afterShortForm`), and open one at a time, oldest first.
+  const formOpenRef = React.useRef(false)
+  const waitingDrafts = React.useRef<(() => void)[]>([])
+  const stopDraftWait = React.useRef<(() => void) | undefined>(undefined)
+  React.useEffect(() => () => stopDraftWait.current?.(), [])
+  const openNextDraft = React.useCallback((): void => {
+    stopDraftWait.current?.()
+    if (waitingDrafts.current.length === 0) return
+    stopDraftWait.current = afterShortForm(() => {
+      if (formOpenRef.current) return
+      formOpenRef.current = true
+      waitingDrafts.current.shift()!()
+    })
+  }, [])
+  function openDraft(open: () => void): void {
+    waitingDrafts.current.push(open)
+    openNextDraft()
+  }
   const isClient = useIsClient()
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
@@ -873,17 +933,25 @@ export function CalendarClient({
   }, [isRefreshing, askReseed])
 
   // Every server-mutating path (success OR error) ends here: refresh, then bump
-  // the token once the new events prop has arrived.
-  function refreshAndResync(): void {
+  // the token once the new events prop has arrived. A refresh without a
+  // connection would leave the page, so it waits for the server to answer.
+  function refreshNow(): void {
     refreshQueuedRef.current = true
     startRefreshTransition(() => {
       router.refresh()
     })
   }
+  const refreshWhenReachable = useRefreshWhenReachable(refreshNow)
+  function refreshAndResync(): void {
+    if (navigator.onLine) refreshNow()
+    else refreshWhenReachable()
+  }
 
-  // Immediate token bump, no refresh round-trip — delete cancel, edit-dialog
-  // cancel and a dropped recurrence edit, where the props already hold server
-  // truth and only the library's own optimistic change needs reverting.
+  // Immediate token bump, no refresh round-trip — delete cancel, the library's
+  // undo of a delete, edit-dialog cancel and a dropped recurrence edit, where only
+  // the library's own optimistic change needs reverting. The props are the last
+  // rows read: while a save is still on its way they are older, and its own
+  // refresh brings the grid up to date.
   function resyncNow(): void {
     bumpResyncToken()
   }
@@ -892,17 +960,19 @@ export function CalendarClient({
   // A tab on an older build shows the shared update notice instead and only
   // re-seeds the grid (resyncNow()), since a refresh from that tab would fail;
   // `keepDraft` then opens the dialog the save came from again over what was
-  // typed, since nothing was stored.
+  // typed, since nothing was stored. A save with no answer keeps the draft too,
+  // and the grid catches up once the server answers.
   function persist<T>(
     save: () => Promise<T>,
     settle: (result: T) => void,
     keepDraft?: () => void,
   ): void {
     startTransition(async () => {
-      const result = await save().catch(noticeOrThrow)
-      if (result === NOTICED) {
+      const result = await save().catch(noticeUnconfirmed)
+      if (result === NOTICED || result === UNCONFIRMED) {
         resyncNow()
         keepDraft?.()
+        if (result === UNCONFIRMED) refreshWhenReachable()
         return
       }
       settle(result)
@@ -910,27 +980,44 @@ export function CalendarClient({
     })
   }
 
-  // One-off creates: several in ONE createEvents call, a single one via createEvent.
-  function createOneOffs(inputs: readonly unknown[], keepDraft?: () => void): void {
-    const several = inputs.length > 1
+  // A create form's save. One that made nothing keeps the draft, and says why.
+  function persistCreate<T extends object>(
+    form: CreateForm,
+    kind: CreateKind,
+    save: () => Promise<T>,
+    failure: string,
+    keepDraft: () => void,
+  ): void {
     persist(
-      async () => (several ? await createEvents({ events: inputs }) : await createEvent(inputs[0])),
+      () => sendTry(form, kind, save),
       (result) => {
-        if ('error' in result) {
-          toast.error(
-            several
-              ? 'Could not create events — calendar restored'
-              : 'Could not create event — calendar restored',
-          )
-        }
+        if (!('error' in result)) return
+        noticeNotCreated(result, form, failure, use24h)
+        keepDraft()
       },
       keepDraft,
     )
   }
 
+  // One-off creates: several in ONE createEvents call, a single one via createEvent.
+  function createOneOffs(
+    form: CreateForm,
+    inputs: readonly Partial<EventCreateInput>[],
+    keepDraft: () => void,
+  ): void {
+    if (inputs.length > 1) {
+      const failure = 'Could not create events — calendar restored'
+      const { duplicateOf } = form
+      const sent = inputs.map((input) => ({ ...input, duplicateOf }))
+      persistCreate(form, 'events', () => createEvents({ events: sent }), failure, keepDraft)
+      return
+    }
+    const failure = 'Could not create event — calendar restored'
+    persistCreate(form, 'event', () => createEventOnce(form, inputs[0]!), failure, keepDraft)
+  }
+
   // What the edit dialog opens with. Sharing the row does not hold (a chip still
-  // saving has no row here yet) is the account's defaults, as the server used on
-  // create.
+  // saving has no row here yet) is this page's copy of the account's defaults.
   function openingSeed(persisted: AppCalendarEvent | undefined): EditSeed {
     return {
       fixed: persisted?.fixed ?? false,
@@ -1024,6 +1111,11 @@ export function CalendarClient({
     if (text !== null) toast.info(text)
   }
 
+  // The zone core shifts the event's series in; without a link, this browser's.
+  function seriesZoneOf(id: string): string {
+    return seriesLinkByEvent.get(id)?.timeZone ?? browserTimeZone()
+  }
+
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
@@ -1052,8 +1144,15 @@ export function CalendarClient({
           if (edit.timed === undefined) return updateSeriesOccurrences(input, seriesId)
           return saveOnSeenTime({
             ...edit.timed,
-            send: (typed, timeSeen) =>
-              updateSeriesOccurrences({ ...input, ...seriesScopeTime(typed), timeSeen }, seriesId),
+            send: ownDays.savingInSeries(
+              input.eventId,
+              seriesZoneOf(input.eventId),
+              (typed, timeSeen) =>
+                updateSeriesOccurrences(
+                  { ...input, ...seriesScopeTime(typed), timeSeen },
+                  seriesId,
+                ),
+            ),
           })
         }),
       (result) => {
@@ -1093,13 +1192,13 @@ export function CalendarClient({
           kept = edit.keepPrivate === true
           return saveOnCurrentTime({
             ...edit.timed,
-            send: (typed, timeSeen) => {
+            send: ownDays.saving(input.eventId, (typed, timeSeen) => {
               written = typed
               // No allDay: the weekday's write keeps the timed row timed.
               const { startAt, endAt, wallClockSlot } = seriesScopeTime(typed) ?? {}
               const time = startAt === undefined ? {} : { startAt, endAt, wallClockSlot }
               return updateSeriesDay({ ...sent, ...time, timeSeen })
-            },
+            }),
           })
         }),
       (result) => {
@@ -1137,11 +1236,17 @@ export function CalendarClient({
     )
   }
 
+  // The weekday the stored start behind a shown time falls on in `zone`.
+  function storedWeekday(zone: string, id: string, shown: EventTime): number {
+    return weekdayIn(zone, ownDays.stored(id, shown).startAt!)
+  }
+
   // The weekday and time "Every <Weekday>, <time>" names (it adds the choice to
   // the question), else undefined: offered only when the series has per-day
   // variants or several times a day ("All in series" then moves them all), the
   // edit `fits` the series' zone, and the series runs the edited row's own time
-  // (`seriesSlot`) on its weekday, read in that zone as core reads it.
+  // (`seriesSlot`) on its weekday, read in that zone from the stored time, as
+  // core reads it (`storedWeekday`).
   function scopeWeekday(
     row: AppCalendarEvent,
     fits: (zone: string) => boolean,
@@ -1149,7 +1254,7 @@ export function CalendarClient({
     const link = seriesLinkByEvent.get(row.id)
     if (link === undefined || !fits(link.timeZone)) return undefined
     if (!link.hasVariants && link.times.every(({ slot }) => slot === BASE_SLOT)) return undefined
-    const day = weekdayIn(link.timeZone, row.start)
+    const day = storedWeekday(link.timeZone, row.id, timeOf(row))
     const time = link.times.find(
       ({ weekday, slot }) => weekday === day && slot === (row.seriesSlot ?? BASE_SLOT),
     )
@@ -1184,10 +1289,7 @@ export function CalendarClient({
     // row now that there is one.
     const opening = editStored ?? persisted
     // A level already `recorded` is offered no more: `false` says so to the dialog.
-    // A refusal comes late: an edit opened since then keeps its typing, and the
-    // message alone says what became of this one.
-    const keepDraft: KeepDraft = (recorded, refused) => {
-      if (refused !== undefined && editOpenRef.current) return
+    const reopen: KeepDraft = (recorded, refused) => {
       editSavedRef.current = false
       // The save's close already handed focus back to the opener and forgot it:
       // remember it again, so closing the kept draft returns there too.
@@ -1206,6 +1308,7 @@ export function CalendarClient({
       setEditOpenedUnsaved(true)
       setEditTarget(target)
     }
+    const keepDraft: KeepDraft = (...answer) => openDraft(() => reopen(...answer))
     const seriesId = persisted?.seriesId ?? null
     const seriesEdit =
       opening === undefined || seriesId === null ? null : seriesScopeEdit(values, opening, seed)
@@ -1255,7 +1358,7 @@ export function CalendarClient({
         else if (scope === 'day') {
           // Offered only for an occurrence with a link (`scopeWeekday`).
           const zone = seriesLinkByEvent.get(target.id)!.timeZone
-          const asked = weekdayIn(zone, opening.start)
+          const asked = storedWeekday(zone, target.id, seen)
           saveSeriesDay(
             { eventId: target.id, ...fields, ...allowFixed },
             {
@@ -1263,7 +1366,8 @@ export function CalendarClient({
               timed: {
                 values: retimed ? values : {},
                 opening: seen,
-                fits: (current, time) => weekdayStillFits(zone, asked, current, time),
+                fits: (current, time) =>
+                  weekdayStillFits(zone, asked, ownDays.stored(target.id, current), time),
               },
             },
             EDIT_FAILED,
@@ -1315,7 +1419,11 @@ export function CalendarClient({
       async () =>
         time.startAt === undefined || opening === undefined
           ? await send(time)
-          : await saveOnCurrentTime({ values: time, opening: timeOf(opening), send }),
+          : await saveOnCurrentTime({
+              values: time,
+              opening: timeOf(opening),
+              send: ownDays.saving(target.id, send),
+            }),
       (result) => {
         if (refusedForTime(result, false, keepDraft)) return
         if (!('error' in result)) return
@@ -1393,18 +1501,34 @@ export function CalendarClient({
     // rows have arrived since. A drop with no press reads the grid as it is.
     const grabbed = drawnRows.takeGrabbed()
     const drags = latest.map((e) => {
-      const startAt = new Date(e.start).toISOString()
-      const endAt = new Date(e.end).toISOString()
+      const dropped = {
+        startAt: new Date(e.start).toISOString(),
+        endAt: new Date(e.end).toISOString(),
+      }
       const row = events.find(({ id }) => id === e.id)
       const before = grabbed.get(e.id) ?? (row && drawnRows.shown(row))
-      if (before) drawnRows.drew({ ...before, start: startAt, end: endAt })
-      return { id: e.id, startAt, endAt, before }
+      if (before === undefined) return { id: e.id, ...dropped, before, isBack: false }
+      // The grid draws the drop as it reported it, until the save re-seeds it.
+      drawnRows.drew({ ...before, start: dropped.startAt, end: dropped.endAt })
+      const kept = dropKeepingClock(
+        { startAt: before.start, endAt: before.end, allDay: before.allDay },
+        dropped,
+      )
+      return { id: e.id, ...kept, before, isBack: kept !== dropped && isAt(before, kept) }
     })
+    // Let go in the row and day it was in, off its quarter hour: nothing to save
+    // or ask, only the chip to put back.
+    if (drags.every(({ isBack }) => isBack)) {
+      resyncNow()
+      return
+    }
     const [only] = drags
     const persisted = drags.length === 1 ? events.find((e) => e.id === only!.id) : undefined
     const saveMoves = (): void => {
-      const moves = drags.map(({ before, ...move }) => ({
-        ...move,
+      const moves = drags.map(({ before, id, startAt, endAt }) => ({
+        id,
+        startAt,
+        endAt,
         ...(before === undefined ? {} : { opening: timeOf(before) }),
       }))
       let written: readonly EventTime[] = []
@@ -1412,14 +1536,14 @@ export function CalendarClient({
         () =>
           saveMovesOnCurrentTime({
             moves,
-            send: (sent) => {
+            send: ownDays.moving((sent) => {
               written = sent.map(({ startAt, endAt, timeSeen }) => ({
                 startAt,
                 endAt,
                 allDay: timeSeen?.allDay === true,
               }))
               return moveEvents({ moves: sent, ...allowFixed })
-            },
+            }),
           }),
         (result) => {
           // A group moves whole or not at all, so its refusal names no one time.
@@ -1449,18 +1573,20 @@ export function CalendarClient({
       else if (scope === 'day') {
         // Offered only for an occurrence with a link (`scopeWeekday`).
         const zone = seriesLinkByEvent.get(only!.id)!.timeZone
-        const asked = weekdayIn(zone, row.start)
+        const asked = storedWeekday(zone, row.id, opening)
         const fits = (current: EventTime, time: TypedTime): boolean =>
-          weekdayStillFits(zone, asked, current, time)
+          weekdayStillFits(zone, asked, ownDays.stored(row.id, current), time)
         saveSeriesDay(
           { eventId: only!.id, ...allowFixed },
           { timed: { values: { startAt, endAt }, opening, fits }, dropped: { startAt, endAt } },
           MOVE_FAILED,
         )
       } else {
+        const dropped = { startAt, endAt, allDay: row.allDay }
+        const moved = ownDays.inSeries(row.id, seriesZoneOf(row.id), dropped, opening)
         saveAllInSeries(
           seriesId,
-          { eventId: only!.id, startAt, endAt, ...allowFixed },
+          { eventId: only!.id, startAt: moved.startAt, endAt: moved.endAt, ...allowFixed },
           { timed: { values: {}, opening } },
           MOVE_FAILED,
         )
@@ -1512,19 +1638,17 @@ export function CalendarClient({
   // several via ONE createEvents call, a single payload via createEvent. No
   // activity picker is wired, so every row is plain: a one-off is untracked,
   // and the day series is tracked, as every new series is by default (#798).
-  // Each carries the account default visibility like the "New event" dialog's
-  // seeded Visibility select, or a Duplicate's source sharing (private with
-  // both switches off for a source not in `events`) and the source's id: the
-  // server caps the copy at the source's current sharing. resyncToken:
+  // The short form shows no sharing, so a create names none and the server
+  // applies the stored account default. A Duplicate sends its source's sharing
+  // (private with both switches off for a source not in `events`) and the source's
+  // id: the server caps the copy at the source's current sharing. resyncToken:
   // refreshAndResync() once per batch, so the library's N optimistic chips
   // re-seed from the fresh rows (the series' generated occurrences, or the
   // one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
     const rule = deriveDaySeries(payloads)
-    const sharing =
-      duplicate === null
-        ? { visibility: defaultVisibility }
-        : { ...duplicate.sharing, duplicateOf: duplicate.sourceId }
+    const form = openCreateForm(duplicate?.sourceId, shareDetailsByDefault)
+    const sharing = duplicate?.sharing ?? {}
     setDuplicate(null)
     if (rule) {
       const first = payloads[0]!
@@ -1536,6 +1660,7 @@ export function CalendarClient({
             location: first.location ?? null,
             description: first.description ?? null,
             ...sharing,
+            duplicateOf: form.duplicateOf,
             ...rule,
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
@@ -1556,37 +1681,54 @@ export function CalendarClient({
       description: payload.description ?? null,
       ...sharing,
     }))
-    createOneOffs(inputs)
+    // The popover has closed: a single create is kept in the full form.
+    createOneOffs(form, inputs, () => {
+      if (inputs.length === 1) keepNewEvent(form, inputs[0]!, null)
+    })
   })
+
+  // The kept draft's form while its dialog is open: its next save is the same create.
+  const keptForm = React.useRef<CreateForm | null>(null)
+
+  function keepNewEvent(
+    form: CreateForm,
+    values: Partial<EventFormValues>,
+    returnFocus: HTMLElement | null,
+  ): void {
+    openDraft(() => {
+      dialogReturnFocus.current = returnFocus
+      // Nothing to go back to: the Add button, as for a template's form.
+      if (returnFocus === null) setOpenedFromTemplate(true)
+      keptForm.current = form
+      setNewEventKept(true)
+      setNewEventDefaults(values)
+    })
+  }
 
   // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. "Repeat on…" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
   // refreshAndResync(), so the new rows appear once the refresh lands. A save
-  // from an older build (#49) opens the dialog again over what was typed, with
-  // the same element to hand focus back to on close.
+  // that is refused, has no answer or comes from an older build (#49) opens the
+  // dialog again over what was typed, with the same element to hand focus back
+  // to on close.
   function handleNewEventSubmit(values: EventFormValues): void {
     const returnFocus = dialogReturnFocus.current
-    const keepDraft = (): void => {
-      dialogReturnFocus.current = returnFocus
-      setNewEventKept(true)
-      setNewEventDefaults(values)
-    }
+    const form = keptForm.current ?? openCreateForm(undefined, shareDetailsByDefault)
+    keptForm.current = null
+    const keepDraft = (): void => keepNewEvent(form, values, returnFocus)
     setNewEventKept(false)
     setNewEventDefaults(null)
     if (values.recurrence) {
-      persist(
-        () => createSeries(toSeriesSubmitInput(values)),
-        (result) => {
-          if ('error' in result) toast.error('Could not create series — calendar restored')
-        },
-        keepDraft,
-      )
+      const input = toSeriesSubmitInput({ ...values, seriesId: form.seriesId })
+      const failure = 'Could not create series — calendar restored'
+      const { duplicateOf } = form
+      const save = (): ReturnType<typeof createSeries> => createSeries({ ...input, duplicateOf })
+      persistCreate(form, 'series', save, failure, keepDraft)
       return
     }
-    const inputs = toRepeatOnCreateInputs(values)
-    createOneOffs(inputs, keepDraft)
+    createOneOffs(form, toRepeatOnCreateInputs(values), keepDraft)
   }
 
   function newEventValues(): Partial<EventFormValues> {
@@ -1625,6 +1767,13 @@ export function CalendarClient({
     dialogReturnFocus.current = null
   }, [newEventDefaults, openedFromTemplate])
 
+  // After the closing form's own focus effects, which would take the next draft's.
+  const formOpen = editTarget !== null || newEventDefaults !== null || seriesScope.asking
+  React.useEffect(() => {
+    formOpenRef.current = formOpen
+    if (!formOpen) openNextDraft()
+  }, [formOpen, openNextDraft])
+
   // The live address decides, not the prop alone: the param goes before the form
   // opens, so neither Strict Mode's second effect, nor a refresh, nor Back to a page
   // the router kept opens it again.
@@ -1658,6 +1807,7 @@ export function CalendarClient({
 
   function handleNewEventOpenChange(open: boolean): void {
     if (open) return
+    keptForm.current = null
     setNewEventKept(false)
     setNewEventDefaults(null)
   }
@@ -1787,6 +1937,9 @@ export function CalendarClient({
             onEventMove={handleTimeChange}
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
+            // Ctrl/Cmd+Z after a delete draws the event again from the library's
+            // own history, stored or not: the stored rows win.
+            onEventRestore={resyncNow}
             onEventEdit={handleEventEdit}
             onEventClick={handleAllDayClick}
             onEventDuplicate={handleEventDuplicate}
@@ -1807,6 +1960,7 @@ export function CalendarClient({
                 ctx={ctx}
                 confirmFixed={fixed.confirm}
                 onChanged={refreshAndResync}
+                ownDays={ownDays}
               />
             )}
             createRequest={duplicate?.request}
@@ -1966,8 +2120,7 @@ export function CalendarClient({
 
       {editTarget !== null && (
         <EventFormDialog
-          // A kept draft can take the place of another event's open dialog, whose
-          // fields must not carry over to it.
+          // One event's fields must never carry over to another's form.
           key={editTarget.id}
           open
           mode="edit"
@@ -1986,7 +2139,10 @@ export function CalendarClient({
           imported={
             editedEvent === undefined
               ? undefined
-              : importNoteApplies(editedEvent.imported, editedEvent.start)
+              : importNoteApplies(
+                  editedEvent.imported,
+                  ownDays.stored(editedEvent.id, timeOf(editedEvent)).startAt!,
+                )
           }
           importLinked={editedEvent?.importLinked}
           offerKeepPrivate={editDraft?.keepPrivate !== false && editedEvent?.offerKeepPrivate}

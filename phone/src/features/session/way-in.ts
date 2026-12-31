@@ -17,6 +17,10 @@ export function sessionLabel({ hasPlan }: ScheduleEvent): string {
 }
 
 export function openSession({ id }: ScheduleEvent): void {
-  // Unlike push, a second tap on the way does not open the screen twice.
-  router.navigate({ pathname: '/session/[eventId]', params: { eventId: id } })
+  // Never the same session twice, which would be two screens over one kept run. One that is under
+  // another comes to the front as it was left.
+  router.navigate(
+    { pathname: '/session/[eventId]', params: { eventId: id } },
+    { dangerouslySingular: true },
+  )
 }

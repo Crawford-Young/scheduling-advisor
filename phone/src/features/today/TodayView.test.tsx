@@ -194,14 +194,6 @@ describe('the path', () => {
       expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
     })
 
-    it('leaves it at the one line when the counts are as new as the week', async () => {
-      const loadedAtMs = Date.parse(at('16:50'))
-      await show({ ...older, olderHabits: { loadedAtMs, failed: true }, stale: 'failed' })
-      expect(screen.getByText('1 of 3 this week')).toBeOnTheScreen()
-      expect(screen.getAllByText(/loaded (at|on) /i)).toHaveLength(1)
-      expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1)
-    })
-
     it('says nothing of counts that are not on screen', async () => {
       await show({ ...older, events: [] })
       expect(screen.queryByText(/^Habit counts/)).toBeNull()
@@ -225,10 +217,13 @@ describe('the path', () => {
     expect(open).toHaveTextContent('Open session')
     await userEvent.press(open)
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: 'strength' },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: 'strength' },
+      },
+      { dangerouslySingular: true },
+    )
   })
 
   it('offers a check-in for a next step without one', async () => {
@@ -236,10 +231,13 @@ describe('the path', () => {
 
     await userEvent.press(screen.getByRole('button', { name: 'Check in, Read ten pages' }))
 
-    expect(router.navigate).toHaveBeenCalledWith({
-      pathname: '/session/[eventId]',
-      params: { eventId: 'reading' },
-    })
+    expect(router.navigate).toHaveBeenCalledWith(
+      {
+        pathname: '/session/[eventId]',
+        params: { eventId: 'reading' },
+      },
+      { dangerouslySingular: true },
+    )
   })
 
   it('gives a missed step its button too, and nothing else', async () => {
@@ -309,7 +307,7 @@ describe('said aloud on iOS', () => {
   const failed = { status: 'error', reason: 'failed', retry: jest.fn() } as const
   const announced = (): jest.SpyInstance =>
     jest
-      .spyOn(ReactNative.AccessibilityInfo, 'announceForAccessibility')
+      .spyOn(ReactNative.AccessibilityInfo, 'announceForAccessibilityWithOptions')
       .mockImplementation(() => undefined)
 
   it('says a notice once, when it appears', async () => {
@@ -319,7 +317,10 @@ describe('said aloud on iOS', () => {
     const { rerender } = await render(<TodayView week={week} />)
     await rerender(<TodayView week={{ ...week, nowMs: week.nowMs + 60_000 }} />)
 
-    expect(say.mock.calls).toEqual([['Offline. Loaded at 4:50 PM.'], ['Some events are left out.']])
+    expect(say.mock.calls).toEqual([
+      ['Offline. Loaded at 4:50 PM.', { queue: true }],
+      ['Some events are left out.', { queue: true }],
+    ])
   })
 
   it('says why nothing loaded', async () => {
@@ -327,7 +328,7 @@ describe('said aloud on iOS', () => {
     const say = announced()
     await render(<TodayView week={failed} />)
 
-    expect(say.mock.calls).toEqual([['Your day did not load.']])
+    expect(say.mock.calls).toEqual([['Your day did not load.', { queue: true }]])
   })
 
   it('leaves it to the live region on Android', async () => {

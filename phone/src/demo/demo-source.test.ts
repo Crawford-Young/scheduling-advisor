@@ -65,7 +65,7 @@ describe.each([
   ['across a clock change', new Date('2027-03-14T18:00:00.000Z'), ZONE],
   ['far ahead of UTC', NOW, 'Pacific/Kiritimati'],
 ])('every answer passes the schema: %s', (_, now, zone) => {
-  it('for all five calls', async () => {
+  it('for every read and a check-in', async () => {
     const source = demo(now, zone)
     const habits = data(await source.getHabits())
     const range = { from: habits.weekStart, to: habits.weekEnd }
@@ -501,5 +501,24 @@ describe('refused reads', () => {
 
   it('refuses an unknown zone for habits', async () => {
     expect(await demo().getHabits({ timeZone: 'Nowhere/Town' })).toEqual(invalid)
+  })
+})
+
+describe('reminders', () => {
+  it('has them off on the web, so the phone has a row for its own', async () => {
+    expect(data(await demo().getProfile()).remindersEnabled).toBe(false)
+  })
+
+  it('has events with one at the start, some time before it, and none', async () => {
+    const { events } = data(await demo().getSchedule({ from: '2027-01-03', to: '2027-01-09' }))
+    const leadOf = (title: string): number | null | undefined =>
+      events.find((event) => event.title === title)!.remindMinutesBefore
+
+    expect(leadOf('Morning stretch')).toBe(0)
+    expect(leadOf('Strength at home')).toBe(10)
+    expect(leadOf('Dentist')).toBe(60)
+    expect(leadOf('Read a chapter')).toBeNull()
+    // Missing says nothing, null says none: a made-up event always says which.
+    expect(events.filter((event) => event.remindMinutesBefore === undefined)).toEqual([])
   })
 })

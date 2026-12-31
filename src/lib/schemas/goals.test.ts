@@ -30,6 +30,7 @@ import {
   checkpointDateError,
   checkpointsError,
   createGoalSchema,
+  goalChangesSchema,
   deleteMeasureEntrySchema,
   editedTargetDateError,
   entryDateError,
@@ -43,8 +44,7 @@ import {
   targetDateError,
   targetStartError,
   unlinkSeriesSchema,
-  updateGoalSchema,
-  updateMeasureEntrySchema,
+  measureEntryChangesSchema,
 } from './goals'
 
 const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
@@ -335,83 +335,6 @@ describe('createGoalSchema', () => {
   })
 })
 
-describe('updateGoalSchema', () => {
-  it('is the create shape plus the goal id', () => {
-    expect(updateGoalSchema.parse({ ...goal(), id: GOAL_ID }).id).toBe(GOAL_ID)
-    expect(updateGoalSchema.safeParse(goal()).success).toBe(false)
-    expect(updateGoalSchema.safeParse({ ...goal(), id: 'nope' }).success).toBe(false)
-  })
-
-  it('keeps the create refinements', () => {
-    expect(updateGoalSchema.safeParse({ ...goal({ targets: [] }), id: GOAL_ID }).success).toBe(
-      false,
-    )
-  })
-
-  it('rejects a userId key', () => {
-    expect(updateGoalSchema.safeParse({ ...goal(), id: GOAL_ID, userId: 'u' }).success).toBe(false)
-  })
-
-  it('takes a milestone with its target date and checkpoints', () => {
-    const input = {
-      ...goal({ kind: 'milestone', targetDate: '2027-04-04' }),
-      id: GOAL_ID,
-    }
-    expect(updateGoalSchema.parse(input)).toMatchObject({
-      kind: 'milestone',
-      targetDate: '2027-04-04',
-    })
-    expect(updateGoalSchema.safeParse({ ...input, targetDate: undefined }).success).toBe(false)
-  })
-
-  it('leaves templateKeys unset unless sent, so an edit keeps the provenance', () => {
-    expect(updateGoalSchema.parse({ ...goal(), id: GOAL_ID }).templateKeys).toBeUndefined()
-    expect(
-      updateGoalSchema.parse({ ...goal(), id: GOAL_ID, templateKeys: ['marathon'] }).templateKeys,
-    ).toEqual(['marathon'])
-  })
-})
-
-describe('updateGoalSchema target ids', () => {
-  const update = (targets: readonly unknown[]): boolean =>
-    updateGoalSchema.safeParse({ ...goal({ targets }), id: GOAL_ID }).success
-
-  it('takes the id of the stored target a sent one edits, and keeps it', () => {
-    const parsed = updateGoalSchema.parse({
-      ...goal({ targets: [{ ...WEEKLY, id: OTHER_ID }, WEEKLY] }),
-      id: GOAL_ID,
-    })
-    expect(parsed.targets.map((t) => t.id)).toEqual([OTHER_ID, undefined])
-    expect(update([{ ...WEEKLY, id: 'nope' }])).toBe(false)
-  })
-
-  it('names each stored target once', () => {
-    expect(
-      update([
-        { ...WEEKLY, id: OTHER_ID },
-        { ...WEEKLY, id: OTHER_ID },
-      ]),
-    ).toBe(false)
-    expect(
-      update([
-        { ...WEEKLY, id: OTHER_ID },
-        { ...WEEKLY, id: GOAL_ID },
-      ]),
-    ).toBe(true)
-  })
-
-  it('keeps every target refinement', () => {
-    expect(update([{ ...WEEKLY, id: OTHER_ID, comparator: 'gte' }])).toBe(false)
-    expect(update([{ ...WEEKLY, id: OTHER_ID, userId: 'u' }])).toBe(false)
-  })
-
-  it('is refused on a new goal, whose targets have no stored row', () => {
-    expect(
-      createGoalSchema.safeParse(goal({ targets: [{ ...WEEKLY, id: OTHER_ID }] })).success,
-    ).toBe(false)
-  })
-})
-
 describe('changeEndError', () => {
   it('needs the value a change target ends at to be a storable one', () => {
     expect(changeEndError(-5, 82)).toBeNull()
@@ -613,35 +536,42 @@ describe('logMeasureEntrySchema', () => {
   })
 })
 
-describe('updateMeasureEntrySchema', () => {
+describe('measureEntryChangesSchema', () => {
   const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
-  const edit = { id: ENTRY_ID, value: 18, unit: 'km', date: '2027-02-16' }
-  const parses = (input: unknown): boolean => updateMeasureEntrySchema.safeParse(input).success
+  const parse = (changes: object): unknown =>
+    measureEntryChangesSchema.parse({ id: ENTRY_ID, ...changes })
+  const parses = (changes: object): boolean =>
+    measureEntryChangesSchema.safeParse({ id: ENTRY_ID, ...changes }).success
 
-  it('accepts an entry id with a value and date, and an optional measure id', () => {
-    expect(updateMeasureEntrySchema.parse(edit)).toEqual(edit)
-    expect(parses({ ...edit, measureId: MEASURE_ID })).toBe(true)
-    expect(parses({ id: ENTRY_ID, value: 3, date: '2027-02-16' })).toBe(true)
+  it('takes any of the value, the day and the note, and leaves out what was not named', () => {
+    const value = { amount: 18, unit: 'km' }
+    expect(parse({})).toEqual({ id: ENTRY_ID })
+    expect(parse({ value })).toEqual({ id: ENTRY_ID, value })
+    expect(parse({ value: { amount: 3 } })).toEqual({ id: ENTRY_ID, value: { amount: 3 } })
+    expect(parse({ date: '2027-02-16' })).toEqual({ id: ENTRY_ID, date: '2027-02-16' })
+    expect(parse({ note: ' easy ' })).toEqual({ id: ENTRY_ID, note: 'easy' })
   })
 
-  it('refuses a userId key, a source key, a missing id and a non-uuid one', () => {
-    expect(parses({ ...edit, userId: 'u' })).toBe(false)
-    expect(parses({ ...edit, source: 'cy' })).toBe(false)
-    expect(parses({ value: 18, unit: 'km', date: '2027-02-16' })).toBe(false)
-    expect(parses({ ...edit, id: 'entry-1' })).toBe(false)
-    expect(parses({ ...edit, measureId: 'm' })).toBe(false)
+  it.each([null, '', '  '])('reads the note %j as a note taken off', (note) => {
+    expect(parse({ note })).toEqual({ id: ENTRY_ID, note: null })
   })
 
-  it.each([[-0.1], [MAX_MEASURE_VALUE], [Number.NaN]])('refuses a value of %s', (value) => {
-    expect(parses({ ...edit, value })).toBe(false)
+  it('refuses a whole entry, which an older page sends', () => {
+    const whole = { value: 18, unit: 'km', date: '2027-02-16' }
+    expect(parses(whole)).toBe(false)
+    expect(parses({ ...whole, measureId: MEASURE_ID, note: 'easy' })).toBe(false)
   })
 
-  it('trims the note, caps it, drops a blank one and needs a real date', () => {
-    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' easy ' }).note).toBe('easy')
-    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' ' }).note).toBeUndefined()
-    expect(parses({ ...edit, note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
-    expect(parses({ ...edit, date: '2027-02-30' })).toBe(false)
-    expect(parses({ ...edit, unit: 'st' })).toBe(false)
+  it('refuses a key it does not know, a value out of range and a day that is none', () => {
+    expect(parses({ userId: 'u' })).toBe(false)
+    expect(parses({ source: 'cy' })).toBe(false)
+    expect(parses({ id: 'entry-1' })).toBe(false)
+    for (const amount of [-0.1, MAX_MEASURE_VALUE, Number.NaN]) {
+      expect(parses({ value: { amount } })).toBe(false)
+    }
+    expect(parses({ value: { amount: 1, unit: 'st' } })).toBe(false)
+    expect(parses({ note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
+    expect(parses({ date: '2027-02-30' })).toBe(false)
   })
 })
 
@@ -704,5 +634,24 @@ describe('canonicalEntryValue', () => {
 
   it('refuses a value that converts past the cap', () => {
     expect(canonicalEntryValue('distance', 999_999, 'mi')).toHaveProperty('error')
+  })
+})
+
+describe('goalChangesSchema', () => {
+  const ID = '11111111-1111-4111-8111-111111111111'
+  const parses = (changes: object): boolean =>
+    goalChangesSchema.safeParse({ id: ID, ...changes }).success
+
+  it('takes any part of a goal alone, and nothing it does not know', () => {
+    expect(parses({})).toBe(true)
+    expect(parses({ title: 'Spring' })).toBe(true)
+    expect(parses({ targets: [] })).toBe(false)
+  })
+
+  it('sends a kind with its date, and names each target once', () => {
+    expect(parses({ kind: 'milestone' })).toBe(false)
+    expect(parses({ kind: 'milestone', targetDate: '2027-06-01' })).toBe(true)
+    expect(parses({ kind: 'ongoing' })).toBe(true)
+    expect(parses({ removed: [ID, ID] })).toBe(false)
   })
 })

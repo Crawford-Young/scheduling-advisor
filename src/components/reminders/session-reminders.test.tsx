@@ -21,6 +21,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 }))
 
 import { SessionReminders } from './session-reminders'
+import { ClockSettingProvider } from '@/components/chat/clock-setting'
 
 const SOON = new Date(Date.now() + 5 * 60_000)
 // Past the window in which a focus or visibility refetch is skipped.
@@ -998,5 +999,25 @@ describe('SessionReminders — publishes its top edge for the toasts', () => {
     await waitFor(() => expect(published()).toBe(px()))
     unmount()
     expect(published()).toBe('')
+  })
+})
+
+describe('SessionReminders clock setting', () => {
+  // A wall-clock time, so the words do not depend on the host's zone.
+  const at = new Date(2030, 0, 7, 15, 15)
+
+  it.each([
+    [true, 'Starts at 15:15'],
+    [false, 'Starts at 3:15 PM'],
+  ])('writes the start by the 24-hour setting (%s)', async (use24h, words) => {
+    dueRead.mockResolvedValue([reminder({ startAt: at.toISOString(), endAt: at.toISOString() })])
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2030, 0, 7, 15, 10))
+    render(
+      <ClockSettingProvider use24h={use24h}>
+        <SessionReminders />
+      </ClockSettingProvider>,
+    )
+    expect(await screen.findByText(words)).toBeInTheDocument()
   })
 })

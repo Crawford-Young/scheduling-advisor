@@ -1127,12 +1127,19 @@ describe('CalendarPage', () => {
       )
     })
 
+    it('hands the day read the 24-hour setting it already holds', async () => {
+      getCalendarPrefsMock.mockResolvedValueOnce({ use24h: true })
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      expect(getDayReflectionMock).toHaveBeenCalledWith(expect.objectContaining({ use24h: true }))
+    })
+
     it('hands the day read the session user and the one zone lookup, so it repeats neither', async () => {
       await CalendarPage({ searchParams: Promise.resolve({}) })
       expect(getKnownViewerTimeZoneMock).toHaveBeenCalledTimes(1)
       expect(getDayReflectionMock).toHaveBeenCalledWith({
         userId: 'user-1',
         timeZone: 'America/New_York',
+        use24h: false,
       })
     })
 
