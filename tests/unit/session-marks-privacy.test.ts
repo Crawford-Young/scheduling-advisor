@@ -36,6 +36,8 @@ const MARK_READERS = [
   // Hand the marks on to the rows a save, a merge, a fill or an import writes.
   'src/server/core/series-keep.ts',
   'src/server/core/series-merge.ts',
+  // Marks a session a merge takes off the import, and gives the mark back on Undo.
+  'src/server/core/series-merge-sharing.ts',
   'src/server/core/series.ts',
   'src/server/generation.ts',
   'src/server/google-import/plan.ts',
