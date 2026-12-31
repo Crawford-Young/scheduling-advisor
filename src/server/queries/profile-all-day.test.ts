@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 
-// An all-day event on the profile week: the server works out its days in the
-// viewer's zone, and it shows in exactly the weeks those days fall in. The
+// Which weeks of a profile an event shows in. An all-day event: the server works
+// out its days in the viewer's zone, and it shows in exactly the weeks those days
+// fall in. A timed or busy one: every week its stored times overlap. The
 // database is a list of rows here, and the query's own WHERE is run over it, so
 // a row the WHERE leaves out never comes back. The week bounds are the real ones.
 
@@ -30,6 +31,10 @@ vi.mock('drizzle-orm', () => ({
     (col: string, val: unknown): Predicate =>
     (row) =>
       row[col] !== val,
+  gt:
+    (col: string, val: Date): Predicate =>
+    (row) =>
+      (row[col] as Date) > val,
   gte:
     (col: string, val: Date): Predicate =>
     (row) =>
@@ -262,27 +267,28 @@ describe('an all-day event at the edge of a week', () => {
 })
 
 describe('rows the wider all-day window leaves alone', () => {
-  // Paris's Sunday starts on London's Saturday, so its stored start is in the week before.
+  // Paris's Sunday starts on London's Saturday, so its stored times touch both weeks.
   it.each([
     ['busy', 'accepted'],
     ['busy', 'pending'],
     ['friends', 'pending'],
-  ])('keeps a %s row by its stored start, times as stored (%s)', async (visibility, status) => {
+  ])('keeps a %s row by its stored times, sent as stored (%s)', async (visibility, status) => {
     vi.mocked(getFriendshipBetween).mockResolvedValue({ status } as never)
     const row = madeIn('Europe/Paris', '2026-01-18', 1, { visibility })
     table.rows = [row]
 
-    expect(await getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')).toEqual([])
-    expect(table.read).toEqual([])
-    expect(await getProfileWeekEvents(VIEWER, OWNER, LAST_WEEK, 'Europe/London')).toEqual([
-      { kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt },
-    ])
+    const busy = { kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }
+    expect(await getProfileWeekEvents(VIEWER, OWNER, LAST_WEEK, 'Europe/London')).toEqual([busy])
+    expect(await getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')).toEqual([busy])
+    expect(await getProfileWeekEvents(VIEWER, OWNER, NEXT_WEEK, 'Europe/London')).toEqual([])
   })
 
-  it('keeps a busy row that runs on into the next week out of it', async () => {
-    table.rows = [madeIn('Europe/London', '2026-01-23', 4, { visibility: 'busy' })]
+  it('never reads a busy row that lies outside the week but near it', async () => {
+    table.rows = ['2026-01-17', '2026-01-25'].map((day) =>
+      madeIn('Europe/London', day, 1, { visibility: 'busy' }),
+    )
 
-    expect(await getProfileWeekEvents(VIEWER, OWNER, NEXT_WEEK, 'Europe/London')).toEqual([])
+    expect(await getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')).toEqual([])
     expect(table.read).toEqual([])
   })
 
@@ -305,16 +311,68 @@ describe('rows the wider all-day window leaves alone', () => {
     expect(await getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')).toEqual([])
     expect(table.read).toEqual([])
   })
+})
 
-  it('keeps a timed event in the week of its start, times as stored', async () => {
-    const late = rowOf(new Date('2026-01-24T23:00:00Z'), new Date('2026-01-25T23:00:00Z'), {
-      allDay: false,
-    })
-    table.rows = [late]
+describe('a timed event at the edge of a week', () => {
+  // Midnight in London in January is midnight UTC.
+  const WEEK_START = new Date('2026-01-18T00:00:00Z')
+  const WEEK_END = new Date('2026-01-25T00:00:00Z')
+  const at = (iso: string): Date => new Date(`2026-01-${iso}:00Z`)
+  const HIDDEN = null
+  type Shape = 'public' | 'busy' | typeof HIDDEN
 
-    expect(await getProfileWeekEvents(VIEWER, OWNER, NEXT_WEEK, 'Europe/London')).toEqual([])
-    expect(await getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')).toEqual([
-      expect.objectContaining({ allDay: false, startAt: late.startAt, endAt: late.endAt }),
-    ])
+  const readers = {
+    owner: () => getProfileWeekEvents(OWNER, OWNER, THIS_WEEK, 'Europe/London'),
+    friend: () => getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London'),
+    'non-friend': () => {
+      vi.mocked(getFriendshipBetween).mockResolvedValue(null)
+      return getProfileWeekEvents(VIEWER, OWNER, THIS_WEEK, 'Europe/London')
+    },
+    'friend preview': () => getFriendPreviewWeekEvents(OWNER, THIS_WEEK, 'Europe/London'),
+  } as const
+  const shapes: Record<keyof typeof readers, Record<string, Shape>> = {
+    owner: { public: 'public', friends: 'public', busy: 'public', private: 'public' },
+    friend: { public: 'public', friends: 'public', busy: 'busy', private: HIDDEN },
+    'non-friend': { public: 'public', friends: 'busy', busy: 'busy', private: HIDDEN },
+    'friend preview': { public: 'public', friends: 'public', busy: 'busy', private: HIDDEN },
+  }
+  const cases = (Object.keys(readers) as (keyof typeof readers)[]).flatMap((who) =>
+    Object.entries(shapes[who]).map(([level, shape]) => ({ who, level, shape })),
+  )
+
+  const IN = [
+    ['runs in from the week before', at('17T22:00'), at('18T07:00')],
+    ['ends a minute into the week', at('16T10:00'), at('18T00:01')],
+    ['covers the whole week', at('10T10:00'), at('28T10:00')],
+    ['runs out into the week after', at('24T23:00'), at('25T23:00')],
+    ['has no length at the first instant', WEEK_START, WEEK_START],
+  ] as const
+  const OUT = [
+    ['ends exactly at the start', at('17T22:00'), WEEK_START],
+    ['starts exactly at the end', WEEK_END, at('25T01:00')],
+    ['has no length just before the start', at('17T23:59'), at('17T23:59')],
+  ] as const
+
+  it.each(cases)('shows $who a $level row by overlap, as $shape', async ({ who, level, shape }) => {
+    for (const [what, startAt, endAt] of IN) {
+      table.rows = [rowOf(startAt, endAt, { allDay: false, visibility: level })]
+      const sent = await readers[who]()
+      if (shape === HIDDEN) {
+        expect(sent, what).toEqual([])
+        expect(table.read, what).toEqual([])
+      } else if (shape === 'busy') {
+        // Exactly these fields: no title, and nothing else of the row.
+        expect(sent, what).toEqual([{ kind: 'busy', id: 'evt-1', startAt, endAt }])
+      } else {
+        expect(sent, what).toEqual([
+          expect.objectContaining({ kind: 'public', title: 'Birthday', startAt, endAt }),
+        ])
+      }
+    }
+    for (const [what, startAt, endAt] of OUT) {
+      table.rows = [rowOf(startAt, endAt, { allDay: false, visibility: level })]
+      expect(await readers[who](), what).toEqual([])
+      expect(table.read, what).toEqual([])
+    }
   })
 })
