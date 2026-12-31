@@ -9,24 +9,29 @@ import { mergeRoots } from '@/lib/series-merge'
 // server component and Cy's summary (src/lib/chat/gear-summary.ts), and
 // `getMyGearNames` from the /goals/new, /templates, /templates/browse, /calendar
 // and /events ones; never client-reachable. OWNER-ONLY: identity comes from `auth()` and every read binds
-// the session user; nothing here takes a user id, so no friend, profile, search,
-// chat or MCP path can reach another person's gear
+// the session user. `getMyGearFor` alone takes a user id, for a turn of Cy whose
+// caller has no session; only Cy's summary may import it, so no friend, profile,
+// search or MCP path can reach another person's gear
 // (tests/unit/gear-privacy.test.ts, docs/agents/gear.md).
 
 const NO_GEAR: MyGearView = { sections: [], other: [] }
 
-/**
- * The session user's own gear: one section per series of theirs marked as
- * using gear (by title, case-insensitively), each with its items, then Other:
- * items under no series, an unmarked one or one that is not theirs. Items are
- * oldest first. Empty when signed out. A series merged into another has no
- * section: its items are filed under the one it was merged into, or under
- * Other when that one is not marked (cybond-specs#57).
- */
+/** The session user's own gear, as `getMyGearFor` reads it. Empty when signed out. */
 export async function getMyGear(): Promise<MyGearView> {
   const session = await auth()
   if (!session?.user?.id) return NO_GEAR
-  const userId = session.user.id
+  return getMyGearFor(session.user.id)
+}
+
+/**
+ * The gear of `userId`, whom the caller has authenticated: one section per series of theirs marked as
+ * using gear (by title, case-insensitively), each with its items, then Other:
+ * items under no series, an unmarked one or one that is not theirs. Items are
+ * oldest first. A series merged into another has no
+ * section: its items are filed under the one it was merged into, or under
+ * Other when that one is not marked (cybond-specs#57).
+ */
+export async function getMyGearFor(userId: string): Promise<MyGearView> {
   const [series, rows] = await Promise.all([
     db
       .select({

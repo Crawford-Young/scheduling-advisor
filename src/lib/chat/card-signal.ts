@@ -20,10 +20,12 @@ export function isHiddenSignal(text: string): boolean {
 export const DENY_SIGNAL = '[DENY]'
 
 /** How an action card's confirm line starts; the model then makes the confirmed change. */
-const CONFIRM_SIGNAL_PREFIX = '[CONFIRM] '
+export const CONFIRM_SIGNAL_PREFIX = '[CONFIRM] '
 
 /** Sits between the summary and the person's words in a reasoned denial. */
 const DENY_REASON_MARKER = ' reason: '
+/** The marker's colon, also where two markers share a space. */
+const MARKER_IN_SUMMARY = / reason:(?= )/g
 
 /** How a denial that names its proposal starts. */
 export const DENY_SIGNAL_PREFIX = `${DENY_SIGNAL} `
@@ -200,11 +202,16 @@ export function isConfirmSignal(text: string): boolean {
 
 /**
  * The line a card sends on Deny. It names the proposal, since a turn that
- * ended at the card left the model no other trace of it, then the reason.
+ * ended at the card left the model no other trace of it, then the reason. With
+ * no reason, a title that holds the marker loses its colon: the line would
+ * otherwise read as a reason the person never gave, and ask the model for a
+ * reply.
  */
 export function denyLine(summary: string, reason: string): string {
   const named = summary ? `${DENY_SIGNAL_PREFIX}${clipped(summary)}` : DENY_SIGNAL
-  return reason ? `${named}${DENY_REASON_MARKER}${reason}` : named
+  return reason
+    ? `${named}${DENY_REASON_MARKER}${reason}`
+    : named.replace(MARKER_IN_SUMMARY, ' reason')
 }
 
 /** What a deny line holds. */

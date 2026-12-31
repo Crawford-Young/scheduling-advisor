@@ -6,9 +6,9 @@ import { acquireRedisLock, type RedisLock } from '@/server/redis-lock'
 
 // cybond-specs#48: one Cy turn in flight per user. The balance is read before
 // a turn and charged after it, so without this a user could start many turns
-// on one credit. A plain server module (never 'use server'): the route passes
-// the userId it got from auth(), and the chat page reads which conversation a
-// turn is running in.
+// on one credit. A plain server module (never 'use server'): the shared
+// turn passes the userId its route signed in, and the chat page reads which
+// conversation a turn is running in.
 
 const KEY_PREFIX = 'chat-turn:'
 // What the stored value holds: the conversation, then the turn's own token.

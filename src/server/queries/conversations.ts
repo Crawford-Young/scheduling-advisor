@@ -149,7 +149,7 @@ async function savedRepliesOf(ids: readonly string[]): Promise<ReadonlyMap<strin
 }
 
 /** The most conversations a list shows. */
-const LISTED_CONVERSATIONS = 50
+export const LISTED_CONVERSATIONS = 50
 /** How much of its newest row a conversation's preview shows. */
 const PREVIEW_LENGTH = 80
 
@@ -206,6 +206,30 @@ export async function listConversations(): Promise<ConversationRow[]> {
   }))
 }
 
+/** A listed conversation with the instant it was last used. */
+export interface UsedConversation {
+  readonly id: string
+  readonly title: string | null
+  readonly updatedAt: Date
+}
+
+/**
+ * The listed conversations, last used first: one rule for the /chat list and the
+ * phone app's (docs/agents/api-v1.md). `userId` is the caller's verified id.
+ */
+export async function listUsedConversations(userId: string): Promise<UsedConversation[]> {
+  return db
+    .select({
+      id: conversations.id,
+      title: conversations.title,
+      updatedAt: conversations.updatedAt,
+    })
+    .from(conversations)
+    .where(listedConversationsOf(userId))
+    .orderBy(desc(conversations.updatedAt))
+    .limit(LISTED_CONVERSATIONS)
+}
+
 export interface ConversationTitle {
   readonly id: string
   readonly title: string | null
@@ -217,10 +241,5 @@ export interface ConversationTitle {
  * plain server module, never client-reachable.
  */
 export async function listConversationTitles(userId: string): Promise<ConversationTitle[]> {
-  return db
-    .select({ id: conversations.id, title: conversations.title })
-    .from(conversations)
-    .where(listedConversationsOf(userId))
-    .orderBy(desc(conversations.updatedAt))
-    .limit(LISTED_CONVERSATIONS)
+  return (await listUsedConversations(userId)).map(({ id, title }) => ({ id, title }))
 }

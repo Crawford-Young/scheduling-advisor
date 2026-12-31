@@ -7,10 +7,8 @@ import { eq, and, isNull, gt, asc, desc, not, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { getConversationMessages, type ConversationMessage } from '@/server/queries/conversations'
 import { conversationExpiryFromNow } from '@/server/queries/conversation-expiry'
-import { getNewestTurn } from '@/server/queries/chat-turns'
 import { isWalkChat } from '@/server/queries/walk-chats'
-import { getChatTurnInFlight } from '@/server/chat-turn-lock'
-import { isReplyPending } from '@/lib/chat/reply-pending'
+import { readReplyPending } from '@/server/chat-reply-pending'
 import { CONVERSATION_TITLE_MAX_LENGTH } from '@/lib/chat/conversation-title'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
@@ -37,19 +35,6 @@ const conversationTitleSchema = z.object({
   conversationId: conversationIdSchema,
   title: z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH),
 })
-
-/**
- * cybond-specs#48 for the popup (#899, #872): whether the caller's reply in
- * this conversation is still being generated, by the chat page's own rule and
- * signal. The lock is read first, on its own, as the page reads it: a turn
- * that ends between the two reads then shows its reply (the caller reads the
- * messages after this), never a lone user turn read as not pending.
- */
-async function readReplyPending(userId: string, conversationId: string): Promise<boolean> {
-  const inFlightConversation = await getChatTurnInFlight(userId)
-  const newestTurn = await getNewestTurn(userId, conversationId)
-  return isReplyPending(newestTurn, inFlightConversation === conversationId)
-}
 
 function checkInTitle(): string {
   return (

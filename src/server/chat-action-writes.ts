@@ -9,9 +9,9 @@ import {
   parseModelDetailBlocks,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
-import { eventChangeSchema } from '@/lib/schemas/event'
 import { NOT_FOUND } from '@/lib/refusals'
 import { MAX_BULK_ACTIONS, type ChatActionRefusal } from '@/lib/chat/action-refusals'
+import { confirmInputSchema, type ConfirmChatActionInput } from '@/lib/chat/confirm-input'
 import {
   CHAT_FIXED_REFUSAL,
   CHAT_GOAL_DONE_REFUSAL,
@@ -49,42 +49,6 @@ export interface ChatTargetRow {
 
 /** The fields a proposal's version covers: what Cy saw of the event when it proposed. */
 type VersionedEvent = Omit<ChatTargetRow, 'fixed'>
-
-const SHA256_HEX = /^[0-9a-f]{64}$/
-
-/** The changes an update proposal makes, as the card sends them back: the updateEvent keys, no more. */
-const confirmedChangesSchema = z
-  .strictObject({
-    title: z.string().optional(),
-    startAt: z.string().optional(),
-    endAt: z.string().optional(),
-    allDay: z.boolean().optional(),
-    color: z.string().optional(),
-    location: z.string().optional(),
-    description: z.string().optional(),
-    status: z.enum(['pending', 'completed']).optional(),
-    addDetails: detailBlocksSchema.optional(),
-  })
-  .refine((changes) => Object.values(changes).some((value) => value !== undefined))
-  // The write's own caps and formats, so an over-long value stops before any read.
-  .refine((changes) => eventChangeSchema.safeParse(changes).success)
-
-const proposalFields = {
-  entityId: z.guid(),
-  version: z.string().regex(SHA256_HEX),
-}
-
-const confirmInputSchema = z.discriminatedUnion('operation', [
-  z.strictObject({
-    ...proposalFields,
-    operation: z.literal('update'),
-    changes: confirmedChangesSchema,
-    // There when the card's shared blocks were asked for: they are added as sent.
-    // Without it they follow the account's setting as it is stored now.
-    sharingAsked: z.literal(true).optional(),
-  }),
-  z.strictObject({ ...proposalFields, operation: z.literal('delete') }),
-])
 
 interface ChatActionDone {
   readonly done: true
@@ -257,7 +221,10 @@ export async function confirmChatActions(
   return { results }
 }
 
-async function confirmSafely(userId: string, proposal: Proposal): Promise<ConfirmChatActionResult> {
+async function confirmSafely(
+  userId: string,
+  proposal: ConfirmChatActionInput,
+): Promise<ConfirmChatActionResult> {
   try {
     return await confirmCounted(userId, proposal)
   } catch (error) {
@@ -266,12 +233,10 @@ async function confirmSafely(userId: string, proposal: Proposal): Promise<Confir
   }
 }
 
-type Proposal = z.infer<typeof confirmInputSchema>
-
 /** The checks and write for one parsed proposal the limiter has already counted. */
 async function confirmCounted(
   userId: string,
-  proposal: Proposal,
+  proposal: ConfirmChatActionInput,
 ): Promise<ConfirmChatActionResult> {
   const target = await readChatTarget(userId, proposal.entityId)
   if (target === undefined) return refused('missing')

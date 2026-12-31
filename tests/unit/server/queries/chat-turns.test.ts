@@ -46,11 +46,13 @@ const chain = vi.hoisted(() => {
 vi.mock('@/db', () => ({ db: { select: chain.select, insert: chain.insert } }))
 
 import { messages } from '@/db/schema'
+import { CONFIRMED_SIGNAL_PREFIX, DENY_SIGNAL } from '@/lib/chat/card-signal'
 import {
   getNewestTurn,
   getNewestTurnAndBalance,
   readReplayHistory,
   readResentTurn,
+  readStoredTurnText,
   storeUserTurn,
 } from '@/server/queries/chat-turns'
 
@@ -211,6 +213,64 @@ describe('readResentTurn (#48)', () => {
     expect(where.params).toEqual([CONVO, OWNER, 'cut_off', 'session'])
     const order = query((chain.orderBy.mock.calls[0] as unknown[])[0])
     expect(order.sql).toBe('"messages"."created_at" desc')
+  })
+
+  // An answered card's line can be stored with no reply after it, so it can
+  // stand between a turn and its resend.
+  describe('past the lines that were only recorded', () => {
+    const LINE = `${CONFIRMED_SIGNAL_PREFIX}Swim`
+    const past = { pastRecordedLines: true }
+
+    it.each([
+      ['stored: this turn, under a recorded line', [user(LINE), user(TEXT)], 'stored'],
+      ['answered: this turn and its reply', [user(DENY_SIGNAL), reply, user(TEXT)], 'answered'],
+      ['unstored: another turn is newer', [user(LINE), user('Plan my month')], 'unstored'],
+    ])('%s', async (_, newestFirst, expected) => {
+      chain.limit.mockResolvedValueOnce(newestFirst)
+      await expect(readResentTurn(OWNER, CONVO, TEXT, undefined, past)).resolves.toBe(expected)
+      expect(chain.limit).toHaveBeenCalledWith(100)
+    })
+
+    it('still finds a recorded line that is this very turn', async () => {
+      chain.limit.mockResolvedValueOnce([user(LINE), user(TEXT)])
+      await expect(readResentTurn(OWNER, CONVO, LINE, undefined, past)).resolves.toBe('stored')
+    })
+
+    it('takes a recorded line for the newest turn when not asked to look past it', async () => {
+      chain.limit.mockResolvedValueOnce([user(LINE), user(TEXT)])
+      await expect(readResentTurn(OWNER, CONVO, TEXT)).resolves.toBe('unstored')
+    })
+  })
+})
+
+describe('readStoredTurnText', () => {
+  const TURN = '5e000000-0000-4000-8000-00000000005e'
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    // This read ends at its limit, with no order.
+    chain.where.mockReturnValueOnce({ limit: chain.limit } as never)
+  })
+
+  it('answers the text stored under the id, from the caller’s own live conversation', async () => {
+    chain.limit.mockResolvedValueOnce([{ content: 'Plan my week' }])
+    await expect(readStoredTurnText(OWNER, CONVO, TURN)).resolves.toBe('Plan my week')
+    const where = query((chain.where.mock.calls[0] as unknown[])[0])
+    expect(where.sql).toBe(
+      '(("messages"."conversation_id" = $1 and "conversations"."user_id" = $2 and ' +
+        '"conversations"."deleted_at" is null) and "messages"."role" = $3 and ' +
+        '("messages"."client_message_id" = $4 or "messages"."id" = $5))',
+    )
+    expect(where.params).toEqual([CONVO, OWNER, 'user', TURN, TURN])
+    expect(chain.limit).toHaveBeenCalledWith(1)
+  })
+
+  it.each([
+    ['no row is stored under it', []],
+    ['the row holds no plain text', [{ content: [{ type: 'text', text: 'Hi' }] }]],
+  ])('is null when %s', async (_, rows) => {
+    chain.limit.mockResolvedValueOnce(rows)
+    await expect(readStoredTurnText(OWNER, CONVO, TURN)).resolves.toBeNull()
   })
 })
 

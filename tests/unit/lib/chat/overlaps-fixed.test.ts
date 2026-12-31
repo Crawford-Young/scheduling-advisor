@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import { fixedWarning, fixedWarningOnce, overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { localDayRange } from '@/lib/chat/day-range'
 
 // cybond-specs#9: a pure check of a proposal against that day's events.
@@ -123,5 +123,23 @@ describe('overlapsFixed', () => {
       end: new Date(2026, 5, 2, 0, 0).toISOString(),
     })
     expect(check('09:00', '10:00', [before])).toEqual([])
+  })
+})
+
+describe('the warning', () => {
+  const named = (title: string) => ev(title, 9, 10, { title }) as never
+
+  it('names what is overlapped, or is none', () => {
+    expect(fixedWarning([])).toBeNull()
+    expect(fixedWarning([named('Work')])).toBe('This overlaps a fixed event: Work.')
+    expect(fixedWarning([named('Work'), named('Lunch')])).toBe(
+      'This overlaps fixed events: Work, Lunch.',
+    )
+  })
+
+  it('of a week names each title once', () => {
+    expect(fixedWarningOnce([named('Work'), named('Work')])).toBe(
+      'This overlaps a fixed event: Work.',
+    )
   })
 })

@@ -21,6 +21,13 @@
     "series_repeats_by_date": 409,
     "series_days_differ": 409,
     "series_past_midnight": 409,
+    "out_of_tokens": 402,
+    "turn_in_flight": 409,
+    "turn_in_flight_elsewhere": 409,
+    "already_answered": 409,
+    "already_stored": 409,
+    "website_only": 409,
+    "unavailable": 503,
     "payload_too_large": 413,
     "unsupported_media_type": 415,
     "too_many_requests": 429,
@@ -173,6 +180,115 @@
         "invalid_request"
       ]
     },
+    "getChats": {
+      "method": "GET",
+      "path": "/api/v1/chats",
+      "response": { "$ref": "#/$defs/Chats" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request"
+      ]
+    },
+    "createChat": {
+      "method": "POST",
+      "path": "/api/v1/chats",
+      "body": { "$ref": "#/$defs/CreateChatRequest" },
+      "response": { "$ref": "#/$defs/CreateChatResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_saved",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "getChat": {
+      "method": "GET",
+      "path": "/api/v1/chats/{chatId}",
+      "response": { "$ref": "#/$defs/Chat" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found"
+      ]
+    },
+    "sendChatMessage": {
+      "method": "POST",
+      "path": "/api/v1/chats/{chatId}/messages",
+      "body": { "$ref": "#/$defs/SendChatMessageRequest" },
+      "response": { "$ref": "#/$defs/ChatStreamLine" },
+      "stream": "application/x-ndjson",
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "out_of_tokens",
+        "turn_in_flight",
+        "turn_in_flight_elsewhere",
+        "already_answered",
+        "already_stored",
+        "website_only",
+        "unavailable",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "confirmChatCards": {
+      "method": "POST",
+      "path": "/api/v1/chats/{chatId}/cards/confirm",
+      "body": { "$ref": "#/$defs/ConfirmChatCardsRequest" },
+      "response": { "$ref": "#/$defs/ConfirmChatCardsResponse" },
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "turn_in_flight",
+        "turn_in_flight_elsewhere",
+        "website_only",
+        "unavailable",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
+    "declineChatCard": {
+      "method": "POST",
+      "path": "/api/v1/chats/{chatId}/cards/decline",
+      "body": { "$ref": "#/$defs/DeclineChatCardRequest" },
+      "response": { "$ref": "#/$defs/ChatStreamLine" },
+      "stream": "application/x-ndjson",
+      "errors": [
+        "unauthorized",
+        "method_not_allowed",
+        "too_many_requests",
+        "server_error",
+        "invalid_request",
+        "not_found",
+        "out_of_tokens",
+        "turn_in_flight",
+        "turn_in_flight_elsewhere",
+        "already_answered",
+        "already_stored",
+        "website_only",
+        "unavailable",
+        "payload_too_large",
+        "unsupported_media_type"
+      ]
+    },
     "getFriends": {
       "method": "GET",
       "path": "/api/v1/friends",
@@ -282,6 +398,13 @@
         "series_repeats_by_date",
         "series_days_differ",
         "series_past_midnight",
+        "out_of_tokens",
+        "turn_in_flight",
+        "turn_in_flight_elsewhere",
+        "already_answered",
+        "already_stored",
+        "website_only",
+        "unavailable",
         "payload_too_large",
         "unsupported_media_type",
         "too_many_requests",
@@ -1304,6 +1427,326 @@
         "nextStartAt": { "anyOf": [{ "$ref": "#/$defs/Instant" }, { "type": "null" }] }
       },
       "required": ["id", "title", "pattern", "weeklyTarget", "completedThisWeek", "nextStartAt"]
+    },
+    "Chats": {
+      "type": "object",
+      "properties": {
+        "chats": {
+          "maxItems": 50,
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChatListItem" },
+          "description": "The chats that hold a message, the last used first. An empty or an expired chat is not listed; until it is removed an expired one still opens, and its cards can still be confirmed, by its id."
+        }
+      },
+      "required": ["chats"]
+    },
+    "ChatListItem": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "title": {
+          "description": "The first words of the chat; null until its first message was answered",
+          "type": ["string", "null"]
+        },
+        "updatedAt": { "$ref": "#/$defs/Instant" }
+      },
+      "required": ["id", "title", "updatedAt"]
+    },
+    "CreateChatRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "Made by the app, once per new chat. A repeat with it answers the same chat. An id that cannot be used answers `not_saved`: make a new one."
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "CreateChatResponse": {
+      "type": "object",
+      "properties": { "chat": { "$ref": "#/$defs/ChatListItem" } },
+      "required": ["chat"]
+    },
+    "Chat": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/Id" },
+        "title": {
+          "description": "The first words of the chat; null until its first message was answered",
+          "type": ["string", "null"]
+        },
+        "updatedAt": { "$ref": "#/$defs/Instant" },
+        "canSend": {
+          "type": "boolean",
+          "description": "False for the walk-through of a session: read it here, go on with it on the website"
+        },
+        "replyPending": {
+          "type": "boolean",
+          "description": "Cy is still writing the reply to the last message: read the chat again shortly"
+        },
+        "messages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChatMessage" },
+          "description": "Oldest first"
+        }
+      },
+      "required": ["id", "title", "updatedAt", "canSend", "replyPending", "messages"]
+    },
+    "ChatMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "For a message of the person: the `id` the app sent it with",
+          "$ref": "#/$defs/Id"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant", "cut_off"],
+          "description": "`user`: the person. `assistant`: Cy. `cut_off`: no message, but the mark that the reply to the message above it was cut off; offer to send that one again, with its `id` and `retry`."
+        },
+        "text": {
+          "type": "string",
+          "description": "What to show. A reply of Cy is markdown. In it a line that starts with `Proposed: ` stands for a card that was not confirmed, a declined one too. The line of a confirmed card starts with `Confirmed: `, or with `Logged `, `Checked in ` or `Changed the plan of `."
+        }
+      },
+      "required": ["id", "role", "text"]
+    },
+    "SendChatMessageRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "Made by the app, once per message. Send the same one when it is sent again."
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 50000,
+          "description": "As typed; not blank. One that starts with `[CONFIRM] `, `[CONFIRMED] ` or `[DENY]` is refused: only a card writes those."
+        },
+        "retry": {
+          "description": "True to have a message answered whose reply failed, was cut off, or never came. Without it a message that is stored already is refused, and nothing runs or is charged.",
+          "type": "boolean"
+        },
+        "timeZone": {
+          "description": "The IANA zone Cy reads and writes times in. Left out: the zone stored for the person.",
+          "type": "string"
+        }
+      },
+      "required": ["id", "text"],
+      "additionalProperties": false
+    },
+    "ChatStreamLine": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "text" },
+            "text": {
+              "type": "string",
+              "description": "More of the reply, to add to what came before it"
+            }
+          },
+          "required": ["type", "text"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "card" },
+            "card": { "$ref": "#/$defs/ChatCard" }
+          },
+          "required": ["type", "card"]
+        },
+        {
+          "type": "object",
+          "properties": { "type": { "type": "string", "const": "waiting" } },
+          "required": ["type"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "type": "string", "const": "end" },
+            "how": {
+              "type": "string",
+              "enum": ["done", "stopped_early", "refused", "cut_off", "failed"],
+              "description": "`done`: the reply is complete and stored. `stopped_early`: Cy changed the calendar and then stopped; it is stored, and sending it again would do the changes twice. `refused`: Cy gave no answer to this message; not stored, not charged. `cut_off` and `failed`: the reply is not whole; drop its text and its cards, and offer to send the message again with `retry`."
+            }
+          },
+          "required": ["type", "how"]
+        }
+      ],
+      "description": "One line of the answer, which is JSON lines (`application/x-ndjson`): one object a line. `waiting` comes first, and again whenever nothing else was sent for 15 seconds. `end` is the last line, once. A stream without it lost its connection: the reply goes on without it, so read the chat. Ignore a line with a type you do not know."
+    },
+    "ChatCard": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "The id of the card, made once: a repeat with it changes nothing a second time"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["add_event", "change_event", "habit", "measure_entry", "other"],
+          "description": "`add_event`: an event, or a series of them, to add. `change_event`: one to change, move or delete. `other`: show its text and \"Open on the website\"; it cannot be confirmed or declined here."
+        },
+        "action": {
+          "anyOf": [
+            { "type": "string", "enum": ["add", "change", "move", "delete", "create", "log"] },
+            { "type": "null" }
+          ],
+          "description": "What confirming does. `add`: an event or a series. `change`, `move` (its time and nothing else) and `delete`: an event that is there. `create`: a habit. `log`: a measure entry. Null for `other` when it is not known. Draw a value you do not know as `change`."
+        },
+        "title": { "type": "string", "description": "What the card is about, as plain text" },
+        "before": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "How it is now, one line each, as plain text: what a change replaces, or when the event to delete is. Empty when nothing is replaced. Times are in the zone of the turn."
+        },
+        "lines": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "How it would be, one line each, as plain text: day and time, then details. Empty for a delete. Times are in the zone of the turn."
+        },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "What to show under this card, as plain text: what was left out of the changes, or which fixed events the event or habit to add overlaps. Mostly empty."
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": { "type": "string" },
+              "additionalProperties": {},
+              "description": "For the server only. Keep it as it came and send it back; do not read it."
+            },
+            { "type": "null" }
+          ],
+          "description": "Null only for `other`"
+        }
+      },
+      "required": ["id", "kind", "action", "title", "before", "lines", "notes", "proposal"]
+    },
+    "ConfirmChatCardsRequest": {
+      "type": "object",
+      "properties": {
+        "cards": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "description": "The id of the card, made once: a repeat with it changes nothing a second time"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["add_event", "change_event", "habit", "measure_entry"]
+              },
+              "proposal": {
+                "type": "object",
+                "propertyNames": { "type": "string" },
+                "additionalProperties": {},
+                "description": "For the server only. Keep it as it came and send it back; do not read it."
+              }
+            },
+            "required": ["id", "kind", "proposal"],
+            "additionalProperties": false
+          },
+          "description": "One card, or several of the kind `change_event`. Send the same ones on a retry."
+        }
+      },
+      "required": ["cards"],
+      "additionalProperties": false
+    },
+    "ConfirmChatCardsResponse": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "description": "The id of the card, made once: a repeat with it changes nothing a second time"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "missing",
+                  "changed",
+                  "fixed",
+                  "goal",
+                  "declined",
+                  "invalid",
+                  "failed"
+                ],
+                "description": "`done`: saved, now or by an earlier request. `missing`: what it is about is gone; for a delete that is what was asked. `changed`: the event is no longer as it was when Cy proposed this, and does not hold the change either. `fixed`: the event is fixed. `goal`: the event marks a goal as done. `declined`: this card was declined before. `invalid`: it cannot be saved as Cy wrote it. After any of these a repeat does not help. `failed`: no answer that it was saved; a repeat is safe and never saves twice."
+              }
+            },
+            "required": ["id", "outcome"]
+          },
+          "description": "One per card, in the order asked"
+        }
+      },
+      "required": ["results"]
+    },
+    "DeclineChatCardRequest": {
+      "type": "object",
+      "properties": {
+        "card": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "description": "The id of the card, made once: a repeat with it changes nothing a second time"
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["add_event", "change_event", "habit", "measure_entry"]
+            },
+            "proposal": {
+              "type": "object",
+              "propertyNames": { "type": "string" },
+              "additionalProperties": {},
+              "description": "For the server only. Keep it as it came and send it back; do not read it."
+            }
+          },
+          "required": ["id", "kind", "proposal"],
+          "additionalProperties": false
+        },
+        "reason": {
+          "description": "With one, Cy answers it, as a message; without, the answer is `end` alone",
+          "type": "string",
+          "maxLength": 2000
+        },
+        "retry": {
+          "description": "True to have a message answered whose reply failed, was cut off, or never came. Without it a message that is stored already is refused, and nothing runs or is charged.",
+          "type": "boolean"
+        },
+        "timeZone": {
+          "description": "The IANA zone Cy reads and writes times in. Left out: the zone stored for the person.",
+          "type": "string"
+        }
+      },
+      "required": ["card"],
+      "additionalProperties": false
     },
     "Friends": {
       "type": "object",

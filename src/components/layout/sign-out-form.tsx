@@ -24,6 +24,10 @@ interface SignOutFormProps {
   readonly label?: string
   /** The button's classes. */
   readonly className?: string
+  /** Where a sign-out ends when `action` did not carry it there: the same address `action` goes to. */
+  readonly signInPath?: string
+  /** Told true when a sign-out starts, and false when it failed and the page stays. */
+  readonly onSigningOut?: (signingOut: boolean) => void
   /** The button's content. */
   readonly children: React.ReactNode
 }
@@ -87,23 +91,23 @@ function isSignedOut(answer: { readonly url?: string } | null): boolean {
 
 /**
  * Signs out through Auth.js's own endpoint, outside Next's queue of server
- * actions. next-auth/react also settles, and would go to /login, when the
+ * actions, then loads `signInPath`. next-auth/react also settles when the
  * endpoint refused, so the page moves only on an answer that says signed out.
  */
-async function signedOutDirectly(): Promise<boolean> {
+async function signedOutDirectly(signInPath: string): Promise<boolean> {
   try {
     if (!isSignedOut(await signOut({ redirect: false, redirectTo: LOGIN_PATH }))) return false
   } catch {
     return false
   }
   // A full load: the router still holds pages of the session that just ended.
-  // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- see above
-  window.location.assign(LOGIN_PATH)
+  window.location.assign(signInPath)
   return true
 }
 
 /**
- * The sign-out form of the sidebar and /me (/login has a plain one of its own).
+ * The sign-out form of the sidebar, /me and the consent page's "Not you?" (/login
+ * has a plain one of its own).
  * A press clears this tab's kept chat data, so the next person here does not find
  * it. The form then takes this device off push first, while the session can still
  * delete the row, so a signed-out device gets no reminders; the account's
@@ -116,12 +120,20 @@ export function SignOutForm({
   action,
   label,
   className,
+  signInPath = LOGIN_PATH,
+  onSigningOut,
   children,
 }: SignOutFormProps): React.JSX.Element {
   const { isSupported, unsubscribe } = usePushSubscription()
   const [signingOut, setSigningOut] = React.useState(false)
   // The state is a render behind: a second press in the same moment reads this.
   const busy = React.useRef(false)
+
+  function markSigningOut(on: boolean): void {
+    busy.current = on
+    setSigningOut(on)
+    onSigningOut?.(on)
+  }
 
   async function removeThenSignOut(): Promise<void> {
     dismissFailure()
@@ -138,19 +150,17 @@ export function SignOutForm({
       }
     }
 
+    const direct = (): Promise<boolean> => signedOutDirectly(signInPath)
     const removed =
       !isSupported || (await inTime(removalSettled(unsubscribe), PUSH_REMOVAL_TIMEOUT_MS))
     // Next runs server actions one at a time: past the cap, `action` would wait on
     // the removal still in flight, so it goes last.
-    const routes = removed
-      ? [signedOutByAction, signedOutDirectly]
-      : [signedOutDirectly, signedOutByAction]
+    const routes = removed ? [signedOutByAction, direct] : [direct, signedOutByAction]
     for (const route of routes) {
       // Held until the page goes away.
       if (await inTime(landed(route), SIGN_OUT_TIMEOUT_MS)) return
     }
-    busy.current = false
-    setSigningOut(false)
+    markSigningOut(false)
     if (noticed || signedOut) return
     failureNotice = toast.error('Could not sign you out. Check your connection and try again.')
   }
@@ -158,8 +168,7 @@ export function SignOutForm({
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
     if (busy.current) return
-    busy.current = true
-    setSigningOut(true)
+    markSigningOut(true)
     clearKeptChat()
     void removeThenSignOut()
   }
