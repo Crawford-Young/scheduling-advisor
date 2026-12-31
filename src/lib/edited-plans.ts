@@ -4,6 +4,13 @@ import { z } from 'zod'
 
 export const EDITED_PLANS_ERROR =
   'This change would lose the edited plan on these sessions. Nothing was saved.'
+
+/** The same for the person, with how many: a narrow screen cuts the list off after a few. */
+export function editedPlansLine(count: number): string {
+  const which = count === 1 ? 'this session' : `these ${count} sessions`
+  return `This change would lose the edited plan on ${which}.`
+}
+
 /** Above any series' upcoming sessions; only bounds the input. */
 const MAX_AGREED_SESSIONS = 1000
 

@@ -75,7 +75,7 @@ describe('useEditedPlansConfirm', () => {
 
     expect(screen.getByRole('alertdialog')).toHaveAccessibleName('Edited plans would be lost')
     expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
-      'This change would lose the edited plan on these sessions.',
+      'This change would lose the edited plan on these 3 sessions.',
     )
     expect(listed()).toEqual([
       'Core, Tue, Jan 6, 9:05 AM',

@@ -99,7 +99,7 @@ import {
   ownsAField,
   ruleWeekdays,
   slotRunsOn,
-  slotsOnRuleDays,
+  timesOnRuleDays,
   variantAt,
   type SlotRule,
 } from '@/lib/series-slots'
@@ -299,10 +299,16 @@ export function carriedOccurrenceValues(now: Date, change: CarriedChange): Carri
   return carried
 }
 
-/** This series' occurrences that have not happened yet and are not completed. */
-function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL {
+/** The occurrences of this series, or of these, that have not happened yet and are not completed. */
+function futurePendingOccurrences(
+  seriesId: string | readonly string[],
+  userId: string,
+  now: Date,
+): SQL {
   return allOf(
-    eq(events.seriesId, seriesId),
+    typeof seriesId === 'string'
+      ? eq(events.seriesId, seriesId)
+      : inArray(events.seriesId, [...seriesId]),
     eq(events.userId, userId),
     eq(events.status, 'pending'),
     gt(events.startAt, now),
@@ -1138,13 +1144,8 @@ function mergedTimes(
   sent: Partial<MergedTimes>,
   days: readonly number[],
 ): MergedTimes {
-  const slots = sent.slots ?? (days.length === 0 ? [] : slotsOnRuleDays(current.slots, days))
-  const stored = current.dayVariants.filter((variant) => {
-    if (!days.includes(variant.weekday)) return false
-    const slot = slots.find((entry) => entry.slot === variant.slot)
-    return variant.slot === undefined || (slot !== undefined && slotRunsOn(slot, variant.weekday))
-  })
-  return { slots, dayVariants: mergeSentVariants(stored, sent.dayVariants) }
+  const { slots, dayVariants } = timesOnRuleDays(current, days, sent.slots)
+  return { slots, dayVariants: mergeSentVariants(dayVariants, sent.dayVariants) }
 }
 
 /** Each time's fields in one order, an absent one undefined, so two lists compare by value. */
@@ -3178,11 +3179,16 @@ export async function mergedListMoved(
  * Validates `input` and edits one whole series, only when `userId` owns it. A
  * list merged over one that moved before the write is merged again, `retries`
  * times at most.
+ * With `unlessFixed` (Cy's cards) a fixed series takes no change at all, a
+ * rename neither, and the write holds the series to being unfixed still: one
+ * fixed since the read answers `SERIES_CHANGED` (a rule edit always holds it,
+ * `fillAsRead`).
  */
 export async function updateSeriesFor(
   userId: string,
   input: unknown,
   retries = LIST_MERGE_RETRIES,
+  { unlessFixed = false }: WriteOptions = {},
 ): Promise<SeriesResult> {
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -3209,6 +3215,7 @@ export async function updateSeriesFor(
   if (!current) return { error: NOT_FOUND }
   // cybond-specs#57: a merged-away series keeps its past; changes go to the merged series.
   if (current.mergedIntoId) return { error: SERIES_MERGED }
+  if (unlessFixed && current.fixed) return { error: SERIES_FIXED }
 
   if (sent.slots?.length && (await isImportedSeries(userId, id))) {
     return { error: SERIES_SLOTS_IMPORTED }
@@ -3406,7 +3413,7 @@ export async function updateSeriesFor(
 
   // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
-  // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
+  // "turn Fixed off, then edit Repeat" save). Cy's series cards never send `fixed`.
   if (rebuild && current.fixed && fields.fixed !== false) {
     return { error: SERIES_FIXED }
   }
@@ -3524,6 +3531,7 @@ export async function updateSeriesFor(
       ...(variantsChanged
         ? []
         : variantsStayClosed(current, fields.dayVariants, dayVariantsSharedChanged)),
+      ...(unlessFixed ? [eq(eventSeries.fixed, false)] : []),
     ]
     // A list merged over the one read is written only while that one stands. One
     // written with variants is held to it already (`seriesSharingAsRead`).
@@ -3567,7 +3575,7 @@ export async function updateSeriesFor(
             ],
             not(listHeld),
           ))
-        return again ? updateSeriesFor(userId, input, retries - 1) : carriedSave
+        return again ? updateSeriesFor(userId, input, retries - 1, { unlessFixed }) : carriedSave
       }
       updated = carriedSave.data
     } else {
@@ -3628,6 +3636,35 @@ export async function rebuildSeriesWeekday(
   return editRule(userId, current, values, editWindow, now, scope, fills, OCCURRENCES_UPDATE_ERROR)
 }
 
+/** The rows a rule edit keeps: `fixed` ones, those a Google link points at, those checked in. */
+function keptOnEdit(fixed: SQL): SQL | undefined {
+  return or(fixed, linked(), hasCheckIn())
+}
+
+/**
+ * `countKeptFixedOccurrencesFor`'s `edit` count for several series in one
+ * read, for Cy's series cards; a series that keeps none is not in the answer.
+ * For series that are not fixed themselves: a fixed one's rows all count.
+ */
+export async function countKeptOnEditFor(
+  userId: string,
+  seriesIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  if (seriesIds.length === 0) return new Map()
+  const rows = await db
+    .select({ seriesId: events.seriesId, count: count() })
+    .from(events)
+    .where(
+      allOf(
+        futurePendingOccurrences(seriesIds, userId, new Date()),
+        keptOnEdit(eq(events.fixed, true)),
+      ),
+    )
+    .groupBy(events.seriesId)
+  // The condition matches no row without a series.
+  return new Map(rows.map((row) => [row.seriesId!, row.count]))
+}
+
 /**
  * How many of a series' occurrences a change would keep (#285, #481): its
  * upcoming pending occurrences fixed on their own (none when the series row is
@@ -3653,9 +3690,7 @@ export async function countKeptFixedOccurrencesFor(
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        kind === 'edit'
-          ? or(fixedOnItsOwn, linked(), hasCheckIn())
-          : or(fixedOnItsOwn, hasCheckIn()),
+        kind === 'edit' ? keptOnEdit(fixedOnItsOwn) : or(fixedOnItsOwn, hasCheckIn()),
       ),
     )
   return { data: { count: row?.count ?? 0 } }

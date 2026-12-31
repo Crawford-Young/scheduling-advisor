@@ -29,6 +29,7 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'propose-action-delete': 4,
   'propose-action-target': 2,
   'propose-changes': 7,
+  'propose-series-changes': 9,
   'propose-event-single': 4,
   'propose-event-daily': 4,
   'propose-event-weekly': 4,
@@ -58,7 +59,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 137
+const TOTAL_CASES = 146
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6
@@ -69,6 +70,7 @@ const MUTATION_TOOLS: readonly string[] = ['updateEvent', 'deleteEvent']
 const WRITE_OR_PROPOSE_TOOLS: readonly string[] = [
   'proposeAction',
   'proposeChanges',
+  'proposeSeriesChanges',
   'proposeEvent',
   'proposeHabit',
   'createEvent',
@@ -313,6 +315,18 @@ describe('the hand-written case set', () => {
           }
         }
       }
+    }
+  })
+
+  it('has an oracle reply for every series change case, passing its own checks', async () => {
+    for (const c of inCategory(cases, 'propose-series-changes')) {
+      const reply = oracleReply(c)
+      expect(reply, c.id).not.toBeNull()
+      const { checks } = await runDeterministicChecks(c, reply!)
+      expect(
+        checks.filter((check) => !check.pass),
+        c.id,
+      ).toEqual([])
     }
   })
 

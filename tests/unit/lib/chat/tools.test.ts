@@ -70,6 +70,11 @@ vi.mock('@/server/chat-event-writes', () => ({
   updateChatEvent: vi.fn(),
   deleteChatEvent: vi.fn(),
 }))
+// Its own suite (tests/unit/server/chat-series-changes.test.ts) reads the series.
+vi.mock('@/server/chat-series-changes', () => ({
+  listWeekSeries: vi.fn(async () => []),
+  proposeChatSeriesChanges: vi.fn(),
+}))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ getSharingDefaults: vi.fn() }))
 // The on-read Google sync (cybond-specs#44): the real scheduling module runs,
@@ -103,6 +108,7 @@ import {
   type ChatToolTurn,
 } from '@/lib/chat/tools'
 import { eventVersion } from '@/server/chat-action-writes'
+import { listWeekSeries, proposeChatSeriesChanges } from '@/server/chat-series-changes'
 import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { applyCyTemplate, getCyTemplates } from '@/server/queries/cy-templates'
 import { logMeasureEntry } from '@/server/actions/measures'
@@ -186,12 +192,13 @@ describe('buildChatTools (habits model)', () => {
     mockLimit.mockResolvedValue([STORED_TARGET])
   })
 
-  it('exposes exactly the 17 tools, getHabits, getGoals, getTemplates, getGear, proposeMeasureEntry, proposeChanges and proposeHabit included and no habit create tool', () => {
+  it('exposes exactly the 18 tools, getHabits, getGoals, getTemplates, getGear, proposeMeasureEntry, proposeChanges and proposeHabit included and no habit create tool', () => {
     expect(
       Object.keys(buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)).sort(),
     ).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(17)
+    expect(CHAT_TOOL_NAMES).toHaveLength(18)
     expect(CHAT_TOOL_NAMES).toContain('proposeChanges')
+    expect(CHAT_TOOL_NAMES).toContain('proposeSeriesChanges')
     expect(CHAT_TOOL_NAMES).toContain('proposeHabit')
     expect(CHAT_TOOL_NAMES).toContain('getHabits')
     expect(CHAT_TOOL_NAMES).toContain('getGoals')
@@ -880,6 +887,66 @@ describe('buildChatTools (habits model)', () => {
 
   // cybond-specs#60: a change to many events in one compact call. It writes
   // nothing and draws one proposeAction-shaped card per change it can make.
+  describe('proposeSeriesChanges', () => {
+    const input = { changes: [{ ref: 's1', expectedTitle: 'Workout', start: '06:30' }] }
+
+    it("hands the call to the series module with the turn's own person, refs and lines", async () => {
+      const drawn = { cards: [{ seriesId: SERIES_ID }], notes: [], leftOut: {}, zones: {} }
+      vi.mocked(proposeChatSeriesChanges).mockResolvedValue(drawn as never)
+      const retry = { since: new Date(REQUEST_STARTED_MS) }
+      const turn = { legacyConfirm: false, confirmed: ['Change series Workout'], retry }
+      const all = buildChatTools('u1', 'Europe/Berlin', REQUEST_STARTED_MS, refs, turn)
+      expect(await execute(all, 'proposeSeriesChanges', input)).toBe(drawn)
+      expect(proposeChatSeriesChanges).toHaveBeenCalledExactlyOnceWith('u1', input, {
+        refs,
+        timeZone: 'Europe/Berlin',
+        now: new Date(REQUEST_STARTED_MS),
+        confirmed: turn.confirmed,
+        retry,
+        drawn: new Set(),
+      })
+    })
+
+    it('hands every call of one turn the same list of drawn series, another turn its own', async () => {
+      vi.mocked(proposeChatSeriesChanges).mockReset().mockResolvedValue({ error: 'x' })
+      const turn = () => buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+      const one = turn()
+      await execute(one, 'proposeSeriesChanges', input)
+      await execute(one, 'proposeSeriesChanges', input)
+      await execute(turn(), 'proposeSeriesChanges', input)
+      const [first, second, other] = vi
+        .mocked(proposeChatSeriesChanges)
+        .mock.calls.map(([, , { drawn }]) => drawn)
+      expect(second).toBe(first)
+      expect(other).not.toBe(first)
+    })
+
+    it.each([
+      [
+        'the count and what was left out, never an id',
+        { cards: [{ seriesId: SERIES_ID }], notes: [], leftOut: { s2: 'Fixed.' }, zones: {} },
+        { proposed: 1, leftOut: { s2: 'Fixed.' } },
+      ],
+      [
+        'a change already made as done',
+        { error: 'No card drawn.', alreadyDone: true },
+        { alreadyDone: 'No card drawn.' },
+      ],
+    ])('tells the model %s', async (_name, output, value) => {
+      const { toModelOutput } = buildChatTools(
+        'u1',
+        'UTC',
+        REQUEST_STARTED_MS,
+        refs,
+        CONFIRM,
+      ).proposeSeriesChanges
+      expect(await toModelOutput!({ toolCallId: 'c1', input, output } as never)).toEqual({
+        type: 'json',
+        value,
+      })
+    })
+  })
+
   describe('proposeChanges', () => {
     function schema(): z.ZodTypeAny {
       return buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM).proposeChanges
@@ -1041,6 +1108,18 @@ describe('buildChatTools (habits model)', () => {
   })
 
   describe('getWeekSchedule', () => {
+    it("lists the week's series beside its events, read by the ids of those events", async () => {
+      const series = [{ ref: 's1', title: 'Workout' }]
+      vi.mocked(listWeekSeries).mockResolvedValueOnce(series as never)
+      mockOrderBy.mockResolvedValueOnce([])
+      const all = buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM)
+      expect(await execute(all, 'getWeekSchedule', { weekStart: '2026-06-03' })).toMatchObject({
+        events: [],
+        series,
+      })
+      expect(listWeekSeries).toHaveBeenCalledExactlyOnceWith('u1', [], refs)
+    })
+
     const START = new Date('2026-06-04T09:00:00.000Z')
     const END = new Date('2026-06-04T10:00:00.000Z')
     const DETAILS = [

@@ -29,10 +29,12 @@ import { actionCardSummary, confirmLine, confirmedLine, denyLine } from '@/lib/c
 import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/check-in-proposal'
 import { parseHabitProposal, type HabitProposal } from '@/lib/chat/habit-proposal'
 import { PLAN_CHANGE_TOOL_NAME, parsePlanChangeProposal } from '@/lib/chat/plan-change'
+import { SERIES_CHANGE_TOOL_NAME, parseSeriesChangeProposal } from '@/lib/chat/series-change'
 import type { CardOutcome, PendingHabit, PendingWalkCard } from '@/lib/chat/pending-proposals'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { useActionCardBatch } from '@/components/chat/action-card-batch'
 import { makeProposedAction } from '@/components/chat/proposed-action'
+import { SeriesChangesResult } from '@/components/chat/series-change-card'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
@@ -472,7 +474,11 @@ function ProposeActionResult({
       date={result.date}
       time={result.time}
       detail={result.detail}
-      bulk={join === undefined ? undefined : { join, busy: batch?.busy === true }}
+      bulk={
+        join === undefined
+          ? undefined
+          : { join, busy: batch?.busy === true, saving: batch?.saving.has(toolCallId) === true }
+      }
       onConfirm={async () => {
         if (versioned) {
           const outcome = await makeProposedAction(result)
@@ -588,6 +594,18 @@ export function ToolResultRenderer({
         append={append}
         onWalkCardProposed={onWalkCardProposed}
         onWalkCardDecided={onWalkCardDecided}
+      />
+    )
+  }
+
+  if (toolInvocation.toolName === SERIES_CHANGE_TOOL_NAME) {
+    const proposal = parseSeriesChangeProposal(toolInvocation.result)
+    return proposal === null ? null : (
+      <SeriesChangesResult
+        toolCallId={toolInvocation.toolCallId}
+        proposal={proposal}
+        append={append}
+        onItemConfirmed={onItemConfirmed}
       />
     )
   }

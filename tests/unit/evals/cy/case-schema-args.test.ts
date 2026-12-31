@@ -137,6 +137,25 @@ describe('expect.args: the assertion vocabulary', () => {
     expect(withAssertion(assertion)).toBe(false)
   })
 
+  it('takes a series id the context holds, as a habit or a series, and refuses any other', () => {
+    const context = {
+      ...CONTEXT,
+      habits: [{ id: POTTERY, title: 'Swim', pattern: 'Tue 07:00', completed: 0, target: 1 }],
+      series: [{ id: REVIEW, title: 'Stand-up', pattern: 'Weekdays 09:30' }],
+    }
+    const named = (seriesId: string): boolean =>
+      withExpect(
+        {
+          tools: ['proposeSeriesChanges'],
+          args: { proposeSeriesChanges: { assert: [{ path: 'changes.0.ref', seriesId }] } },
+        },
+        { context },
+      ).success
+    expect(named(POTTERY)).toBe(true)
+    expect(named(REVIEW)).toBe(true)
+    expect(named('not-in-context')).toBe(false)
+  })
+
   it('takes an exact call count and refuses zero, an unknown key and an unknown tool', () => {
     const parsed = withExpect({ tools: ['proposeEvent'], args: { proposeEvent: { calls: 1 } } })
     expect(parsed.data?.expect.args.proposeEvent).toEqual({ calls: 1, assert: [] })

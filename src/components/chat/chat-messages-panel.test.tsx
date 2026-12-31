@@ -76,6 +76,7 @@ vi.mock('@/components/chat/action-card-batch', () => ({
   },
 }))
 let capturedHabitProps: object | undefined
+vi.mock('@/server/actions/chat-action', () => ({ confirmProposedSeriesChanges: vi.fn() }))
 vi.mock('@/components/chat/tool-result-renderer', () => ({
   ToolResultRenderer: (props: Record<string, unknown>) => {
     capturedRendererProps = props

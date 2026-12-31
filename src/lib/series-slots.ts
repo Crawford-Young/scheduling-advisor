@@ -151,6 +151,32 @@ export function slotsOnRuleDays(
   })
 }
 
+/** A series' extra times and day variants. */
+interface OwnTimes<V extends VariantKey> {
+  readonly slots: readonly SeriesSlot[]
+  readonly dayVariants: readonly V[]
+}
+
+/**
+ * What stays of a series' extra times and day variants once its rule runs on
+ * `days`: a time that ran on none of them goes, and a variant goes with its day
+ * or its time. A rule with no weekdays (monthly, yearly) keeps none. `slots`
+ * replaces the list of times. The save (`mergedTimes`, src/server/core/series.ts)
+ * and Cy's series card, which says what goes, both read it here.
+ */
+export function timesOnRuleDays<V extends VariantKey>(
+  held: OwnTimes<V>,
+  days: readonly number[],
+  slots: readonly SeriesSlot[] = days.length === 0 ? [] : slotsOnRuleDays(held.slots, days),
+): OwnTimes<V> {
+  const dayVariants = held.dayVariants.filter((variant) => {
+    if (!days.includes(variant.weekday)) return false
+    const slot = slots.find((entry) => entry.slot === variant.slot)
+    return variant.slot === undefined || (slot !== undefined && slotRunsOn(slot, variant.weekday))
+  })
+  return { slots, dayVariants }
+}
+
 /** The rule's weekdays one slot runs on; none for a number the series does not have. */
 export function slotDays(rule: SlotRule, slot: number): readonly number[] {
   return ruleWeekdays(rule).filter((day) =>

@@ -1,0 +1,56 @@
+{
+  "id": "propose-series-changes-03",
+  "notes": "Only this week's session moves, so it is proposeAction on that event and the series stays as it is. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Just this Thursday, move pottery practice to 19:00. The other weeks stay as they are.",
+  "context": {
+    "now": "2031-06-02T07:00:00.000Z",
+    "timeZone": "UTC",
+    "credits": 450,
+    "events": [
+      {
+        "id": "0000012d-5e71-4c0a-9b1d-00000000012d",
+        "title": "Pottery practice",
+        "startAt": "2031-06-05T17:00:00.000Z",
+        "endAt": "2031-06-05T18:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": [
+      {
+        "id": "0000012e-5e71-4c0a-9b1d-00000000012e",
+        "title": "Pottery practice",
+        "pattern": "Thu 17:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "entityId",
+            "eventId": "0000012d-5e71-4c0a-9b1d-00000000012d"
+          },
+          {
+            "path": "operation",
+            "equals": "update"
+          },
+          {
+            "path": "changes.startAt",
+            "localDate": "2031-06-05"
+          },
+          {
+            "path": "changes.startAt",
+            "localTime": "19:00"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeSeriesChanges"]
+  }
+}

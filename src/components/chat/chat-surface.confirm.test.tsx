@@ -35,6 +35,7 @@ vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/chat-action', () => ({
   confirmProposedAction: vi.fn(openSave),
   confirmProposedActions: vi.fn(openSave),
+  confirmProposedSeriesChanges: vi.fn(openSave),
 }))
 vi.mock('@/components/chat/use-day-events', () => ({
   useDayEvents: () => ({
@@ -321,6 +322,31 @@ describe('ChatSurface: a card confirmed in a reply that then fails', () => {
     expect(sent()).toEqual([QUESTION, QUESTION])
     await waitFor(() => expect(screen.getByText('Confirmed: Delete Gym')).toBeInTheDocument())
     expect(screen.getByText('Confirmed: Delete Run')).toBeInTheDocument()
+  })
+
+  it('waits for "Confirm all" of the series cards too, and shows each change it made', async () => {
+    const card = (n: number, title: string): object => ({
+      seriesId: `00000000-0000-4000-8000-00000000000${n}`,
+      title,
+      lines: ['Start: 07:00 → 06:30'],
+      notes: ['Applies to upcoming sessions.'],
+      changes: { startMinutes: 390 },
+      version: 'a'.repeat(64),
+    })
+    const cards = [card(1, 'Kite practice'), card(2, 'Choir')]
+    render(surface())
+    await ask()
+    await draw(0, 'proposeSeriesChanges', 'a', { cards, notes: [], leftOut: {}, zones: {} })
+    await press('Confirm all series (2)')
+    await end(0, 'failed')
+    await press('Retry')
+    expect(sent()).toEqual([QUESTION])
+    await answer({ results: [{ done: true }, { done: true }] })
+    expect(sent()).toEqual([QUESTION, QUESTION])
+    const row = (title: string): string =>
+      `Confirmed: Change series ${title} · Start: 07:00 → 06:30`
+    await waitFor(() => expect(screen.getByText(row('Kite practice'))).toBeInTheDocument())
+    expect(screen.getByText(row('Choir'))).toBeInTheDocument()
   })
 
   it('waits for a change card confirmed on its own', async () => {

@@ -8,6 +8,7 @@ import {
   slotClash,
   slotRunsOn,
   slotsOnRuleDays,
+  timesOnRuleDays,
   titleDropped,
   variantAt,
   type SlotRule,
@@ -130,6 +131,36 @@ describe('slotsOnRuleDays', () => {
     const both = { ...slot, weekdays: [MONDAY, WEDNESDAY] }
     const gone = { ...slot, slot: 2, weekdays: [WEDNESDAY] }
     expect(slotsOnRuleDays([both, gone], [MONDAY])).toEqual([{ ...slot, weekdays: [MONDAY] }])
+  })
+})
+
+describe('timesOnRuleDays', () => {
+  const evening = { slot: 1, startMinutes: SIX_PM, durationMin: 30 }
+  const held = {
+    slots: [evening, { ...evening, slot: 2, weekdays: [WEDNESDAY] as [number] }],
+    dayVariants: [
+      { weekday: MONDAY, slot: 1, title: 'Late' },
+      { weekday: MONDAY, slot: 2, title: 'Never runs' },
+      { weekday: WEDNESDAY, title: 'Hills' },
+    ],
+  }
+
+  it('drops the times and the day values of a day the rule leaves', () => {
+    expect(timesOnRuleDays(held, [MONDAY])).toEqual({
+      slots: [evening],
+      dayVariants: [held.dayVariants[0]],
+    })
+  })
+
+  it('keeps no time and no day value for a rule with no weekdays', () => {
+    expect(timesOnRuleDays(held, [])).toEqual({ slots: [], dayVariants: [] })
+  })
+
+  it('takes a sent list of times whole, and drops the day values of a time not in it', () => {
+    expect(timesOnRuleDays(held, [MONDAY, WEDNESDAY], [])).toEqual({
+      slots: [],
+      dayVariants: [held.dayVariants[2]],
+    })
   })
 })
 

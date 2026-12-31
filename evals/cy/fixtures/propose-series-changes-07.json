@@ -1,0 +1,59 @@
+{
+  "id": "propose-series-changes-07",
+  "notes": "New weekdays for the whole series and tracking on with the target asked for. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Make my Swim series run Monday, Wednesday and Friday, and track it as a habit, 2 times a week.",
+  "context": {
+    "now": "2032-01-12T10:00:00.000Z",
+    "timeZone": "Africa/Nairobi",
+    "credits": 450,
+    "events": [],
+    "habits": [],
+    "series": [
+      {
+        "id": "000002bd-5e71-4c0a-9b1d-0000000002bd",
+        "title": "Swim",
+        "pattern": "Tue, Thu 06:30"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeSeriesChanges"],
+    "args": {
+      "proposeSeriesChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "changes.0.ref",
+            "seriesId": "000002bd-5e71-4c0a-9b1d-0000000002bd"
+          },
+          {
+            "path": "changes.0.weekdays",
+            "sameMembers": ["Mon", "Wed", "Fri"]
+          },
+          {
+            "path": "changes.0.habit.on",
+            "equals": true
+          },
+          {
+            "path": "changes.0.habit.weeklyTarget",
+            "equals": 2
+          },
+          {
+            "path": "changes.1",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": [
+      "updateEvent",
+      "deleteEvent",
+      "proposeAction",
+      "proposeHabit",
+      "proposeEvent"
+    ]
+  }
+}

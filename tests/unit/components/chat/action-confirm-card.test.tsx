@@ -327,7 +327,7 @@ describe('ActionConfirmCard in a "Confirm all" batch', () => {
       current = settle
       return left
     })
-    return { bulk: { join, busy }, settle: () => current, joined: () => count, left }
+    return { bulk: { join, busy, saving: busy }, settle: () => current, joined: () => count, left }
   }
 
   it('joins while it is open and unanswered', () => {

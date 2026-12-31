@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { EDITED_PLANS_ERROR, editedPlansOf, replaceEditedPlansSchema } from './edited-plans'
+import {
+  EDITED_PLANS_ERROR,
+  editedPlansLine,
+  editedPlansOf,
+  replaceEditedPlansSchema,
+} from './edited-plans'
 
 const ID = '00000000-0000-4000-8000-000000000001'
+
+describe('editedPlansLine', () => {
+  it('counts the sessions, since a long list is cut off on a narrow screen', () => {
+    expect(editedPlansLine(6)).toBe('This change would lose the edited plan on these 6 sessions.')
+    expect(editedPlansLine(1)).toBe('This change would lose the edited plan on this session.')
+  })
+})
 
 describe('replaceEditedPlansSchema', () => {
   it('takes a list of ids or nothing', () => {

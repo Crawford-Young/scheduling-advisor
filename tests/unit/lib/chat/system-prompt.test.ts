@@ -17,6 +17,62 @@ describe('buildSystemPrompt', () => {
     )
   })
 
+  it('gives a change to many series one call, and agrees with one proposeAction per event', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toContain('up to 20 series one `proposeSeriesChanges` call')
+    expect(sys).toMatch(/once per event, all in the same turn[^.]*up to about ten/)
+  })
+
+  // Cy changes a whole repeating series by card.
+  describe('series changes', () => {
+    const sys = buildSystemPrompt()
+    const section = sys.split('## Series changes')[1]?.split(/\n## /)[0] ?? ''
+
+    it('says which changes go to proposeSeriesChanges, every series in one call', () => {
+      expect(sys.split('## Series changes')).toHaveLength(2)
+      for (const change of [/name/, /start/, /length/, /weekdays/, /tracking/, /weekly target/]) {
+        expect(section).toMatch(change)
+      }
+      expect(section).toMatch(/every series[^.]*in ONE `proposeSeriesChanges` call/)
+    })
+
+    it('keeps one occurrence with proposeAction and new things with their own tools', () => {
+      expect(section).toMatch(/one occurrence[^.]*`proposeAction`/i)
+      expect(section).toMatch(/`proposeHabit` or `proposeEvent`[^.]*new/)
+      expect(section).toMatch(/same message/)
+    })
+
+    it('says the card writes the change, and a denied one is revised', () => {
+      expect(section).toMatch(/writes nothing/)
+      expect(section).toMatch(/`\[CONFIRMED\]`[^.]*already made/)
+      expect(section).toMatch(/`\[DENY\] <summary> reason: \.\.\.`[^.]*again/)
+    })
+
+    it('allows any length in minutes', () => {
+      expect(section).toMatch(/any whole number of minutes/i)
+      expect(section).toMatch(/5 or 10/)
+      expect(section).toMatch(/nothing needs to be 15/)
+    })
+
+    it('leaves ending a series to the person, on the Events page', () => {
+      expect(section).toMatch(/cannot end or remove a series[^.]*Events page/i)
+    })
+
+    it('reads a series the context block does not show, and splits a bundled one', () => {
+      expect(section).toMatch(/does not show[^.]*`getWeekSchedule`[^.]*`series`[^.]*`getHabits`/)
+      expect(section).toMatch(/"A \+ B"[^.]*rename and shorten[^.]*as new/i)
+    })
+
+    it('lists the tool with the propose tools, and no longer sends Cy away from it', () => {
+      expect(sys).toMatch(
+        /\*\*Propose tools\*\*[\s\S]*- `proposeSeriesChanges` [\s\S]*\*\*Mutation tools\*\*/,
+      )
+      expect(sys).toMatch(/single existing event/)
+      const habit = sys.split('\n').find((line) => line.startsWith('- A **habit**')) ?? ''
+      expect(habit).toContain('`proposeSeriesChanges`')
+    })
+  })
+
   // cybond-specs#52: the context block opens the newest user turn, not a system message.
   it('places the context block at the start of the latest user message, as data only', () => {
     const sys = buildSystemPrompt()

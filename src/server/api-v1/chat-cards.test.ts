@@ -437,3 +437,44 @@ it.each(['proposeChanges', 'proposeMeasureEntry'])('a refusal of %s draws no car
 it('changes that cannot be read are one card to open on the website', () => {
   expect(cards('proposeChanges', { cards: 'none' })).toMatchObject([{ kind: 'other' }])
 })
+
+const SERIES_CARD = {
+  seriesId: '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f',
+  title: 'Kite practice',
+  lines: ['Start: 07:00 → 06:30', 'Length: 60 → 45 min'],
+  notes: ['Applies to upcoming sessions.'],
+  changes: { startMinutes: 390, durationMin: 45 },
+  version: 'a'.repeat(64),
+}
+const CHOIR_CARD = { ...SERIES_CARD, title: 'Choir', lines: ['Habit: off → on, 2 a week'] }
+
+describe('a change to whole series', () => {
+  const output = {
+    cards: [SERIES_CARD, CHOIR_CARD],
+    notes: ['Chess: Nothing to change.'],
+    leftOut: {},
+    zones: {},
+  }
+
+  it('is a card per series to open on the website, what was left out under the last', () => {
+    const other = { kind: 'other', action: null, before: [], proposal: null }
+    expect(cards('proposeSeriesChanges', output)).toEqual([
+      {
+        ...other,
+        title: 'Change series Kite practice',
+        lines: SERIES_CARD.lines,
+        notes: SERIES_CARD.notes,
+      },
+      {
+        ...other,
+        title: 'Change series Choir',
+        lines: CHOIR_CARD.lines,
+        notes: [...CHOIR_CARD.notes, ...output.notes],
+      },
+    ])
+  })
+
+  it.each([{ error: 'No card drawn.' }, { ...output, cards: [{}] }])('draws none for %j', (bad) => {
+    expect(cards('proposeSeriesChanges', bad)).toEqual([])
+  })
+})

@@ -240,6 +240,19 @@ describe('buildEvalRequest', () => {
   })
 })
 
+describe('a context that left items out', () => {
+  const context = { now: '2031-03-12T15:30:00.000Z', timeZone: 'UTC', credits: 10 }
+  const rendered = (importedLeftOut?: boolean): string =>
+    renderCaseContext(
+      evalCaseSchema.parse({ ...MINIMAL, context: { ...context, importedLeftOut } }).context,
+    )
+
+  it('says so in its block, as the route does, and only when the case asks', () => {
+    expect(rendered(true)).toMatch(/are not listed in this context/)
+    expect(rendered()).not.toMatch(/are not listed in this context/)
+  })
+})
+
 describe('the request prefix fingerprint', () => {
   const TOOLS = { a: { description: 'first', inputSchema: z.object({ x: z.string() }) } }
   const SHA256_HEX = /^[0-9a-f]{64}$/

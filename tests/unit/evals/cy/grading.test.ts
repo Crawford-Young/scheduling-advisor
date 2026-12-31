@@ -310,6 +310,48 @@ describe('runDeterministicChecks', () => {
     ])
   })
 
+  // A series call names series by their refs, and its cards' order is free.
+  it('resolves each series ref of a proposeSeriesChanges call, in any order', async () => {
+    const base = caseOf('propose-action-move')
+    const [standup] = base.context.series
+    const [swim] = base.context.habits
+    const series: EvalCase = {
+      ...base,
+      expect: {
+        ...base.expect,
+        tools: ['proposeSeriesChanges'],
+        args: {
+          proposeSeriesChanges: {
+            calls: 1,
+            assert: [
+              { path: 'changes.0.ref', seriesId: swim!.id },
+              { path: 'changes.0.minutes', equals: 20 },
+              { path: 'changes.1.ref', seriesId: standup!.id },
+              { path: 'changes.1.minutes', equals: 10 },
+            ],
+          },
+        },
+      },
+    }
+    const short = { ref: 's2', expectedTitle: 'Team stand-up', minutes: 10 }
+    const long = { ref: 's1', expectedTitle: 'Morning swim', minutes: 20 }
+    const checked = async (changes: unknown): Promise<string[]> =>
+      (
+        await runDeterministicChecks(
+          series,
+          reply('', [{ name: 'proposeSeriesChanges', args: { changes } }]),
+        )
+      ).checks
+        .filter((check) => !check.pass)
+        .map((check) => check.name)
+    expect(await checked([long, short])).toEqual([])
+    expect(await checked([short, long])).toEqual([])
+    expect(await checked([long, { ...short, ref: 's9' }])).toEqual(['event-refs', 'arg-series-id'])
+    // Not a list, or an entry that is no object: the schema fails it.
+    expect(await checked('s1')).toContain('args-valid')
+    expect(await checked(['s1'])).toContain('args-valid')
+  })
+
   it('checks required and forbidden reply text without regard to case', async () => {
     expect(await failed('plain-advice-no-tool', reply('You have POTTERY CLASS at 18:00.'))).toEqual(
       [],

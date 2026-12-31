@@ -44,6 +44,7 @@ vi.mock('@/db', () => ({
 }))
 // The Retry guard is tools-retry.test.ts's concern; its reads need the whole schema.
 vi.mock('@/server/chat-retry-guard', () => ({}))
+vi.mock('@/server/chat-series-changes', () => ({ listWeekSeries: async () => [] }))
 vi.mock('@/db/schema', () => ({
   users: {},
   messages: {},
@@ -351,7 +352,7 @@ describe('POST /api/chat', () => {
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
     // Advisor drops the direct event-create pair (createEvent/createEvents) — 16 registry tools − 2.
-    expect(Object.keys(args.tools!)).toHaveLength(14)
+    expect(Object.keys(args.tools!)).toHaveLength(15)
     expect(Object.keys(args.tools!)).toContain('proposeHabit')
     expect(Object.keys(args.tools!)).toContain('getGoals')
     expect(Object.keys(args.tools!)).toContain('getTemplates')
@@ -424,8 +425,8 @@ describe('POST /api/chat', () => {
   })
 
   // #894 owner ruling, "cap reply length": every provider call (one per step)
-  // is capped, so no single step can run the turn into its deadline. The cap
-  // math is in the route's comment and the commit that set it.
+  // is capped. The cap does not bound a turn's time, its deadline does: see
+  // MAX_OUTPUT_TOKENS_PER_STEP in src/server/chat-turn-run.ts.
   it('caps each step at 16,000 output tokens', async () => {
     mockAuthed()
     await POST(

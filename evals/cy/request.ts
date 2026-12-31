@@ -80,6 +80,7 @@ export function renderCaseContext(
     weekRange: clock.weekRange,
     timezone: context.timeZone,
     balance: context.credits,
+    importedLeftOut: context.importedLeftOut,
     habitLines: context.habits
       .map((habit) =>
         formatContextHabitLine({

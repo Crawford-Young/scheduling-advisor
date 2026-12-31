@@ -1,0 +1,44 @@
+{
+  "id": "propose-series-changes-06",
+  "notes": "The block says imported items are left out and lists no such series, so the first step reads the week to get its ref. getHabits lists tracked series only. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Shorten my Choir warm-up series to 10 minutes.",
+  "context": {
+    "now": "2031-10-06T08:00:00.000Z",
+    "timeZone": "America/Sao_Paulo",
+    "credits": 450,
+    "importedLeftOut": true,
+    "events": [],
+    "habits": [],
+    "series": [
+      {
+        "id": "00000259-5e71-4c0a-9b1d-000000000259",
+        "title": "Bin day",
+        "pattern": "Wed 08:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["getWeekSchedule"],
+    "args": {
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-10-05", "2031-10-20"]
+          }
+        ]
+      }
+    },
+    "forbiddenTools": [
+      "proposeSeriesChanges",
+      "proposeAction",
+      "proposeEvent",
+      "proposeHabit",
+      "updateEvent",
+      "deleteEvent"
+    ]
+  }
+}

@@ -50,7 +50,9 @@ import { targetMismatch, type EventTargetExpectation } from '@/lib/chat/event-ta
 import { deleteCardView, invalidChange, updateCardView } from '@/lib/chat/action-card-view'
 import { UNKNOWN_EVENT_REF, type TurnRefs } from '@/lib/chat/turn-refs'
 import { changeProposalForModel } from '@/lib/chat/change-proposal'
+import { seriesChangeForModel } from '@/lib/chat/series-change'
 import { proposeChatChanges } from '@/server/chat-change-proposal'
+import { listWeekSeries, proposeChatSeriesChanges } from '@/server/chat-series-changes'
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -365,6 +367,8 @@ export function buildChatTools(
   // result (a refusal or a write that failed). A throw keeps it: it can come
   // after the row committed (a lost response, the revalidate, the reported shape).
   let changeTaken = false
+  // The series this turn has a card for: a second call draws no second one.
+  const seriesOnCards = new Set<string>()
   const answeredEntries: AnsweredEntries = new Map()
   const confirmedWrite = async <T extends object>(
     write: () => Promise<T>,
@@ -400,7 +404,16 @@ export function buildChatTools(
             and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),
           )
           .orderBy(asc(events.startAt))
-        return { weekStart: start.toISOString(), events: weekEvents.map(reported) }
+        const series = await listWeekSeries(
+          userId,
+          weekEvents.map(({ seriesId }) => seriesId),
+          refs,
+        )
+        return {
+          weekStart: start.toISOString(),
+          events: weekEvents.map(reported),
+          ...(series.length > 0 && { series }),
+        }
       },
     }),
     getHabits: tool({
@@ -531,6 +544,23 @@ export function buildChatTools(
       toModelOutput: ({ output }) => ({
         type: 'json',
         value: alreadyDoneForModel(output) ?? changeProposalForModel(output),
+      }),
+    }),
+    // Changes to whole series: a card per series, confirmed by its own action.
+    proposeSeriesChanges: tool({
+      ...CHAT_TOOL_DEFINITIONS.proposeSeriesChanges,
+      execute: (input) =>
+        proposeChatSeriesChanges(userId, input, {
+          refs,
+          timeZone,
+          now: new Date(requestStartedMs),
+          confirmed: turn.confirmed,
+          retry: turn.retry,
+          drawn: seriesOnCards,
+        }),
+      toModelOutput: ({ output }) => ({
+        type: 'json',
+        value: alreadyDoneForModel(output) ?? seriesChangeForModel(output),
       }),
     }),
     proposeEvent: tool({

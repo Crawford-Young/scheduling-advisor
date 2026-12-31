@@ -1205,14 +1205,15 @@ describe('the fixed rule in src/server/mcp', () => {
       ['deleteEventFor', 2],
       ['deleteSeriesFor', 2],
       ['updateEventFor', 2],
+      ['updateSeriesFor', 3],
       ['updateSeriesOccurrencesFor', 2],
     ])
   })
 
   it('the scan sees every core function the MCP files call, and no new one slips in unread', () => {
     const called = new Set(scannedFiles.flatMap((file) => coreCalls(file, read(file))))
-    // A new core write here needs its own look: `updateSeriesFor` and the
-    // create-series functions honour `fixed` and take no `unlessFixed`.
+    // A new core write here needs its own look: the create-series functions
+    // honour `fixed` and take no `unlessFixed`.
     expect([...called].sort()).toEqual([
       'createEventFor',
       'deleteEventFor',
@@ -1231,7 +1232,10 @@ describe('the fixed rule in src/server/mcp', () => {
       'updateSeriesOccurrencesFor',
     ])
     expect(coreCalls(MCP_WRITE_TOOLS, read(MCP_WRITE_TOOLS))).toEqual(
-      expect.arrayContaining([...guardedCoreWrites().keys()]),
+      // No MCP tool edits a whole series: only Cy's cards do (below).
+      expect.arrayContaining(
+        [...guardedCoreWrites().keys()].filter((name) => name !== 'updateSeriesFor'),
+      ),
     )
   })
 
@@ -1576,6 +1580,29 @@ describe('the fixed rule in the chat event writes', () => {
     expect(hasDirective(source, 'use server')).toBe(false)
     expect(hasDirective(source, 'use client')).toBe(false)
     expect(importsOf(CHAT_EVENT_WRITES).filter((s) => SESSION_OR_GOOGLE.test(s))).toEqual([])
+  })
+})
+
+// Cy's series cards write a whole series through one more plain module, held to
+// the same rule: a fixed series takes no change from Cy at all.
+describe('the fixed rule in the chat series changes', () => {
+  const CHAT_SERIES_CHANGES = path.join(SRC, 'server', 'chat-series-changes.ts')
+
+  it('calls only the count of kept sessions and the series update, guarded', () => {
+    expect(coreCalls(CHAT_SERIES_CHANGES, read(CHAT_SERIES_CHANGES))).toEqual([
+      'countKeptOnEditFor',
+      'updateSeriesFor',
+    ])
+    expect(unguardedWriteViolations(CHAT_SERIES_CHANGES, read(CHAT_SERIES_CHANGES))).toEqual([])
+  })
+
+  it('is plain: no directive, no session read, and in no client bundle', () => {
+    const source = read(CHAT_SERIES_CHANGES)
+    expect(hasDirective(source, 'use server')).toBe(false)
+    expect(hasDirective(source, 'use client')).toBe(false)
+    expect(importsOf(CHAT_SERIES_CHANGES).filter((s) => SESSION_OR_GOOGLE.test(s))).toEqual([])
+    const offending = clientFiles.filter((file) => walkFrom(file).bundled.has(CHAT_SERIES_CHANGES))
+    expect(offending.map(relative)).toEqual([])
   })
 })
 

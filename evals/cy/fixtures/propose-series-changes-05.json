@@ -1,0 +1,64 @@
+{
+  "id": "propose-series-changes-05",
+  "notes": "A rename of the whole series, nothing else. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Rename my Jog series to Easy run.",
+  "context": {
+    "now": "2031-03-03T12:00:00.000Z",
+    "timeZone": "Australia/Sydney",
+    "credits": 450,
+    "events": [],
+    "habits": [],
+    "series": [
+      {
+        "id": "000001f5-5e71-4c0a-9b1d-0000000001f5",
+        "title": "Jog",
+        "pattern": "Tue, Sat 07:00"
+      },
+      {
+        "id": "000001f6-5e71-4c0a-9b1d-0000000001f6",
+        "title": "Grocery run",
+        "pattern": "Sat 10:00"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeSeriesChanges"],
+    "args": {
+      "proposeSeriesChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "changes.0.ref",
+            "seriesId": "000001f5-5e71-4c0a-9b1d-0000000001f5"
+          },
+          {
+            "path": "changes.0.title",
+            "equals": "Easy run"
+          },
+          {
+            "path": "changes.0.start",
+            "exists": false
+          },
+          {
+            "path": "changes.0.minutes",
+            "exists": false
+          },
+          {
+            "path": "changes.1",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": [
+      "updateEvent",
+      "deleteEvent",
+      "proposeAction",
+      "proposeHabit",
+      "proposeEvent"
+    ]
+  }
+}

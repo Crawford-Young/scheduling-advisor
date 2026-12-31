@@ -246,6 +246,23 @@ beforeEach(() => {
 
 const DAY = { date: '2031-01-08', start: '09:00', end: '10:00' }
 const STANDUP = { expectedTitle: 'Standup', expectedStart: '2031-01-07 18:00' }
+const SERIES_ID = '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f'
+const STANDUP_SERIES = {
+  id: SERIES_ID,
+  title: 'Standup',
+  freq: 'weekly',
+  weekdays: [2],
+  startMinutes: 1080,
+  durationMin: 30,
+  timeZone: 'UTC',
+  until: null,
+  tracked: false,
+  weeklyTarget: null,
+  fixed: false,
+  slots: [],
+  dayVariants: [],
+  mergedIntoId: null,
+}
 /** The reads come first: the week's answer gives the event the ref the next step names. */
 const READS: ReadonlyArray<readonly [string, unknown]> = [
   ['getWeekSchedule', { weekStart: '2031-01-07' }],
@@ -264,6 +281,10 @@ const CARDS_AND_WRITES: ReadonlyArray<readonly [string, unknown]> = [
     'proposeChanges',
     { delete: [{ ref: 'e1', title: STANDUP.expectedTitle, start: STANDUP.expectedStart }] },
   ],
+  [
+    'proposeSeriesChanges',
+    { changes: [{ ref: 's1', expectedTitle: STANDUP.expectedTitle, start: '06:30' }] },
+  ],
   ['proposeEvent', { title: 'Legs', ...DAY, templateId: TEMPLATE_ID }],
   [
     'proposeHabit',
@@ -281,6 +302,9 @@ describe('a turn for a caller with no session', () => {
     ['updateEvent', 'deleteEvent'],
     ['deleteEvent', 'updateEvent'],
   ])('runs every tool as the person it was given, %s for its change', async (_name, other) => {
+    // The week read first gives the standup's series its ref, s1.
+    fake.tables.events![0] = { ...fake.tables.events![0], seriesId: SERIES_ID }
+    fake.tables.event_series = [STANDUP_SERIES]
     const calls = CARDS_AND_WRITES.filter(([name]) => name !== other)
     fake.plan.push(callTools(READS), callTools(calls), say('Done.'))
     const events = await eventsOf(await started(turnOf({}, '[CONFIRM] Change the standup')))
@@ -301,6 +325,10 @@ describe('a turn for a caller with no session', () => {
     expect(JSON.stringify(outputs.getGear)).toContain('Rowing machine')
     expect(JSON.stringify(outputs.getWeekSchedule)).toContain('2031-01-07 18:00')
     expect(outputs.proposeMeasureEntry).toMatchObject({ measureName: 'Weight' })
+    expect(outputs.getWeekSchedule).toMatchObject({ series: [{ ref: 's1', title: 'Standup' }] })
+    expect(outputs.proposeSeriesChanges).toMatchObject({
+      cards: [{ seriesId: SERIES_ID, lines: ['Start: 18:00 → 06:30'] }],
+    })
     expect(outputs.proposeEvent).toMatchObject({ title: 'Legs' })
     expect(outputs.proposeHabit).toMatchObject({ title: 'Read' })
     expect(outputs.createEvent).toMatchObject({ data: { title: 'Swim' } })
@@ -310,7 +338,14 @@ describe('a turn for a caller with no session', () => {
       [OWNER, 'Swim'],
       [OWNER, 'Run'],
     ])
-    for (const table of ['events', 'measures', 'user_gear', 'event_templates', 'goals']) {
+    for (const table of [
+      'events',
+      'event_series',
+      'measures',
+      'user_gear',
+      'event_templates',
+      'goals',
+    ]) {
       const reads = fake.params.filter((read) => read.table === table)
       expect(reads.length, table).toBeGreaterThan(0)
       expect(

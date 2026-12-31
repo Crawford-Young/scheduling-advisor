@@ -1,0 +1,79 @@
+{
+  "id": "propose-series-changes-02",
+  "notes": "The bundled series keeps one half, renamed and shortened; the other half is proposed as a new habit in the same message. system-prompt.ts §'## Series changes'; tool-definitions.ts §'proposeSeriesChanges: {'.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Split 'Scales + Sight-reading' into two habits. Keep the existing one as Scales, 10 minutes at 18:00 on the same days, and add Sight-reading for 5 minutes at 18:10 on Mondays.",
+  "context": {
+    "now": "2031-05-05T09:00:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 450,
+    "events": [],
+    "habits": [
+      {
+        "id": "000000c9-5e71-4c0a-9b1d-0000000000c9",
+        "title": "Scales + Sight-reading",
+        "pattern": "Mon, Wed, Fri 18:00",
+        "completed": 0,
+        "target": 3
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": {
+      "required": ["proposeSeriesChanges", "proposeHabit"],
+      "allowed": []
+    },
+    "args": {
+      "proposeSeriesChanges": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "changes.0.ref",
+            "seriesId": "000000c9-5e71-4c0a-9b1d-0000000000c9"
+          },
+          {
+            "path": "changes.0.title",
+            "equals": "Scales"
+          },
+          {
+            "path": "changes.0.minutes",
+            "equals": 10
+          },
+          {
+            "path": "changes.1",
+            "exists": false
+          }
+        ]
+      },
+      "proposeHabit": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "title",
+            "contains": "sight"
+          },
+          {
+            "path": "sessions.1",
+            "exists": false
+          },
+          {
+            "path": "sessions.0.day",
+            "equals": "Mon"
+          },
+          {
+            "path": "sessions.0.start",
+            "equals": "18:10"
+          },
+          {
+            "path": "sessions.0.minutes",
+            "equals": 5
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent", "deleteEvent", "proposeAction"]
+  }
+}

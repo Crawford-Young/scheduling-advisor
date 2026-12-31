@@ -11,7 +11,7 @@ import {
   AlertDialogTitle,
 } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
-import type { EditedPlanSession } from '@/lib/edited-plans'
+import { editedPlansLine, type EditedPlanSession } from '@/lib/edited-plans'
 import { useReturnFocus } from '@/lib/use-return-focus'
 
 // Phone-sized hit area (44px) on both buttons.
@@ -33,6 +33,26 @@ function whenLabel({ date, startAt }: EditedPlanSession, use24h: boolean): strin
     minute: '2-digit',
     hourCycle: use24h ? 'h23' : 'h12',
   })
+}
+
+export const SAVE_ANYWAY_LABEL = 'Save anyway'
+
+interface EditedPlansListProps {
+  readonly sessions: readonly EditedPlanSession[]
+  readonly use24h: boolean
+}
+
+/** The sessions whose edited plan a save would lose. Focusable so a long list scrolls from the keyboard. */
+export function EditedPlansList({ sessions, use24h }: EditedPlansListProps): React.JSX.Element {
+  return (
+    <ul tabIndex={0} aria-label="Sessions" className="max-h-48 overflow-y-auto text-sm">
+      {sessions.map((session) => (
+        <li key={session.id} className="py-1 break-words">
+          {`${session.title}, ${whenLabel(session, use24h)}`}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 export interface EditedPlansConfirm {
@@ -87,22 +107,13 @@ export function useEditedPlansConfirm(use24h = false): EditedPlansConfirm {
       >
         <AlertDialogHeader>
           <AlertDialogTitle>Edited plans would be lost</AlertDialogTitle>
-          <AlertDialogDescription>
-            This change would lose the edited plan on these sessions.
-          </AlertDialogDescription>
+          <AlertDialogDescription>{editedPlansLine(sessions.length)}</AlertDialogDescription>
         </AlertDialogHeader>
-        {/* Focusable so a long list scrolls from the keyboard. */}
-        <ul tabIndex={0} aria-label="Sessions" className="max-h-48 overflow-y-auto text-sm">
-          {sessions.map((session) => (
-            <li key={session.id} className="py-1 break-words">
-              {`${session.title}, ${whenLabel(session, use24h)}`}
-            </li>
-          ))}
-        </ul>
+        <EditedPlansList sessions={sessions} use24h={use24h} />
         <AlertDialogFooter>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle(true)}>
-            Save anyway
+            {SAVE_ANYWAY_LABEL}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

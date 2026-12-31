@@ -259,8 +259,10 @@ import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   CREATE_FAILED,
   CREATE_UNCONFIRMED,
+  LIST_MERGE_RETRIES,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
+  countKeptOnEditFor,
   createDaySeriesFor,
   createSeriesFor,
   deleteSeriesFor,
@@ -3767,6 +3769,32 @@ describe('deleteSeriesFor for a series with events added to it', () => {
   })
 })
 
+describe('updateSeriesFor with unlessFixed', () => {
+  const RENAME = { id: SERIES_ID, title: 'Daily sync' }
+
+  it('refuses any change of a fixed series, a rename too', async () => {
+    mockSelectLimit.mockResolvedValue([seriesRow({ fixed: true })])
+    expect(
+      await updateSeriesFor(USER_B, RENAME, LIST_MERGE_RETRIES, { unlessFixed: true }),
+    ).toEqual({ error: SERIES_FIXED })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(await updateSeriesFor(USER_B, RENAME)).not.toEqual({ error: SERIES_FIXED })
+  })
+
+  it.each([
+    ['a rename', { title: 'Daily sync' }],
+    ['turning the habit on', { tracked: true }],
+    ['a colour', { color: '#2563eb' }],
+  ])('holds the write of %s to the series still being unfixed', async (_name, change) => {
+    mockSelectLimit.mockResolvedValue([seriesRow({ fixed: false })])
+    await updateSeriesFor(USER_B, { id: SERIES_ID, ...change }, LIST_MERGE_RETRIES, {
+      unlessFixed: true,
+    })
+    const { args } = mockUpdateWhere.mock.calls[0]![0] as { args: unknown[] }
+    expect(args).toContainEqual({ op: 'eq', col: 'eventSeries.fixed', val: false })
+  })
+})
+
 describe('deleteSeriesFor with unlessFixed', () => {
   // A subquery is what the mocked `where` answers: tag each one with its predicate.
   function tagSubqueries(): void {
@@ -3936,6 +3964,27 @@ describe('deleteSeriesFor with unlessFixed', () => {
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     // The one select is the occurrences' EXISTS subquery; no statement reads a row.
     expect(mockSelectLimit).not.toHaveBeenCalled()
+  })
+})
+
+describe('countKeptOnEditFor', () => {
+  it('counts for several series at once, by the rule of one, a fixed series aside', async () => {
+    const groupBy = vi.fn().mockResolvedValue([{ seriesId: SERIES_ID, count: 2 }])
+    mockSelectWhere.mockReturnValueOnce({ groupBy })
+
+    const counts = await countKeptOnEditFor(USER_B, [SERIES_ID])
+
+    expect(counts).toEqual(new Map([[SERIES_ID, 2]]))
+    const [where] = mockSelectWhere.mock.calls[0] as [{ args: unknown[] }]
+    expect(where.args[1]).toEqual({
+      op: 'or',
+      args: [{ op: 'eq', col: 'events.fixed', val: true }, LINKED, HAS_CHECK_IN],
+    })
+  })
+
+  it('reads nothing for no series', async () => {
+    expect(await countKeptOnEditFor(USER_B, [])).toEqual(new Map())
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })
 
