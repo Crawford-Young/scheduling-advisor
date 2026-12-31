@@ -60,7 +60,9 @@ export function useCompletedFocus(
     const section = list.querySelector(`#events-${marked.group}`)
     const rows = section?.querySelectorAll('[data-group-rows] > li')
     const row = rows?.[Math.min(marked.index, rows.length - 1)]
-    const neighbor = row?.querySelector('[data-complete-id]') ?? row?.querySelector('button')
+    // A series has no complete button: its track switch, not the expander ahead of it.
+    const neighbor =
+      row?.querySelector('[data-complete-id]') ?? row?.querySelector('[role="switch"]')
     const heading = (section ?? list).querySelector<HTMLElement>('[data-group-toggle]')
     const emptied = list.querySelector<HTMLElement>('[data-events-empty]')
     focusInPlace(shown(neighbor) ? neighbor : (heading ?? emptied))

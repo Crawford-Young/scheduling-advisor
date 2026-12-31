@@ -24,7 +24,8 @@ export const SERIES_EVENTS_MAX = 200
 // More digits than the max has: anything longer is not a count this page offers.
 const MAX_COUNT_DIGITS = 4
 
-export const EVENT_TYPE_FILTERS = ['all', 'repeating', 'one-off'] as const
+/** The one choice of what is listed; `past` lists the Past group alone (cybond-specs#89). */
+export const EVENT_TYPE_FILTERS = ['all', 'repeating', 'one-off', 'past'] as const
 export const TRACKING_FILTERS = ['all', 'tracked', 'untracked'] as const
 /** `date`: each group in its own date order; `name`: A–Z by title within each group. */
 export const EVENT_SORTS = ['date', 'name'] as const
@@ -130,6 +131,11 @@ export function eventsViewHref(view: EventsView): string {
   }
   const query = params.toString()
   return query ? `${EVENTS_PATH}?${query}` : EVENTS_PATH
+}
+
+/** Whether Past is open: asked for by `past=1`, or the only group chosen. */
+export function showsPast(view: EventsView): boolean {
+  return view.past || view.type === 'past'
 }
 
 /** True when a search or a filter narrows the list (an open Past, series or a sort never does). */
