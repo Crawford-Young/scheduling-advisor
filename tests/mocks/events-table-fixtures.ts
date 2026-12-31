@@ -54,6 +54,8 @@ export function eventRowDb(overrides: Partial<EventRowDb> = {}): EventRowDb {
     seriesId: null,
     seriesSlot: 0,
     movedFromAt: null,
+    sharingByHand: null,
+    madeBesideMoved: null,
     title: 'Dentist',
     description: null,
     location: null,

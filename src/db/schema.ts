@@ -469,6 +469,13 @@ export const events = pgTable(
     // Where a series session began before a person first moved it; null when they
     // never did, or once its series wrote it anew (cybond-specs#64).
     movedFromAt: timestamp('moved_from_at', { withTimezone: true, mode: 'date' }),
+    // Whether a person chose what this session of a series shares: true from their own
+    // change of it on, false for one shared as its series made it. Null = not known
+    // (written before the column), read as the stricter of the two. Migration 0071.
+    sharingByHand: boolean('sharing_by_hand'),
+    // Whether its series made it at a start where a moved session stood; null = not
+    // known, read as made there while a moved one stands beside it. Migration 0071.
+    madeBesideMoved: boolean('made_beside_moved'),
   },
   // (user_id, start_at) serves the per-user start reads (#373). (user_id, series_id,
   // start_at) serves the series slot reads in generation, series edits and the
