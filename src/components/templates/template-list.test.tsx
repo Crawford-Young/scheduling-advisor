@@ -411,21 +411,43 @@ describe('TemplateList', () => {
     )
   })
 
-  it.each([
-    ['refused', () => deleteMock.mockResolvedValue({ error: 'x', code: 'failed' })],
-    ['thrown', () => deleteMock.mockRejectedValue(new Error('network'))],
-  ])('a %s delete keeps the template and says so', async (_name, arrange) => {
-    arrange()
-    const user = userEvent.setup()
-    renderList()
-
+  async function confirmDelete(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     await user.click(screen.getByRole('button', { name: 'Delete Leg day' }))
     await user.click(
       within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }),
     )
+  }
+
+  it('a refused delete keeps the template and says so', async () => {
+    deleteMock.mockResolvedValue({ error: 'x', code: 'rate_limited' })
+    const user = userEvent.setup()
+    renderList()
+
+    await confirmDelete(user)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not delete. Try again.')
     expect(within(list()).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it.each([
+    ['failed', () => deleteMock.mockResolvedValueOnce({ error: 'x', code: 'failed' })],
+    ['got no answer', () => deleteMock.mockRejectedValueOnce(new Error('Failed to fetch'))],
+  ])('asks for a reload after a delete that %s, and Delete still works', async (_name, arrange) => {
+    deleteMock.mockResolvedValue({ data: { id: LEG_ID } })
+    arrange()
+    const user = userEvent.setup()
+    renderList()
+
+    await confirmDelete(user)
+
+    const notice = await screen.findByRole('alert')
+    expect(notice).toHaveTextContent("We couldn't tell if this was deleted. Reload to see.")
+    expect(within(notice).getByRole('button', { name: 'Reload' })).toHaveClass('min-h-11')
+    expect(within(list()).getAllByRole('listitem')).toHaveLength(2)
+
+    await confirmDelete(user)
+    await waitFor(() => expect(within(list()).getAllByRole('listitem')).toHaveLength(1))
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
   })
 
   it('a delete from an older build shows only the reload notice and keeps the template (cybond-specs#49)', async () => {
