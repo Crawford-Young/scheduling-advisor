@@ -633,6 +633,20 @@ describe('ToolResultRenderer', () => {
       )
     })
 
+    it("sends the card's sharing mark back with its changes", async () => {
+      confirmProposedActionMock.mockResolvedValue({ done: true })
+      renderCard({ ...MOVE, sharingAsked: true })
+      await userEvent.click(screen.getByText('confirm'))
+      expect(await screen.findByTestId('confirm-outcome')).toHaveTextContent('"done"')
+      expect(confirmProposedActionMock).toHaveBeenCalledExactlyOnceWith({
+        entityId: ENTITY_ID,
+        operation: 'update',
+        version: VERSION,
+        changes: MOVE.changes,
+        sharingAsked: true,
+      })
+    })
+
     it('makes a delete with no changes', async () => {
       confirmProposedActionMock.mockResolvedValue({ done: true })
       const { append } = renderCard({ ...DELETE, changes: { title: 'stray' } })

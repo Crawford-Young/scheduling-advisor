@@ -216,6 +216,116 @@ describe('createSeries — sharing defaults', () => {
   })
 })
 
+describe('createSeries — detailsFollowSetting', () => {
+  const note = (shared: boolean) => ({ id: 'n', kind: 'note', text: 'Bring water', shared })
+  const WITH_BLOCKS = {
+    ...SERIES_INPUT,
+    details: [note(true), { ...note(false), id: 'n2' }],
+    dayVariants: [
+      { weekday: 1, title: 'Long one' },
+      { weekday: 3, details: [note(true)] },
+    ],
+  }
+  const stored = (shared: boolean) => ({
+    details: [note(shared), { ...note(false), id: 'n2' }],
+    dayVariants: [
+      { weekday: 1, title: 'Long one' },
+      { weekday: 3, details: [note(shared)] },
+    ],
+  })
+
+  it('stores every block not shared while the setting is off', async () => {
+    prefs('friends', false)
+    await createSeries({ ...WITH_BLOCKS, detailsFollowSetting: true })
+    expect(insertedOne()).toMatchObject({
+      ...stored(false),
+      visibility: 'friends',
+      locationVisible: false,
+      descriptionVisible: false,
+    })
+    expect(insertedOne()).not.toHaveProperty('detailsFollowSetting')
+  })
+
+  it('stores every block not shared with no prefs row', async () => {
+    await createSeries({ ...WITH_BLOCKS, detailsFollowSetting: true })
+    expect(insertedOne()).toMatchObject({ ...stored(false), visibility: 'private' })
+  })
+
+  it('leaves the blocks as sent while the setting is on', async () => {
+    prefs('friends', true)
+    await createSeries({ ...WITH_BLOCKS, detailsFollowSetting: true })
+    expect(insertedOne()).toMatchObject({ ...stored(true), descriptionVisible: true })
+  })
+
+  it('reads the setting of the session user, once for every part', async () => {
+    prefs('friends', true)
+    await createSeries({ ...WITH_BLOCKS, detailsFollowSetting: true })
+    expect(mockSelectWhere).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ col: 'calendarPrefs.userId', val: 'user-123' }),
+    )
+  })
+
+  it('stores a series without blocks', async () => {
+    prefs('friends', false)
+    await createSeries({ ...SERIES_INPUT, detailsFollowSetting: true })
+    expect(insertedOne()).toMatchObject({ details: [], dayVariants: [] })
+  })
+
+  it.each([undefined, false, 'true', null])(
+    'takes the blocks as explicit choices with the marker %s',
+    async (detailsFollowSetting) => {
+      prefs('friends', false)
+      await createSeries({ ...WITH_BLOCKS, detailsFollowSetting })
+      expect(insertedOne()).toMatchObject({ ...stored(true), descriptionVisible: false })
+    },
+  )
+
+  // A proposed habit sends its week and no level; every form sends a level.
+  it('follows the setting for a habit sent with neither a level nor the marker', async () => {
+    prefs('friends', false)
+    await createSeries({ ...WITH_BLOCKS, tracked: true, weeklyTarget: 2 })
+    expect(insertedOne()).toMatchObject({ ...stored(false), tracked: true })
+  })
+
+  it.each([
+    ['a level', { tracked: true, visibility: 'friends' }],
+    ['the marker off', { tracked: true, detailsFollowSetting: false }],
+    ['no tracking', { tracked: false }],
+  ])('takes the blocks as explicit choices with %s', async (_, fields) => {
+    prefs('friends', false)
+    await createSeries({ ...WITH_BLOCKS, ...fields })
+    expect(insertedOne()).toMatchObject(stored(true))
+  })
+
+  it.each([
+    ['the marker', true, { detailsFollowSetting: true }],
+    ['no level', false, { tracked: true, weeklyTarget: 2 }],
+  ])(
+    'fills in the setting, then caps a Duplicate at its source, with %s',
+    async (_, on, fields) => {
+      prefs('friends', on)
+      await createSeries({ ...WITH_BLOCKS, ...fields, duplicateOf: null })
+      expect(insertedOne()).toMatchObject({
+        ...stored(on),
+        visibility: 'private',
+        locationVisible: false,
+        descriptionVisible: false,
+      })
+    },
+  )
+
+  it('answers what is wrong with an input it cannot store', async () => {
+    const result = await createSeries({ ...WITH_BLOCKS, title: '', detailsFollowSetting: true })
+    expect(result).toMatchObject({ error: { fieldErrors: { title: ['Title required'] } } })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses an input that is no object', async () => {
+    expect(await createSeries(null)).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+})
+
 describe('createEvents (Cy bulk) — same fallbacks as createEvent', () => {
   it('resolves omitted visibility and flags from the prefs for every row', async () => {
     prefs('friends', true)

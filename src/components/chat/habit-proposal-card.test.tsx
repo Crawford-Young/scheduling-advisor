@@ -482,6 +482,30 @@ describe('habit proposal card: carried from the popup to /chat', () => {
   })
 })
 
+describe('habit proposal card: sharing on Confirm', () => {
+  const SHARED = {
+    ...HABIT,
+    sessions: [{ ...MON, details: [{ ...NOTE, shared: true }] }],
+    weeklyTarget: 1,
+  }
+
+  it('asks the server to follow the setting it has now', async () => {
+    draw(SHARED)
+    expect(await confirm()).toMatchObject({
+      details: [{ id: 'note', shared: true }],
+      detailsFollowSetting: true,
+    })
+  })
+
+  it('sends the blocks as chosen when the sharing was asked for', async () => {
+    draw({ ...SHARED, sharingAsked: true })
+    expect(await confirm()).toMatchObject({
+      details: [{ id: 'note', shared: true }],
+      detailsFollowSetting: false,
+    })
+  })
+})
+
 describe('habit proposal card: deny', () => {
   it('sends the habit and the reason, and creates nothing', async () => {
     const user = userEvent.setup()

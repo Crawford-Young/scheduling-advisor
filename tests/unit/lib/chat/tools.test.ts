@@ -740,6 +740,27 @@ describe('buildChatTools (habits model)', () => {
       expect(updateChatEvent).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['off, a block flagged shared', false, [{ ...NOTE, shared: true }], true],
+      ['off, no block flagged', false, [NOTE], undefined],
+      ['off, a block flagged not shared', false, [{ ...NOTE, shared: false }], undefined],
+      ['on, a block flagged shared', true, [{ ...NOTE, shared: true }], undefined],
+      ['on, no block flagged', true, [NOTE], undefined],
+    ])('marks a flag that was asked for: setting %s', async (_case, setting, blocks, mark) => {
+      vi.mocked(getSharingDefaults).mockResolvedValue({
+        visibility: 'friends',
+        shareDetails: setting,
+      })
+      const card = (await execute(
+        buildChatTools('u1', 'UTC', REQUEST_STARTED_MS, refs, CONFIRM),
+        'proposeAction',
+        { ...MOVE, changes: { addDetails: blocks } },
+      )) as { sharingAsked?: true }
+      expect(card).toHaveProperty('changes.addDetails')
+      expect(card.sharingAsked).toBe(mark)
+      expect('sharingAsked' in card).toBe(mark === true)
+    })
+
     it("cleans proposed blocks with the user's sharing default and checks them against the stored list", async () => {
       vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'friends', shareDetails: true })
       const adding = { ...MOVE, changes: { addDetails: [NOTE] } }
@@ -815,7 +836,7 @@ describe('buildChatTools (habits model)', () => {
       expect(fresh).toEqual({ error: UNKNOWN_EVENT_REF })
     })
 
-    it('tells the model the ref it named and no version, while the card keeps the id', () => {
+    it('tells the model the ref it named and no confirm-only key, while the card keeps the id', () => {
       const { toModelOutput } = buildChatTools(
         'u1',
         'UTC',
@@ -829,6 +850,7 @@ describe('buildChatTools (habits model)', () => {
         operation: 'update',
         ...MOVE_VIEW,
         changes: MOVE.changes,
+        sharingAsked: true,
         version: 'v1',
       }
       const out = toModelOutput?.({ toolCallId: 'c1', input: MOVE, output: card })

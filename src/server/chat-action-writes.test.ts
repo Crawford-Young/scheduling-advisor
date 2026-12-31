@@ -31,8 +31,10 @@ vi.mock('@/server/chat-event-writes', () => ({
   deleteChatEvent: vi.fn(),
   countChatConfirm: vi.fn(),
 }))
+vi.mock('@/server/sharing-defaults', () => ({ getSharingDefaults: vi.fn() }))
 
 import { countChatConfirm, deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
+import { getSharingDefaults } from '@/server/sharing-defaults'
 import { reportError } from '@/lib/report-error'
 import { MAX_BULK_ACTIONS } from '@/lib/chat/action-refusals'
 import {
@@ -71,7 +73,13 @@ beforeEach(() => {
   mockLimit.mockResolvedValue([ROW])
   vi.mocked(updateChatEvent).mockResolvedValue({ data: { id: EVENT_ID } } as never)
   vi.mocked(deleteChatEvent).mockResolvedValue({ data: { success: true } })
+  settingNow(false)
 })
+
+/** The account's detail setting as it is stored when the card is confirmed. */
+function settingNow(shareDetails: boolean): void {
+  vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'friends', shareDetails })
+}
 
 describe('eventVersion', () => {
   it('is a sha-256 hex digest, the same for the same event', () => {
@@ -306,6 +314,64 @@ describe('confirmChatAction', () => {
       vi.mocked(deleteChatEvent).mockResolvedValueOnce({ error } as never)
       await expect(confirmChatAction('u1', remove)).resolves.toEqual({ refused })
     }
+  })
+})
+
+describe('added blocks follow the setting stored now', () => {
+  const HELD = { id: 'n1', kind: 'note', text: 'Bring an apron', shared: true }
+  const SENT = [
+    { ...NOTE, shared: true },
+    { ...NOTE, id: 'n3', shared: false },
+  ]
+  const row = { ...ROW, details: [HELD] }
+  const adding = {
+    entityId: EVENT_ID,
+    operation: 'update',
+    version: eventVersion(row),
+    changes: { addDetails: SENT },
+  }
+  const asked = { ...adding, sharingAsked: true }
+
+  beforeEach(() => {
+    mockLimit.mockResolvedValue([row])
+  })
+
+  it.each([
+    ['off', 'no mark', false, adding, false],
+    ['on', 'no mark', true, adding, true],
+    ['off', 'the mark', false, asked, true],
+    ['on', 'the mark', true, asked, true],
+  ])('with the setting %s and %s', async (_setting, _mark, setting, input, shared) => {
+    settingNow(setting)
+    // The event's own block and the one sent as not shared stay as they are.
+    const update = { id: EVENT_ID, details: [HELD, { ...SENT[0], shared }, SENT[1]] }
+    await expect(confirmChatAction('u1', input)).resolves.toEqual({ done: true })
+    expect(updateChatEvent).toHaveBeenLastCalledWith('u1', update, 'counted')
+    await expect(confirmChatActions('u1', [input])).resolves.toEqual({ results: [{ done: true }] })
+    expect(updateChatEvent).toHaveBeenLastCalledWith('u1', update, 'counted')
+  })
+
+  it("reads the caller's own setting, and only for a block sent shared without the mark", async () => {
+    await confirmChatAction('u1', adding)
+    expect(getSharingDefaults).toHaveBeenCalledExactlyOnceWith('u1')
+    await confirmChatAction('u1', asked)
+    await confirmChatAction('u1', { ...adding, changes: { addDetails: [SENT[1]] } })
+    await confirmChatAction('u1', { ...adding, changes: { title: 'Glazing' } })
+    expect(getSharingDefaults).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, 'true', null])('refuses the mark %s before any read', async (sharingAsked) => {
+    const input = { ...adding, sharingAsked }
+    await expect(confirmChatAction('u1', input)).resolves.toEqual({ refused: 'failed' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing when the setting cannot be read', async () => {
+    vi.mocked(getSharingDefaults).mockRejectedValue(new Error('connection reset'))
+    await expect(confirmChatActions('u1', [adding])).resolves.toEqual({
+      results: [{ refused: 'failed' }],
+    })
+    expect(updateChatEvent).not.toHaveBeenCalled()
   })
 })
 
