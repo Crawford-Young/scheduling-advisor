@@ -7,7 +7,8 @@ import { users } from '@/db/schema'
 
 /**
  * What the person reads for themselves: their username as their profile writes
- * it, or their email while they have none. Only read, never assigned here: a
+ * it with their email, which is what Google's account chooser goes by, or the
+ * email alone while they have no username. Only read, never assigned here: a
  * name generated on this page would be one they have not seen. `userId` is the
  * auth() user's, and the answer goes to that person alone. Null when they are gone.
  */
@@ -17,5 +18,5 @@ export async function ownAccountName(userId: string): Promise<string | null> {
     where: eq(users.id, userId),
   })
   if (!user) return null
-  return user.username === null ? user.email : `@${user.username}`
+  return user.username === null ? user.email : `@${user.username} (${user.email})`
 }

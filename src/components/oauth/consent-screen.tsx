@@ -108,16 +108,23 @@ export function ConsentScreen({
       <div className="flex flex-col gap-3">
         <h1
           id={`${baseId}-title`}
-          className="text-foreground text-2xl font-semibold tracking-tight"
+          className="text-foreground text-2xl font-semibold tracking-tight wrap-anywhere"
         >
-          {own === null ? `Connect ${clientName} to Cybond?` : own.heading}
+          {/* A name its app chose can read like our own words: quoted and isolated. */}
+          {own === null ? (
+            <>
+              Connect “<bdi>{clientName}</bdi>” to Cybond?
+            </>
+          ) : (
+            own.heading
+          )}
         </h1>
         <div className="flex flex-wrap items-center gap-x-4 text-sm">
           <p className="text-foreground min-w-0 wrap-anywhere">
             Signed in as <strong className="font-semibold">{signedInAs}</strong>
           </p>
           {/* A decision on its way is this person's: no change of account under it. */}
-          <div inert={deciding}>
+          <div inert={deciding} className={deciding ? 'opacity-50' : undefined}>
             <SignOutForm
               action={switchAccount}
               signInPath={switchAccountPath}

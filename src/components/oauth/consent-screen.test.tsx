@@ -77,9 +77,10 @@ class Boundary extends React.Component<React.PropsWithChildren, BoundaryState> {
 describe('ConsentScreen copy (§5)', () => {
   it('asks to connect the named app and names where it sends the person back', () => {
     renderScreen()
-    expect(
-      screen.getByRole('heading', { level: 1, name: 'Connect Claude to Cybond?' }),
-    ).toBeInTheDocument()
+    // The text, not the accessible name: happy-dom spaces out <bdi>. e2e reads the name.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Connect “Claude” to Cybond?',
+    )
     expect(
       screen.getByText(
         /Claude will be able to use your Cybond account while you're signed in to it there\./,
@@ -110,9 +111,17 @@ describe('ConsentScreen copy (§5)', () => {
   it('renders a hostile name as text, never as markup', () => {
     const { container } = renderScreen({ clientName: '<img src=x onerror=alert(1)>' })
     expect(container.querySelector('img')).toBeNull()
-    expect(
-      screen.getByRole('heading', { name: 'Connect <img src=x onerror=alert(1)> to Cybond?' }),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Connect “<img src=x onerror=alert(1)>” to Cybond?',
+    )
+  })
+
+  it('sets a name that imitates the account line apart, quoted and isolated', () => {
+    const clientName = 'X to Cybond? Signed in as @boss_1234'
+    renderScreen({ clientName })
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading.textContent).toBe(`Connect “${clientName}” to Cybond?`)
+    expect(heading.querySelector('bdi')?.textContent).toBe(clientName)
   })
 
   it('lists the three permissions with read ticked and locked', () => {
@@ -412,6 +421,15 @@ describe('ConsentScreen: whose account', () => {
     expect(switchButton().closest('[inert]')).toBeNull()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
     expect(screen.getByText(SWITCH_NAME).closest('[inert]')).not.toBeNull()
+  })
+
+  it.each(['Allow', 'Deny'])('looks unavailable while %s is on its way', async (button) => {
+    mockDecide.mockReturnValue(never)
+    renderScreen()
+    const wrapper = switchButton().closest('div')
+    expect(wrapper).not.toHaveClass('opacity-50')
+    await userEvent.setup().click(screen.getByRole('button', { name: button }))
+    expect(wrapper).toHaveClass('opacity-50')
   })
 })
 

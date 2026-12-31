@@ -111,9 +111,9 @@ describe('ConsentPage', () => {
 
   it('asks the bound user to connect the named client, in a main landmark', async () => {
     await renderPage()
-    expect(
-      screen.getByRole('heading', { level: 1, name: 'Connect Claude to Cybond?' }),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(
+      'Connect “Claude” to Cybond?',
+    )
     expect(screen.getByRole('main')).toContainElement(screen.getByRole('heading', { level: 1 }))
     expect(screen.getByText('claude.ai')).toBeInTheDocument()
     expect(mockFindClient).toHaveBeenCalledWith(CLIENT.id)

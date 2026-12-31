@@ -15,9 +15,9 @@ beforeEach(() => {
 })
 
 describe('ownAccountName', () => {
-  it('is the username, as the profile writes it', async () => {
+  it('is the username, as the profile writes it, with the email Google knows', async () => {
     findFirst.mockResolvedValue({ username: 'maya_4821', email: EMAIL })
-    expect(await ownAccountName('user-1')).toBe('@maya_4821')
+    expect(await ownAccountName('user-1')).toBe(`@maya_4821 (${EMAIL})`)
   })
 
   it('is the email of a person with no username yet', async () => {

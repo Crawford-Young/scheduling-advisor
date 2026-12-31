@@ -116,13 +116,16 @@ async function openConsent(
   await page.goto(authorizePath(client.clientId, challenge, state))
   await expect(page).toHaveURL(/\/oauth\/consent$/)
   await expect(
-    page.getByRole('heading', { name: `Connect ${client.clientName} to Cybond?` }),
+    page.getByRole('heading', { name: `Connect “${client.clientName}” to Cybond?` }),
   ).toBeVisible()
 }
 
 /** The consent page names this person's account: the username `seedOAuthUser` gave them. */
 async function expectAccountShown(page: Page, person: OAuthUser): Promise<void> {
-  await expect(page.getByText(`Signed in as @oauth_${person.id.slice(-8)}`)).toBeVisible()
+  const username = `oauth_${person.id.slice(-8).replace(/-/g, '0')}`
+  await expect(
+    page.getByText(`Signed in as @${username} (e2e-oauth-${person.id}@example.test)`),
+  ).toBeVisible()
 }
 
 /** Presses a consent button and returns the redirect the browser was sent to. */
@@ -348,7 +351,7 @@ test.describe('MCP OAuth connect', () => {
     await page.getByRole('link', { name: 'Continue', exact: true }).click()
     await expect(page).toHaveURL(/\/oauth\/consent$/)
     await expect(
-      page.getByRole('heading', { name: `Connect ${client.clientName} to Cybond?` }),
+      page.getByRole('heading', { name: `Connect “${client.clientName}” to Cybond?` }),
     ).toBeVisible()
     await expectAccountShown(page, second)
 
