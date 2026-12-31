@@ -772,6 +772,17 @@ const PATTERN_ROWS: readonly PatternRow[] = [
     durationMin: 30,
     parts: ['Every day', '11:00 AM', '30m', '+12 more'],
   },
+  // An earlier time on two days: the first time's length then names the other five.
+  {
+    title: 'Fit day suffix',
+    rule: {
+      freq: 'daily',
+      slots: [{ startMinutes: 600, durationMin: 45, weekdays: [0, 1, 3, 5, 6] }],
+    },
+    startMinutes: ELEVEN_AM,
+    durationMin: 30,
+    parts: ['Every day', '10:00 AM', '45m (Sun/Mon/Wed/Fri/Sat)', '+1 more'],
+  },
   {
     title: 'Fit far zone',
     rule: { freq: 'weekly', weekdays: [3] },
