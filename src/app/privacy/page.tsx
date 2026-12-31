@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 30, 2026'
+const EFFECTIVE_DATE = 'December 31, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -181,20 +181,21 @@ export default function PrivacyPage(): React.JSX.Element {
               reflection on your day, a request for a session plan, or your answer on a card where
               Cy suggests a change. The recent messages of a chat, yours and Cy&apos;s, are sent
               again with each new message in it. Some imported events and repeating series can stay
-              in Cybond after their link to Google is gone. Cybond then treats them as ones you
-              added yourself, so they can be sent like the rest. This can happen when you delete an
-              imported repeating series or end it early, when you disconnect and remove imported
-              events (a repeating series keeps its own record, which can be sent with each message),
-              or when a repeating event in Google ends, stops repeating, or is changed to a
-              different kind of repeat. The same goes for any copy or template you make from an
-              imported event. When Cy looks up your schedule, the events it reads also include their
-              end time, location and description. If you connect an app to your Cybond account
-              yourself, it can read, change, and delete your events, imported ones included, within
-              the permissions you give it; you can see and remove those apps under Connected apps in
-              Settings. Google user data is not sold or used for advertising. Apart from Anthropic,
-              apps you connect yourself, and the providers that host Cybond&apos;s servers and
-              database, your Google Calendar data is not sent to anyone else, except to comply with
-              the law or as part of a merger or acquisition with notice to you.
+              in Cybond after their link to Google is gone. Cybond still treats them as imported and
+              leaves them out in the same way. This can happen when you delete an imported repeating
+              series or end it early, when you disconnect and remove imported events (a repeating
+              series keeps its own record), or when a repeating event in Google ends, stops
+              repeating, or is changed to a different kind of repeat. Some whose link was gone
+              before December 31, 2026 count as ones you added yourself, and so does any copy or
+              template you make from an imported event, so they can be sent like the rest. When Cy
+              looks up your schedule, the events it reads also include their end time, location and
+              description. If you connect an app to your Cybond account yourself, it can read,
+              change, and delete your events, imported ones included, within the permissions you
+              give it; you can see and remove those apps under Connected apps in Settings. Google
+              user data is not sold or used for advertising. Apart from Anthropic, apps you connect
+              yourself, and the providers that host Cybond&apos;s servers and database, your Google
+              Calendar data is not sent to anyone else, except to comply with the law or as part of
+              a merger or acquisition with notice to you.
             </li>
             <li>
               <strong className="text-foreground">Gear.</strong> If you mark an activity imported
@@ -224,7 +225,10 @@ export default function PrivacyPage(): React.JSX.Element {
               dates), with Google&apos;s version tag and, for a repeating event, the dates Google
               moved or skipped and, for a session whose sharing you changed, the level you chose,
               which details you hid, the date it was for, and any nearby dates the choice covers, so
-              a later sync updates the copy instead of adding a second one.
+              a later sync updates the copy instead of adding a second one. Cybond keeps which
+              Google event, and which day of it, an imported event came from, for as long as the
+              event exists. It also keeps which days of an imported repeating series you deleted, so
+              that they stay deleted, until you press Restore or delete the series.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
@@ -246,11 +250,11 @@ export default function PrivacyPage(): React.JSX.Element {
               imported twice. If a repeating series stays after you disconnect, so do the sharing
               choices kept for its sessions. The identifiers of the events removed at disconnect are
               generally deleted with them, so those events can be imported again if you pick their
-              calendar again. Restore in Settings clears these identifiers, so events you deleted,
-              and first-sync matches, are imported again at the next sync of a calendar you still
-              pick. All of it is deleted with your account. You can delete your account in Settings,
-              under Delete account; what is kept after that is listed under Data deletion. Or email{' '}
-              <ContactLink />.
+              calendar again. Restore in Settings clears these identifiers and the days you deleted,
+              so events you deleted, and first-sync matches, are back by the next sync of a calendar
+              you still pick. All of it is deleted with your account. You can delete your account in
+              Settings, under Delete account; what is kept after that is listed under Data deletion.
+              Or email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
