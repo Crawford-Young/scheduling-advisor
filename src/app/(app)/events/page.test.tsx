@@ -213,7 +213,14 @@ function table(patch: Partial<EventTableData> = {}): EventTableData {
   return {
     upcoming: { entries: [{ kind: 'event', event: eventRowDb({ title: 'Dentist' }) }], count: 1 },
     recurring: {
-      entries: [{ kind: 'series', series: seriesRowDb({ title: 'Morning run' }), nextStart: null }],
+      entries: [
+        {
+          kind: 'series',
+          series: seriesRowDb({ title: 'Morning run' }),
+          nextStart: null,
+          nextAllDayEnd: null,
+        },
+      ],
       count: 1,
     },
     past: EMPTY_GROUP,
@@ -308,11 +315,13 @@ describe('EventsPage: imported from Google', () => {
               kind: 'series',
               series: seriesRowDb({ id: 'ser-g', title: 'Standup' }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
             {
               kind: 'series',
               series: seriesRowDb({ id: 'ser-own', title: 'Morning run' }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
           ],
           count: 2,
@@ -446,11 +455,13 @@ describe('EventsPage', () => {
               kind: 'series',
               series: seriesRowDb({ id: 'ser-1', title: 'Gym push' }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
             {
               kind: 'series',
               series: seriesRowDb({ id: 'ser-2', title: 'Gym pull' }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
           ],
           count: 2,
@@ -498,6 +509,7 @@ describe('EventsPage', () => {
               kind: 'series',
               series: seriesRowDb({ id: 'ser-old', title: 'Swim' }),
               nextStart: null,
+              nextAllDayEnd: null,
             },
             { kind: 'event', event: eventRowDb({ id: 'evt-old', title: 'Checkup' }) },
           ],

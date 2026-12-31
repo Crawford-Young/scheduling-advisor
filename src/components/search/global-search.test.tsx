@@ -25,6 +25,8 @@ const EVENT = {
   id: 'ev-1',
   title: 'Team dinner',
   startAt: new Date(2026, 6, 25, 19, 0),
+  endAt: new Date(2026, 6, 25, 20, 0),
+  allDay: false,
   location: 'Downtown',
 }
 const SEARCH_DATA = {
@@ -233,6 +235,32 @@ describe('GlobalSearch', () => {
       date: '2026-07-25',
     })
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
+  })
+
+  it('dates an all-day event made in another zone by its own day, and opens that day', async () => {
+    const zone = process.env['TZ']
+    process.env['TZ'] = 'America/Chicago'
+    try {
+      // January 5 in New York.
+      const allDay = {
+        ...EVENT,
+        startAt: new Date('2027-01-05T05:00:00Z'),
+        endAt: new Date('2027-01-06T04:59:00Z'),
+        allDay: true,
+      }
+      globalSearchMock.mockResolvedValue({
+        data: { events: [allDay], habits: [], reflections: [] },
+      })
+      render(<GlobalSearch username="crawford" />)
+      await openViaFocus()
+      await typeQuery('dinner')
+      expect(screen.getByText(/Jan 5/)).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Team dinner'))
+      expect(pushMock).toHaveBeenCalledWith('/calendar?date=2027-01-05')
+    } finally {
+      if (zone === undefined) delete process.env['TZ']
+      else process.env['TZ'] = zone
+    }
   })
 
   it('navigates to bare /calendar for an event without startAt', async () => {

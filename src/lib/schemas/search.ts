@@ -14,6 +14,8 @@ export interface EventSearchResult {
   readonly id: string
   readonly title: string
   readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
   readonly location: string | null
 }
 

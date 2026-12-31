@@ -2821,7 +2821,12 @@ describe('CalendarClient — selection toolbar', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     // No stored-fixed ids: the toolbar reads each selected event's own `locked`.
-    expect(Object.keys(toolbar.props!).sort()).toEqual(['confirmFixed', 'ctx', 'onChanged'])
+    expect(Object.keys(toolbar.props!).sort()).toEqual([
+      'confirmFixed',
+      'ctx',
+      'onChanged',
+      'ownDays',
+    ])
     expect(toolbar.props!.ctx).toEqual({ selectedEvents: [], marker: 'slot-ctx' })
     expect(typeof toolbar.props!.confirmFixed).toBe('function')
 

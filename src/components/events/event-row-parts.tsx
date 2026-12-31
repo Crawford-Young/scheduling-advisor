@@ -17,8 +17,10 @@ import {
 } from '@/components/habits/use-row-actions'
 import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
+import { startShownIn } from '@/lib/all-day-span'
 import { formatSeriesTiming } from '@/lib/pattern-label'
 import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
+import { ALL_DAY_LABEL } from '@/lib/session-plan-format'
 import { cn } from '@/lib/utils'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
 import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
@@ -66,6 +68,20 @@ export function formatDateTime(iso: string, use24h: boolean, timeZone: string): 
     hour12: !use24h,
     timeZone,
   })
+}
+
+interface RowEvent {
+  readonly startAt: string
+  readonly endAt: string | null
+  readonly allDay: boolean
+}
+
+/** An event's start as `formatDateTime` prints it, or its own first day: "Mar 5 · All day". */
+export function formatEventStart(event: RowEvent, use24h: boolean, timeZone: string): string {
+  if (!event.allDay) return formatDateTime(event.startAt, use24h, timeZone)
+  const endAt = event.endAt === null ? null : new Date(event.endAt)
+  const start = startShownIn(timeZone, { startAt: new Date(event.startAt), endAt, allDay: true })
+  return `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone })} · ${ALL_DAY_LABEL}`
 }
 
 function fitPercent(completed: number, target: number): number {
@@ -203,7 +219,10 @@ export function useOneOffEntry(
     id: event.id,
     tracked,
     toggleTracked,
-    when: event.startAt === null ? NO_TIME_SET : formatDateTime(event.startAt, use24h, timeZone),
+    when:
+      event.startAt === null
+        ? NO_TIME_SET
+        : formatEventStart({ ...event, startAt: event.startAt }, use24h, timeZone),
     isCompleted: event.status === 'completed',
     completeLabel,
     isPending,
@@ -215,13 +234,15 @@ export function useOneOffEntry(
   }
 }
 
-/** "Next <date>" for a series' next start in `timeZone`, or null when none is scheduled. */
+/** "Next <date>" for a series' next occurrence in `timeZone`, or null when none is scheduled. */
 export function nextStartLabel(
-  nextStartIso: string | null,
+  row: Pick<SeriesListRowData, 'nextStartIso' | 'nextAllDayEndIso'>,
   use24h: boolean,
   timeZone: string,
 ): string | null {
-  return nextStartIso === null ? null : `Next ${formatDateTime(nextStartIso, use24h, timeZone)}`
+  const { nextStartIso: startAt, nextAllDayEndIso: endAt } = row
+  if (startAt === null) return null
+  return `Next ${formatEventStart({ startAt, endAt, allDay: endAt !== null }, use24h, timeZone)}`
 }
 
 /** "12 upcoming · 34 past": the sessions a series' expanded list holds in each direction. */

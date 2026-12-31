@@ -21,6 +21,8 @@ import {
   type ReflectionSearchResult,
 } from '@/lib/schemas/search'
 import type { UserSearchResult } from '@/server/queries/profile'
+import { startShownIn } from '@/lib/all-day-span'
+import { browserTimeZone } from '@/lib/profile-hour-window'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { requestEventFocus } from '@/components/search/event-focus-request'
 
@@ -30,6 +32,11 @@ export const SEARCH_FAILED_MESSAGE = 'Could not search everything. Try again in 
 // The two parallel server lookups per query (globalSearch + searchUsersGlobal);
 // each decrements pendingCount by 1 in its .finally.
 const SEARCH_ACTION_COUNT = 2
+
+/** The moment a found event is dated by here; an all-day one keeps its own day. */
+function shownStart({ startAt, endAt, allDay }: EventSearchResult): Date | null {
+  return startAt === null ? null : startShownIn(browserTimeZone(), { startAt, endAt, allDay })
+}
 
 interface GlobalSearchProps {
   readonly username: string | null
@@ -198,10 +205,10 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
     React.startTransition(() => router.push(route))
   }
 
-  function openEvent({ title, startAt }: EventSearchResult): void {
-    if (!startAt) return navigate('/calendar')
-    const date = weekParamFromDate(startAt)
-    requestEventFocus({ title, start: startAt, date })
+  function openEvent(title: string, start: Date | null): void {
+    if (!start) return navigate('/calendar')
+    const date = weekParamFromDate(start)
+    requestEventFocus({ title, start, date })
     navigate(`/calendar?date=${date}`)
   }
 
@@ -272,24 +279,27 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                 ) : null}
                 {eventResults !== null && eventResults.length > 0 ? (
                   <CommandGroup heading="Events">
-                    {eventResults.map((event) => (
-                      <CommandItem
-                        key={event.id}
-                        value={`event:${event.id}`}
-                        onSelect={() => openEvent(event)}
-                      >
-                        <span>{event.title}</span>
-                        <span className="text-muted-foreground ml-auto text-xs">
-                          {event.startAt
-                            ? event.startAt.toLocaleDateString(undefined, {
-                                month: 'short',
-                                day: 'numeric',
-                              })
-                            : null}
-                          {event.location ? ` · ${event.location}` : null}
-                        </span>
-                      </CommandItem>
-                    ))}
+                    {eventResults.map((event) => {
+                      const start = shownStart(event)
+                      return (
+                        <CommandItem
+                          key={event.id}
+                          value={`event:${event.id}`}
+                          onSelect={() => openEvent(event.title, start)}
+                        >
+                          <span>{event.title}</span>
+                          <span className="text-muted-foreground ml-auto text-xs">
+                            {start
+                              ? start.toLocaleDateString(undefined, {
+                                  month: 'short',
+                                  day: 'numeric',
+                                })
+                              : null}
+                            {event.location ? ` · ${event.location}` : null}
+                          </span>
+                        </CommandItem>
+                      )
+                    })}
                   </CommandGroup>
                 ) : null}
                 {habitResults !== null && habitResults.length > 0 ? (

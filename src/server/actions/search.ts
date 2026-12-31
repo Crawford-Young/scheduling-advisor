@@ -41,6 +41,8 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
         id: events.id,
         title: events.title,
         startAt: events.startAt,
+        endAt: events.endAt,
+        allDay: events.allDay,
         location: events.location,
       })
       .from(events)

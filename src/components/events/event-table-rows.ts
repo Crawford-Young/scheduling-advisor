@@ -22,6 +22,8 @@ export interface SeriesListRowData {
   readonly series: SeriesActionsRow
   /** Earliest future occurrence (ISO), or null when none is scheduled. */
   readonly nextStartIso: string | null
+  /** That occurrence's end (ISO) when it is all-day, else null. */
+  readonly nextAllDayEndIso: string | null
   /** Sessions it holds now that are not over (or have no time), as its expanded list counts. */
   readonly upcomingCount: number
   /** The rest of its sessions, those of series merged into it included. */
@@ -201,6 +203,7 @@ export function toEventGroups(
       kind: 'series',
       series: toSeriesActionsRow(series, imported.seriesIds),
       nextStartIso: toIso(entry.nextStart),
+      nextAllDayEndIso: toIso(entry.nextAllDayEnd),
       upcomingCount: sessions.get(series.id)?.upcoming ?? 0,
       pastCount: sessions.get(series.id)?.past ?? 0,
       completedThisWeek: done.get(series.id)?.get(thisWeek) ?? 0,
