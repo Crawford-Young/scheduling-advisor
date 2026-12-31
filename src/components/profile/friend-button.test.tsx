@@ -489,7 +489,7 @@ describe('FriendButton keyboard and announcements', () => {
     vi.mocked(acceptFriendRequest).mockResolvedValue({ error: 'Request not found' })
     const user = userEvent.setup()
     const { rerender } = render(button('incoming'))
-    screen.getByRole('button', { name: 'Accept' }).focus()
+    screen.getByRole('button', { name: /^Accept/ }).focus()
 
     await user.keyboard('{Enter}')
     await screen.findByRole('alert')

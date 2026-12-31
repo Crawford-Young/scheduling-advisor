@@ -299,13 +299,13 @@ describe('request rows that leave', () => {
         <List requests={requests} isFiltered={false} />
       )
       const { rerender } = render(list(THREE))
-      screen.getAllByRole('button', { name: press })[1]!.focus()
+      screen.getAllByRole('button', { name: new RegExp(`^${press}`) })[1]!.focus()
 
       await user.keyboard('{Enter}')
       await screen.findByRole('alert')
       rerender(list([THREE[0]!, THREE[2]!]))
 
-      expect(screen.getAllByRole('button', { name: next })[1]).toHaveFocus()
+      expect(screen.getAllByRole('button', { name: new RegExp(`^${next}`) })[1]).toHaveFocus()
       expect(screen.getByRole('status')).toHaveTextContent('This changed since the page loaded.')
       expect(screen.getByRole('status')).not.toHaveTextContent('Bo')
     },
