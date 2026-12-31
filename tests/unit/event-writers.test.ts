@@ -157,7 +157,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/check-ins.ts updateStatus update events': [BY_IDS, SINGLE],
   'src/server/actions/check-ins.ts saveOnce update events': [SINGLE],
   'src/server/core/app-check-in.ts writeCheckIn update events': [SINGLE],
-  'src/server/actions/chat-mutations.ts createEvents insert events': [NEW_ROWS],
+  'src/server/core/create-events.ts createEventsFor insert events': [NEW_ROWS],
   'src/server/actions/event-bulk.ts editEvents saveSessionsFor events': [BY_IDS],
   'src/server/actions/event-bulk.ts deleteEvents delete events': [BY_IDS],
   'src/server/event-moves.ts moveEventRows update events': [BY_IDS],

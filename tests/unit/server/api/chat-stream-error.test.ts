@@ -240,12 +240,6 @@ vi.mock('@/lib/chat/gear-summary', () => ({ getGearSummary: vi.fn().mockResolved
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
-vi.mock('@/server/actions/events', () => ({
-  createEvent: vi.fn(),
-  updateEvent: vi.fn(),
-  deleteEvent: vi.fn(),
-}))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({

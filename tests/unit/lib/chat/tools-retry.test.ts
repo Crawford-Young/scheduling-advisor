@@ -8,7 +8,7 @@ import type { ChatTargetRow } from '@/server/chat-action-writes'
 
 vi.mock('@/db', () => ({ db: {} }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
-vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEventsFor: vi.fn() }))
 vi.mock('@/server/queries/cy-goals', () => ({
   getCyEntriesSince: vi.fn(),
   getCyGoals: vi.fn(),
@@ -18,8 +18,9 @@ vi.mock('@/server/queries/cy-templates', () => ({
   getCyTemplates: vi.fn(),
   applyCyTemplate: vi.fn(),
 }))
-vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
-vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/core/events', () => ({ createEventFor: vi.fn() }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: vi.fn(async () => 'ok') }))
+vi.mock('@/server/core/create-events', () => ({ createEventsFor: vi.fn() }))
 vi.mock('@/server/chat-event-writes', () => ({
   CHAT_FIXED_REFUSAL: 'That event is fixed; you can change it yourself.',
   CHAT_GOAL_DONE_REFUSAL: 'That event marks one of your goals as done.',
@@ -42,8 +43,8 @@ vi.mock('@/server/chat-action-writes', async (importOriginal) => ({
   readChatTargets: vi.fn(),
 }))
 
-import { createEvent } from '@/server/actions/events'
-import { createEvents } from '@/server/actions/chat-mutations'
+import { createEventFor } from '@/server/core/events'
+import { createEventsFor } from '@/server/core/create-events'
 import { readChatTarget, readChatTargets } from '@/server/chat-action-writes'
 import { deleteChatEvent, updateChatEvent } from '@/server/chat-event-writes'
 import { getCyEntriesSince, getCyMeasure } from '@/server/queries/cy-goals'
@@ -133,8 +134,8 @@ beforeEach(() => {
 
 describe('direct writes on a Retry', () => {
   const cases = [
-    ['createEvent', { title: 'Swim' }, createEvent],
-    ['createEvents', { events: [{ title: 'Swim' }] }, createEvents],
+    ['createEvent', { title: 'Swim' }, createEventFor],
+    ['createEvents', { events: [{ title: 'Swim' }] }, createEventsFor],
     ['updateEvent', { ...NAMED_RUN, id: RUN_REF, title: 'Swim' }, updateChatEvent],
     ['deleteEvent', { ...NAMED_RUN, id: RUN_REF }, deleteChatEvent],
   ] as const
@@ -728,7 +729,7 @@ describe('proposeMeasureEntry on a Retry', () => {
       await onRetry('proposeMeasureEntry', INPUT),
     )
 
-    expect(getCyEntriesSince).toHaveBeenCalledWith(SINCE)
+    expect(getCyEntriesSince).toHaveBeenCalledWith('u1', SINCE)
     expect(text).toContain('Reading')
   })
 

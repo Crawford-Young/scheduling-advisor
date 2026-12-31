@@ -3,17 +3,17 @@ import type { EntryUnit } from '@/lib/schemas/goals'
 import { formatMeasureValue, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import type { ProposalMeasure } from '@/lib/chat/measure-proposal'
 import {
-  getEntriesLoggedSince,
-  getGoals,
-  getMeasureList,
-  getUnitPrefs,
+  getEntriesLoggedSinceFor,
+  getGoalsFor,
+  getMeasureListFor,
+  getUnitPrefsFor,
   type OwnerMeasure,
 } from '@/server/queries/goals'
 
 // Cy's one read of goal data (cybond-specs#39 slice 4). A plain module, never
-// a server-action file and never client-reachable. It takes no user id: `getGoals`
-// and `getMeasureList` bind the session user, so this can only ever read the
-// caller's own active goals and measures. Every shape below is built field by field, never a row or view
+// a server-action file and never client-reachable. Its user id is the one
+// the chat turn's caller authenticated, never a tool's input, and every read is
+// bound to it, so this can only ever read the caller's own active goals and measures. Every shape below is built field by field, never a row or view
 // spread: no user id, goal or entry id, entry note, linked habit or raw entry
 // list reaches the model. Titles, labels and measure names are the person's
 // own text; the chat prompt treats tool results as data, not instructions.
@@ -101,10 +101,9 @@ function toCyMeasure(measure: OwnerMeasure, prefs: UnitPrefs): CyMeasure {
   }
 }
 
-/** The caller's own active goals for Cy, with the measures they read; null when signed out. */
-export async function getCyGoals(): Promise<CyGoals | null> {
-  const data = await getGoals()
-  if (data === null) return null
+/** The caller's own active goals for Cy, with the measures they read. */
+export async function getCyGoals(userId: string, timeZone: string): Promise<CyGoals> {
+  const data = await getGoalsFor(userId, timeZone)
   const goals = data.goals
     .slice(0, MAX_CY_GOALS)
     .map((goal) => toCyGoal(buildGoalView(goal, data.measures, data.today, data.prefs)))
@@ -118,11 +117,14 @@ export async function getCyGoals(): Promise<CyGoals | null> {
 
 /**
  * One of the caller's own measures by id, for `proposeMeasureEntry`; null when
- * the id is not theirs (unknown, another user's, or no session). The id is
- * matched against the session-bound list, never used in a query of its own.
+ * the id is not theirs (unknown or another user's). The id is
+ * matched against the caller's own list, never used in a query of its own.
  */
-export async function getCyMeasure(measureId: string): Promise<ProposalMeasure | null> {
-  const own = (await getMeasureList()).find((measure) => measure.id === measureId)
+export async function getCyMeasure(
+  userId: string,
+  measureId: string,
+): Promise<ProposalMeasure | null> {
+  const own = (await getMeasureListFor(userId)).find((measure) => measure.id === measureId)
   if (own === undefined) return null
   return { id: own.id, name: own.name, dimension: own.dimension, freeUnit: own.freeUnit }
 }
@@ -139,10 +141,13 @@ export interface CyLoggedEntry {
 }
 
 /** The caller's entries logged at `since` or later. The units are read only when there is one. */
-export async function getCyEntriesSince(since: Date): Promise<readonly CyLoggedEntry[]> {
-  const entries = await getEntriesLoggedSince(since)
+export async function getCyEntriesSince(
+  userId: string,
+  since: Date,
+): Promise<readonly CyLoggedEntry[]> {
+  const entries = await getEntriesLoggedSinceFor(userId, since)
   if (entries.length === 0) return []
-  const prefs = await getUnitPrefs()
+  const prefs = await getUnitPrefsFor(userId)
   return entries.map(({ measureId, measureName, dimension, freeUnit, value, localDate }) => ({
     measureId,
     measureName,

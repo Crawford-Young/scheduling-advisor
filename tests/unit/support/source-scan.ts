@@ -22,6 +22,10 @@ export const WILDCARD = '*'
 export const MUST_BE_SCANNED = [
   'src/app/(app)/u/[username]/page.tsx',
   'src/app/api/chat/route.ts',
+  'src/server/chat-turn.ts',
+  'src/server/chat-turn-answer.ts',
+  'src/server/chat-turn-inputs.ts',
+  'src/server/chat-turn-run.ts',
   'src/lib/chat/context-builder.ts',
   'src/lib/chat/system-prompt.ts',
   'src/lib/chat/tools.ts',

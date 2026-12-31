@@ -197,7 +197,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['details'],
     why: 'no sharing: the numbers of a plan, each block kept as shared as it was',
   },
-  'src/server/actions/chat-mutations.ts createEvents': {
+  'src/server/core/create-events.ts createEventsFor': {
     writes: ['...sharing', 'details', 'startAt'],
     why: 'new events of no series',
   },
