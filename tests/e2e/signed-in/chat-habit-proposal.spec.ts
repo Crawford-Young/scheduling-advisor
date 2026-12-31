@@ -469,7 +469,9 @@ test.describe('Cy proposes a habit', () => {
     })
 
     await confirmButton(page).press('Enter')
-    await expect(focused(page)).toHaveText("Couldn't create the habit. Try again.")
+    await expect(focused(page)).toHaveText(
+      'Could not confirm that it went through. Check your connection, then check what was saved before you try again.',
+    )
     expect(lost).toBe(1)
     expect(await habitsOfUser(owner.id)).toHaveLength(1)
 

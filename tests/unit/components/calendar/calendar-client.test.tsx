@@ -324,6 +324,20 @@ describe('CalendarClient (unit tree)', () => {
     expect(screen.queryByRole('combobox', { name: 'Repeat' })).not.toBeInTheDocument()
   })
 
+  it("offers a new habit inside the person's waking hours", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 0, 6, 20, 22)) // a Tuesday evening; up 9 to 17
+    renderClient()
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'New habit' })
+    expect(within(dialog).getByRole('button', { name: 'Wednesday' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+  })
+
   it('opens a real EventFormDialog on New habit with tracking on and creates a tracked series', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local

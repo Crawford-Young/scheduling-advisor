@@ -9,7 +9,7 @@ import { actionErrorText } from '@/lib/goals/builder'
 import { Button } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
 import { addDoneEvent } from './goal-follow-ups'
-import { noticeActionError } from '@/lib/action-error-notice'
+import { noticeActionError, UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 
 // A milestone's done event on its goal page (cybond-specs#39 slice 3): the
 // event whose completion achieves the goal. Every write is an existing server
@@ -110,6 +110,7 @@ export function DoneEvent({
       }
       const outcome = await addDoneEvent(goalId, { title: eventTitle, date: targetDate })
       setUnlinked(outcome.unlinkedId)
+      if (outcome.unconfirmed !== null) return UNCONFIRMED_NOTICE
       return outcome.missed === null ? null : `Could not add ${outcome.missed}. Try again.`
     })
   }

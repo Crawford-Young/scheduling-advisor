@@ -12,8 +12,12 @@ const setDoneEventMock = vi.hoisted(() => vi.fn())
 const createEventMock = vi.hoisted(() => vi.fn())
 const createSeriesMock = vi.hoisted(() => vi.fn())
 const linkSeriesMock = vi.hoisted(() => vi.fn())
+import { UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
+import { UnrecognizedActionError } from 'next/dist/client/components/unrecognized-action-error'
+
 const toastErrorMock = vi.hoisted(() => vi.fn())
 
+vi.mock('@/lib/client-error', () => ({ reportBoundaryError: vi.fn(), sendClientError: vi.fn() }))
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ push: pushMock }),
@@ -612,15 +616,34 @@ describe('GoalBuilder: when something after the save fails', () => {
     expect(message).toContain('the habit “Long run” (created, but not linked to this goal)')
   })
 
-  it('treats a request that never answered like a refusal', async () => {
+  it('says what got no answer may be saved, not that it was not added', async () => {
     createEventMock.mockRejectedValue(new Error('offline'))
     createSeriesMock.mockRejectedValue(new Error('offline'))
     await saveMarathon()
     expect(createGoalMock).toHaveBeenCalledOnce()
     const message = toastErrorMock.mock.lastCall?.[0] as string
-    expect(message).toContain('the event “Marathon”')
-    expect(message).toContain('the habit “Run”')
-    expect(message).not.toContain('created, but not linked')
+    expect(message).toBe(
+      `Your goal is saved. ${UNCONFIRMED_NOTICE} Not confirmed: the event “Marathon”; the habit “Run”; the habit “Long run”.`,
+    )
+    expect(toastErrorMock.mock.calls.flat().join(' ')).not.toContain('not added')
+  })
+
+  it('lists a refusal and an unanswered request apart', async () => {
+    createEventMock.mockResolvedValue({ error: 'Too many requests' })
+    createSeriesMock.mockRejectedValue(new Error('offline'))
+    await saveMarathon()
+    const messages = toastErrorMock.mock.calls.map(([text]) => text as string)
+    expect(messages).toContain(
+      'Your goal is saved, but these were not added: the event “Marathon”.',
+    )
+    expect(messages.at(-1)).toContain('Not confirmed: the habit “Run”; the habit “Long run”.')
+  })
+
+  it('lists a request turned away by an older build as not added', async () => {
+    createSeriesMock.mockRejectedValue(new UnrecognizedActionError('Server Action not found'))
+    await saveMarathon()
+    const message = toastErrorMock.mock.lastCall?.[0] as string
+    expect(message).toContain('not added: the habit “Run”; the habit “Long run”')
   })
 })
 

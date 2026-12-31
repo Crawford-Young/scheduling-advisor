@@ -530,6 +530,13 @@ describe('EventsPage', () => {
     expect(groupText('past')).toEqual(['series: Swim (for ) (undo closed)', 'event: Checkup'])
   })
 
+  it('hands the New habit button the waking hours of each day', async () => {
+    await renderPage()
+
+    const props = screen.getByRole('button', { name: 'New habit' }).getAttribute('data-props')
+    expect(JSON.parse(props!).dayWindows).toEqual(Array(7).fill({ wake: 7, sleep: 23 }))
+  })
+
   it('threads the calendar prefs to the list and the New habit button', async () => {
     getCalendarPrefsMock.mockResolvedValue({
       use24h: true,
@@ -547,6 +554,7 @@ describe('EventsPage', () => {
       use24h: true,
       defaultVisibility: 'friends',
       shareDetailsByDefault: true,
+      dayWindows: expect.any(Array),
     })
   })
 

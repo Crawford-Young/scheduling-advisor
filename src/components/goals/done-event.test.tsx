@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { UNCONFIRMED_NOTICE } from '@/lib/action-error-notice'
 import { DoneEvent, type DoneEventProps } from './done-event'
 
 const refreshMock = vi.hoisted(() => vi.fn())
@@ -12,6 +13,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<typeof import('next/navigation')>()),
   useRouter: () => ({ refresh: refreshMock }),
 }))
+vi.mock('@/lib/client-error', () => ({ reportBoundaryError: vi.fn(), sendClientError: vi.fn() }))
 vi.mock('@/server/actions/goals', () => ({
   setGoalDoneEvent: (input: unknown) => setDoneEventMock(input),
 }))
@@ -142,6 +144,18 @@ describe('DoneEvent', () => {
       await section().findByText('Could not add the event “Run a marathon”. Try again.'),
     ).toBeInTheDocument()
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('says the event may be saved when the create gets no answer', async () => {
+    const user = userEvent.setup()
+    createEventMock.mockRejectedValueOnce(new Error('network down'))
+    render(<DoneEvent {...PROPS} />)
+    await user.click(
+      section().getByRole('button', { name: 'Add “Run a marathon” on Apr 11, 2027' }),
+    )
+    await waitFor(() => expect(section().getByRole('alert')).toHaveTextContent(UNCONFIRMED_NOTICE))
+    expect(screen.queryByText(/Could not add/)).not.toBeInTheDocument()
+    expect(setDoneEventMock).not.toHaveBeenCalled()
   })
 
   it('links the event it already created on "Try again", rather than creating a second', async () => {

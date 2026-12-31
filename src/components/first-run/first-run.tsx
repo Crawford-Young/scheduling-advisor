@@ -29,6 +29,7 @@ import {
   USERNAME_ERROR_FALLBACK,
 } from '@/lib/username-errors'
 import { useBackGuardSweep } from '@/lib/use-back-closes'
+import type { DayWindow } from '@/lib/calendar-windows'
 import { PROFILE_NAME_MAX } from '@/lib/schemas/profile'
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
@@ -47,6 +48,8 @@ const FINISH_ERROR = "Couldn't finish setup. Try again."
 const HEADING_ID = 'first-run-step-heading'
 const ERROR_ID = 'first-run-error'
 const USERNAME_HELP_ID = 'first-run-username-help'
+const DAYS_PER_WEEK = 7
+const MINUTES_PER_HOUR = 60
 
 type ErrorField = 'username' | 'name' | 'hours'
 
@@ -333,6 +336,10 @@ export function FirstRun({
 
         {step === 2 && (
           <FirstRunStartStep
+            dayWindows={Array<DayWindow>(DAYS_PER_WEEK).fill({
+              wake: timeStringToMinutes(wake) / MINUTES_PER_HOUR,
+              sleep: windDownMinutes(sleep) / MINUTES_PER_HOUR,
+            })}
             finish={finish}
             calendarConnected={calendarConnected}
             use24h={use24h}
