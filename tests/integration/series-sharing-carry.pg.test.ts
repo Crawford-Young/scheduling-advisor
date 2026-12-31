@@ -99,6 +99,7 @@ async function seed({ details = [], dayVariants = [], rowDetails = {} }: Stored)
       endAt: new Date(sessionStart(year, weekday).getTime() + HOUR_MS),
       status: name === 'past Monday, done' ? ('completed' as const) : ('pending' as const),
       details: rowDetails[name] ?? details,
+      sharingByHand: false,
       updatedAt: OLD_STAMP,
     })),
   )
@@ -198,7 +199,7 @@ describe('a block switched off reaches the rows that weekday’s sessions are ma
       dayVariants: [{ weekday: MONDAY, details: [] }],
     })
 
-    await save(id, { details: [note('n1', true)] })
+    await save(id, { details: [note('n1', true)], upcomingSharing: 'share' })
 
     expect(await blocksOf(id)).toMatchObject({
       'next Sunday': ['n1 shared', 'written'],

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as SeriesKeep from '@/server/core/series-keep'
 
 // "Every <Weekday>" (cybond-specs#46): one occurrence's edit applied to its
 // weekday alone, written as that weekday's variant. The core runs over a real
@@ -24,6 +25,12 @@ const proxy = vi.hoisted(() => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 // Plans edited by hand are edited-plans.test.ts's and the real-Postgres tests'.
+// Whether a rebuild replaces sessions that share less, or were set by hand, is asked
+// in real Postgres (tests/integration/session-sharing-by-hand.pg.test.ts): none here.
+vi.mock('@/server/core/series-keep', async (original) => ({
+  ...(await original<typeof SeriesKeep>()),
+  anySession: async () => false,
+}))
 vi.mock('@/server/core/edited-plans', () => ({
   reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),

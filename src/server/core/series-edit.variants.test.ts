@@ -76,6 +76,7 @@ vi.mock('drizzle-orm', () => ({
     strings: [...strings],
     values,
   })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
 }))
 
 import { events, eventSeries } from '@/db/schema'

@@ -1,4 +1,5 @@
 import type * as SharingChoices from '@/server/core/sharing-choices'
+import type * as SeriesKeep from '@/server/core/series-keep'
 import type * as ChoiceRows from '@/server/sharing-choice-rows'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
@@ -45,6 +46,12 @@ const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(que
 
 // Edited plans are read and carried in real Postgres
 // (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+// Whether a rebuild replaces sessions that share less, or were set by hand, is asked
+// in real Postgres (tests/integration/session-sharing-by-hand.pg.test.ts): none here.
+vi.mock('@/server/core/series-keep', async (original) => ({
+  ...(await original<typeof SeriesKeep>()),
+  anySession: async () => false,
+}))
 vi.mock('@/server/core/edited-plans', () => ({
   reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
@@ -137,6 +144,7 @@ vi.mock('drizzle-orm', () => ({
     }),
     { raw: (text: string) => ({ op: 'raw', text }) },
   ),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
 }))
 
 vi.mock('@/server/core/series-merge-sharing', () => ({

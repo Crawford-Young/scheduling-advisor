@@ -44,6 +44,7 @@ vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.f
 vi.mock('@/server/core/series-merge-sharing', () => ({
   sharingSetMark: vi.fn((userId: string, seriesId: string) => ({ op: 'mark', userId, seriesId })),
   addedSharingSet: vi.fn(() => ({ op: 'addedMark' })),
+  heldTo: vi.fn((sent: Record<string, unknown>) => sent),
   writtenHere: vi.fn(() => ({ op: 'writtenHere' })),
   addedToSeries: vi.fn(() => ({ op: 'addedToSeries' })),
 }))
@@ -112,7 +113,7 @@ vi.mock('@/server/core/title-sharing', async (importOriginal) => ({
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
-  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  or: vi.fn((...args: unknown[]) => (args.length === 0 ? undefined : { op: 'or', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
@@ -1194,15 +1195,25 @@ describe('updateSeriesOccurrences — fields', () => {
         text: expect.stringContaining('jsonb_path_query_first(?'),
         values: expect.arrayContaining([column, sentList]),
       })
-    // The level is worked out row by row: one set stricter by hand keeps its own.
+    // Every part is worked out row by row: one set by hand keeps its own.
+    const unlessByHand = (sent: unknown): unknown => ({
+      op: 'sql',
+      text: 'case when ? then ? else ? end',
+      values: [expect.anything(), expect.anything(), sent],
+    })
+    const asBoolean = (value: boolean): unknown =>
+      unlessByHand({ op: 'sql', text: '?::boolean', values: [value] })
+    const list = {
+      op: 'sql',
+      text: 'CASE WHEN ? THEN ? ELSE ? END',
+      values: [expect.anything(), sentList, aroundOwnPlan('events.details')],
+    }
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
       ...fields,
-      visibility: expect.objectContaining({ op: 'sql' }),
-      details: {
-        op: 'sql',
-        text: 'CASE WHEN ? THEN ? ELSE ? END',
-        values: [expect.anything(), sentList, aroundOwnPlan('events.details')],
-      },
+      visibility: unlessByHand(expect.objectContaining({ op: 'sql', text: '?::text' })),
+      locationVisible: asBoolean(true),
+      descriptionVisible: asBoolean(false),
+      details: unlessByHand({ op: 'sql', text: '?', values: [list] }),
       updatedAt: NOW,
     })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)

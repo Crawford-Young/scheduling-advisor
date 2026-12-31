@@ -102,6 +102,8 @@ export interface PlannedSession {
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly DetailBlock[]
+  /** Whether the person set its sharing (`events.sharing_by_hand`). */
+  readonly sharingByHand?: boolean | null
 }
 
 /** One session a choice holds, and every way it does. */
@@ -792,7 +794,7 @@ function within(level: SharingLevel, parts: ChosenParts): SharingLevel {
   }
 }
 
-/** A row, sharing no part the choice made stricter. */
+/** A row, sharing no part the choice made stricter, and marked as set by hand. */
 function heldTo<T extends PlannedSession>(row: T, parts: ChosenParts): T {
   const { visibility, locationVisible, descriptionVisible } = within(levelOf(row), parts)
   return {
@@ -803,6 +805,7 @@ function heldTo<T extends PlannedSession>(row: T, parts: ChosenParts): T {
     details: (row.details ?? []).map((block) =>
       block.shared && parts.hiddenBlockIds.includes(block.id) ? { ...block, shared: false } : block,
     ),
+    sharingByHand: true,
   }
 }
 

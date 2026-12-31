@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as SeriesKeep from '@/server/core/series-keep'
 
 // The series deletes, as the SQL that would reach Postgres (#291). A rule
 // change and a "delete future" each remove many rows in one statement, so each
@@ -23,6 +24,12 @@ const proxy = vi.hoisted(() => ({
 
 // Edited plans are read and carried in real Postgres
 // (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+// Whether a rebuild replaces sessions that share less, or were set by hand, is asked
+// in real Postgres (tests/integration/session-sharing-by-hand.pg.test.ts): none here.
+vi.mock('@/server/core/series-keep', async (original) => ({
+  ...(await original<typeof SeriesKeep>()),
+  anySession: async () => false,
+}))
 vi.mock('@/server/core/edited-plans', () => ({
   reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
@@ -95,6 +102,9 @@ const UPCOMING_PENDING = [
 const UPCOMING_PENDING_PARAMS = [SERIES, USER, 'pending', NOW.toISOString()]
 /** The stand-in for the import's "no link points at this event" condition (mocked above). */
 const NOT_LINKED = 'not linked'
+/** Nobody set the row's own sharing. */
+const NOT_BY_HAND =
+  'not coalesce("events"."sharing_by_hand", "events"."updated_at" is distinct from "events"."created_at")'
 /** No check-in names the row (#771): the real condition, as src/server/check-in-kept.ts builds it. */
 const NO_CHECK_IN =
   'not exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")'
@@ -1117,7 +1127,7 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
       'set "visibility" = case when "events"."visibility" = ? then ? else "events"."visibility" end, "location_visible" = ?, "details" = case when',
     )
     expect(opened!.sql).toContain(
-      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" <> 'private' or ${NOT_LINKED}) and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
+      `where (${UPCOMING_PENDING} and "events"."fixed" = ? and ("events"."visibility" <> 'private' or ${NOT_LINKED}) and ${NOT_BY_HAND} and ("events"."visibility" = ? or "events"."location_visible" = ? or ${stillOff}))`,
     )
     expect(opened!.params.slice(0, 5)).toEqual(['busy', 'friends', true, has, SHARED_N1])
     expect(opened!.params.slice(-5)).toEqual([false, 'busy', false, has, SHARED_N1])

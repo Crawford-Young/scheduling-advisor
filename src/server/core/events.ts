@@ -13,6 +13,7 @@ import { mergeDetails } from '@/lib/details-merge'
 import { DETAILS_FULL, NOT_FOUND, PLAN_CHANGED } from '@/lib/refusals'
 import {
   parseStoredDetails,
+  storedBlockShares,
   type DetailBlock,
   findExerciseBlock,
 } from '@/lib/schemas/detail-blocks'
@@ -30,6 +31,7 @@ import {
   keptBlockIds,
   withStoredShared,
 } from '@/server/core/shared-blocks'
+import { changesBlockShares } from '@/server/core/sharing-by-hand'
 import { saveSessionsFor } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 
@@ -368,12 +370,14 @@ export async function updateEventFor(
   // record as its own when this write changes it. A form's list
   // keeps the Shared of the blocks it did not change, read from the row as it is
   // written, so one unshared since `current` was read stays so.
+  let blocksChanged = false
   if (details !== undefined) {
     const marked =
       current.seriesId === null
         ? dropMarks(details)
         : markedSession(details, parseStoredDetails(current.details, 'event'), options.editedFrom)
     const kept = keptBlockIds(marked, fields.detailsSharedChanged)
+    blocksChanged = changesBlockShares(marked, storedBlockShares(current.details), kept)
     updateValues.details =
       kept.length === 0 ? marked : withStoredShared(blocksSql(marked), events.details, kept)
   }
@@ -402,6 +406,7 @@ export async function updateEventFor(
         ? and(updatableEvent(userId, id, options), detailsStill(events.details, current.details))
         : updatableEvent(userId, id, options),
       sent: current.seriesId === null ? null : fields,
+      blocksChanged,
     },
     now,
   )

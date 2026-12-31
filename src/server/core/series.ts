@@ -106,6 +106,7 @@ import {
   isStricter,
   keepHandCuts,
   LOOSEST_FIRST,
+  noLooserThan,
   sharingCut,
   showsDetails,
   type SharedParts,
@@ -128,6 +129,7 @@ import {
   withoutSteppedVariants,
   variantsSql,
 } from '@/server/core/shared-blocks'
+import { notSetByHand, setByHand } from '@/server/core/sharing-by-hand'
 import { openedSharing, withChoices, type ChoiceWrites } from '@/server/core/sharing-choices'
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration, type GenerationOptions } from '@/server/generation'
@@ -153,7 +155,13 @@ import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { carryEditedPlans, reachingOwnPlans } from '@/server/core/edited-plans'
 import { keepRemindedRows, rewrittenRow } from '@/server/reminder-rows'
 import { addedAtDelete, deleteWithAdded } from '@/server/core/series-added-delete'
-import { keepUpcomingSharing, reachingMoved } from '@/server/core/series-keep'
+import {
+  anySession,
+  keepUpcomingSharing,
+  reachingMoved,
+  sessionsHandedOn,
+  type KeepRequest,
+} from '@/server/core/series-keep'
 import {
   addedSharingSet,
   sharingSetMark,
@@ -423,13 +431,14 @@ const openable = (): SQL => allOf(or(sql`${events.visibility} <> 'private'`, not
 
 /**
  * The rows of `upcoming` an opening reaches, as `openingCarry` opens them and
- * `countOpenedSessionsFor` (src/server/core/series-opened-count.ts) counts them.
+ * `countOpenedSessionsFor` (src/server/core/series-opened-count.ts) counts them:
+ * never one set by hand (`notSetByHand`).
  */
 function openingRows(upcoming: SQL, from: SeriesOpening['from'], clock: ZoneClock): OpeningRows {
   const atOldLevel = from.visibility === null ? null : eq(events.visibility, from.visibility)
   const unshared = unsharedRows(from, clock, (id) => blockUnshared(events.details, id))
   const toOpen = or(...(atOldLevel === null ? [] : [atOldLevel]), ...unshared.all)
-  const rows = allOf(upcoming, eq(events.fixed, false), openable(), toOpen)
+  const rows = allOf(upcoming, eq(events.fixed, false), openable(), notSetByHand(), toOpen)
   return { atOldLevel, unshared, rows }
 }
 
@@ -442,7 +451,7 @@ const levelIn = (levels: readonly Visibility[]): SQL => inArray(events.visibilit
 /**
  * The rows a rule change makes again and opens on the way: from any level
  * between the series' own and the new one, and with the series' list of blocks,
- * so a row that has no such block takes it shared.
+ * so a row that has no such block takes it shared. None set by hand opens.
  */
 function openedAgain(
   read: SeriesRow,
@@ -456,7 +465,11 @@ function openedAgain(
   const atOldLevel = from.visibility === null ? null : levelIn(between)
   const unshared = unsharedRows(from, clock, (id) => not(blockShared(events.details, id)))
   const toOpen = or(...(atOldLevel === null ? [] : [atOldLevel]), ...unshared.all)
-  return { atOldLevel, unshared, rows: allOf(...unlockedIn(read), noCheckIn(), toOpen) }
+  return {
+    atOldLevel,
+    unshared,
+    rows: allOf(...unlockedIn(read), noCheckIn(), notSetByHand(), toOpen),
+  }
 }
 
 /**
@@ -1630,7 +1643,12 @@ interface StandingRow extends Omit<Sharing, 'details'> {
   readonly details: unknown
   /** Whether a Google link names it. */
   readonly linked: boolean
+  /** Whether the person set its sharing (`setByHand`). */
+  readonly byHand: boolean
 }
+
+/** What a stored row shares, and what else decides what it hands on (`handedOn`). */
+type HandingRow = SharedParts & Pick<StandingRow, 'linked' | 'byHand'>
 
 /** What a planned row shares, as `sharingAsRead` compares a row that moved onto its day with it. */
 interface PlannedSharing {
@@ -1694,26 +1712,25 @@ function localDayOf(zone: string | null, startAt: Date) {
 }
 
 /**
- * `kept`, held to what a person made stricter by hand on a stored row than its
- * series was `before`. A private row a Google link names hands its level on
- * whatever the series was.
+ * `planned`, held to what a person made stricter by hand on a stored row than its
+ * series was `before`, and where they set its sharing (`setByHand`), to all of
+ * it. A private row a Google link names hands its level on whatever the series
+ * was.
  */
-function handedOn(
-  old: SharedParts & Pick<StandingRow, 'linked'>,
-  before: Sharing,
-  kept: Sharing,
-): Sharing {
-  const held = keepHandCuts(old, before, kept)
-  return old.linked && old.visibility === 'private' ? { ...held, visibility: old.visibility } : held
+function handedOn(old: HandingRow, before: Sharing, planned: Sharing): Sharing {
+  const cut = keepHandCuts(old, before, planned)
+  const kept =
+    old.linked && old.visibility === 'private' ? { ...cut, visibility: old.visibility } : cut
+  return old.byHand ? noLooserThan(kept, old) : kept
 }
 
 /** `old` as it counts without a sharing choice (`counted`). */
 function countedAs(
-  old: SharedParts & Pick<StandingRow, 'linked'>,
+  old: HandingRow,
   { sharedBlockIds, ...level }: SharingLevel = levelOf(old),
-): SharedParts & Pick<StandingRow, 'linked'> {
+): HandingRow {
   const details = old.details.map(({ id }) => ({ id, shared: sharedBlockIds.includes(id) }))
-  return { linked: old.linked, ...level, details }
+  return { linked: old.linked, byHand: old.byHand, ...level, details }
 }
 
 /** The series merged into `series`, and those merged into them: a merge leaves their past to them. */
@@ -1775,6 +1792,7 @@ async function withHandCuts(
       seriesSlot: events.seriesSlot,
       linked: sql<boolean>`${linked()}`,
       seriesId: events.seriesId,
+      byHand: setByHand(),
     })
     .from(events)
     .where(
@@ -1819,6 +1837,7 @@ async function withHandCuts(
       locationVisible,
       descriptionVisible,
       details: dropMarks(details),
+      sharingByHand: heeded.some(({ row: old }) => old.byHand),
     }
     if (counted.size > 0) {
       const base = cuts.reduce(
@@ -1831,6 +1850,66 @@ async function withHandCuts(
   })
   const stood = Object.fromEntries(standing.map(({ row, at }) => [row.id, at]))
   return { rows, bases, read: [...read], stood, days }
+}
+
+/** The planned rows once more, with what sessions of other days hand on to them. */
+interface HandedRows {
+  readonly rows: readonly EventInsert[]
+  readonly bases: ReadonlyMap<EventInsert, SharingLevel>
+  /** Fails the save's batch once one of those is no longer as read; null for none. */
+  readonly held: BatchItem<'pg'> | null
+}
+
+/**
+ * `planned`, each row also holding what the sessions of other days it stands
+ * for (`sessionsHandedOn`) hand on, as `withHandCuts` does with those of its
+ * own day: a rule that runs on another weekday makes no session share more than
+ * the one that went.
+ */
+async function withHandedOn(request: KeepRequest): Promise<HandedRows> {
+  const { current, planned, bases, counted } = request
+  const { from, held } = await sessionsHandedOn(request)
+  const handedBases = new Map(bases)
+  const rows = planned.map((row) => {
+    const handing = from.get(row)
+    if (handing === undefined) return row
+    const olds = handing.map(({ slot, startAt, shares, byHand, base }) => {
+      const { weekday } = localDayOf(current.timeZone, startAt)
+      const old = { ...shares, linked: false, byHand }
+      return { old, base: countedAs(old, base), before: sharingOn(current, { weekday, slot }) }
+    })
+    // Complete: a planned row always has its sharing.
+    const own = row as Sharing
+    const { visibility, locationVisible, descriptionVisible, details } = olds.reduce(
+      (kept, { old, before }) => handedOn(old, before, kept),
+      own,
+    )
+    const handed: EventInsert = {
+      ...row,
+      visibility,
+      locationVisible,
+      descriptionVisible,
+      details,
+      sharingByHand: row.sharingByHand === true || olds.some(({ old }) => old.byHand),
+    }
+    if (counted.size > 0) {
+      const { sharedBlockIds, ...level } = bases.get(row) ?? levelOf(row)
+      const ownBase: Sharing = {
+        ...level,
+        details: own.details.map((block) => ({
+          ...block,
+          shared: sharedBlockIds.includes(block.id),
+        })),
+      }
+      const base = olds.reduce(
+        (kept, { base: old, before }) => handedOn(old, before, kept),
+        ownBase,
+      )
+      handedBases.set(handed, levelOf(base))
+    }
+    return handed
+  })
+  return { rows, bases: handedBases, held }
 }
 
 /** Whether an `events` row shares less in any part than `planned`, a `PlannedSharing` as jsonb. */
@@ -1846,6 +1925,15 @@ function sharesLess(planned: SQL): SQL {
       unshared,
     ),
   )
+}
+
+/** The `rows` that share less than the series' sessions are made with, or were set by hand. */
+function apartFrom(series: SeriesRow, rows: SQL): SQL {
+  const sharing = [series, ...series.dayVariants].map(({ details }) =>
+    plannedSharing({ ...series, details: parseStoredDetails(details ?? series.details, 'series') }),
+  )
+  const less = sharesLess(sql`${JSON.stringify(sharedOnAnyOf(sharing))}::jsonb`)
+  return allOf(rows, or(setByHand(), less))
 }
 
 /** What the rows planned on the day an `events` row stands on share, null where none is. */
@@ -2558,8 +2646,10 @@ async function editRule(
     const reachable = allOf(upcoming, ...unkept, ...scopeOf(slotRows), ...spared)
     const ownPlans = await reachingOwnPlans(current, reachable, bounded, horizon)
     // A save that keeps the upcoming sessions' sharing makes the last of them
-    // again itself, wherever their new time or day is (`reachingMoved`).
-    const { window, through } = fills.keepsSharing
+    // again itself, wherever their new time or day is (`reachingMoved`), and so
+    // does one with sessions that share less than the series, or set by hand.
+    const handsOn = fills.keepsSharing || (await anySession(apartFrom(current, reachable)))
+    const { window, through } = handsOn
       ? await reachingMoved({
           current,
           next,
@@ -2653,19 +2743,22 @@ async function editRule(
       next,
       counted,
     )
+    const keep = {
+      current,
+      planned: plannedRows.rows,
+      bases: plannedRows.bases,
+      counted,
+      pairing: plan.pairing,
+      through,
+      removed,
+      removable,
+      now,
+    }
     const keeping = fills.keepsSharing
-      ? await keepUpcomingSharing({
-          current,
-          planned: plannedRows.rows,
-          bases: plannedRows.bases,
-          counted,
-          pairing: plan.pairing,
-          through,
-          removed,
-          removable,
-          now,
-        })
-      : { ...plannedRows, held: null }
+      ? await keepUpcomingSharing(keep)
+      : handsOn
+        ? await withHandedOn(keep)
+        : { ...plannedRows, held: null }
     // Last on the new rows, whatever else the save opens: a session keeps the
     // sharing chosen for it alone (cybond-specs#64).
     const heldTo = (stored: readonly SessionSharingChoice[]) =>

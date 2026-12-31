@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as SeriesKeep from '@/server/core/series-keep'
 
 // What a session shares by hand, as the SQL a rule change and "All in series"
 // send. The core runs over a real drizzle query builder on the pg-proxy
@@ -17,10 +18,18 @@ const BATCH = vi.hoisted(() => '-- batch')
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
   respond: (() => []) as (call: Call) => unknown[][],
+  /** Whether the rebuild replaces a session that shares less, or was set by hand. */
+  apart: false,
 }))
 
 // Edited plans are read and carried in real Postgres
 // (tests/integration/series-replaced.pg.test.ts): no queued read is spent here.
+// Whether a rebuild replaces sessions that share less, or were set by hand, is asked
+// in real Postgres (tests/integration/session-sharing-by-hand.pg.test.ts).
+vi.mock('@/server/core/series-keep', async (original) => ({
+  ...(await original<typeof SeriesKeep>()),
+  anySession: async () => proxy.apart,
+}))
 vi.mock('@/server/core/edited-plans', () => ({
   reachingOwnPlans: async (_current: unknown, _removed: unknown, window: unknown) => window,
   carryEditedPlans: async ({ planned }: { planned: unknown }) => ({ rows: planned, held: [] }),
@@ -97,6 +106,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   proxy.calls = []
   proxy.respond = () => []
+  proxy.apart = false
 })
 
 afterEach(() => {
@@ -310,6 +320,50 @@ describe('a rule change and the sessions it replaces', () => {
         rows: [{ userId: USER, title: 'Gym', startAt: NEXT_DAY, seriesSlot: 0, ...SHARED }],
         generatedThrough: NEXT_DAY,
       } as Awaited<ReturnType<typeof planSeriesGeneration>>)
+    })
+
+    it.each([
+      ['set by hand, keeps its level', true, 'friends'],
+      ['nobody changed, opens with its series', false, 'public'],
+    ])('a session of another day %s, choice stored or not', async (_, byHand, level) => {
+      const UPCOMING_READ = 'select "id", "start_at", "moved_from_at"'
+      const respond = (call: Call): unknown[][] =>
+        call.sql.startsWith(UPCOMING_READ)
+          ? [
+              [
+                STANDING_ID,
+                STANDING_START,
+                null,
+                0,
+                'friends',
+                true,
+                true,
+                [note(true)],
+                byHand,
+                true,
+              ],
+            ]
+          : answers([])(call)
+      proxy.apart = true
+      vi.mocked(planSeriesGeneration).mockResolvedValue({
+        rows: [NEXT_DAY, new Date('2026-02-11T23:00:00.000Z')].map((startAt) => ({
+          ...{ userId: USER, title: 'Gym', startAt, seriesSlot: 0 },
+          ...{ ...SHARED, visibility: 'public' },
+        })),
+        generatedThrough: NEXT_DAY,
+      } as Awaited<ReturnType<typeof planSeriesGeneration>>)
+      const save = { ...TO_WEDNESDAY, visibility: 'public', upcomingSharing: 'share' }
+
+      for (const answer of [respond, withChoice(choiceRow('public', false), respond)]) {
+        proxy.calls = []
+        proxy.respond = answer
+        expect(await updateSeriesFor(USER, save)).toHaveProperty('data')
+
+        const { params } = proxy.calls.find(({ sql }) => sql.startsWith('insert into "events"'))!
+        const levels = params.filter((value) => value === 'friends' || value === 'public')
+        // Tuesday's session goes to the Wednesday after it; the later one is new.
+        expect(levels).toEqual([level, 'public'])
+      }
     })
 
     it('holds a planned row around its date, and stores that date on the choice as read', async () => {
@@ -812,6 +866,18 @@ describe('"All in series" and what the other sessions keep', () => {
   /** The edited row, while it holds the list that was read, takes the sent one itself. */
   const asSent = (own: string): string =>
     `CASE WHEN ("events"."id" = ? and "events"."details" = ?::jsonb) THEN ?::jsonb ELSE ${own} END`
+  /** Another row than the edited one, that the person set the sharing of. */
+  const OTHER_BY_HAND =
+    '("events"."id" <> ? and coalesce("events"."sharing_by_hand", "events"."updated_at" is distinct from "events"."created_at"))'
+  const LEVELS = `array['public', 'friends', 'busy', 'private']`
+  const placeOf = (level: string): string => `coalesce(array_position(${LEVELS}, ${level}), 4)`
+  /** `sent` as a save that opens a part writes it: a row set by hand holds it to its own. */
+  const heldLevel = (sent: string): string =>
+    `"visibility" = case when ${OTHER_BY_HAND} then (${LEVELS})[greatest(${placeOf('"events"."visibility"')}, ${placeOf(`${sent}::text`)})] else ${sent}::text end`
+  const heldShare = (column: string, sent = '?', rows = OTHER_BY_HAND): string =>
+    `"${column}" = case when ${rows} then "events"."${column}" and ${sent}::boolean else ${sent}::boolean end`
+  /** What such a list begins with: the sent one, a block the row does not share unshared in it. */
+  const HELD_LIST = `"details" = case when ${OTHER_BY_HAND} then coalesce((select jsonb_agg(case when ("events"."details" @> jsonb_build_array(jsonb_build_object('id', block -> 'id', 'shared', true))) is not true then block || '{"shared": false}'::jsonb else block end order by place) from jsonb_array_elements((`
   type Notes = readonly ReturnType<typeof note>[]
   /** The values `aroundOwnPlan` binds for a list of notes; `cut` are the ids of `OWN_LIST_CUT`. */
   const aroundValues = (sent: Notes, ...cut: string[]): unknown[] => [
@@ -835,9 +901,12 @@ describe('"All in series" and what the other sessions keep', () => {
     expect(await save({ visibility: 'public' })).toEqual({ data: { count: 1 } })
 
     expect(sets()).toEqual([
-      `"visibility" = ${ON_EDITED} ? ELSE CASE WHEN ("events"."visibility" = ? or "events"."visibility" = ?) THEN "events"."visibility" ELSE ? END END`,
+      heldLevel(
+        `${ON_EDITED} ? ELSE CASE WHEN ("events"."visibility" = ? or "events"."visibility" = ?) THEN "events"."visibility" ELSE ? END END`,
+      ),
     ])
-    expect(occurrenceUpdates()[0]!.call.params.slice(0, 5)).toEqual([
+    expect(occurrenceUpdates()[0]!.call.params.slice(0, 6)).toEqual([
+      EVENT,
       EVENT,
       'public',
       'busy',
@@ -855,17 +924,17 @@ describe('"All in series" and what the other sessions keep', () => {
       expect(await keep({ locationVisible: true })).toEqual({ data: { count: 1 } })
 
       expect(sets()).toEqual([
-        '"location_visible" = case when "events"."start_at" > ? then "events"."location_visible" and ?::boolean else ?::boolean end',
+        heldShare('location_visible', '?', `("events"."start_at" > ? or ${OTHER_BY_HAND})`),
       ])
       const { params } = occurrenceUpdates()[0]!.call
-      expect(params.slice(0, 3)).toEqual([NOW.toISOString(), true, true])
+      expect(params.slice(0, 4)).toEqual([NOW.toISOString(), EVENT, true, true])
     })
 
     it('an edit that opens the edited row alone is held as well', async () => {
       stored({ edited: { locationVisible: false } })
       await keep({ locationVisible: true })
 
-      expect(sets()[0]).toMatch(/^"location_visible" = case when "events"\."start_at" > \? then /)
+      expect(sets()[0]).toMatch(/^"location_visible" = case when \("events"\."start_at" > \? or /)
     })
 
     it('an edit that opens nothing writes what it writes otherwise', async () => {
@@ -893,9 +962,12 @@ describe('"All in series" and what the other sessions keep', () => {
     await save({ visibility: 'friends' })
 
     expect(sets()).toEqual([
-      `"visibility" = ${ON_EDITED} ? ELSE CASE WHEN ("events"."visibility" = ? and linked) THEN "events"."visibility" ELSE ? END END`,
+      heldLevel(
+        `${ON_EDITED} ? ELSE CASE WHEN ("events"."visibility" = ? and linked) THEN "events"."visibility" ELSE ? END END`,
+      ),
     ])
-    expect(occurrenceUpdates()[0]!.call.params.slice(0, 4)).toEqual([
+    expect(occurrenceUpdates()[0]!.call.params.slice(0, 5)).toEqual([
+      EVENT,
       EVENT,
       'friends',
       'private',
@@ -925,12 +997,13 @@ describe('"All in series" and what the other sessions keep', () => {
 
     const [{ set, call }] = occurrenceUpdates() as [{ set: string; call: Call }]
     const own = aroundOwnPlan(OWN_LIST_CUT)
-    const edited = `"details" = ${ON_EDITED} ${asSent(own)} ELSE coalesce((select jsonb_agg(`
+    const edited = `${HELD_LIST}${ON_EDITED} ${asSent(own)} ELSE coalesce((select jsonb_agg(`
     expect(set.slice(0, edited.length)).toBe(edited)
     expect(set).toContain(`from jsonb_array_elements(${own}) with ordinality`)
     // The one the series had unshared moves with it.
     const cut = JSON.stringify(['n3'])
     const values = [
+      EVENT,
       EVENT,
       ...asSentValues([note(true)], sent, cut),
       JSON.stringify(['n1']),
@@ -986,10 +1059,11 @@ describe('"All in series" and what the other sessions keep', () => {
       await save({ details: [note(true)], detailsSharedChanged: ['n1'] })
 
       const [{ set, call }] = occurrenceUpdates() as [{ set: string; call: Call }]
-      const edited = `"details" = ${ON_EDITED} ${asSent(aroundOwnPlan())} ELSE coalesce((select `
+      const edited = `${HELD_LIST}${ON_EDITED} ${asSent(aroundOwnPlan())} ELSE coalesce((select `
       expect(set.slice(0, edited.length)).toBe(edited)
       const sent = [note(true)]
       const values = [
+        EVENT,
         EVENT,
         ...asSentValues([note(false)], sent),
         blockList(['n1']),
@@ -1008,7 +1082,7 @@ describe('"All in series" and what the other sessions keep', () => {
     })
   })
 
-  it('writes the plain value where no row can have a stricter one of its own', async () => {
+  it('writes the plain value where no row but one set by hand can have a stricter one of its own', async () => {
     stored({
       series: { locationVisible: false, descriptionVisible: false, details: [note(false)] },
     })
@@ -1019,10 +1093,19 @@ describe('"All in series" and what the other sessions keep', () => {
       details: [note(true)],
     })
 
-    expect(sets()[0]).toBe(
-      `"visibility" = ?, "location_visible" = ?, "description_visible" = ?, "details" = ${asSent(aroundOwnPlan())}`,
-    )
-    const values = ['private', true, true, ...asSentValues([note(true)], [note(true)])]
+    const written = [
+      heldLevel('?'),
+      heldShare('location_visible'),
+      heldShare('description_visible'),
+      `${HELD_LIST}${asSent(aroundOwnPlan())}`,
+    ].join(', ')
+    expect(sets()[0]!.slice(0, written.length)).toBe(written)
+    expect(sets()[0]!.endsWith(` else ${asSent(aroundOwnPlan())} end`)).toBe(true)
+    const held = (value: unknown): unknown[] => [EVENT, value, value]
+    const values = [
+      ...[...held('private'), ...held(true), ...held(true)],
+      ...[EVENT, ...asSentValues([note(true)], [note(true)])],
+    ]
     expect(occurrenceUpdates()[0]!.call.params.slice(0, values.length)).toEqual(values)
   })
 
