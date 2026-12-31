@@ -1,7 +1,12 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
-import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
-import { ratingSummaryText, type HeatmapDay, type YearHeatmap } from '@/lib/day-rating-views'
+import { daysBefore } from '@/lib/day-rating'
+import {
+  earlierDaysToRate,
+  ratingSummaryText,
+  type HeatmapDay,
+  type YearHeatmap,
+} from '@/lib/day-rating-views'
 import { RatingGrid } from './rating-grid'
 import {
   CELL_FOCUS_CLASS,
@@ -23,10 +28,20 @@ const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 // The squares are 12 px, 24 px apart (WCAG 2.2 target size, by its spacing
 // exception); the hint points at the full-size rows (EarlierDays) and at the
 // 44 px field that reads any square (DayLookup, #239).
-const EDIT_HINT =
-  `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, ` +
-  'or an older rated day to read it. The lists below hold the same days as full-size rows, ' +
-  'and "Look up a day" reads any square.'
+// It names only what is there to tap: a new account has fewer days than the edit window.
+function editHint(openable: readonly HeatmapDay[], heatmap: YearHeatmap): string | undefined {
+  if (openable.length === 0) return undefined
+  const back = Math.max(
+    ...openable.filter((day) => day.editable).map((day) => daysBefore(day.date, heatmap.today)),
+  )
+  const recent = back === 1 ? 'yesterday' : `yesterday or any day up to ${back} days back`
+  const older = openable.some((day) => !day.editable) ? ', or an older rated day to read it' : ''
+  const lists =
+    earlierDaysToRate(heatmap).length === 0
+      ? ''
+      : 'The lists below hold the same days as full-size rows, and '
+  return `Tap ${recent} to rate it${older}. ${lists}"Look up a day" reads any square.`
+}
 // What marks a cell that opens the day's sheet, for RatingGrid and for AT.
 const OPENS_SHEET = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 
@@ -34,7 +49,7 @@ export interface YearHeatmapViewProps {
   readonly heatmap: YearHeatmap
   /**
    * Opens a day's sheet (its date and the activated cell, which gets focus back): a day from
-   * yesterday back to `RATING_EDIT_DAYS_BACK` to rate it, an older rated day to read it.
+   * yesterday back to `RATING_EDIT_DAYS_BACK` (`src/lib/day-rating.ts`) to rate it, an older rated day to read it.
    * Without it every day is view-only.
    */
   readonly onEditDay?: (date: string, opener: HTMLElement) => void
@@ -54,9 +69,11 @@ function opensSheet(day: HeatmapDay, today: string): boolean {
 
 export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): React.JSX.Element {
   const editing = onEditDay !== undefined
-  // On the first day no square opens yet, so the hint must not name one.
-  const canOpenADay =
-    editing && heatmap.rows.flat().some((day) => day !== null && opensSheet(day, heatmap.today))
+  const openable = editing
+    ? heatmap.rows
+        .flat()
+        .filter((day): day is HeatmapDay => day !== null && opensSheet(day, heatmap.today))
+    : []
   return (
     <div className="space-y-3">
       <p id={SUMMARY_ID} className="text-sm">
@@ -65,7 +82,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
       <RatingGrid
         label="Your year of days"
         describedBy={SUMMARY_ID}
-        hint={canOpenADay ? EDIT_HINT : undefined}
+        hint={editHint(openable, heatmap)}
         onActivate={editing ? (cell) => onEditDay(cell.dataset.date!, cell) : undefined}
         scroll
         className="flex w-max flex-col gap-3"

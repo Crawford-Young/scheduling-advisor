@@ -637,7 +637,7 @@ test('closing the ?edit= dialog drops the param, and following the link again re
   // lists tracked series only (mobility is tracked; standup is not).
   const search = page.getByRole('combobox', { name: 'Global search' })
   await search.fill(EVENTS_TABLE_TITLES.mobility)
-  // The same title also lists its occurrences under Events (they go to the
+  // The same title also shows its nearest session under Events (it goes to the
   // calendar), so pick the one in the Recurring group.
   await page
     .getByRole('group', { name: 'Recurring' })

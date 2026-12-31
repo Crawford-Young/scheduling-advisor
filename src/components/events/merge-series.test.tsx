@@ -8,6 +8,7 @@ import { STALE_BUILD_NOTICE } from '@/lib/action-error-notice'
 import { toast } from '@/lib/ui'
 import { mergeSeries, previewSeriesMerge, undoSeriesMerge } from '@/server/actions/series-merge'
 import type { SeriesMergePreview } from '@/server/core/series-merge'
+import { seriesActionsRow } from '../../../tests/mocks/events-table-fixtures'
 import { MergeSeriesButton, UndoMergeButton, type MergeCandidate } from './merge-series'
 
 const refreshMock = vi.fn()
@@ -35,10 +36,20 @@ const WEDNESDAY = 3
 const SIX_PM = 1080
 const HALF_PAST_SEVEN = 450
 
+/** A series to pick: Mon, Wed, Fri at 7:00 AM for 30 minutes unless told otherwise. */
+function candidate(
+  id: string,
+  title: string,
+  overrides: Partial<MergeCandidate['series']> = {},
+  zoneNote: string | null = null,
+): MergeCandidate {
+  return { series: seriesActionsRow({ id, title, ...overrides }), zoneNote }
+}
+
 const CANDIDATES: readonly MergeCandidate[] = [
-  { id: PUSH, title: 'Gym push' },
-  { id: PULL, title: 'Gym pull' },
-  { id: LEGS, title: 'Leg day' },
+  candidate(PUSH, 'Gym push'),
+  candidate(PULL, 'Gym pull'),
+  candidate(LEGS, 'Leg day'),
 ]
 
 const PREVIEW: SeriesMergePreview = {
@@ -142,7 +153,9 @@ function clickToastUndo(): void {
 
 async function pick(user: ReturnType<typeof userEvent.setup>, ...titles: string[]): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Merge series' }))
-  for (const title of titles) await user.click(screen.getByRole('checkbox', { name: title }))
+  for (const title of titles) {
+    await user.click(screen.getByRole('checkbox', { name: new RegExp(`^${title}`) }))
+  }
 }
 
 async function preview(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
@@ -168,26 +181,57 @@ describe('MergeSeriesButton', () => {
     ).toEqual(['false', 'false', 'false'])
     const previewButton = within(dialog).getByRole('button', { name: 'Preview' })
     expect(previewButton).toBeDisabled()
-    await user.click(screen.getByRole('checkbox', { name: 'Gym pull' }))
+    await user.click(screen.getByRole('checkbox', { name: /^Gym pull/ }))
     expect(previewButton).toBeDisabled()
-    await user.click(screen.getByRole('checkbox', { name: 'Gym push' }))
+    await user.click(screen.getByRole('checkbox', { name: /^Gym push/ }))
     expect(previewButton).toBeEnabled()
     await user.click(previewButton)
     // In the list's order, not the order they were picked in.
     expect(previewSeriesMerge).toHaveBeenCalledWith({ seriesIds: [PUSH, PULL] })
   })
 
+  it('tells same-named series apart by their days and time, as their rows do', async () => {
+    const slots = [{ slot: 1, startMinutes: 1080, durationMin: 45, weekdays: [1] }]
+    const user = renderButton([
+      candidate(PUSH, 'Gym'),
+      candidate(PULL, 'Gym', { weekdays: [2] }, 'Los Angeles time'),
+      candidate(LEGS, 'Gym', { slots, until: '2027-08-01T12:00:00.000Z' }),
+    ])
+    await pick(user)
+    expect(
+      screen.getByRole('checkbox', { name: 'Gym Mon, Wed, Fri · 7:00 AM · 30m' }),
+    ).toBeEnabled()
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Gym Every Tuesday · 7:00 AM · 30m · Los Angeles time',
+      }),
+    )
+    await user.click(
+      screen.getByRole('checkbox', { name: /^Gym Mon, Wed, Fri · .*6:00 PM.* · ends 8\/1\/2027$/ }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Preview' }))
+    expect(previewSeriesMerge).toHaveBeenCalledWith({ seriesIds: [PULL, LEGS] })
+  })
+
+  it('writes those times on the 24-hour clock for a person who reads it', async () => {
+    const user = userEvent.setup()
+    render(<MergeSeriesButton series={CANDIDATES} use24h />)
+    await pick(user)
+    expect(
+      screen.getByRole('checkbox', { name: 'Leg day Mon, Wed, Fri · 7:00 · 30m' }),
+    ).toBeVisible()
+  })
+
   it('lets no more series be picked than a merge takes', async () => {
-    const many = Array.from({ length: 8 }, (_, i) => ({
-      id: `00000000-0000-4000-8000-00000000010${i}`,
-      title: `Habit ${i + 1}`,
-    }))
+    const many = Array.from({ length: 8 }, (_, i) =>
+      candidate(`00000000-0000-4000-8000-00000000010${i}`, `Habit ${i + 1}`),
+    )
     const user = renderButton(many)
-    await pick(user, ...many.slice(0, 7).map((row) => row.title))
-    expect(screen.getByRole('checkbox', { name: 'Habit 8' })).toBeDisabled()
-    expect(screen.getByRole('checkbox', { name: 'Habit 7' })).toBeEnabled()
-    await user.click(screen.getByRole('checkbox', { name: 'Habit 7' }))
-    expect(screen.getByRole('checkbox', { name: 'Habit 8' })).toBeEnabled()
+    await pick(user, ...many.slice(0, 7).map((row) => row.series.title))
+    expect(screen.getByRole('checkbox', { name: /^Habit 8/ })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: /^Habit 7/ })).toBeEnabled()
+    await user.click(screen.getByRole('checkbox', { name: /^Habit 7/ }))
+    expect(screen.getByRole('checkbox', { name: /^Habit 8/ })).toBeEnabled()
   })
 
   it('previews the name, the merged week and the events that move', async () => {
@@ -508,13 +552,13 @@ describe('MergeSeriesButton', () => {
     const user = renderButton()
     await preview(user)
     await user.click(screen.getByRole('button', { name: 'Back' }))
-    expect(screen.getByRole('checkbox', { name: 'Gym push' })).toHaveAttribute(
+    expect(screen.getByRole('checkbox', { name: /^Gym push/ })).toHaveAttribute(
       'aria-checked',
       'true',
     )
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await user.click(screen.getByRole('button', { name: 'Merge series' }))
-    expect(screen.getByRole('checkbox', { name: 'Gym push' })).toHaveAttribute(
+    expect(screen.getByRole('checkbox', { name: /^Gym push/ })).toHaveAttribute(
       'aria-checked',
       'false',
     )
@@ -538,7 +582,7 @@ describe('MergeSeriesButton', () => {
     await preview(user)
     await user.click(screen.getByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<Page series={[{ id: MERGED, title: 'Gym' }, CANDIDATES[2]!]} mergedRow />)
+    rerender(<Page series={[candidate(MERGED, 'Gym'), CANDIDATES[2]!]} mergedRow />)
     expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
   })
 
@@ -548,7 +592,7 @@ describe('MergeSeriesButton', () => {
     await preview(user)
     await user.click(screen.getByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    rerender(<Page series={[candidate(MERGED, 'Gym')]} mergedRow />)
     expect(screen.queryByRole('button', { name: 'Merge series' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Undo merge, Upper body' })).toHaveFocus()
   })
@@ -559,7 +603,7 @@ describe('MergeSeriesButton', () => {
     await preview(user)
     await user.click(screen.getByRole('button', { name: 'Merge' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    rerender(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    rerender(<Page series={[candidate(MERGED, 'Gym')]} mergedRow />)
     // The toast's Undo held focus; sonner removes it once clicked.
     act(() => (document.activeElement as HTMLElement | null)?.blur())
     clickToastUndo()
@@ -573,12 +617,12 @@ describe('MergeSeriesButton', () => {
     await user.tab()
     expect(screen.getByRole('button', { name: 'Merge series' })).toHaveFocus()
     await user.keyboard('{Enter}')
-    const first = await screen.findByRole('checkbox', { name: 'Gym push' })
+    const first = await screen.findByRole('checkbox', { name: /^Gym push/ })
     first.focus()
     await user.keyboard(' ')
     await user.tab()
     await user.keyboard(' ')
-    expect(screen.getByRole('checkbox', { name: 'Gym pull' })).toHaveAttribute(
+    expect(screen.getByRole('checkbox', { name: /^Gym pull/ })).toHaveAttribute(
       'aria-checked',
       'true',
     )
@@ -595,7 +639,7 @@ describe('MergeSeriesButton', () => {
     const user = renderButton()
     expect(screen.getByRole('button', { name: 'Merge series' })).toHaveClass('min-h-11')
     await pick(user, 'Gym push', 'Gym pull')
-    expect(screen.getByText('Gym push', { selector: 'label' })).toHaveClass('min-h-11')
+    expect(screen.getByText('Gym push').closest('label')).toHaveClass('min-h-11')
     for (const name of ['Cancel', 'Preview']) {
       expect(screen.getByRole('button', { name })).toHaveClass('min-h-11')
     }
@@ -690,7 +734,7 @@ describe('UndoMergeButton', () => {
 
   it('hands focus to Merge series once the undone row is gone', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<Page series={[{ id: MERGED, title: 'Gym' }]} mergedRow />)
+    const { rerender } = render(<Page series={[candidate(MERGED, 'Gym')]} mergedRow />)
     await user.click(screen.getByRole('button', { name: 'Undo merge, Upper body' }))
     await user.click(
       within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Undo merge' }),
