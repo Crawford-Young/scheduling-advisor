@@ -1456,6 +1456,17 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(container.firstElementChild).toBe(line)
     expect(line.nextElementSibling).toBe(screen.getByTestId('navigator'))
   })
+
+  it('renders one live line in the page column, first', () => {
+    renderClient()
+
+    // The test container stands in for the column the page puts these in.
+    const column = screen.getByTestId('navigator').parentElement!
+    const lines = column.querySelectorAll(':scope > [aria-live]')
+
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toBe(column.firstElementChild)
+  })
 })
 
 // ── toLibraryEvent mapping ───────────────────────────────────────────────────

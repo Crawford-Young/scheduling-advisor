@@ -1333,4 +1333,29 @@ describe('EventsList — deleting from a row', () => {
 
     expect(toggle(/^Upcoming/)).toHaveFocus()
   })
+
+  it.each([
+    ['the list', props()],
+    [
+      'the empty state',
+      props(
+        {
+          groups: {
+            upcoming: { rows: [], count: 0 },
+            recurring: { rows: [], count: 0 },
+            past: { rows: [], count: 0 },
+          },
+        },
+        { q: 'zzz' },
+      ),
+    ],
+  ])('keeps the hidden status line first in %s', (_state, given) => {
+    const { container } = render(<EventsList {...given} />)
+
+    const first = container.firstElementChild!.firstElementChild!
+
+    expect(first).toHaveAttribute('data-no-match-announcer')
+    expect(first).toHaveAttribute('role', 'status')
+    expect(first).toHaveClass('sr-only')
+  })
 })

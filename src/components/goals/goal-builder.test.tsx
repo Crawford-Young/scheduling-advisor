@@ -295,6 +295,15 @@ describe('GoalBuilder — focus after removing a target', () => {
     expect(said().closest('[role="status"]')).not.toBeNull()
   })
 
+  it('keeps its hidden status line first, where it adds no space', () => {
+    const { container } = render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+
+    const first = container.querySelector('form')!.firstElementChild!
+
+    expect(first).toHaveAttribute('role', 'status')
+    expect(first).toHaveClass('sr-only')
+  })
+
   it('focuses Add target when one target is left', async () => {
     const user = userEvent.setup()
     render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
