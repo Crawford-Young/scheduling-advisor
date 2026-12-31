@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { rendersToolResult } from './drawn-tool-results'
+import { isProposalCard, rendersToolResult } from './drawn-tool-results'
 
 const HABIT = {
   title: 'Evening reading',
@@ -61,6 +61,30 @@ describe('rendersToolResult: proposePlanChange', () => {
   it('draws nothing for a refusal, a missing result or one it cannot read', () => {
     for (const result of [{ error: 'Harder than planned.' }, undefined, { ...CARD, lines: [] }]) {
       expect(rendersToolResult('proposePlanChange', result)).toBe(false)
+    }
+  })
+})
+
+const SERIES_CARD = {
+  seriesId: '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f',
+  title: 'Kite practice',
+  lines: ['Start: 07:00 → 06:30', 'Length: 60 → 45 min'],
+  notes: ['Applies to upcoming sessions.'],
+  changes: { startMinutes: 390, durationMin: 45 },
+  version: 'a'.repeat(64),
+}
+
+describe('rendersToolResult: proposeSeriesChanges', () => {
+  const OUTPUT = { cards: [SERIES_CARD], notes: [], leftOut: {}, zones: {} }
+
+  it('draws a series change, as a card that waits', () => {
+    expect(rendersToolResult('proposeSeriesChanges', OUTPUT)).toBe(true)
+    expect(isProposalCard('proposeSeriesChanges', OUTPUT)).toBe(true)
+  })
+
+  it('draws nothing for a refusal, a missing result or one it cannot read', () => {
+    for (const result of [{ error: 'No card drawn.' }, undefined, { ...OUTPUT, cards: [{}] }]) {
+      expect(rendersToolResult('proposeSeriesChanges', result)).toBe(false)
     }
   })
 })

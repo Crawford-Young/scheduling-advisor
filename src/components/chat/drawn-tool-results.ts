@@ -2,13 +2,14 @@ import { CHECK_IN_PROPOSAL_TOOL_NAME, parseCheckInProposal } from '@/lib/chat/ch
 import { parseHabitProposal } from '@/lib/chat/habit-proposal'
 import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import { PLAN_CHANGE_TOOL_NAME, parsePlanChangeProposal } from '@/lib/chat/plan-change'
+import { SERIES_CHANGE_TOOL_NAME, parseSeriesChangeProposal } from '@/lib/chat/series-change'
 
 /**
  * The tool outputs `ToolResultRenderer` draws. Every other tool output (the
  * read tools `getWeekSchedule`/`getHabits` and the write tools
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
- * renders as nothing; a `proposeMeasureEntry`, `proposeHabit`, `proposeCheckIn`
- * or `proposePlanChange` output is drawn only when it is a proposal, never when
+ * renders as nothing; a `proposeMeasureEntry`, `proposeHabit`, `proposeCheckIn`,
+ * `proposePlanChange` or `proposeSeriesChanges` output is drawn only when it is a proposal, never when
  * the tool refused, and a `proposeEvent` or `proposeAction`/`proposeChanges`
  * output that is a tool error (a template that is not the caller's, an event
  * that is fixed or not found) is not drawn. A plain module, so the message list
@@ -55,6 +56,7 @@ export function rendersToolResult(toolName: string, result?: unknown): boolean {
   if (toolName === HABIT_PROPOSAL_TOOL_NAME) return parseHabitProposal(result) !== null
   if (toolName === CHECK_IN_PROPOSAL_TOOL_NAME) return parseCheckInProposal(result) !== null
   if (toolName === PLAN_CHANGE_TOOL_NAME) return parsePlanChangeProposal(result) !== null
+  if (toolName === SERIES_CHANGE_TOOL_NAME) return parseSeriesChangeProposal(result) !== null
   if (REFUSABLE_PROPOSAL_TOOL_NAMES.has(toolName) && isToolError(result)) return false
   return DRAWN_TOOL_NAMES.has(toolName)
 }

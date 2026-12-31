@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_SERIES_CHANGES,
+  SERIES_LEFT_OUT_NOTES,
   hasConfirmedSeriesChange,
   holdsSeriesChange,
+  leftOutConfirmedSeries,
+  parseSeriesChangeProposal,
   seriesChangeCard,
   seriesChangeForModel,
   seriesChangeInputSchema,
@@ -410,5 +413,47 @@ describe('weekSeriesEntry', () => {
       expect.objectContaining({ tracked: true, weeklyTarget: 2, fixed: true }),
     )
     expect(weekSeriesEntry('s1', row({ weeklyTarget: 2 }))).not.toHaveProperty('weeklyTarget')
+  })
+})
+
+describe('parseSeriesChangeProposal', () => {
+  const drawn = {
+    seriesId: SERIES_ID,
+    title: 'Kite practice',
+    lines: ['Start: 07:00 → 06:30'],
+    notes: ['Applies to upcoming sessions.'],
+    changes: { startMinutes: 390 },
+    version: 'a'.repeat(64),
+  }
+  const output = { cards: [drawn], notes: ['Choir: Nothing to change.'], leftOut: {}, zones: {} }
+
+  it('reads the cards and the notes on what was left out', () => {
+    expect(parseSeriesChangeProposal(output)).toEqual({ cards: [drawn], notes: output.notes })
+  })
+
+  it.each([
+    ['a refusal', { error: 'No card drawn.' }],
+    ['nothing', undefined],
+    ['no card', { ...output, cards: [] }],
+    ['no notes', { cards: [drawn] }],
+    ['a series id that is none', { ...output, cards: [{ ...drawn, seriesId: 's1' }] }],
+    ['a change of nothing', { ...output, cards: [{ ...drawn, changes: {} }] }],
+    [
+      'a field Confirm takes from no card',
+      { ...output, cards: [{ ...drawn, changes: { fixed: false } }] },
+    ],
+    ['a card without a line', { ...output, cards: [{ ...drawn, lines: [] }] }],
+  ])('is null for %s', (_name, value) => {
+    expect(parseSeriesChangeProposal(value)).toBeNull()
+  })
+})
+
+describe('leftOutConfirmedSeries', () => {
+  it('is true only when a confirmed card already changed one of them', () => {
+    const { confirmed, fixed } = SERIES_LEFT_OUT_NOTES
+    expect(leftOutConfirmedSeries({ leftOut: { s1: fixed, s2: confirmed } })).toBe(true)
+    expect(leftOutConfirmedSeries({ leftOut: { s1: fixed } })).toBe(false)
+    expect(leftOutConfirmedSeries({ leftOut: { fixed: ['e1'] } })).toBe(false)
+    expect(leftOutConfirmedSeries(undefined)).toBe(false)
   })
 })

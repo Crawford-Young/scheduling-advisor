@@ -27,6 +27,7 @@ import {
   type OneOffEventInput,
   type ProposalClock,
 } from '@/lib/chat/proposal-series'
+import { parseSeriesChangeProposal, seriesChangeHead } from '@/lib/chat/series-change'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 import { formatLocalDate } from '@/lib/goals/view'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
@@ -310,9 +311,7 @@ function wordsOf({ toolName, output }: ToolCard): Words {
   return { title: line?.slice(PROPOSED_PREFIX.length) ?? OTHER_TITLE, lines: [] }
 }
 
-/** A card to read here and to answer on the website. */
-function otherCard(tool: ToolCard): NewChatCard {
-  const { title, lines } = wordsOf(tool)
+function cardToRead({ title, lines }: Words): NewChatCard {
   return {
     kind: 'other',
     action: null,
@@ -321,6 +320,21 @@ function otherCard(tool: ToolCard): NewChatCard {
     lines: [...lines],
     proposal: null,
   }
+}
+
+/** A card to read here and to answer on the website. */
+function otherCard(tool: ToolCard): NewChatCard {
+  return cardToRead(wordsOf(tool))
+}
+
+/** A card per series of one `proposeSeriesChanges` call; what it left out goes under the last. */
+function seriesCards({ output }: ToolCard): NewChatCard[] {
+  // The website draws no card for one it cannot read, so neither gets here.
+  const { cards, notes } = parseSeriesChangeProposal(output)!
+  return cards.map((card, index) => ({
+    ...cardToRead({ title: seriesChangeHead(card.title), lines: card.lines }),
+    notes: index === cards.length - 1 ? [...card.notes, ...notes] : [...card.notes],
+  }))
 }
 
 // ── Out and back ──────────────────────────────────────────────────────────────
@@ -333,6 +347,8 @@ function knownCards(tool: ToolCard): readonly (NewChatCard | null)[] | null {
       return [changeCard(tool.output, tool.timeZone)]
     case 'proposeChanges':
       return changeCards(tool)
+    case 'proposeSeriesChanges':
+      return seriesCards(tool)
     case 'proposeHabit':
       return [habitCard(parseHabitProposal(tool.output)!, tool)]
     case 'proposeMeasureEntry':
@@ -344,7 +360,7 @@ function knownCards(tool: ToolCard): readonly (NewChatCard | null)[] | null {
 
 /**
  * The cards one tool output draws, in order: none when the website draws none,
- * one for most tools, one per change for `proposeChanges`. A card that could not
+ * one for most tools, one per change for `proposeChanges` and `proposeSeriesChanges`. A card that could not
  * come back as a change is given as `other`, to read.
  */
 export function cardsFromTool(tool: ToolCard): readonly NewChatCard[] {

@@ -3,14 +3,15 @@ import { z } from 'zod'
 import { isToolError, rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { isAlreadyDone } from '@/lib/chat/already-done'
 import { proposalLines } from '@/lib/chat/proposal-lines'
+import { leftOutConfirmedSeries } from '@/lib/chat/series-change'
 
 // cybond-specs#52: a proposal card is Cy's answer for the turn. The person
 // confirms or declines it next, so a model step after it only restates the
 // card. The turn stops only when the step drew a card AND no tool in that step
 // answered an error or a refusal (a sibling proposeMeasureEntry `{ error }`, an
 // updateEvent/deleteEvent refusal, a tool that threw): then the model gets its
-// next step to explain. An already-done answer on a Retry, or an event it left
-// out as moved to another time, keeps the turn going too, so the model can say
+// next step to explain. An already-done answer on a Retry, or an event or series
+// it left out as already changed by a confirmed card, keeps the turn going too, so the model can say
 // what it left out, or propose it another way. Every
 // tool call in the stopping step still runs and streams, so two proposals in
 // one step both show.
@@ -59,7 +60,10 @@ const movedLeftOutSchema = z.object({
 /** Whether the model still has something to say or propose beside the step's cards (a Retry only). */
 function leftSomethingOut({ toolResults }: StoppingStep): boolean {
   return toolResults.some(
-    ({ output }) => isAlreadyDone(output) || movedLeftOutSchema.safeParse(output).success,
+    ({ output }) =>
+      isAlreadyDone(output) ||
+      movedLeftOutSchema.safeParse(output).success ||
+      leftOutConfirmedSeries(output),
   )
 }
 

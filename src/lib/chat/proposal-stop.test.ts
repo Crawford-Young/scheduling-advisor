@@ -1,3 +1,5 @@
+import { proposalLines } from '@/lib/chat/proposal-lines'
+import { SERIES_LEFT_OUT_NOTES } from '@/lib/chat/series-change'
 import { describe, expect, it } from 'vitest'
 import { alreadyDone } from './already-done'
 import { MAX_CARD_SUMMARY_LENGTH } from './card-signal'
@@ -493,5 +495,42 @@ describe('proposalTrace (cybond-specs#52)', () => {
         ),
       ),
     ).toBe('Proposed: Standup — 2027-01-05 09:00–10:00')
+  })
+})
+
+const SERIES_CARD = {
+  seriesId: '5c6d7e8f-9a0b-4c1d-8e2f-3a4b5c6d7e8f',
+  title: 'Kite practice',
+  lines: ['Start: 07:00 → 06:30', 'Length: 60 → 45 min'],
+  notes: ['Applies to upcoming sessions.'],
+  changes: { startMinutes: 390, durationMin: 45 },
+  version: 'a'.repeat(64),
+}
+const CHOIR_CARD = { ...SERIES_CARD, title: 'Choir', lines: ['Habit: off → on, 2 a week'] }
+
+describe('the cards of one proposeSeriesChanges call', () => {
+  const series = (leftOut: object, cards: readonly object[] = [SERIES_CARD, CHOIR_CARD]) => ({
+    toolName: 'proposeSeriesChanges',
+    output: { cards, notes: [], leftOut, zones: {} },
+  })
+
+  it('stops the turn, also with a series left out, and not for a refusal', () => {
+    expect(stopAfterProposal(stepsEnding(series({})))).toBe(true)
+    expect(stopAfterProposal(stepsEnding(series({ s3: SERIES_LEFT_OUT_NOTES.fixed })))).toBe(true)
+    const none = { toolName: 'proposeSeriesChanges', output: { error: 'No card drawn.' } }
+    expect(stopAfterProposal(stepsEnding(none))).toBe(false)
+  })
+
+  it('goes on when a confirmed card had already changed one of them', () => {
+    const left = series({ s3: SERIES_LEFT_OUT_NOTES.confirmed })
+    expect(stopAfterProposal(stepsEnding(left))).toBe(false)
+  })
+
+  it('names each card as its confirm line will, and none it cannot read', () => {
+    expect(proposalLines('proposeSeriesChanges', series({}).output)).toEqual([
+      'Proposed: Change series Kite practice · Start: 07:00 → 06:30 · Length: 60 → 45 min',
+      'Proposed: Change series Choir · Habit: off → on, 2 a week',
+    ])
+    expect(proposalLines('proposeSeriesChanges', { cards: [{}], notes: [] })).toEqual([])
   })
 })

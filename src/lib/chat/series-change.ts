@@ -366,18 +366,19 @@ export function holdsSeriesChange(
   )
 }
 
-function summaryHead(title: string): string {
+/** How a card is named, before what it changes. */
+export function seriesChangeHead(title: string): string {
   return `Change series ${singleLine(title)}`
 }
 
 /** The one line that names a card, in its `Proposed:` and `[CONFIRMED]` lines. */
 export function seriesChangeSummary({ title, lines }: SeriesCardWords): string {
-  return [summaryHead(title), ...lines].join(PART_SEPARATOR)
+  return [seriesChangeHead(title), ...lines].join(PART_SEPARATOR)
 }
 
 /** Whether a confirmed summary names the series now called `title`. */
 function namesSeries(summary: string, title: string): boolean {
-  if (`${summary}${PART_SEPARATOR}`.startsWith(`${summaryHead(title)}${PART_SEPARATOR}`))
+  if (`${summary}${PART_SEPARATOR}`.startsWith(`${seriesChangeHead(title)}${PART_SEPARATOR}`))
     return true
   return summary.startsWith('Change series ') && bringsTo(summary, 'Title', singleLine(title))
 }
@@ -411,6 +412,44 @@ export function hasConfirmedSeriesChange(
         return bringsTo(summary, label, label === 'Length' ? `${from} min` : from)
       }),
     )
+}
+
+export const SERIES_CHANGE_TOOL_NAME = 'proposeSeriesChanges'
+
+/** What a call's output draws: its cards, and the notes under them. */
+export type DrawnSeriesChanges = Pick<SeriesChangeProposal, 'cards' | 'notes'>
+
+const drawnSeriesChangesSchema = z.object({
+  cards: z
+    .array(
+      z.object({
+        seriesId: z.uuid(),
+        title: z.string(),
+        lines: z.array(z.string()).min(1),
+        notes: z.array(z.string()),
+        changes: seriesChangesSchema,
+        version: z.string().length(VERSION_LENGTH),
+      }),
+    )
+    .min(1)
+    .max(MAX_SERIES_CHANGES),
+  notes: z.array(z.string()),
+})
+
+/** A `proposeSeriesChanges` output, read; null for a refusal or anything Confirm could not send. */
+export function parseSeriesChangeProposal(output: unknown): DrawnSeriesChanges | null {
+  const parsed = drawnSeriesChangesSchema.safeParse(output)
+  return parsed.success ? parsed.data : null
+}
+
+const leftOutSchema = z.object({ leftOut: z.record(z.string(), z.unknown()) })
+
+/** Whether a call left out a series that a confirmed card had already changed (a Retry only). */
+export function leftOutConfirmedSeries(output: unknown): boolean {
+  const parsed = leftOutSchema.safeParse(output)
+  return (
+    parsed.success && Object.values(parsed.data.leftOut).includes(SERIES_LEFT_OUT_NOTES.confirmed)
+  )
 }
 
 const drawnSchema = z.object({

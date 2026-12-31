@@ -22,6 +22,11 @@ import {
   planChangeCardSummary,
   type PlanChangeProposal,
 } from '@/lib/chat/plan-change'
+import {
+  parseSeriesChangeProposal,
+  SERIES_CHANGE_TOOL_NAME,
+  seriesChangeSummary,
+} from '@/lib/chat/series-change'
 
 // The `Proposed:` lines a card stands for, built from its tool output. Pure and
 // client-safe: the server stores them, and the chat reads them back.
@@ -46,6 +51,9 @@ const actionProposalSchema = z.object({
 /** What the cards for one tool output propose; none when it is no proposal this reads. */
 function proposalSummaries(toolName: string, output: unknown): string[] {
   if (toolName === 'proposeChanges') return changeProposalSummaries(output)
+  if (toolName === SERIES_CHANGE_TOOL_NAME) {
+    return (parseSeriesChangeProposal(output)?.cards ?? []).map(seriesChangeSummary)
+  }
   if (toolName === 'proposeEvent') {
     const event = eventProposalSchema.safeParse(output)
     return event.success

@@ -7,6 +7,7 @@ import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { ArrowDown, Send } from 'lucide-react'
 import { ActionCardBatch } from '@/components/chat/action-card-batch'
+import { SeriesCardBatch } from '@/components/chat/series-change-card'
 import {
   ProposeCheckInResult,
   ProposeEventResult,
@@ -562,27 +563,30 @@ export function ChatMessagesPanel({
           {stoppedEarly && (
             <p className="text-muted-foreground px-3 text-sm">{STOPPED_EARLY_NOTE}</p>
           )}
-          {/* cybond-specs#50: the message's open action cards share one "Confirm all". */}
+          {/* cybond-specs#50: the message's open action cards share one "Confirm all",
+              and its series cards another. */}
           <ActionCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
-            {message.parts.map((part) => {
-              const toolResult = toToolResultPart(part)
-              if (!toolResult) return null
-              return (
-                <ToolResultRenderer
-                  key={toolResult.toolCallId}
-                  toolInvocation={toolResult}
-                  append={appendFromReply}
-                  onScheduleUpdate={onScheduleUpdate}
-                  onItemConfirmed={onItemConfirmed}
-                  onHabitProposed={onHabitProposed}
-                  onWalkCardProposed={onWalkCardProposed}
-                  onWalkCardDecided={onWalkCardDecided}
-                  onEventProposed={onEventProposed}
-                  onEventResolved={onEventResolved}
-                  inlineDayPreview={inlineDayPreview}
-                />
-              )
-            })}
+            <SeriesCardBatch append={appendFromReply} onItemConfirmed={onItemConfirmed}>
+              {message.parts.map((part) => {
+                const toolResult = toToolResultPart(part)
+                if (!toolResult) return null
+                return (
+                  <ToolResultRenderer
+                    key={toolResult.toolCallId}
+                    toolInvocation={toolResult}
+                    append={appendFromReply}
+                    onScheduleUpdate={onScheduleUpdate}
+                    onItemConfirmed={onItemConfirmed}
+                    onHabitProposed={onHabitProposed}
+                    onWalkCardProposed={onWalkCardProposed}
+                    onWalkCardDecided={onWalkCardDecided}
+                    onEventProposed={onEventProposed}
+                    onEventResolved={onEventResolved}
+                    inlineDayPreview={inlineDayPreview}
+                  />
+                )
+              })}
+            </SeriesCardBatch>
           </ActionCardBatch>
         </div>
       </div>

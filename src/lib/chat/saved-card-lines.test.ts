@@ -18,6 +18,7 @@ import {
   type PlanChangeProposal,
 } from '@/lib/chat/plan-change'
 import { planChangeProposedLine } from '@/lib/chat/proposal-lines'
+import { seriesChangeSummary } from '@/lib/chat/series-change'
 import { savedCardLines } from '@/lib/chat/saved-card-lines'
 
 // A stored reply holds its plan card as a `Proposed: …` line. Once the
@@ -256,5 +257,32 @@ describe('savedCardLines for the other cards', () => {
     const before = JSON.stringify(messages)
     expect(savedCardLines(messages).size).toBe(1)
     expect(JSON.stringify(messages)).toBe(before)
+  })
+})
+
+describe('savedCardLines: a series card', () => {
+  const summaries = [
+    seriesChangeSummary({ title: 'Kite practice', lines: ['Start: 07:00 → 06:30'] }),
+    seriesChangeSummary({ title: 'Choir', lines: ['Habit: off → on, 2 a week'] }),
+    seriesChangeSummary({ title: 'Chess', lines: ['Length: 60 → 45 min'] }),
+  ]
+  const row = (id: string, role: 'user' | 'assistant', text: string): UIMessage => ({
+    id,
+    role,
+    parts: [{ type: 'text', text }],
+  })
+  const reply = row('a1', 'assistant', summaries.map((summary) => proposedLine(summary)).join('\n'))
+
+  it('reads confirmed after a reload, and keeps the words of one declined or open', () => {
+    const shown = savedCardLines([
+      reply,
+      row('u1', 'user', denyLine(summaries[1]!, 'Too much')),
+      row('u2', 'user', confirmedLines([summaries[0]!])),
+    ])
+    expect(shown.get('a1')!.split('\n')).toEqual([
+      'Confirmed: Change series Kite practice · Start: 07:00 → 06:30',
+      'Proposed: Change series Choir · Habit: off → on, 2 a week',
+      'Proposed: Change series Chess · Length: 60 → 45 min',
+    ])
   })
 })

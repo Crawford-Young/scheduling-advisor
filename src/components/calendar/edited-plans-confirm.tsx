@@ -35,6 +35,26 @@ function whenLabel({ date, startAt }: EditedPlanSession, use24h: boolean): strin
   })
 }
 
+export const SAVE_ANYWAY_LABEL = 'Save anyway'
+
+interface EditedPlansListProps {
+  readonly sessions: readonly EditedPlanSession[]
+  readonly use24h: boolean
+}
+
+/** The sessions whose edited plan a save would lose. Focusable so a long list scrolls from the keyboard. */
+export function EditedPlansList({ sessions, use24h }: EditedPlansListProps): React.JSX.Element {
+  return (
+    <ul tabIndex={0} aria-label="Sessions" className="max-h-48 overflow-y-auto text-sm">
+      {sessions.map((session) => (
+        <li key={session.id} className="py-1 break-words">
+          {`${session.title}, ${whenLabel(session, use24h)}`}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export interface EditedPlansConfirm {
   /** True once the person chose to save and remove `sessions`. */
   readonly confirm: (sessions: readonly EditedPlanSession[]) => Promise<boolean>
@@ -91,18 +111,11 @@ export function useEditedPlansConfirm(use24h = false): EditedPlansConfirm {
             This change would lose the edited plan on these sessions.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {/* Focusable so a long list scrolls from the keyboard. */}
-        <ul tabIndex={0} aria-label="Sessions" className="max-h-48 overflow-y-auto text-sm">
-          {sessions.map((session) => (
-            <li key={session.id} className="py-1 break-words">
-              {`${session.title}, ${whenLabel(session, use24h)}`}
-            </li>
-          ))}
-        </ul>
+        <EditedPlansList sessions={sessions} use24h={use24h} />
         <AlertDialogFooter>
           <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
           <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle(true)}>
-            Save anyway
+            {SAVE_ANYWAY_LABEL}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
