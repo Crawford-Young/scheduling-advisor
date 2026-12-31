@@ -18,8 +18,7 @@ import {
 import { FixedMark } from '@/components/common/fixed-mark'
 import { knownColor } from '@/components/templates/template-color'
 import { startShownIn } from '@/lib/all-day-span'
-import { formatSeriesTiming } from '@/lib/pattern-label'
-import { describeSeriesPattern, seriesRowWords } from '@/lib/series-pattern-words'
+import { seriesRowWords } from '@/lib/series-pattern-words'
 import { ALL_DAY_LABEL } from '@/lib/session-plan-format'
 import { cn } from '@/lib/utils'
 import { useRefreshWhenReachable } from '@/hooks/use-refresh-when-reachable'
@@ -30,13 +29,16 @@ import { useAddToSeries } from './add-to-series-context'
 import type { EventListRowData, SeriesListRowData } from './event-table-rows'
 
 const PERCENT_MAX = 100
+const DAY_MS = 86_400_000
+/** A start fewer calendar days ahead than this is named by its weekday. */
+const WEEKDAY_NAMED_DAYS = 7
+/** About 11 months: a start further ahead names its year, or its month reads as this year's. */
+const YEAR_NAMED_AFTER_DAYS = 335
 const NO_TIME_SET = 'No time set'
-const NOT_TRACKED = 'Not tracked'
+const ALL_DAY_SUFFIX = ', all day'
 const NO_EVENTS_YET = 'No events yet'
 const SINGLE_WEEK = 1
 
-const SERIES_TYPE_LABEL = 'Repeating'
-const HABIT_TYPE_LABEL = 'Habit'
 export const ONE_OFF_TYPE_LABEL = 'One-off'
 
 // A 44px icon target on every row action: the library's icon Button is
@@ -171,10 +173,12 @@ export interface SeriesEntry extends EntryActions {
   readonly toggleTracked: (next: boolean) => void
   /** The repeat pattern in words (`describeSeriesPattern`, cybond-specs#46). */
   readonly pattern: string
-  /** Time, length and end after the words (`formatSeriesTiming`). */
-  readonly timing: string
-  /** Listed under the words in place of `timing` (`seriesRowWords`); empty for a one-line row. */
-  readonly pieces: readonly string[]
+  /** Each time of the day with its length (`seriesRowWords`). */
+  readonly times: readonly string[]
+  /** The clock the times are on, when that is not the viewer's. */
+  readonly zoneNote: string | null
+  /** The variant count and the end date. */
+  readonly notes: readonly string[]
   /** The delete question is waiting for what it says of the series. */
   readonly isCheckingDelete: boolean
 }
@@ -199,15 +203,15 @@ export function useSeriesEntry(
   })
   const dated = { ...series, until: series.until === null ? null : new Date(series.until) }
   const words = seriesRowWords(dated, use24h)
-  const timing = formatSeriesTiming(dated, use24h)
   return {
     tracked,
     toggleTracked,
     isPending,
     isCheckingDelete,
-    pattern: words?.days ?? describeSeriesPattern(series),
-    timing: zoneNote === null ? timing : `${timing} · ${zoneNote}`,
-    pieces: words === null ? [] : [...words.pieces, ...(zoneNote === null ? [] : [zoneNote])],
+    pattern: words.days,
+    times: words.times,
+    zoneNote,
+    notes: words.notes,
     openEdit,
     openDelete,
     dialogs,
@@ -218,8 +222,10 @@ export interface OneOffEntry extends EntryActions {
   readonly id: string
   readonly tracked: boolean
   readonly toggleTracked: (next: boolean) => void
-  /** The start ("No time set" when it has none). */
+  /** The start in full ("No time set" when it has none). */
   readonly when: string
+  /** The start as the slim line has room for (`shortStartLabel`). */
+  readonly shortWhen: string
   readonly isCompleted: boolean
   readonly completeLabel: string
   readonly isPending: boolean
@@ -248,14 +254,13 @@ export function useOneOffEntry(
       onDeleted: (unanswered) =>
         onDeleted?.('event', event.id, unanswered ? undefined : event.title),
     })
+  const timed = event.startAt === null ? null : { ...event, startAt: event.startAt }
   return {
     id: event.id,
     tracked,
     toggleTracked,
-    when:
-      event.startAt === null
-        ? NO_TIME_SET
-        : formatEventStart({ ...event, startAt: event.startAt }, use24h, timeZone),
+    when: timed === null ? NO_TIME_SET : formatEventStart(timed, use24h, timeZone),
+    shortWhen: timed === null ? NO_TIME_SET : shortStartLabel(timed, use24h, timeZone),
     isCompleted: event.status === 'completed',
     completeLabel,
     isPending,
@@ -267,15 +272,64 @@ export function useOneOffEntry(
   }
 }
 
+type NextStart = Pick<SeriesListRowData, 'nextStartIso' | 'nextAllDayEndIso'>
+
 /** "Next <date>" for a series' next occurrence in `timeZone`, or null when none is scheduled. */
-export function nextStartLabel(
-  row: Pick<SeriesListRowData, 'nextStartIso' | 'nextAllDayEndIso'>,
-  use24h: boolean,
-  timeZone: string,
-): string | null {
+export function nextStartLabel(row: NextStart, use24h: boolean, timeZone: string): string | null {
   const { nextStartIso: startAt, nextAllDayEndIso: endAt } = row
   if (startAt === null) return null
   return `Next ${formatEventStart({ startAt, endAt, allDay: endAt !== null }, use24h, timeZone)}`
+}
+
+/** The calendar day `instant` falls on in `timeZone`, as a day number. */
+function dayNumberIn(instant: Date, timeZone: string): number {
+  return Date.parse(instant.toLocaleDateString('en-CA', { timeZone })) / DAY_MS
+}
+
+/**
+ * A start as the slim line has room for: "Thu 10:00 AM" within the coming week
+ * ("Thu, all day"), else its date and time ("Mar 5, 10:00 AM"; "Mar 5, all day").
+ * A timed start already past, earlier today included, is a date, never a bare weekday.
+ * The year is named for an earlier year, or a start about 11 months or more ahead.
+ */
+function shortStartLabel(event: RowEvent, use24h: boolean, timeZone: string): string {
+  const endAt = event.endAt === null ? null : new Date(event.endAt)
+  const start = startShownIn(timeZone, {
+    startAt: new Date(event.startAt),
+    endAt,
+    allDay: event.allDay,
+  })
+  const now = new Date()
+  const away = dayNumberIn(start, timeZone) - dayNumberIn(now, timeZone)
+  const time: Intl.DateTimeFormatOptions = event.allDay
+    ? {}
+    : { hour: 'numeric', minute: '2-digit', hour12: !use24h }
+  const allDay = event.allDay ? ALL_DAY_SUFFIX : ''
+  // An all-day start is its midnight, so today's counts as still to come.
+  const ahead = event.allDay ? away >= 0 : start >= now
+  if (ahead && away < WEEKDAY_NAMED_DAYS) {
+    const weekday = start.toLocaleDateString('en-US', { weekday: 'short', timeZone })
+    return event.allDay
+      ? `${weekday}${allDay}`
+      : `${weekday} ${start.toLocaleTimeString('en-US', { ...time, timeZone })}`
+  }
+  const namesYear =
+    away > YEAR_NAMED_AFTER_DAYS || Number(yearIn(start, timeZone)) < Number(yearIn(now, timeZone))
+  const date = start.toLocaleString('en-US', {
+    year: namesYear ? 'numeric' : undefined,
+    month: 'short',
+    day: 'numeric',
+    ...time,
+    timeZone,
+  })
+  return `${date}${allDay}`
+}
+
+/** "Next <start>" as `shortStartLabel` prints it, or null when none is scheduled. */
+export function shortNextLabel(row: NextStart, use24h: boolean, timeZone: string): string | null {
+  const { nextStartIso: startAt, nextAllDayEndIso: endAt } = row
+  if (startAt === null) return null
+  return `Next ${shortStartLabel({ startAt, endAt, allDay: endAt !== null }, use24h, timeZone)}`
 }
 
 /** "12 upcoming · 34 past": the sessions a series' expanded list holds in each direction. */
@@ -289,43 +343,80 @@ interface SeriesPatternLineProps {
   readonly className?: string
 }
 
+/** A dot held to what it follows, so no line starts with one. */
+const TRAILING_DOT = '\u00a0·'
+
+interface LinePiece {
+  readonly text: string
+  readonly className?: string
+}
+
+/** What follows the days on the line, in order; `seriesTimePieces` words a time as "time · length". */
+function linePieces({ times, zoneNote, notes }: SeriesEntry): readonly LinePiece[] {
+  const [firstTime, ...otherTimes] = times
+  const [time, length] = firstTime!.split(' · ')
+  const whole = 'whitespace-nowrap'
+  const pieces: LinePiece[] = [{ text: time!, className: whole }, { text: length! }]
+  if (otherTimes.length > 0) {
+    pieces.push({ text: `+${otherTimes.length} more`, className: whole })
+  }
+  if (zoneNote !== null) pieces.push({ text: zoneNote, className: whole })
+  if (notes.length > 0) {
+    // Alone may these be cut: a box of their own takes a new line before it ends in "…".
+    pieces.push({
+      text: notes.join(' · '),
+      className: 'inline-block max-w-full truncate align-bottom',
+    })
+  }
+  return pieces
+}
+
 /**
- * "Habit · Every weekday · 9:00 AM · 30m" ("Repeating" while not tracked). A series with
- * `pieces` ends its line at the days and lists them under it. The words open the series in
- * place, as the row's Edit does (a link to `/events?edit=` would drop the list's search,
- * filters and scroll). The name adds the title, so two rows that repeat alike name
- * different buttons.
+ * "Every weekday · 9:00 AM · 30m": the days, the first time and its length, "+N more" for the
+ * other times, the zone note, the variant count and the end date. It is wrapping text: what has
+ * no room goes to the next line, and only the variant count and end date can end in an ellipsis.
+ * A screen reader gets every time in full instead. The words open the series in place, as the
+ * row's Edit does (a link to `/events?edit=` would drop the list's search, filters and scroll).
+ * The name adds the title, so two rows that repeat alike name different buttons.
  */
 export function SeriesPatternLine({
   title,
   entry,
   className,
 }: SeriesPatternLineProps): React.JSX.Element {
-  const listed = entry.pieces.length > 0
-  const line = (
-    <p className={listed ? undefined : className}>
-      {`${entry.tracked ? HABIT_TYPE_LABEL : SERIES_TYPE_LABEL} · `}
-      {/* The name starts with the visible words (label in name). */}
-      <button
-        type="button"
-        onClick={entry.openEdit}
-        aria-label={`${entry.pattern}: ${title}`}
-        className="focus-visible:ring-ring cursor-pointer rounded-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
-      >
-        {entry.pattern}
-      </button>
-      {!listed && ` · ${entry.timing}`}
-    </p>
-  )
-  if (!listed) return line
+  const { times, zoneNote, notes } = entry
+  const pieces = linePieces(entry)
+  const full = [...times, ...(zoneNote === null ? [] : [zoneNote]), ...notes].join(' · ')
   return (
-    <div className={cn('wrap-anywhere', className)}>
-      {line}
-      <ul>
-        {entry.pieces.map((piece) => (
-          <li key={piece}>{piece}</li>
-        ))}
-      </ul>
+    <div
+      className={cn(
+        'flex min-w-0 items-center text-xs xl:relative xl:min-h-11 xl:text-sm',
+        className,
+      )}
+    >
+      <p className="min-w-0 wrap-anywhere">
+        {/* The name starts with the visible words (label in name). The 44px hit area is laid
+            over the words, which keep their line's height. From xl it is the row's own line:
+            centred on wrapped words it would take presses meant for the row above. */}
+        <button
+          type="button"
+          onClick={entry.openEdit}
+          aria-label={`${entry.pattern}: ${title}`}
+          className="focus-visible:ring-ring relative max-w-full cursor-pointer rounded-sm text-left after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 focus-visible:ring-2 focus-visible:outline-none xl:static xl:after:inset-y-0 xl:after:h-auto xl:after:translate-y-0"
+        >
+          <span className="underline underline-offset-4">{entry.pattern}</span>
+          <span aria-hidden>{TRAILING_DOT}</span>
+        </button>{' '}
+        <span aria-hidden title={`${entry.pattern} · ${full}`}>
+          {pieces.map(({ text, className: pieceClass }, index) => (
+            <React.Fragment key={index}>
+              <span className={pieceClass}>{text}</span>
+              {index < pieces.length - 1 && `${TRAILING_DOT} `}
+            </React.Fragment>
+          ))}
+        </span>
+      </p>
+      <span className="sr-only">{` · ${full}`}</span>
     </div>
   )
 }
@@ -343,14 +434,13 @@ export function TrackSwitch({
 }: TrackSwitchProps): React.JSX.Element {
   const id = React.useId()
   return (
-    // The 20px switch sits in a 44px-high label with "Track" beside it (the
-    // list has no column header to say it), so the whole label is the target.
+    // The 20px switch sits in a 44px label, so the whole label is the target.
     <label
       htmlFor={id}
-      className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 text-sm"
+      title="Track"
+      className="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center"
     >
       <span className="sr-only">{`Track ${title}`}</span>
-      <span aria-hidden>Track</span>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </label>
   )
@@ -439,28 +529,23 @@ export function SeriesProgress({
   )
 }
 
+const TRACKING_TEXT_CLASS = 'text-xs whitespace-nowrap tabular-nums'
+
 interface SeriesTrackingProps {
   readonly row: SeriesListRowData
   readonly tracked: boolean
-  readonly className?: string
 }
 
-/** A series' week and streak once tracked, "Not tracked" otherwise. */
-export function SeriesTracking({
-  row,
-  tracked,
-  className,
-}: SeriesTrackingProps): React.JSX.Element {
-  return tracked ? (
-    <SeriesProgress
-      title={row.series.title}
-      completed={row.completedThisWeek}
-      target={row.series.weeklyTarget}
-      streak={row.streak}
-      className={className}
-    />
-  ) : (
-    <span className={MUTED_LINE_CLASS}>{NOT_TRACKED}</span>
+/** A tracked series' week on its line; the switch alone says one is not tracked. */
+export function SeriesTracking({ row, tracked }: SeriesTrackingProps): React.JSX.Element | null {
+  if (!tracked) return null
+  const target = row.series.weeklyTarget
+  const done = row.completedThisWeek
+  return (
+    <span className={TRACKING_TEXT_CLASS} title="This week">
+      {target === null ? `${done} done` : `${done} of ${target}`}
+      <span className="sr-only"> this week</span>
+    </span>
   )
 }
 
@@ -470,12 +555,12 @@ interface OneOffTrackingProps {
 }
 
 /** A one-off is done once or not at all: no weekly fit, no streak. */
-export function OneOffTracking({ tracked, isCompleted }: OneOffTrackingProps): React.JSX.Element {
-  return tracked ? (
-    <span className="text-xs">{isCompleted ? 'Done' : 'Not done'}</span>
-  ) : (
-    <span className={MUTED_LINE_CLASS}>{NOT_TRACKED}</span>
-  )
+export function OneOffTracking({
+  tracked,
+  isCompleted,
+}: OneOffTrackingProps): React.JSX.Element | null {
+  if (!tracked) return null
+  return <span className={TRACKING_TEXT_CLASS}>{isCompleted ? 'Done' : 'Not done'}</span>
 }
 
 interface IconActionProps {

@@ -79,11 +79,15 @@ afterEach(() => {
 })
 
 /** The rows of the Events list as far as adding goes: a button on each that offers it. */
-function Rows({ choices }: { readonly choices: AddChoices }): React.JSX.Element {
+function Rows({ choices, group }: PageProps): React.JSX.Element {
   const add = useAddToSeries()!
   return (
-    <section id="events-recurring" tabIndex={-1} aria-label="Recurring">
-      {choices.events
+    <section
+      id={`events-${group}`}
+      tabIndex={-1}
+      aria-label={group === 'past' ? 'past' : 'Recurring'}
+    >
+      {choices!.events
         .filter(({ id }) => add.addable.has(id))
         .map(({ id, title }) => (
           <button key={id} onClick={() => add.openAdd(id)}>{`Add to series: ${title}`}</button>
@@ -92,12 +96,27 @@ function Rows({ choices }: { readonly choices: AddChoices }): React.JSX.Element 
   )
 }
 
-function Page({ choices = CHOICES }: { readonly choices?: AddChoices }): React.JSX.Element {
+interface PageProps {
+  readonly choices?: AddChoices
+  /** The group the rows sit in; its section is where focus may fall back to. */
+  readonly group?: 'recurring' | 'past'
+  /** The refreshed list is empty, so it has no group at all. */
+  readonly emptied?: boolean
+}
+
+function Page({
+  choices = CHOICES,
+  group = 'recurring',
+  emptied = false,
+}: PageProps): React.JSX.Element {
   return (
     <main>
+      <h1 id="events-heading" tabIndex={-1}>
+        Events
+      </h1>
       <AddToSeriesProvider choices={choices} use24h={false} timeZone="Europe/Berlin">
         <AddToSeriesButton />
-        <Rows choices={choices} />
+        {!emptied && <Rows choices={choices} group={group} />}
       </AddToSeriesProvider>
     </main>
   )
@@ -237,6 +256,27 @@ describe('from a row', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     rerender(<Page choices={NOTHING} />)
     expect(screen.getByRole('region', { name: 'Recurring' })).toHaveFocus()
+  })
+
+  // Past chosen alone renders no Recurring group.
+  it('sends focus to the Past group when Recurring is not shown', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page group="past" />)
+    await openFromRow(user)
+    await addTo(user, 'Run')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page group="past" choices={NOTHING} />)
+    expect(screen.getByRole('region', { name: 'past' })).toHaveFocus()
+  })
+
+  it('sends focus to the page’s heading when the list ends up empty', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Page group="past" />)
+    await openFromRow(user)
+    await addTo(user, 'Run')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    rerender(<Page group="past" choices={NOTHING} emptied />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Events' })).toHaveFocus()
   })
 
   it('leaves focus alone when the list refreshes and it is still somewhere', async () => {

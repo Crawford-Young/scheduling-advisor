@@ -3054,3 +3054,57 @@ export async function sessionLevelsChosenBy(userId: string): Promise<(string | n
     .where(eq(schema.sessionSharingChoices.userId, userId))
   return rows.map((row) => row.visibility)
 }
+
+/** A series whose Events row holds one of the longest patterns the product can make. */
+export interface RowPattern {
+  readonly title: string
+  readonly rule: Pick<
+    typeof schema.eventSeries.$inferInsert,
+    'freq' | 'weekdays' | 'dayOfMonth' | 'nthOrdinal' | 'nthWeekday' | 'month' | 'slots'
+  >
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly timeZone?: string
+  readonly dayVariants?: readonly DayVariant[]
+  readonly until?: Date
+}
+
+/**
+ * Adds each pattern as a series of `userId`, with one session tomorrow unless its
+ * end date has passed (such a series has nothing next, so it is listed in Past).
+ */
+export async function seedRowPatterns(
+  userId: string,
+  patterns: readonly RowPattern[],
+): Promise<void> {
+  const now = Date.now()
+  const tomorrow = seededNoon().getTime() + DAY_MS
+  const generatedThrough = new Date(
+    tomorrow + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
+  )
+  for (const { rule, title, startMinutes, durationMin, timeZone, dayVariants, until } of patterns) {
+    const seriesId = randomUUID()
+    await db.insert(schema.eventSeries).values({
+      ...rule,
+      id: seriesId,
+      userId,
+      title,
+      startMinutes,
+      durationMin,
+      timeZone: timeZone ?? 'UTC',
+      dayVariants: dayVariants ?? [],
+      until,
+      generatedThrough,
+    })
+    const ended = until !== undefined && until.getTime() < now
+    const startAt = new Date(ended ? until.getTime() - DAY_MS : tomorrow)
+    await db.insert(schema.events).values({
+      userId,
+      seriesId,
+      title,
+      startAt,
+      endAt: new Date(startAt.getTime() + MS_PER_HOUR),
+      status: ended ? 'completed' : 'pending',
+    })
+  }
+}
