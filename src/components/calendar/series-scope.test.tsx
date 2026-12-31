@@ -263,14 +263,18 @@ describe('useSeriesScope', () => {
       await waitFor(() => expect(results).toEqual(['allShared', 'all']))
     })
 
-    it('keeps the room of the question while it waits, and "all" keeps the sessions', async () => {
+    it('says what "all" does while it waits, in the room of the question', async () => {
       const user = userEvent.setup()
       fetchOpenedCount.mockReturnValue(new Promise(() => undefined))
       const { results } = setup({ title: 'Run', action: 'edit', sharing })
       await user.click(screen.getByRole('button', { name: 'ask' }))
 
       const dialog = await screen.findByRole('alertdialog')
-      expect(dialog).toHaveAccessibleDescription(SAVE)
+      const meanwhile = 'Until they are counted, upcoming sessions keep their sharing.'
+      expect(within(dialog).getByText(meanwhile)).toBeVisible()
+      expect(dialog).toHaveAccessibleDescription(
+        new RegExp(`^${SAVE.replace('?', '\\?')}\\s*${meanwhile}$`),
+      )
       const waiting = within(dialog).getByText(/^With All in series, also show/)
       expect(waiting).toHaveAttribute('aria-hidden', 'true')
       expect(waiting).toHaveClass('invisible')

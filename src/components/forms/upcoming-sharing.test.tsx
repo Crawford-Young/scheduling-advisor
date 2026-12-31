@@ -199,6 +199,10 @@ describe('UpcomingSharingChoice', () => {
     rerender(<Harness request={asks({ ask })} />)
     expect(fetchOpenedCount).toHaveBeenLastCalledWith(ask)
     await waitFor(() => expect(answer()).toBe('keep'))
+    // It may take sessions out as well, so the number is the most it can be.
+    expect(screen.getByRole('radiogroup')).toHaveAccessibleName(
+      'Also show up to 12 upcoming sessions to friends?',
+    )
 
     rerender(<Harness request={asks({ ask })} turn={1} />)
     expect(fetchOpenedCount).toHaveBeenCalledTimes(3)

@@ -99,6 +99,7 @@ export function useUpcomingSharing(
       opensLevel: request.opened.visibility !== undefined,
       names: request.names,
       count: shown,
+      atMost: request.ask?.changesRule === true,
     })
   return {
     question: asks ? questionFor(count) : null,

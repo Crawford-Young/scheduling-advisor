@@ -23,6 +23,19 @@ describe('upcomingSharingQuestion', () => {
     )
   })
 
+  it('gives the most it can be about for a save that may take sessions out', () => {
+    const asked = { level: 'friends', opensLevel: true, names: [], atMost: true } as const
+    expect(upcomingSharingQuestion({ ...asked, count: 12 })).toBe(
+      'Also show up to 12 upcoming sessions to friends?',
+    )
+    expect(upcomingSharingQuestion({ ...asked, count: 1 })).toBe(
+      'Also show up to 1 upcoming session to friends?',
+    )
+    expect(upcomingSharingQuestion({ ...asked, count: null })).toBe(
+      'Also show upcoming sessions to friends?',
+    )
+  })
+
   it('names the parts a switch shares', () => {
     const asked = { opensLevel: false, count: 3 } as const
     expect(upcomingSharingQuestion({ ...asked, level: 'friends', names: ['location'] })).toBe(
