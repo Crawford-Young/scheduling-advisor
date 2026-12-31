@@ -7133,3 +7133,104 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     expect(out.summary).toEqual(plan.summary)
   })
 })
+
+describe('planSync: the days the person deleted of an imported series (cybond-specs#90)', () => {
+  const DELETED_DAY = '2027-01-15'
+  const SKIP = `${DELETED_DAY} gym0001`
+  const STAYS_DELETED = { state: 'suppressed', suppression: 'deleted', eventId: null }
+  const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
+  const series = map([
+    ['s1', seriesRow('s1', { importFrom: [{ key: 'gym0001' }], importSkips: [SKIP] })],
+  ])
+  const child = (id: string, original: string, start: string): GoogleEvent => ({
+    id,
+    etag: '"c1"',
+    status: 'confirmed',
+    summary: 'Gym',
+    recurringEventId: 'gym0001',
+    originalStartTime: { dateTime: original },
+    start: { dateTime: start },
+    end: { dateTime: new Date(Date.parse(start) + 3_600_000).toISOString() },
+  })
+  const HELD = child(
+    'gym0001_20270115T120000Z',
+    '2027-01-15T07:00:00-05:00',
+    '2027-01-16T18:00:00-05:00',
+  )
+  const OTHER = child(
+    'gym0001_20270118T120000Z',
+    '2027-01-18T07:00:00-05:00',
+    '2027-01-15T18:00:00-05:00',
+  )
+
+  it('an occurrence Google moved off a deleted day makes none; one moved onto it does', () => {
+    const p = planSync(state({ firstSync: false, items: [HELD, OTHER], links, series }))
+    expect(linkOf(p, HELD.id!)).toMatchObject({ kind: 'override', ...STAYS_DELETED })
+    expect(p.eventInserts).toEqual([
+      expect.objectContaining({
+        startAt: new Date('2027-01-15T23:00:00Z'),
+        importKeys: ['gym0001'],
+        importDay: '2027-01-18',
+      }),
+    ])
+  })
+
+  it('an extra date on a deleted day makes none; one elsewhere does', () => {
+    const item = {
+      ...GYM,
+      recurrence: [
+        'RDATE;TZID=America/New_York:20270115T190000,20270116T070000',
+        ...GYM.recurrence!,
+      ],
+    }
+    const p = planSync(state({ firstSync: false, items: [item], links, series }))
+    expect(linkOf(p, 'gym0001_20270116T000000Z')).toMatchObject({
+      etag: RDATE_ETAG,
+      icalUid: GYM.iCalUID,
+      ...STAYS_DELETED,
+    })
+    expect(p.eventInserts).toMatchObject([
+      { startAt: new Date('2027-01-16T12:00:00Z'), importDay: '2027-01-16' },
+    ])
+    // Nor does one without an iCalUID.
+    const anonymous = planSync(
+      state({ firstSync: false, items: [{ ...item, iCalUID: undefined }], links, series }),
+    )
+    expect(linkOf(anonymous, 'gym0001_20270116T000000Z')).toMatchObject({
+      icalUid: null,
+      ...STAYS_DELETED,
+    })
+  })
+
+  it('a series that no longer maps keeps the day deleted in its single events', () => {
+    const { from, through } = expansionWindow(NOW)
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001' }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances: [HELD, OTHER] }],
+      }),
+    )
+    expect(linkOf(p, HELD.id!)).toMatchObject({ kind: 'instance', ...STAYS_DELETED })
+    expect(linkOf(p, OTHER.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+    expect(p.eventInserts).toHaveLength(1)
+  })
+
+  it('a part Google splits off takes the days over; another series does not', () => {
+    const tail = { ...GYM, id: 'gym0001_R20270108T120000', iCalUID: 'tail@google.com' }
+    const other = { ...GYM, id: 'other0001', iCalUID: 'other@google.com' }
+    const p = planSync(state({ firstSync: false, items: [tail, other], links, series }))
+    expect(p.seriesInserts).toMatchObject([
+      { importFrom: [{ key: 'gym0001' }], importSkips: [SKIP] },
+      { importFrom: [{ key: 'other0001' }], importSkips: null },
+    ])
+  })
+
+  it('a link whose series is not loaded holds no day', () => {
+    const tail = { ...GYM, id: 'gym0001_R20270108T120000' }
+    const p = planSync(state({ firstSync: false, items: [tail], links }))
+    expect(p.seriesInserts).toMatchObject([{ importSkips: null }])
+  })
+})
