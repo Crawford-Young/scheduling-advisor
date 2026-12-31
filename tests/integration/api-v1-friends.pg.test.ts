@@ -125,6 +125,8 @@ function timesOf(week: readonly unknown[]): string[] {
     .sort()
 }
 
+const iso = (time: string): string => new Date(time).toISOString()
+
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values([
@@ -266,6 +268,11 @@ describe('a friend’s week', () => {
       expect(website.length).toBeGreaterThan(0)
       expect(timesOf(body.events)).toEqual(timesOf(website))
     }
+    // Running in from the week before: a time that is shown in full, and one that is only busy.
+    const { events: middle } = await readWeek(await askWeek(FRIENDSHIP))
+    expect(timesOf(middle.filter(({ startAt }) => startAt === iso(crossing[0][0])))).toEqual(
+      ['busy', 'public'].map((kind) => `${iso(crossing[0][0])} ${iso(crossing[0][1])} ${kind}`),
+    )
   })
 })
 
