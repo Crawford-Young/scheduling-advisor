@@ -15,10 +15,6 @@ import {
   AlertDialogFooter,
   AlertDialogAction,
   AlertDialogCancel,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   MonthCalendarView,
   type CalendarEvent as LibraryCalendarEvent,
   type CreateRequest,
@@ -69,22 +65,23 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
   localMinuteOfDay,
-  newHabitDefaults,
+  newEventSeed,
   nextFullHourRange,
   rebaseTime,
-  toRepeatOnCreateInputs,
-  toSeriesSubmitInput,
-  type EventCreateInput,
   type TypedTime,
 } from '@/components/forms/event-form-submit'
 import {
-  createEventOnce,
   noticeNotCreated,
   openCreateForm,
   sendTry,
   type CreateForm,
   type CreateKind,
 } from '@/components/forms/create-once'
+import {
+  prepareCreate,
+  prepareOneOffs,
+  type PreparedCreate,
+} from '@/components/forms/create-from-form'
 import {
   saveMovesOnCurrentTime,
   saveOnCurrentTime,
@@ -95,10 +92,9 @@ import {
   type TimeRefusal,
 } from '@/components/forms/save-on-current-time'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
-import { createEvents } from '@/server/actions/chat-mutations'
 import { dropKeepingClock, type MovedTime } from '@/lib/calendar-shift'
 import { moveEvents, updateSeriesDay, updateSeriesOccurrences } from '@/server/actions/event-bulk'
-import { createDaySeries, createSeries } from '@/server/actions/series'
+import { createDaySeries } from '@/server/actions/series'
 import { NOTICED, noticeUnconfirmed, UNCONFIRMED } from '@/lib/action-error-notice'
 import { deriveDaySeries } from '@/lib/day-series'
 import { inlineCreateTimes } from '@/lib/inline-create-times'
@@ -752,6 +748,13 @@ function afterPageTransition(next: () => void): void {
   else running.finished.then(next, next)
 }
 
+/** What a create that made nothing says, by what it would have made. */
+const CREATE_FAILURES: Record<CreateKind, string> = {
+  event: 'Could not create event — calendar restored',
+  events: 'Could not create events — calendar restored',
+  series: 'Could not create series — calendar restored',
+}
+
 /** Focuses the visible Add button (two mount on a phone; the hidden one takes no focus). */
 function focusAddButton(): void {
   const buttons = document.querySelectorAll<HTMLElement>('[data-calendar-add]')
@@ -809,9 +812,8 @@ export function CalendarClient({
   // The edit dialog opened on something typed that is stored nowhere: that
   // draft, or what the popover changed before it (`popoverEdited`).
   const [editOpenedUnsaved, setEditOpenedUnsaved] = useState(false)
-  // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
-  // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
-  // on and a weekly rule on that day.
+  // The header's Add button and `c`: non-null opens EventFormDialog in create
+  // mode with these seeds.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
   // Those seeds are a draft kept from an older build's save (#49).
   const [newEventKept, setNewEventKept] = useState(false)
@@ -1012,21 +1014,12 @@ export function CalendarClient({
     )
   }
 
-  // One-off creates: several in ONE createEvents call, a single one via createEvent.
-  function createOneOffs(
+  function persistPrepared(
     form: CreateForm,
-    inputs: readonly Partial<EventCreateInput>[],
+    { kind, save }: PreparedCreate,
     keepDraft: () => void,
   ): void {
-    if (inputs.length > 1) {
-      const failure = 'Could not create events — calendar restored'
-      const { duplicateOf } = form
-      const sent = inputs.map((input) => ({ ...input, duplicateOf }))
-      persistCreate(form, 'events', () => createEvents({ events: sent }), failure, keepDraft)
-      return
-    }
-    const failure = 'Could not create event — calendar restored'
-    persistCreate(form, 'event', () => createEventOnce(form, inputs[0]!), failure, keepDraft)
+    persistCreate(form, kind, save, CREATE_FAILURES[kind], keepDraft)
   }
 
   // What the edit dialog opens with. Sharing the row does not hold (a chip still
@@ -1701,7 +1694,7 @@ export function CalendarClient({
       ...sharing,
     }))
     // The popover has closed: a single create is kept in the full form.
-    createOneOffs(form, inputs, () => {
+    persistPrepared(form, prepareOneOffs(form, inputs), () => {
       if (inputs.length === 1) keepNewEvent(form, inputs[0]!, null)
     })
   })
@@ -1724,7 +1717,7 @@ export function CalendarClient({
     })
   }
 
-  // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
+  // The new-event form's submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. "Repeat on…" days (cybond-specs#19) make one independent
   // event per day in ONE createEvents call. resyncToken: every path ends in
@@ -1739,19 +1732,11 @@ export function CalendarClient({
     const keepDraft = (): void => keepNewEvent(form, values, returnFocus)
     setNewEventKept(false)
     setNewEventDefaults(null)
-    if (values.recurrence) {
-      const input = toSeriesSubmitInput({ ...values, seriesId: form.seriesId })
-      const failure = 'Could not create series — calendar restored'
-      const { duplicateOf } = form
-      const save = (): ReturnType<typeof createSeries> => createSeries({ ...input, duplicateOf })
-      persistCreate(form, 'series', save, failure, keepDraft)
-      return
-    }
-    createOneOffs(form, toRepeatOnCreateInputs(values), keepDraft)
+    persistPrepared(form, prepareCreate(form, values), keepDraft)
   }
 
   function newEventValues(): Partial<EventFormValues> {
-    return { ...nextFullHourRange(), allDay: false }
+    return newEventSeed(dayWindows)
   }
 
   function openNewEvent(): void {
@@ -1762,22 +1747,16 @@ export function CalendarClient({
     setNewEventDefaults(newEventValues())
   }
 
-  // The Add trigger that opened the menu, and the one a dialog opened from that
-  // menu hands focus back to on close: its menu item is gone by then and the
-  // dialog has no trigger of its own.
-  const addTrigger = React.useRef<HTMLElement | null>(null)
+  // The element a new-event form hands focus back to on close: it has no trigger of its own.
   const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
-  function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
-    addTrigger.current = event.currentTarget
-  }
   // The hidden word is `display: none`, so it has no width.
   const addWordRef = React.useRef<HTMLSpanElement>(null)
   function isAddWordShown(): boolean {
     return (addWordRef.current?.offsetWidth ?? 0) > 0
   }
-  function openFromAddMenu(values: Partial<EventFormValues>): void {
-    dialogReturnFocus.current = addTrigger.current
-    setNewEventDefaults(values)
+  function openFromAddButton(event: React.MouseEvent<HTMLElement>): void {
+    dialogReturnFocus.current = event.currentTarget
+    setNewEventDefaults(newEventValues())
   }
   // A form opened by a template link, or by `c` with nothing focused, has no
   // element to go back to, and focus would fall: it goes to the visible Add button.
@@ -2036,40 +2015,25 @@ export function CalendarClient({
     )
   }
 
-  // One Add menu (44px), which ends the navigator's one-row header at every width (#803).
-  // Non-modal, so its siblings never sit aria-hidden around focusable controls
-  // (axe aria-hidden-focus).
-  const addMenu = (
-    <DropdownMenu modal={false}>
-      <IconTooltip label={ADD_LABEL} isRedundant={isAddWordShown}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            size="icon"
-            // The word joins the icon once the header has room (53rem, the
-            // navigator's widest tier); the name is that word at every width.
-            className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
-            aria-label={ADD_LABEL}
-            data-calendar-add=""
-            onPointerDown={rememberAddTrigger}
-            onKeyDown={rememberAddTrigger}
-          >
-            <Plus className="size-5" aria-hidden="true" />
-            <span ref={addWordRef} className="@max-[53rem]:hidden">
-              {ADD_LABEL}
-            </span>
-          </Button>
-        </DropdownMenuTrigger>
-      </IconTooltip>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
-          Event
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults(dayWindows))}>
-          Habit
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+  // One Add button (44px), which ends the navigator's one-row header at every width (#803).
+  const addButton = (
+    <IconTooltip label={ADD_LABEL} isRedundant={isAddWordShown}>
+      <Button
+        type="button"
+        size="icon"
+        // The word joins the icon once the header has room (53rem, the
+        // navigator's widest tier); the name is that word at every width.
+        className="h-11 w-11 shrink-0 gap-2 @min-[53rem]:w-auto @min-[53rem]:px-4"
+        aria-label={ADD_LABEL}
+        data-calendar-add=""
+        onClick={openFromAddButton}
+      >
+        <Plus className="size-5" aria-hidden="true" />
+        <span ref={addWordRef} className="@max-[53rem]:hidden">
+          {ADD_LABEL}
+        </span>
+      </Button>
+    </IconTooltip>
   )
 
   // The stored row behind the edit dialog. Save as template re-reads the event
@@ -2110,10 +2074,10 @@ export function CalendarClient({
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             {calendarConnected ? (
-              <span>Your calendar is empty. Add an event or a habit.</span>
+              <span>Your calendar is empty. Add an event.</span>
             ) : (
               <span>
-                Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
+                Your calendar is empty. Add an event, or connect Google Calendar in{' '}
                 <Link
                   href="/settings?from=calendar#integrations"
                   className="text-foreground font-medium underline underline-offset-4"
@@ -2135,7 +2099,7 @@ export function CalendarClient({
           onCreate={openNewEvent}
           showSleep={showFullDay}
           onShowSleepChange={setShowFullDay}
-          addMenu={addMenu}
+          addMenu={addButton}
         >
           {renderView}
         </CalendarNavigator>

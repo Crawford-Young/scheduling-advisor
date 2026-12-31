@@ -519,7 +519,7 @@ const STUB_RECURRING_VALUES: MockEventFormValues = {
   ],
 }
 
-// A "New habit" submit with Repeat turned off: the dialog clears tracking
+// A tracked series form submitted with Repeat turned off: the dialog clears tracking
 // (a habit is a tracked series), so it arrives untracked.
 const STUB_TRACKED_VALUES: MockEventFormValues = {
   title: 'Long hike',
@@ -540,7 +540,7 @@ const STUB_REPEAT_ON_VALUES: MockEventFormValues = {
   repeatOn: [6, 4],
 }
 
-// A tracked recurring "New habit" submit.
+// A tracked recurring submit.
 const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
   ...STUB_RECURRING_VALUES,
   title: 'Run',
@@ -1390,11 +1390,11 @@ describe('CalendarClient — empty calendar cue', () => {
     )
   }
 
-  it('with no events, suggests adding an event or habit and links to the Google Calendar setting', () => {
+  it('with no events, suggests adding an event and links to the Google Calendar setting', () => {
     renderWith([])
     const cue = screen.getByTestId('calendar-empty-cue')
     expect(cue).toHaveTextContent(/event/i)
-    expect(cue).toHaveTextContent(/habit/i)
+    expect(cue).not.toHaveTextContent(/habit/i)
     expect(cue).toHaveTextContent(/Google Calendar/)
     expect(within(cue).getByRole('link', { name: 'Settings' })).toHaveAttribute(
       'href',
@@ -1405,12 +1405,12 @@ describe('CalendarClient — empty calendar cue', () => {
   it('with Google Calendar already connected, says the calendar is empty with no connect prompt', () => {
     renderWith([], true)
     const cue = screen.getByTestId('calendar-empty-cue')
-    expect(cue).toHaveTextContent('Your calendar is empty. Add an event or a habit.')
+    expect(cue).toHaveTextContent('Your calendar is empty. Add an event.')
     expect(cue).not.toHaveTextContent(/Google|connect|Settings/i)
     expect(within(cue).queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it('keeps the week grid and the Add menu alongside the cue', () => {
+  it('keeps the week grid and the Add button alongside the cue', () => {
     renderWith([])
     expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
@@ -2876,29 +2876,30 @@ describe('CalendarClient — selection toolbar', () => {
   })
 })
 
-// ── header Add menu ─────────────────────────────────────────────────────────
+// ── header Add button ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — header Add menu', () => {
+describe('CalendarClient — header Add button', () => {
   beforeEach(resetMocks)
 
-  it('folds New event and New habit into one 44px Add menu', async () => {
+  it('is one 44px Add button that opens the event form with no menu', async () => {
     const user = userEvent.setup()
     renderClient()
     const add = screen.getByRole('button', { name: 'Add' })
 
     expect(add).toHaveClass('h-11', 'w-11')
-    expect(screen.queryByRole('button', { name: 'New event' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'New habit' })).not.toBeInTheDocument()
-
+    expect(add).not.toHaveAttribute('aria-haspopup')
     await user.click(add)
 
-    const items = within(screen.getByRole('menu')).getAllByRole('menuitem')
-    expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-mode',
+      'create',
+    )
   })
 
   // #803: the navigator's one-row header ends with the Add menu at every
   // width, so the page draws no toolbar of its own.
-  it('hands the navigator its one Add menu and draws no toolbar of its own', () => {
+  it('hands the navigator its one Add button and draws no toolbar of its own', () => {
     renderClient()
     const adds = screen.getAllByRole('button', { name: 'Add' })
 
@@ -3097,9 +3098,9 @@ describe('CalendarClient — opened on one event', () => {
   })
 })
 
-// ── Add menu: Event ─────────────────────────────────────────────────────────
+// ── Add button ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — Add menu Event', () => {
+describe('CalendarClient — Add button', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -3109,7 +3110,6 @@ describe('CalendarClient — Add menu Event', () => {
     renderClient()
 
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.initialStart).toBe('2026-01-06T15:00:00.000Z')
@@ -3128,7 +3128,6 @@ describe('CalendarClient — Add menu Event', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
     await waitFor(() =>
@@ -3163,7 +3162,6 @@ describe('CalendarClient — Add menu Event', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-min' }))
 
     await waitFor(() =>
@@ -3189,7 +3187,6 @@ describe('CalendarClient — Add menu Event', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
     await waitFor(() =>
@@ -3301,7 +3298,6 @@ describe('CalendarClient — Add menu Event', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     // The open-noop path (onOpenChange(true)) leaves the dialog open.
     await user.click(screen.getByRole('button', { name: 'event-form-open-noop' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
@@ -3337,7 +3333,6 @@ describe('CalendarClient — Add menu Event Repeat on', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.showRepeatOn).toBe('true')
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
 
@@ -3351,7 +3346,6 @@ describe('CalendarClient — Add menu Event Repeat on', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
 
     await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
@@ -3370,7 +3364,6 @@ describe('CalendarClient — Add menu Event Repeat on', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
 
     await waitFor(() =>
@@ -3391,7 +3384,6 @@ describe('CalendarClient — Add menu Event recurrence routing', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
     await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
@@ -3433,7 +3425,6 @@ describe('CalendarClient — Add menu Event recurrence routing', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
     await waitFor(() =>
@@ -3780,7 +3771,6 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
 
     await press(user, 'trigger-duplicate-stored-evt-src')
     await press(user, 'Add')
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await press(user, 'event-form-save-min')
 
     const input = await createdOne(1)
@@ -3792,29 +3782,25 @@ describe('CalendarClient — duplicate keeps the source sharing', () => {
 })
 
 // ── Add menu: Habit ─────────────────────────────────────────────────────────
-// resyncToken: every New habit submit goes through refreshAndResync(), so the
+// resyncToken: every series submit goes through refreshAndResync(), so the
 // assertion is the token bump after the refresh, never the events prop.
 
-describe('CalendarClient — Add menu focus', () => {
+describe('CalendarClient — Add button focus', () => {
   beforeEach(resetMocks)
 
-  // The menu item that opened the dialog is gone when it closes, and the
-  // dialog has no trigger of its own: focus goes back to Add, not to <body>.
-  for (const item of ['Event', 'Habit']) {
-    it(`hands focus back to Add when the ${item} dialog closes`, async () => {
-      const user = userEvent.setup()
-      renderClient()
-      const add = screen.getByRole('button', { name: 'Add' })
+  // The dialog has no trigger of its own: focus goes back to Add, not to <body>.
+  it('hands focus back to Add when the dialog closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const add = screen.getByRole('button', { name: 'Add' })
 
-      await user.click(add)
-      await user.click(screen.getByRole('menuitem', { name: item }))
-      screen.getByRole('button', { name: 'event-form-close' }).focus()
-      await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+    await user.click(add)
+    screen.getByRole('button', { name: 'event-form-close' }).focus()
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
 
-      expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
-      expect(add).toHaveFocus()
-    })
-  }
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(add).toHaveFocus()
+  })
 
   it('leaves focus alone when the dialog opened from the c shortcut closes', async () => {
     const user = userEvent.setup()
@@ -3838,28 +3824,21 @@ describe('CalendarClient — Add menu focus', () => {
   })
 })
 
-describe('CalendarClient — Add menu Habit', () => {
+describe('CalendarClient — series from Add', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
-  it('opens a create dialog seeded with tracking on and weekly recurrence on the start day', () => {
+  it('seeds a time inside waking hours when the next full hour falls outside them', () => {
     vi.useFakeTimers()
-    // 2026-01-07 is a Wednesday in every zone at 12:22 UTC + 1h.
-    vi.setSystemTime(new Date('2026-01-07T12:22:00.000Z'))
+    vi.setSystemTime(new Date('2026-01-07T22:22:00.000Z')) // up 9 to 17
     renderClient()
 
     fireEvent.click(screen.getByRole('button', { name: 'Add' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
-    expect(dialog.dataset.mode).toBe('create')
-    expect(dialog.dataset.initialTracked).toBe('true')
-    expect(dialog.dataset.initialFreq).toBe('weekly')
-    expect(dialog.dataset.initialWeekdays).toBe(
-      String(new Date(dialog.dataset.initialStart!).getDay()),
-    )
-    expect(dialog.dataset.initialStart).toBe('2026-01-07T13:00:00.000Z')
-    expect(dialog.dataset.defaultVisibility).toBe('busy')
+    expect(dialog.dataset.initialStart).toBe('2026-01-08T09:00:00.000Z')
+    expect(dialog.dataset.initialTracked).toBeFalsy()
+    expect(dialog.dataset.initialFreq).toBeFalsy()
   })
 
   it('creates a tracked series via createSeries and bumps the resync token', async () => {
@@ -3868,7 +3847,6 @@ describe('CalendarClient — Add menu Habit', () => {
     const view = screen.getByTestId('week-calendar-view')
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked-recurring' }))
 
     await waitFor(() =>
@@ -3892,7 +3870,6 @@ describe('CalendarClient — Add menu Habit', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked' }))
 
     await waitFor(() =>
@@ -3913,7 +3890,6 @@ describe('CalendarClient — Add menu Habit', () => {
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
 
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -7456,7 +7432,6 @@ describe('CalendarClient — My templates', () => {
     renderWithTemplates(vi.fn())
 
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.myTemplates).toBe('["Leg day"]')
     expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
@@ -7528,7 +7503,6 @@ describe('CalendarClient — a sheet that opens on something unsaved says so', (
     renderClient()
     const openNew = async (): Promise<void> => {
       await user.click(screen.getByRole('button', { name: 'Add' }))
-      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     }
     await openNew()
     expect(await openedUnsaved()).toBe('false')
@@ -7715,7 +7689,6 @@ describe('CalendarClient — a save from an older build', () => {
       const user = userEvent.setup()
       renderClient()
       await user.click(screen.getByRole('button', { name: 'Add' }))
-      await user.click(screen.getByRole('menuitem', { name: 'Event' }))
       await user.click(screen.getByRole('button', { name: save }))
       await expectStaleNotice()
       const dialog = await findKeptDraft('create')
@@ -7735,7 +7708,6 @@ describe('CalendarClient — a save from an older build', () => {
     renderClient()
     const add = screen.getByRole('button', { name: 'Add' })
     await user.click(add)
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
     await expectStaleNotice()
     await findKeptDraft('create')
@@ -7773,7 +7745,6 @@ describe('CalendarClient — a save with no answer', () => {
 
   async function openAddForm(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     await user.click(screen.getByRole('button', { name: 'Add' }))
-    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
   }
 
   it('opens the new-event form again, and refreshes once the server answers', async () => {

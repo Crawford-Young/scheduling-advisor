@@ -1,9 +1,13 @@
 // Pure mapping from an EventFormDialog create submit onto the createEvent /
-// createSeries action inputs. Shared by the calendar's Add menu (Event /
-// Habit) and the Events page's "New habit" button. All day math reads
+// createSeries action inputs, and the seeds a create form opens with. Shared by
+// the calendar's Add button, the Events page and the first run. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
 import type { SeriesSlot } from '@/lib/schemas/series-variants'
-import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
+import type {
+  EventFormRecurrence,
+  EventFormSeed,
+  EventFormValues,
+} from '@/components/forms/event-form-dialog'
 import type { WallClockSlot } from '@/lib/wall-clock-slot'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -88,20 +92,31 @@ function firstWakingHour(from: Date, dayWindows: readonly DayWindow[]): Date {
   return from
 }
 
-/**
- * "New habit" seed: the next full hour, or the first one inside the person's
- * waking hours when `dayWindows` (hours, Sunday first) are given; tracking on,
- * repeating weekly on that slot's local weekday.
- */
-export function newHabitDefaults(dayWindows?: readonly DayWindow[]): Partial<EventFormValues> {
+/** The default slot: the next full hour, or the first one inside waking hours when given. */
+function wakingSlot(dayWindows: readonly DayWindow[] | undefined): FullHourRange {
   const next = nextFullHour()
-  const range = slotFrom(dayWindows === undefined ? next : firstWakingHour(next, dayWindows))
+  return slotFrom(dayWindows === undefined ? next : firstWakingHour(next, dayWindows))
+}
+
+/** The plain "Add" seed; `dayWindows` are the waking hours, in hours, Sunday first. */
+export function newEventSeed(dayWindows?: readonly DayWindow[]): Partial<EventFormValues> {
+  return { ...wakingSlot(dayWindows), allDay: false }
+}
+
+/** A start that repeats weekly on its slot's local weekday, tracked (the first run's). */
+export function repeatingTrackedSeed(dayWindows?: readonly DayWindow[]): Partial<EventFormValues> {
+  const range = wakingSlot(dayWindows)
   return {
     ...range,
     allDay: false,
     tracked: true,
     recurrence: { freq: 'weekly', weekdays: [new Date(range.startAt).getDay()] },
   }
+}
+
+/** For the Events page's "New habit" button alone, which titles the form so. */
+export function newHabitDefaults(dayWindows?: readonly DayWindow[]): EventFormSeed {
+  return { ...repeatingTrackedSeed(dayWindows), asNewHabit: true }
 }
 
 /** The time fields of an edit save; empty when the save must not touch the time. */

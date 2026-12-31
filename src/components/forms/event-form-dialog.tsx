@@ -215,11 +215,17 @@ export interface EventFormValues {
   readonly keepPrivate?: boolean
 }
 
+/** What a create form opens with. */
+export interface EventFormSeed extends Partial<EventFormValues> {
+  /** The Events page's "New habit" button alone: the form is titled so. */
+  readonly asNewHabit?: true
+}
+
 export interface EventFormDialogProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   readonly onSubmit: (values: EventFormValues) => void
-  readonly initialValues?: Partial<EventFormValues>
+  readonly initialValues?: EventFormSeed
   /**
    * The STORED event or series an edit compares with, when `initialValues` is
    * not it: a draft kept after a refused save (#49) seeds the fields, but
@@ -275,7 +281,7 @@ export interface EventFormDialogProps {
    */
   readonly showRecurrence?: boolean
   /**
-   * Shows the tracking switch ("Track as a habit" while repeating, "Track this
+   * Shows the tracking switch ("Track this series" while repeating, "Track this
    * event" for a one-off) and, for a tracked series, the "Weekly target" field.
    * Defaults to create mode only; the Events page's series edit site opts in.
    * When hidden, the payload omits `tracked` and `weeklyTarget` entirely.
@@ -1073,11 +1079,9 @@ export function EventFormDialog({
   )
   const repeatOnShown = showRepeatOn && !isEdit && showRecurrence && freq === 'none'
   const editedThing = editsSeries ? 'series' : 'event'
-  const dialogTitle = isEdit
-    ? `Edit ${editedThing}`
-    : initialValues?.tracked === true
-      ? 'New habit'
-      : 'New event'
+  const newHabit = !isEdit && initialValues?.asNewHabit === true
+  const newTitle = newHabit ? 'New habit' : 'New event'
+  const dialogTitle = isEdit ? `Edit ${editedThing}` : newTitle
 
   const formId = React.useId()
   const keepPrivateHintId = `${formId}-keep-private`
@@ -1487,7 +1491,7 @@ export function EventFormDialog({
       description={
         isEdit
           ? `Edit ${editedThing} details.`
-          : dialogTitle === 'New habit'
+          : newHabit
             ? 'A repeating event with a weekly target.'
             : 'Create an event.'
       }
@@ -1892,7 +1896,7 @@ export function EventFormDialog({
                 aria-labelledby={`${trackedId}-label`}
               />
               <Label id={`${trackedId}-label`} htmlFor={trackedId}>
-                {repeats ? 'Track as a habit' : 'Track this event'}
+                {repeats ? 'Track this series' : 'Track this event'}
               </Label>
             </div>
             {isHabit && (
