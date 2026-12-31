@@ -152,12 +152,14 @@ interface Options {
   readonly conversationId?: string
   readonly history?: readonly ConversationMessage[]
   readonly awaitingReply?: boolean
+  readonly onConfirmTurnEnd?: () => void
 }
 
 function surface({
   conversationId = 'conv-1',
   history = [],
   awaitingReply = false,
+  onConfirmTurnEnd,
 }: Options = {}): React.JSX.Element {
   return (
     <ChatSurface
@@ -166,6 +168,7 @@ function surface({
       initialTokenBalance={50}
       carriedProposals={CARDS}
       awaitingReply={awaitingReply}
+      onConfirmTurnEnd={onConfirmTurnEnd}
     />
   )
 }
@@ -992,6 +995,21 @@ describe('ChatSurface against the real useChat', () => {
       fireEvent.click(retryButton()!)
       await settle()
       expect(sent()).toEqual([history.at(-1)!.content])
+    })
+
+    // An older card's line has Cy make the change, so its turn's end is when it is made.
+    it.each<[string, string, Ending, number]>([
+      ['a line Cy acts on', '[CONFIRM] Delete Gym', 'ok', 1],
+      ['a line Cy acts on whose reply failed', '[CONFIRM] Delete Gym', 'failed', 1],
+      ['a question', 'And Friday?', 'ok', 0],
+    ])('tells its host when the turn of %s has ended', async (_name, content, ending, times) => {
+      const onConfirmTurnEnd = vi.fn()
+      render(surface({ history: [user('l1', content)], onConfirmTurnEnd }))
+      fireEvent.click(retryButton()!)
+      await settle()
+      expect(onConfirmTurnEnd).not.toHaveBeenCalled()
+      await endTurn(0, ending)
+      expect(onConfirmTurnEnd).toHaveBeenCalledTimes(times)
     })
 
     it.each<[string, readonly ConversationMessage[]]>([

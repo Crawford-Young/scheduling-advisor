@@ -81,6 +81,7 @@ let capturedOnEventProposed: ((proposal: EventProposal) => void) | undefined
 let capturedOnEventResolved:
   | ((toolCallId: string, outcome: 'confirmed' | 'denied', created?: CreatedEvent) => void)
   | undefined
+let capturedOnConfirmTurnEnd: (() => void) | undefined
 let capturedCarriedProposals: readonly CarriedProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
@@ -96,6 +97,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onItemConfirmed,
     onEventProposed,
     onEventResolved,
+    onConfirmTurnEnd,
     carriedProposals,
     inlineDayPreview,
     onTitleGenerated,
@@ -121,6 +123,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
       outcome: 'confirmed' | 'denied',
       created?: CreatedEvent,
     ) => void
+    onConfirmTurnEnd?: () => void
     carriedProposals?: readonly CarriedProposal[]
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
@@ -142,6 +145,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     capturedOnItemConfirmed = onItemConfirmed
     capturedOnEventProposed = onEventProposed
     capturedOnEventResolved = onEventResolved
+    capturedOnConfirmTurnEnd = onConfirmTurnEnd
     capturedCarriedProposals = carriedProposals
     return (
       <div
@@ -160,11 +164,36 @@ vi.mock('@/components/chat/chat-surface', () => ({
   },
 }))
 
+const getPanelWeekMock = vi.fn()
+const noticeActionErrorMock = vi.fn()
+
+vi.mock('@/server/actions/day-events', () => ({
+  getPanelWeek: (range: unknown) => getPanelWeekMock(range),
+}))
+
+vi.mock('@/lib/action-error-notice', () => ({
+  noticeActionError: (error: unknown) => noticeActionErrorMock(error),
+}))
+
 let capturedScheduleState: ScheduleState | undefined
 let capturedResyncToken: number | undefined
+let capturedOnDayShown: ((day: string | undefined) => void) | undefined
 
 vi.mock('@/components/chat/schedule-panel', () => ({
-  SchedulePanel: ({ state, resyncToken }: { state: ScheduleState; resyncToken?: number }) => {
+  SchedulePanel: ({
+    state,
+    resyncToken,
+    onDayShown,
+    outOfDate,
+    onRetry,
+  }: {
+    state: ScheduleState
+    resyncToken?: number
+    outOfDate?: boolean
+    onRetry?: () => void
+    onDayShown?: (day: string | undefined) => void
+  }) => {
+    capturedOnDayShown = onDayShown
     capturedScheduleState = state
     capturedResyncToken = resyncToken
     return (
@@ -174,7 +203,10 @@ vi.mock('@/components/chat/schedule-panel', () => ({
         data-week-start={state.weekStart ?? 'viewer-current-week'}
         data-event-count={state.events.length}
         data-resync-token={resyncToken}
-      />
+        data-out-of-date={String(outOfDate ?? false)}
+      >
+        <button onClick={onRetry}>try-again</button>
+      </div>
     )
   },
 }))
@@ -257,6 +289,9 @@ describe('FullPageChatLayout', () => {
     chatSurfaceMounts = 0
     capturedScheduleState = undefined
     capturedResyncToken = undefined
+    capturedOnDayShown = undefined
+    getPanelWeekMock.mockReset().mockResolvedValue([])
+    noticeActionErrorMock.mockReset()
     window.sessionStorage.clear()
     phoneWidth = false
     mediaListeners.clear()
@@ -285,7 +320,7 @@ describe('FullPageChatLayout', () => {
   // Cy putting something on the week is what brings the schedule column in.
   function revealSchedule(): void {
     act(() => {
-      capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
+      capturedOnScheduleUpdate?.('2026-05-31', [])
     })
   }
 
@@ -723,12 +758,13 @@ describe('FullPageChatLayout', () => {
 
   it('maps each AppEvent type to its calendar color', () => {
     renderLayout()
+    const time = { start: '2026-06-02T09:00:00Z', end: '2026-06-02T10:00:00Z' }
     act(() => {
       capturedOnScheduleUpdate?.('2026-06-02', [
-        { id: 't', title: 'Task', start: 's', end: 'e', type: 'task' },
-        { id: 'g', title: 'Goal', start: 's', end: 'e', type: 'goal' },
-        { id: 'h', title: 'Habit', start: 's', end: 'e', type: 'habit' },
-        { id: 'c', title: 'Cal', start: 's', end: 'e', type: 'calendar' },
+        { id: 't', title: 'Task', ...time, type: 'task' },
+        { id: 'g', title: 'Goal', ...time, type: 'goal' },
+        { id: 'h', title: 'Habit', ...time, type: 'habit' },
+        { id: 'c', title: 'Cal', ...time, type: 'calendar' },
       ])
     })
     const colors = (capturedScheduleState?.events ?? []).map((ev) => ev.color)
@@ -756,62 +792,240 @@ describe('FullPageChatLayout', () => {
     expect(capturedScheduleState?.events.map((event) => event.id)).toEqual(['made'])
   })
 
-  it('onItemConfirmed from ChatSurface adds an event and reveals the panel', () => {
-    renderLayout()
-    const tokenBefore = capturedResyncToken
-    act(() => {
-      capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
-    })
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-event-count', '1')
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-visible', 'true')
-    expect(capturedResyncToken).not.toBe(tokenBefore)
-  })
+  // What a card confirmed is read back from the calendar, never built from the card's words.
+  describe('after a card is confirmed', () => {
+    const ROW = {
+      id: 'e1',
+      title: 'Made-up class',
+      start: '2026-06-02T14:00:00.000Z',
+      end: '2026-06-02T15:00:00.000Z',
+      fixed: false,
+      allDay: false,
+    }
+    const CHIP = {
+      id: 'e1',
+      title: 'Made-up class',
+      start: ROW.start,
+      end: ROW.end,
+      allDay: false,
+      color: 'default',
+    }
 
-  // A UTC date substring is the wrong day near midnight away from UTC; with no
-  // week from a tool or proposal, the calendar picks the viewer's own week.
-  it('reveals the panel on the viewer-local current week when no week was set', () => {
-    renderLayout()
-    act(() => {
-      capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
-    })
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute(
-      'data-week-start',
-      'viewer-current-week',
+    async function confirm(...times: readonly (string | undefined)[]): Promise<void> {
+      await act(async () => {
+        for (const time of times.length > 0 ? times : ['09:00–10:00']) {
+          capturedOnItemConfirmed?.('Move Made-up class', 'event', '2026-06-02', time)
+        }
+      })
+    }
+
+    function weekFrom(month: number, day: number): { dayStart: string; dayEnd: string } {
+      return {
+        dayStart: new Date(2026, month, day).toISOString(),
+        dayEnd: new Date(2026, month, day + 7).toISOString(),
+      }
+    }
+
+    it.each(['09:00–10:00', 'All day', undefined])(
+      'shows what is stored for a card labelled %s',
+      async (time) => {
+        getPanelWeekMock.mockResolvedValue([ROW])
+        renderLayout()
+        await confirm(time)
+        expect(capturedScheduleState?.events).toEqual([CHIP])
+        expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-visible', 'true')
+      },
     )
-  })
 
-  it('onItemConfirmed with no date/time uses defaults', () => {
-    render(
-      <FullPageChatLayout
-        conversation={conversation}
-        initialMessages={initialMessages}
-        tokenBalance={42}
-      />,
-    )
-    act(() => {
-      capturedOnItemConfirmed?.('Team standup', 'event')
-    })
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-event-count', '1')
-  })
-
-  it("onItemConfirmed with no date uses today in the viewer's zone, not the UTC date", () => {
-    const originalTz = process.env.TZ
-    process.env.TZ = 'America/New_York'
-    vi.useFakeTimers({ toFake: ['Date'] })
-    try {
-      // 21:30 on 3 December in New York is already 4 December in UTC.
-      vi.setSystemTime(new Date('2026-12-04T02:30:00Z'))
+    it('replaces what was drawn, keeping only the times still proposed', async () => {
       renderLayout()
       act(() => {
-        capturedOnItemConfirmed?.('Team standup', 'event')
+        capturedOnScheduleUpdate?.('2026-05-31', [
+          { id: 'e1', title: 'Made-up class', start: 's', end: 'e', type: 'calendar' },
+          { id: 'gone', title: 'Made-up lunch', start: 's', end: 'e', type: 'calendar' },
+        ])
       })
-      // The ghost's start is a local wall-clock string: midnight on the LOCAL date.
-      expect(capturedScheduleState?.events[0]?.start).toBe('2026-12-03T00:00:00')
-    } finally {
-      vi.useRealTimers()
-      if (originalTz === undefined) delete process.env.TZ
-      else process.env.TZ = originalTz
-    }
+      act(() => {
+        capturedOnEventProposed?.({
+          toolCallId: 'open-card',
+          title: 'Dentist',
+          date: '2026-06-03',
+          start: '10:00',
+          end: '11:00',
+        })
+      })
+      const tokenBefore = capturedResyncToken
+      getPanelWeekMock.mockResolvedValue([ROW])
+      await confirm()
+      expect(capturedScheduleState?.events.map((e) => e.id)).toEqual(['e1', 'open-card'])
+      expect(capturedResyncToken).not.toBe(tokenBefore)
+    })
+
+    it('reads once for the cards of one Confirm all', async () => {
+      renderLayout()
+      await confirm('09:00–10:00', 'All day')
+      expect(getPanelWeekMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('reads again for a later confirm', async () => {
+      renderLayout()
+      await confirm()
+      await confirm()
+      expect(getPanelWeekMock).toHaveBeenCalledTimes(2)
+    })
+
+    it("reads the viewer's current week when no week was set, and opens the panel on it", async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(2026, 5, 3, 21, 30))
+        renderLayout()
+        await confirm()
+        expect(getPanelWeekMock).toHaveBeenCalledWith(weekFrom(4, 31))
+        expect(screen.getByTestId('schedule-panel')).toHaveAttribute(
+          'data-week-start',
+          '2026-05-31',
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('reads the week the panel was taken to, and the state week once it has gone', async () => {
+      renderLayout()
+      act(() => {
+        capturedOnScheduleUpdate?.('2026-05-31', [])
+      })
+      act(() => capturedOnDayShown?.('2026-06-17'))
+      await confirm()
+      expect(getPanelWeekMock).toHaveBeenLastCalledWith(weekFrom(5, 14))
+      act(() => capturedOnDayShown?.(undefined))
+      await confirm()
+      expect(getPanelWeekMock).toHaveBeenLastCalledWith(weekFrom(4, 31))
+    })
+
+    it('leaves the panel as it was when the week could not be read', async () => {
+      getPanelWeekMock.mockResolvedValue(null)
+      renderLayout()
+      await confirm()
+      expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+    })
+
+    it('hands a failed read to the action error notice', async () => {
+      const error = new Error('offline')
+      getPanelWeekMock.mockRejectedValue(error)
+      renderLayout()
+      await confirm()
+      expect(noticeActionErrorMock).toHaveBeenCalledWith(error)
+      expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+    })
+
+    it('drops an answer that a later confirm has overtaken', async () => {
+      let answerFirst: (events: readonly (typeof ROW)[]) => void = () => {}
+      getPanelWeekMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerFirst = resolve
+        }),
+      )
+      getPanelWeekMock.mockResolvedValue([ROW])
+      renderLayout()
+      await confirm()
+      await confirm()
+      await act(async () => answerFirst([{ ...ROW, id: 'old' }]))
+      expect(capturedScheduleState?.events.map((e) => e.id)).toEqual(['e1'])
+    })
+
+    // The model names the week in its own words; the calendar read answers an instant.
+    it.each([
+      ['an instant', new Date(2026, 5, 10, 0).toISOString()],
+      ['a local time', '2026-06-10T00:00:00'],
+      ['a written date', 'June 10, 2026'],
+      ['a bare date', '2026-06-10'],
+    ])('reads and shows the week given as %s', async (_name, weekStart) => {
+      getPanelWeekMock.mockResolvedValue([ROW])
+      renderLayout()
+      act(() => capturedOnScheduleUpdate?.(weekStart, []))
+      expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-week-start', '2026-06-07')
+      await confirm()
+      expect(getPanelWeekMock).toHaveBeenCalledWith(weekFrom(5, 7))
+      expect(capturedScheduleState?.events).toEqual([CHIP])
+    })
+
+    it('reads the current week when the week given is no day at all', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(2026, 5, 3, 21, 30))
+        renderLayout()
+        act(() => capturedOnScheduleUpdate?.('next week', []))
+        await confirm()
+        expect(getPanelWeekMock).toHaveBeenCalledWith(weekFrom(4, 31))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('reads an earlier week again when the panel goes back to it', async () => {
+      renderLayout()
+      act(() => {
+        capturedOnScheduleUpdate?.('2026-05-31', [
+          { id: 'e1', title: 'Made-up class', start: ROW.start, end: ROW.end, type: 'calendar' },
+        ])
+      })
+      act(() => capturedOnDayShown?.('2026-06-10'))
+      await confirm()
+      expect(capturedScheduleState?.events.map((e) => e.id)).toEqual(['e1'])
+      getPanelWeekMock.mockResolvedValue([{ ...ROW, title: 'Made-up class, moved' }])
+      await act(async () => capturedOnDayShown?.('2026-05-31'))
+      expect(getPanelWeekMock).toHaveBeenLastCalledWith(weekFrom(4, 31))
+      expect(capturedScheduleState?.events.map((e) => e.title)).toEqual(['Made-up class, moved'])
+    })
+
+    it('keeps an event made while a read was on its way', async () => {
+      let answerFirst: (events: readonly (typeof ROW)[]) => void = () => {}
+      getPanelWeekMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answerFirst = resolve
+        }),
+      )
+      getPanelWeekMock.mockResolvedValue([ROW, { ...ROW, id: 'made' }])
+      renderLayout()
+      act(() => capturedOnScheduleUpdate?.('2026-05-31', []))
+      await confirm()
+      await act(async () => {
+        capturedOnEventResolved?.('call', 'confirmed', { ...ROW, id: 'made' })
+        answerFirst([ROW])
+      })
+      expect(getPanelWeekMock).toHaveBeenCalledTimes(2)
+      expect(capturedScheduleState?.events.map((e) => e.id)).toEqual(['e1', 'made'])
+    })
+
+    it.each([
+      ['answers nothing', () => getPanelWeekMock.mockResolvedValue(null)],
+      ['fails', () => getPanelWeekMock.mockRejectedValue(new Error('offline'))],
+    ])('keeps what was read and offers another try when a read %s', async (_name, arrange) => {
+      getPanelWeekMock.mockResolvedValueOnce([ROW])
+      renderLayout()
+      act(() => capturedOnScheduleUpdate?.('2026-05-31', []))
+      await confirm()
+      const panel = screen.getByTestId('schedule-panel')
+      expect(panel).toHaveAttribute('data-out-of-date', 'false')
+      arrange()
+      await confirm()
+      expect(capturedScheduleState?.events).toEqual([CHIP])
+      expect(panel).toHaveAttribute('data-out-of-date', 'true')
+      getPanelWeekMock.mockResolvedValue([])
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'try-again' })))
+      expect(panel).toHaveAttribute('data-out-of-date', 'false')
+      expect(capturedScheduleState?.events).toEqual([])
+    })
+
+    it("reads again once Cy's turn for a confirmed line has ended", async () => {
+      renderLayout()
+      await confirm()
+      getPanelWeekMock.mockResolvedValue([ROW])
+      await act(async () => capturedOnConfirmTurnEnd?.())
+      expect(getPanelWeekMock).toHaveBeenCalledTimes(2)
+      expect(capturedScheduleState?.events).toEqual([CHIP])
+    })
   })
 
   describe('a reply still being generated after a reload (#48)', () => {

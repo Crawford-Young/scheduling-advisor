@@ -7,6 +7,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, goalTargets, goals, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { GOAL_NOT_FOUND } from '@/lib/goals/refusals'
 import { mergeGoalEdit } from '@/lib/goals/goal-edit'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
@@ -80,7 +81,7 @@ type DoneEventResult = DoneEventSet | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
-const NOT_FOUND = { error: 'Goal not found' } as const
+const NOT_FOUND = { error: GOAL_NOT_FOUND } as const
 const GOAL_ARCHIVED = { error: 'Restore this goal to edit it' } as const
 const MEASURE_NOT_FOUND = { error: 'Measure not found' } as const
 const EVENT_NOT_FOUND = { error: 'Event not found' } as const

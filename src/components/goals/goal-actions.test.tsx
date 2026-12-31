@@ -104,6 +104,27 @@ describe('GoalActions', () => {
     expect(deleteMock).toHaveBeenCalledWith({ id: GOAL_ID })
   })
 
+  it('returns to the goal list when the goal is already gone', async () => {
+    deleteMock.mockResolvedValue({ error: 'Goal not found' })
+    render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)
+    await confirm('Delete', 'Delete “Run more”?', 'Delete')
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/goals'))
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Archive', false],
+    ['Restore', true],
+  ])('refreshes when %s finds the goal gone', async (button, archived) => {
+    archiveMock.mockResolvedValue({ error: 'Goal not found' })
+    render(<GoalActions goalId={GOAL_ID} title="Run more" archived={archived} />)
+    await confirm(button, `${button} “Run more”?`, button)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    // Nothing was archived or restored, so nothing says it was.
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+  })
+
   it('stays on the page with a message when the delete fails', async () => {
     deleteMock.mockResolvedValue({ error: { formErrors: [], fieldErrors: {} } })
     render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)

@@ -11,7 +11,7 @@ import { RemoveFriendDialog } from './remove-friend-dialog'
 import { useRowFocus } from './use-row-focus'
 import {
   FRIEND_ACTION_ERROR_CLASS,
-  FRIEND_ACTION_ERROR_MESSAGE as ERROR_MESSAGE,
+  FRIEND_ACTION_OUT_OF_DATE_MESSAGE,
   useFriendRequestAction,
 } from './use-friend-action'
 import type { FriendUser } from '@/server/queries/friends'
@@ -22,11 +22,12 @@ const NO_FRIENDS_HINT = 'Find people via search.'
 
 interface FriendRowItemProps {
   readonly friend: FriendUser
-  readonly onRemoved: () => void
+  /** The row is about to go: announce this and take its place. */
+  readonly onLeaving: (announcement: string) => void
 }
 
-function FriendRowItem({ friend, onRemoved }: FriendRowItemProps): React.JSX.Element {
-  const { isPending, hasError, run } = useFriendRequestAction()
+function FriendRowItem({ friend, onLeaving }: FriendRowItemProps): React.JSX.Element {
+  const { isPending, error, run } = useFriendRequestAction()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [confirming, setConfirming] = React.useState(false)
   const triggerRef = React.useRef<HTMLButtonElement>(null)
@@ -36,7 +37,10 @@ function FriendRowItem({ friend, onRemoved }: FriendRowItemProps): React.JSX.Ele
   }
 
   function handleRemove(): void {
-    run(() => removeFriend({ friendshipId: friend.friendshipId }), onRemoved)
+    run(() => removeFriend({ friendshipId: friend.friendshipId }), {
+      onDone: () => onLeaving(`Removed ${friendDisplayName(friend)} from your friends.`),
+      onOutOfDate: () => onLeaving(FRIEND_ACTION_OUT_OF_DATE_MESSAGE),
+    })
   }
 
   return (
@@ -72,9 +76,9 @@ function FriendRowItem({ friend, onRemoved }: FriendRowItemProps): React.JSX.Ele
           onConfirm={handleRemove}
           onReturnFocus={() => triggerRef.current?.focus()}
         />
-        {hasError && (
+        {error !== null && (
           <p role="alert" className={FRIEND_ACTION_ERROR_CLASS}>
-            {ERROR_MESSAGE}
+            {error}
           </p>
         )}
       </div>
@@ -118,12 +122,7 @@ export function FriendsList({
             <FriendRowItem
               key={friend.friendshipId}
               friend={friend}
-              onRemoved={() =>
-                leaving(
-                  friend.friendshipId,
-                  `Removed ${friendDisplayName(friend)} from your friends.`,
-                )
-              }
+              onLeaving={(message) => leaving(friend.friendshipId, message)}
             />
           ))}
         </div>
