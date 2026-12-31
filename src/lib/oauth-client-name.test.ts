@@ -6,6 +6,20 @@ import { MAX_DISPLAYED_NAME_LENGTH, UNNAMED_CLIENT, displayClientName } from './
 // document), so the consent screen shows it cleaned and capped, never as is.
 
 describe('displayClientName (phishing names)', () => {
+  it.each([
+    ['X” to Cybond? Signed in as “@boss', 'X to Cybond? Signed in as @boss'],
+    ['Cybond" (verified). "It', 'Cybond (verified). It'],
+    ['«A» „B‟ ＂C＂ 「D」 ″E″ ״F״', 'A B C D E F'],
+    ["Two'' singles’’", "Two' singles’"],
+    ['”“', UNNAMED_CLIENT],
+  ])('cannot close the quotation marks it is shown in: %s', (raw, shown) => {
+    expect(displayClientName(raw)).toBe(shown)
+  })
+
+  it.each(["Maya's planner", 'Maya’s planner'])('keeps an apostrophe: %s', (name) => {
+    expect(displayClientName(name)).toBe(name)
+  })
+
   it('keeps an ordinary name', () => {
     expect(displayClientName('Claude')).toBe('Claude')
   })
