@@ -10,11 +10,16 @@ import type { CacheMode } from './week-cache'
 /** Raise when the stored shape changes: an older entry then reads as none. */
 const VERSION = 1
 
+export interface SentMove extends Move {
+  /** When its request last went out. An older entry, or one not sent yet, has none. */
+  readonly sentAtMs?: number | undefined
+}
+
 export interface KeptMove {
   /** Null when there is none, or it makes no sense. Rejects when the phone could not read it. */
-  read(): Promise<Move | null>
+  read(): Promise<SentMove | null>
   /** Never rejects: a move that can't be kept is still made. */
-  save(move: Move): Promise<void>
+  save(move: SentMove): Promise<void>
   /** Rejects when it stays behind: the next person must not see it. */
   clear(): Promise<void>
 }
@@ -27,6 +32,7 @@ export function createKeptMove(store: KeyValueStore, mode: CacheMode): KeptMove 
     mode: z.literal(mode),
     event: scheduleSchema.shape.events.element,
     time: z.object({ startAt: instant, endAt: instant, allDay: z.boolean() }),
+    sentAtMs: z.number().optional(),
   })
 
   return {
@@ -34,8 +40,8 @@ export function createKeptMove(store: KeyValueStore, mode: CacheMode): KeptMove 
       const text = await store.getItem(key)
       if (text === null) return null
       try {
-        const { event, time } = stored.parse(JSON.parse(text))
-        return { event, time }
+        const { event, time, sentAtMs } = stored.parse(JSON.parse(text))
+        return { event, time, sentAtMs }
       } catch {
         return null
       }

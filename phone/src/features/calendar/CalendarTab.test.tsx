@@ -382,6 +382,26 @@ describe('an event', () => {
     expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
   })
 
+  it('stays open as it was seen last when a later load leaves it out', async () => {
+    const asked = jest.spyOn(source, 'getSchedule')
+    const answer = asked.getMockImplementation()!
+    await open()
+    await press(/^Swim/)
+    events = [{ ...SWIM, title: 'Laps' }, READ]
+    await comeBack()
+    // Cut short, so nobody knows whether it is gone.
+    events = [READ]
+    asked.mockImplementation(async (query) => {
+      const loaded = await answer(query)
+      return loaded.ok ? good({ ...loaded.data, truncated: true }) : loaded
+    })
+    await comeBack()
+
+    expect(screen.queryByRole('button', { name: /^Laps/ })).toBeNull()
+    expect(screen.getByRole('header', { name: 'Laps' })).toBeOnTheScreen()
+    asked.mockRestore()
+  })
+
   it.each([
     ['Swim', 'Open session', SWIM],
     ['Read', 'Check in', READ],

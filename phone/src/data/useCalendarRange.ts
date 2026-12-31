@@ -20,6 +20,8 @@ export interface CalendarData {
   readonly habits: Habits | null
   readonly olderHabits: OlderHabits | null
   readonly use24h: boolean
+  /** Every week on show was asked for at this time or later; null when some of it may be older. */
+  readonly freshSinceMs: number | null
 }
 
 type Week = UseQueryResult<LoadedSchedule>
@@ -87,6 +89,11 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   })
 
   const [start, end] = weeks as [Week, Week | undefined]
+  const before = addDays(first, -DAYS_PER_WEEK)
+  // Never loaded from here: it only says what has gone from the days before the first week.
+  const [earlier] = useQueries({
+    queries: [{ ...weekQuery(client, source, mode, before, timeZone), enabled: false }],
+  })
   const loaded = weeks.flatMap(({ data }) => (data === undefined ? [] : [data]))
   const missing = weeks.filter((week) => week.data === undefined)
   const isThere = loaded.length > 0
@@ -94,16 +101,19 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
   const failed = missing.every((week) => week.isError)
 
   const loadedEvents = useMemo(
-    () => joined(end === undefined ? [start] : [start, end]),
+    () => {
+      const shown = end === undefined ? [start] : [start, end]
+      const ids = new Set(shown.flatMap(({ data }) => data?.events.map(({ id }) => id) ?? []))
+      return joined([earlier, ...shown]).filter(({ id }) => ids.has(id))
+    },
     // The results are new objects on every render; what they hold is not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [start.data, start.dataUpdatedAt, end?.data, end?.dataUpdatedAt],
+    [start.data, start.dataUpdatedAt, end?.data, end?.dataUpdatedAt, earlier.data],
   )
 
   const events = useLaidEvents(loadedEvents)
   const countedHabits = useCountedHabits(habits.data)
 
-  const before = addDays(first, -DAYS_PER_WEEK)
   const after = addDays(last, DAYS_PER_WEEK)
   useEffect(() => {
     if (!isThere) return
@@ -139,5 +149,8 @@ export function useCalendarRange(dates: readonly string[]): CalendarData {
     habits: countedHabits ?? null,
     olderHabits: olderHabitsOf(habits, loaded),
     use24h: profile.data?.use24h ?? phoneUses24h(),
+    freshSinceMs: weeks.every(({ data }) => data !== undefined && !data.incomplete)
+      ? Math.min(...loaded.map((week) => week.askedAtMs))
+      : null,
   }
 }

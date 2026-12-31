@@ -66,8 +66,8 @@ interface OpenedProps extends Pick<
 > {
   readonly onEdit: (event: AskedEvent) => void
   readonly onDelete: (event: AskedEvent) => void
-  /** Why no event can be changed now, or null. */
-  readonly blocked: string | null
+  /** Set while no event can be changed; `why` is null while there is nothing to say of it. */
+  readonly blocked: { readonly why: string | null } | null
 }
 
 /** The words kept with the event come later: the list of events leaves them out. */
@@ -84,7 +84,7 @@ function Opened({ onEdit, onDelete, blocked, ...props }: OpenedProps): ReactElem
 
   if (blocked !== null) {
     const description = state.status === 'ready' ? state.event.description : null
-    return <EventDetails {...props} description={description} trouble={blocked} />
+    return <EventDetails {...props} description={description} trouble={blocked.why} />
   }
   if (state.status === 'ready') {
     const { event } = state
@@ -132,7 +132,8 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   const proposedDay = proposed === null ? kept : localDateOf(proposed.startAt, timeZone)
   // Along with an event that is being made, and back if it is not.
   const date = inView(proposedDay) ? kept : proposedDay
-  const { range: loaded, habits, olderHabits, use24h } = useCalendarRange(datesFor(view, date))
+  const range = useCalendarRange(datesFor(view, date))
+  const { range: loaded, habits, olderHabits, use24h, freshSinceMs } = range
   const { event: opened, open, close } = useOpenedEvent()
   const demo = useSession((session) => session.mode === 'demo')
 
@@ -150,10 +151,11 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
   )
 
   const deleting = useChangeQuestions({ onDeleted: close })
+  const move = useMove({ ...loaded, freshSinceMs })
   const isFocused = useIsFocused()
   // Of a tapped reminder. Only the calendar in front takes it, on its first drawing too. An open
   // form or question comes first: what follows on it would take the place of this one.
-  const isAsking = editor !== null || deleting.stage !== null
+  const isAsking = editor !== null || deleting.stage !== null || move.sheet !== null
   const toOpen = useEventToOpen(({ event }) => event)
   useEffect(() => {
     if (toOpen === null || !isFocused || isAsking) return
@@ -164,7 +166,6 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
     open(toOpen)
   }, [toOpen, isFocused, isAsking, onDateChange, open])
 
-  const move = useMove(loaded)
   const { placed, isLocked, sign, unsure } = move
   const events = useMemo(() => placed(loaded.events), [placed, loaded.events])
   const clock = { timeZone, use24h }
@@ -229,7 +230,7 @@ function Shown({ view, onViewChange }: ShownProps): ReactElement {
           onEdit={(event) => setEditor({ kind: 'edit', event })}
           onDelete={(event) => deleting.ask(event, null)}
           onClose={close}
-          blocked={move.trouble}
+          blocked={isLocked ? { why: move.trouble } : null}
         />
       )
     }
