@@ -125,7 +125,7 @@ describe('disconnectImport', () => {
     expect(deselect!.sql).toContain('update "google_import_calendars" set "selected"')
     // A link already without a target is the person's own delete: it stays a suppression.
     expect(suppress!.sql).toMatch(
-      /^update "google_event_links" set "state" = \$1, "suppression" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and "google_event_links"\."state" in \(\$5, \$6\)\) and "google_event_links"\."kind" <> \$7 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
+      /^update "google_event_links" set "state" = \$1, "suppression" = \$2, "updated_at" = \$3 where \(\("google_event_links"\."user_id" = \$4 and \("google_event_links"\."state" in \(\$5, \$6\) and not "google_event_links"\."etag" like \$7\)\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)$/,
     )
     // Marked the person's delete, so a later Restore brings it back (#406).
     expect(suppress!.params).toEqual([
@@ -135,6 +135,7 @@ describe('disconnectImport', () => {
       USER,
       'active',
       'detached',
+      'merged%',
       'fallback',
     ])
     // Only upcoming, pending, unfixed rows, never a fixed series' children.
@@ -143,7 +144,7 @@ describe('disconnectImport', () => {
     expect(deleteRows!.sql).toContain('"events"."fixed" = $3')
     expect(deleteRows!.sql).toContain('"events"."start_at" > $4')
     expect(deleteRows!.sql).toContain(
-      '"events"."id" in (select "event_id" from "google_event_links" where ("google_event_links"."user_id" = $5 and "google_event_links"."state" in ($6, $7))',
+      '"events"."id" in (select "event_id" from "google_event_links" where ("google_event_links"."user_id" = $5 and ("google_event_links"."state" in ($6, $7) and not "google_event_links"."etag" like $8))',
     )
     expect(deleteRows!.sql).toContain(
       '"events"."series_id" in (select "series_id" from "google_event_links"',
@@ -159,7 +160,7 @@ describe('disconnectImport', () => {
     // Such a row, a plain occurrence of a series "remove" ends, leaves that series
     // instead: the owner's, upcoming, pending, unfixed, named by no link.
     expect(detachCheckedIn!.sql).toMatch(
-      /^update "events" set "series_id" = \$1, "updated_at" = \$2 where \("events"\."user_id" = \$3 and "events"\."status" = \$4 and "events"\."fixed" = \$5 and "events"\."start_at" > \$6 and "events"\."series_id" in \(select "series_id" from "google_event_links" where \(\("google_event_links"\."user_id" = \$7 and "google_event_links"\."state" in \(\$8, \$9\)\) and "google_event_links"\."kind" = \$10\)\)/,
+      /^update "events" set "series_id" = \$1, "updated_at" = \$2 where \("events"\."user_id" = \$3 and "events"\."status" = \$4 and "events"\."fixed" = \$5 and "events"\."start_at" > \$6 and "events"\."series_id" in \(select "series_id" from "google_event_links" where \(\("google_event_links"\."user_id" = \$7 and \("google_event_links"\."state" in \(\$8, \$9\) and not "google_event_links"\."etag" like \$10\)\) and "google_event_links"\."kind" = \$11\)\)/,
     )
     expect(detachCheckedIn!.sql).toContain(
       'exists (select "id" from "check_ins" where "check_ins"."event_id" = "events"."id")',
@@ -170,7 +171,7 @@ describe('disconnectImport', () => {
     expect(detachCheckedIn!.sql).toContain(
       'not exists (select "id" from "event_series" where ("event_series"."id" = "events"."series_id" and "event_series"."user_id" = "events"."user_id" and "event_series"."fixed" = ',
     )
-    expect(detachCheckedIn!.params.slice(0, 10)).toEqual([
+    expect(detachCheckedIn!.params.slice(0, 11)).toEqual([
       null,
       NOW.toISOString(),
       USER,
@@ -180,16 +181,18 @@ describe('disconnectImport', () => {
       USER,
       'active',
       'detached',
+      'merged%',
       'series',
     ])
     // The links whose rows that delete just cleared: none had lost its target before.
     expect(deleteLinks!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and "google_event_links"\."kind" in \(\$4, \$5, \$6\) and "google_event_links"\."event_id" is null\)$/,
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and \("google_event_links"\."state" in \(\$2, \$3\) and not "google_event_links"\."etag" like \$4\)\) and "google_event_links"\."kind" in \(\$5, \$6, \$7\) and "google_event_links"\."event_id" is null\)$/,
     )
     expect(deleteLinks!.params).toEqual([
       USER,
       'active',
       'detached',
+      'merged%',
       'event',
       'override',
       'instance',
@@ -209,15 +212,16 @@ describe('disconnectImport', () => {
     // an upcoming row of that series is kept with no link of its own (a new
     // series would generate a second row beside it). Suppressions stay.
     expect(freeMasters!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."state" in \(\$2, \$3\)\) and \("google_event_links"\."kind" = \$4 or \("google_event_links"\."kind" in \(\$5, \$6\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and \("google_event_links"\."state" in \(\$2, \$3\) and not "google_event_links"\."etag" like \$4\)\) and \("google_event_links"\."kind" = \$5 or \("google_event_links"\."kind" in \(\$6, \$7\) and "google_event_links"\."series_id" in \(select "id" from "event_series" where /,
     )
     expect(freeMasters!.sql).toContain(
-      '("event_series"."user_id" = $7 and "event_series"."fixed" = $8 and "event_series"."until" = $9 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $10 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
+      '("event_series"."user_id" = $8 and "event_series"."fixed" = $9 and "event_series"."until" = $10 and not exists (select "id" from "events" where ("events"."user_id" = "event_series"."user_id" and "events"."series_id" = "event_series"."id" and "events"."start_at" >= $11 and not exists (select "id" from "google_event_links" "kept_link" where ("kept_link"."user_id" = "events"."user_id" and "kept_link"."event_id" = "events"."id")))))',
     )
     expect(freeMasters!.params).toEqual([
       USER,
       'active',
       'detached',
+      'merged%',
       'fallback',
       'series',
       'cancelled',
@@ -238,7 +242,16 @@ describe('restoreImport', () => {
     let before = -1
     restoreDeletedDays.mockImplementationOnce(() => (before = proxy.calls.length))
     await restoreImport(USER, CAL, NOW)
-    expect(proxy.calls[0]!.params).toEqual([USER, CAL, 'series'])
+    expect(proxy.calls[0]!.params).toEqual([
+      USER,
+      CAL,
+      'series',
+      // A merged series makes no sessions: its list stays for Undo.
+      USER,
+      USER,
+      USER,
+      NOW.toISOString(),
+    ])
     // Before the links go, which name the days Google itself moved.
     expect(proxy.calls[before]!.sql).toBe(BATCH)
     expect(restoreDeletedDays).toHaveBeenCalledExactlyOnceWith(
@@ -252,13 +265,16 @@ describe('restoreImport', () => {
     await restoreImport(USER, CAL, NOW)
     // The read of the series' links, held by the test above.
     proxy.calls.shift()
-    const [clear, reset, token, ...rest] = batchStatements()
+    const [clear, ownDays, reset, token, ...rest] = batchStatements()
     expect(rest).toEqual([])
+    // A merged series keeps the deleted days it ran on itself, for Undo.
+    expect(ownDays!.sql).toContain('"import_skips" = (select array_agg(')
+    expect(ownDays!.params).toEqual(expect.arrayContaining([USER, CAL, NOW.toISOString()]))
     // Only what the person deleted comes back: a first-sync match, or a
     // suppression of no known kind, stays suppressed, so Restore never imports
     // a second copy of an event the person already has (#406).
     expect(clear!.sql).toMatch(
-      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \("google_event_links"\."state" in \(\$5, \$6\) and "google_event_links"\."kind" <> \$7 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\)\)\)$/,
+      /^delete from "google_event_links" where \(\("google_event_links"\."user_id" = \$1 and "google_event_links"\."calendar_id" = \$2\) and \(\("google_event_links"\."state" = \$3 and "google_event_links"\."suppression" = \$4\) or \(\("google_event_links"\."state" in \(\$5, \$6\) and not "google_event_links"\."etag" like \$7\) and "google_event_links"\."kind" <> \$8 and "google_event_links"\."event_id" is null and "google_event_links"\."series_id" is null\) or \("google_event_links"\."etag" like \$9 and "google_event_links"\."kind" in \(\$10, \$11, \$12\) and not exists \(select "id" from "google_event_links" "merged_master" where \(/,
     )
     expect(clear!.params).toEqual([
       USER,
@@ -267,8 +283,19 @@ describe('restoreImport', () => {
       'deleted',
       'active',
       'detached',
+      'merged%',
       'fallback',
+      'merged%',
+      'series',
+      'override',
+      'cancelled',
+      USER,
+      USER,
+      USER,
+      NOW.toISOString(),
     ])
+    // What a merge took off the import comes back only once its master's merge no longer stands.
+    expect(clear!.sql).toMatch(/where user_id = \$13 and merged_into_id is not null/)
     // The stored etag is reset too, so the next run re-expands an unchanged
     // fallback master and a restored instance returns on that first run.
     expect(reset!.sql).toMatch(

@@ -29,6 +29,7 @@ import {
   GOOGLE_LINK_SUPPRESSIONS,
   MAX_IMPORT_ERROR_LENGTH,
   type GoogleImportSummary,
+  type GoogleLinkKind,
 } from '@/lib/google-import'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -884,6 +885,22 @@ export interface MovedEventSharing {
   readonly updatedAt: string
 }
 
+/**
+ * One Google Calendar link of a merged source as it stood before the merge took
+ * it off the import (cybond-specs#90), its stamps naive as Postgres writes them in JSON.
+ */
+export interface MergedLink {
+  readonly id: string
+  readonly kind: GoogleLinkKind
+  readonly state: 'active' | 'detached'
+  readonly etag: string
+  readonly eventId: string | null
+  readonly releasedAt: string | null
+  readonly updatedAt: string
+  /** The merge wrote where its event began (`events.moved_from_at`), so Undo clears it. */
+  readonly movedFromSet: boolean
+}
+
 /** One merged source as it stood before the merge, instants as ISO strings. */
 export interface SeriesMergeSource {
   readonly seriesId: string
@@ -893,6 +910,14 @@ export interface SeriesMergeSource {
   readonly sharingBefore?: readonly MovedEventSharing[]
   /** Sharing was set through the merged series since, so Undo keeps it on this source. */
   readonly sharingSet?: true
+  /** Its Google Calendar links. Absent for a source that had none. */
+  readonly links?: readonly MergedLink[]
+  /** The first number the merge gave a time of its own. Absent when it gave none. */
+  readonly firstSlot?: number
+  /** The latest session then planned, which the merged series does not end before. */
+  readonly lastPlanned?: string
+  /** The add record that lists its planned sessions, for a source kept aside. */
+  readonly listedBy?: string
 }
 
 const SERIES_MERGE_EVENT_KINDS = ['reparented', 'inserted'] as const

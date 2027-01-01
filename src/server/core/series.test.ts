@@ -133,6 +133,11 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// What asks for a full list of a merged series' calendars when it is deleted
+// (src/server/google-import/merge-links.test.ts), as a value a case can find.
+const LIST_AGAIN = vi.hoisted(() => 'list-again')
+const mockListAgain = vi.hoisted(() => vi.fn())
+vi.mock('@/server/google-import/merge-links', () => ({ listAgain: mockListAgain }))
 // What a save records beside its write is sharing-choices.test.ts's.
 vi.mock('@/server/core/sharing-choices', async (original) => ({
   ...(await original<typeof SharingChoices>()),
@@ -378,6 +383,7 @@ beforeEach(() => {
   mockInsert.mockReturnValue({ values: mockInsertValues })
   mockSelectFor.mockReturnValue(SERIES_ROW_LOCK)
   mockLockPerson.mockReturnValue(PERSON_LOCK)
+  mockListAgain.mockReturnValue(LIST_AGAIN)
   mockAddedAtDelete.mockResolvedValue({ count: 0, deletable: 0, kept: [] })
   mockSelectRows.mockReturnValue([])
   mockSelectWhere.mockImplementation(selectWhereResult)
@@ -3567,14 +3573,14 @@ describe('deleteSeriesFor', () => {
 
   // #447: two separate DELETEs let a sweep insert between them, and the series
   // row's delete then unlinked its rows into one-offs.
-  it('sends "delete future" as ONE batch: both locks, then the two DELETEs', async () => {
+  it('sends "delete future" as ONE batch: both locks, the two DELETEs, the calendars between them', async () => {
     answerDeletes([{ id: SERIES_ID }])
 
     await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
 
     expect(mockBatch).toHaveBeenCalledTimes(1)
     const [queries] = mockBatch.mock.calls[0]!
-    expect(queries).toHaveLength(4)
+    expect(queries).toHaveLength(5)
     // The person's lock first, then the series row's.
     expect(mockLockPerson).toHaveBeenCalledExactlyOnceWith(USER_B)
     expect(queries[0]).toBe(PERSON_LOCK)
@@ -3585,11 +3591,14 @@ describe('deleteSeriesFor', () => {
     // Then the occurrences' DELETE, answering the ids it took (#281).
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(1, { id: 'events.id' })
     await expect(queries[2]).resolves.toEqual([])
+    // The merged series' calendars while it still stands, on the DELETE's own condition.
+    expect(queries[3]).toBe(LIST_AGAIN)
+    expect(mockListAgain).toHaveBeenCalledExactlyOnceWith(USER_B, SERIES_ID, STANDING_OF_B)
     // Last, the series row's own DELETE, answering the id it took.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, STANDING_OF_B)
     expect(mockDeleteReturning).toHaveBeenCalledTimes(2)
     expect(mockDeleteReturning).toHaveBeenNthCalledWith(2, { id: 'eventSeries.id' })
-    await expect(queries[3]).resolves.toEqual([{ id: SERIES_ID }])
+    await expect(queries[4]).resolves.toEqual([{ id: SERIES_ID }])
   })
 
   it('answers Not found when the batch’s series DELETE took no row', async () => {
@@ -3635,7 +3644,7 @@ describe('deleteSeriesFor', () => {
     expect(result).toEqual({ data: { success: true } })
     expect(mockLockPerson).toHaveBeenCalledExactlyOnceWith(USER_B)
     expect(mockBatch).toHaveBeenCalledTimes(1)
-    expect(mockBatch.mock.calls[0]![0]).toEqual([PERSON_LOCK, expect.anything()])
+    expect(mockBatch.mock.calls[0]![0]).toEqual([PERSON_LOCK, LIST_AGAIN, expect.anything()])
     expect(mockSelectFor).not.toHaveBeenCalled()
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith(STANDING_OF_B)

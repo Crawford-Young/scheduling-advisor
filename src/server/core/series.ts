@@ -135,6 +135,7 @@ import { openedSharing, withChoices, type ChoiceWrites } from '@/server/core/sha
 import { createSharingFor } from '@/server/duplicate-sharing'
 import { planSeriesGeneration, type GenerationOptions } from '@/server/generation'
 import { isImportedSeries } from '@/server/google-import/links'
+import { listAgain } from '@/server/google-import/merge-links'
 import { chunks } from '@/server/guarded-generation'
 import { lockPerson } from '@/server/person-lock'
 import { seriesFamilyOf } from '@/server/queries/series-family'
@@ -3803,14 +3804,19 @@ export async function deleteSeriesFor(
   // Either mode's batch takes the person's lock first (#1153): the delete frees
   // Google links through the foreign keys, and a disconnect's "remove" writes
   // the same rows and links in another order.
-  const removeKeeping = async () => (await db.batch([lockPerson(userId), removeSeries()]))[1]
+  // The calendars of what Google made and a merge put in this series list in full
+  // next: what was split off there meanwhile comes in (cybond-specs#90).
+  const listCalendars = () => listAgain(userId, id, series)
+  const removeKeeping = async () =>
+    (await db.batch([lockPerson(userId), listCalendars(), removeSeries()]))[2]
   // Asked first, so a series nothing was added to is deleted by the two batches as they are.
   const listed = await addedAtDelete(userId, id, now)
   const removeWithFuture = async () => {
-    const [, locked, upcomingRemoved, removed] = await db.batch([
+    const [, locked, upcomingRemoved, , removed] = await db.batch([
       lockPerson(userId),
       db.select({ id: eventSeries.id }).from(eventSeries).where(seriesRow).for('update'),
       db.delete(events).where(occurrences).returning({ id: events.id }),
+      listCalendars(),
       removeSeries(),
     ])
     // Only the caller's own series row is locked: rows taken from a series the

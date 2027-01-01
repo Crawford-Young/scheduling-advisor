@@ -269,7 +269,8 @@ function DisconnectWithImport({
                   Remove upcoming ones
                 </Label>
                 <p id={`${id}-remove-note`} className="text-muted-foreground text-xs">
-                  Events you marked fixed, or that already happened, stay.
+                  Events you marked fixed, or that already happened, stay. Series you merged in
+                  Cybond stay too.
                 </p>
               </div>
             </div>

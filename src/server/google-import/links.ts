@@ -2,11 +2,11 @@
 // import still writes, for the edit dialog's "a Google change replaces this"
 // note (scheduling-advisor#444), the Google calendar colour of each of them
 // (#674 part C), which rows Cy's context block leaves out (#429), and which
-// series a merge refuses (cybond-specs#57). A plain server-only module, never
-// 'use server' and never client-reachable: it takes the caller's `userId`. Only
-// a boolean and a colour per row, and the merge's refusal sentence, leave the
-// server, for the owner's own pages and phone app; `importedRowIds`' ids stay on it. Model:
-// docs/agents/google-import.md.
+// series came from Google, for the merge dialog (cybond-specs#90). A plain
+// server-only module, never 'use server' and never client-reachable: it takes
+// the caller's `userId`. Only a boolean and a colour per row, and the merge's
+// sentences, leave the server, for the owner's own pages and phone app;
+// `importedRowIds`' ids stay on it. Model: docs/agents/google-import.md.
 import { and, eq, gt, inArray, isNotNull, isNull, not, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -133,9 +133,10 @@ export async function importedTargets(userId: string, now: Date): Promise<Import
 /**
  * Which of `seriesIds` a Google Calendar link names (cybond-specs#57): a link
  * to the series itself or to one of its events, of any kind or state, since
- * the import owns a linked series' rule and its rows. A merge refuses such a
- * series. `userId`'s own links only, each event joined on `id` AND
- * `user_id`; it returns the asked series ids alone. One statement.
+ * the import owns a linked series' rule and its rows. The merge dialog says so
+ * of such a series, and "Add to series" does not offer it. `userId`'s own links
+ * only, each event joined on `id` AND `user_id`; it returns the asked series ids
+ * alone. One statement.
  */
 export async function googleLinkedSeries(
   userId: string,

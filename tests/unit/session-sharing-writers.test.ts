@@ -221,21 +221,33 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     writes: ['...importMark()'],
     why: 'no sharing: "Every weekday" sends none',
   },
+  'src/server/google-import/merge-links.ts takeOffImport': {
+    writes: [],
+    why: 'no sharing: where a moved session began',
+  },
+  'src/server/google-import/merge-links.ts backOnImport': {
+    writes: [],
+    why: 'no sharing: where a moved session began',
+  },
+  'src/server/core/series-merge.ts keptBack': {
+    writes: [],
+    why: 'no sharing: which series a session belongs to',
+  },
   'src/server/core/series-merge-sharing.ts moveWithSharing': {
-    writes: ['...heldTo()', '...target'],
-    why: 'a merge, which takes no series linked to Google, only makes stricter',
+    writes: ['...heldTo()', '...target', 'sharingByHand'],
+    why: 'a merge, which takes the series off the import, only makes stricter',
   },
   'src/server/core/series-merge-sharing.ts eventSharingBack': {
     writes: ['descriptionVisible', 'locationVisible', 'visibility'],
-    why: 'the Undo of a merge, which takes no series linked to Google',
+    why: 'the Undo of a merge: it only gives back or makes stricter',
   },
   'src/server/core/series-merge-sharing.ts sourceSharingKept': {
     writes: ['...heldTo()'],
-    why: 'the Undo of a merge, which takes no series linked to Google',
+    why: 'the Undo of a merge: it only gives back or makes stricter',
   },
   'src/server/core/series-merge-sharing.ts madeEventsHeld': {
     writes: ['...heldTo()'],
-    why: 'the Undo of a merge, which takes no series linked to Google',
+    why: 'the Undo of a merge: it only gives back or makes stricter',
   },
   'src/server/core/series-merge-sharing.ts addedEventsHeld': {
     writes: ['...heldTo()'],
@@ -247,11 +259,11 @@ const WRITERS: Readonly<Record<string, Writer>> = {
   },
   'src/server/core/series-merge.ts mergeSeriesFor': {
     writes: ['...caughtUp.rows'],
-    why: 'new rows of a merge, which takes no series linked to Google',
+    why: 'new rows of a merge, never looser than what was chosen for the session',
   },
   'src/server/core/series-merge.ts undoSeriesMergeFor': {
     writes: ['...late.rows', '...ownSlotOf()'],
-    why: 'the Undo of a merge, which takes no series linked to Google',
+    why: 'the Undo of a merge: it only gives back or makes stricter',
   },
   'src/server/core/series.ts trackedCarry': { writes: [], why: 'no sharing: tracked alone' },
   'src/server/core/series.ts sharingCarry': {

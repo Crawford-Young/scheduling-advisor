@@ -110,8 +110,13 @@ export async function buildContextBlock(
       (event.seriesId === null || !imported.series.has(event.seriesId)),
   )
 
-  const listedHabits = (series: readonly SeriesRowDb[]) =>
-    listTrackedSeries(series, events, now, timezone).slice(0, MAX_HABIT_LINES)
+  // Found among every series, then left out: a series merged into an imported one
+  // is no habit of its own.
+  const habits = listTrackedSeries(allSeries, events, now, timezone)
+  const listedHabits = (series: readonly SeriesRowDb[]) => {
+    const ids = new Set(series.map(({ id }) => id))
+    return habits.filter(({ id }) => ids.has(id)).slice(0, MAX_HABIT_LINES)
+  }
   // An imported series past a line cap would not have been listed anyway.
   const seriesLeftOut = [...listedHabits(allSeries), ...listedSeries(allSeries)].some(({ id }) =>
     imported.series.has(id),

@@ -25,6 +25,8 @@ const MARK_FILES = [
   'src/db/schema.ts',
   // What a mark is, and which days are left out.
   'src/lib/import-origin.ts',
+  // Whether a merge has a series from Google run on: one yes or no.
+  'src/lib/series-merge.ts',
   // Leaves them out of every row that may leave the server.
   'src/server/row-columns.ts',
   // Write them, or hand them on to the rows a rebuild or a merge makes.
@@ -33,6 +35,7 @@ const MARK_FILES = [
   'src/server/guarded-generation.ts',
   'src/server/google-import/plan.ts',
   'src/server/google-import/sync.ts',
+  'src/server/google-import/merge-links.ts',
   'src/server/core/series.ts',
   'src/server/core/series-edit.ts',
   'src/server/core/series-merge.ts',

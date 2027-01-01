@@ -1194,11 +1194,15 @@ const DRILLS_DURATION_MIN = 45
  * Adds the two `MERGE_PAIR_TITLES` series to `userId`: laps on Tuesdays, drills
  * on Thursdays, each with one pending session next week (drills' is fixed) and
  * laps with one completed session last week. With `sameStart`, drills instead
- * run when laps do. Returns the series ids.
+ * run when laps do; with `fromGoogle`, laps came from an imported Google
+ * calendar. Returns the series ids.
  */
 export async function seedMergePair(
   userId: string,
-  { sameStart = false }: { readonly sameStart?: boolean } = {},
+  {
+    sameStart = false,
+    fromGoogle = false,
+  }: { readonly sameStart?: boolean; readonly fromGoogle?: boolean } = {},
 ): Promise<Readonly<Record<keyof typeof MERGE_PAIR_TITLES, string>>> {
   const noon = seededNoon()
   const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
@@ -1270,6 +1274,29 @@ export async function seedMergePair(
       fixed: true,
     },
   ])
+  if (fromGoogle) {
+    const calendarId = 'swim-club'
+    const googleEventId = 'swim-laps'
+    await db
+      .update(schema.eventSeries)
+      .set({ wasImported: true, importFrom: [{ key: googleEventId }] })
+      .where(eq(schema.eventSeries.id, ids.laps))
+    await db.insert(schema.googleImportCalendars).values({
+      userId,
+      calendarId,
+      summary: 'Swim club',
+      accessRole: 'owner',
+      selected: true,
+    })
+    await db.insert(schema.googleEventLinks).values({
+      userId,
+      calendarId,
+      googleEventId,
+      kind: 'series',
+      seriesId: ids.laps,
+      etag: 'laps-1',
+    })
+  }
   return ids
 }
 

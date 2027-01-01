@@ -81,6 +81,8 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// A delete's own statement for the import: src/server/google-import/merge-links.test.ts.
+vi.mock('@/server/google-import/merge-links', () => ({ listAgain: vi.fn() }))
 // The person's lock, the first statement of a series delete's batch: its SQL is
 // series.sql.test.ts's.
 vi.mock('@/server/person-lock', () => ({ lockPerson: () => 'person-lock' }))

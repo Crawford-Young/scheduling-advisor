@@ -739,18 +739,21 @@ interface PlanningReads {
 /**
  * What each of `series`, all of `userId`'s, is planned from in `window` with no
  * rebuild: its stored rows, the slots Google does not hold and its sharing
- * choices. One read of each kind for all of them.
+ * choices. One read of each kind for all of them. `following` names the series a
+ * merge took off the import that followed Google before it (cybond-specs#90):
+ * the days Google does not hold count for them as if they still did.
  */
-async function planningReads(
+export async function planningReads(
   userId: string,
   series: readonly SeriesRow[],
   window: GenerationWindow,
   now: Date,
+  following?: ReadonlySet<string>,
 ): Promise<(one: SeriesRow) => PlanningReads> {
   const fixedRows = importedFixedRows(userId)
   const [windowRows, skipSlots, kept, spans, choices] = await Promise.all([
     seriesWindowRows(userId, window, mergeRoots(series)),
-    importedSkipSlots(userId, fixedRows),
+    importedSkipSlots(userId, fixedRows, following),
     keptInstanceStarts(userId),
     importedAllDaySpans(fixedRows),
     sharingChoicesOf(userId, series, now),

@@ -243,14 +243,16 @@ describe('Restore', () => {
       expect(at1.map(({ visibility }) => visibility)).toEqual(['private'])
     })
 
-    // So no series Restore reads is one merged into another, which ended there.
-    it('never meets a merged one: a link, live or not, keeps a series out of a merge', async () => {
+    it('leaves one merged into another alone: its days wait for Undo', async () => {
       await sync(weekly('gym01', week(0)), weekly('swim01', at(1)))
       await remove(week(1))
       await pickAgain()
       const ids = [await linkedSeries(OWNER, 'gym01'), await linkedSeries(OWNER, 'swim01')]
       const merged = await mergeSeriesFor(OWNER, { seriesIds: ids, title: 'Both' })
-      expect(merged).toEqual({ error: expect.stringContaining('comes from Google Calendar.') })
+      expect(merged).toHaveProperty('data')
+      const before = await starts(OWNER)
+      await restore()
+      expect(await starts(OWNER)).toEqual(before)
     })
   })
 

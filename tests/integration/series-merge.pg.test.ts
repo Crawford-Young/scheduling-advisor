@@ -69,6 +69,7 @@ const DAYS_PER_WEEK = 7
 const WEEKS_GENERATED_BEHIND = 3
 
 interface SeedOptions {
+  /** Empty for a series that runs every day. */
   readonly weekdays: number[]
   readonly hour?: number
   readonly durationMin?: number
@@ -127,8 +128,9 @@ beforeEach(async () => {
 async function seedSeries(title: string, options: SeedOptions): Promise<string> {
   const created = await createSeriesFor(options.userId ?? OWNER, {
     title,
-    freq: 'weekly',
-    weekdays: options.weekdays,
+    ...(options.weekdays.length === 0
+      ? { freq: 'daily' as const }
+      : { freq: 'weekly' as const, weekdays: options.weekdays }),
     startMinutes: (options.hour ?? START_HOUR) * MINUTES_PER_HOUR,
     durationMin: options.durationMin ?? DURATION_MIN,
     timeZone: options.timeZone ?? ZONE,
@@ -241,6 +243,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         ],
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
+        notices: [],
         refusals: [],
         sharing: {
           visibility: 'private',
@@ -252,7 +255,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     })
   })
 
-  it('refuses a series that has not started yet', async () => {
+  it('merges a series that has not started yet, with no session before its start', async () => {
     const push = await seedSeries('Push', { weekdays: [MONDAY] })
     const later = new Date(Date.now() + WEEKS_GENERATED_BEHIND * DAYS_PER_WEEK * MS_PER_DAY)
     const pull = await seedSeries('Pull', { weekdays: [TUESDAY], anchorStartAt: later })
@@ -260,13 +263,15 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
     const preview = await previewSeriesMergeFor(OWNER, { seriesIds: [push, pull] })
     const merge = await mergeSeriesFor(OWNER, { seriesIds: [push, pull], title: 'Gym' })
 
-    const refusal = '“Pull” hasn’t started yet. Merge it once it starts.'
-    expect(preview).toMatchObject({ data: { refusals: [refusal] } })
-    expect(merge).toEqual({ error: refusal })
-    expect((await seriesRow(pull))!.mergedIntoId).toBeNull()
+    expect(preview).toMatchObject({ data: { refusals: [] } })
+    const into = (await seriesRow(pull))!.mergedIntoId!
+    expect(merge).toHaveProperty('data.seriesId', into)
+    const pulls = (await eventsOf(into)).filter((row) => row.title === 'Pull')
+    expect(pulls.length).toBeGreaterThan(0)
+    expect(pulls.every((row) => row.startAt! >= later)).toBe(true)
   })
 
-  it('says why two series that start together, or one from Google Calendar, cannot merge', async () => {
+  it('says why two series that start together cannot merge, one from Google Calendar too', async () => {
     const push = await seedSeries('Push', { weekdays: [SUNDAY, MONDAY] })
     const pull = await seedSeries('Pull', { weekdays: [MONDAY, FRIDAY] })
     const [linkedRow] = await eventsOf(pull)
@@ -284,15 +289,11 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
 
     expect(preview).toMatchObject({
       data: {
-        refusals: [
-          '“Pull” comes from Google Calendar.',
-          '“Push” and “Pull” both start at the same time on Monday.',
-        ],
+        refusals: ['“Push” and “Pull” both start at the same time on Monday.'],
       },
     })
     expect(merge).toEqual({
-      error:
-        '“Pull” comes from Google Calendar. “Push” and “Pull” both start at the same time on Monday.',
+      error: '“Push” and “Pull” both start at the same time on Monday.',
     })
     expect((await seriesRow(push))!.mergedIntoId).toBeNull()
   })
@@ -416,6 +417,35 @@ describe('mergeSeriesFor on Postgres (cybond-specs#57)', () => {
       .where(and(eq(seriesMergeEvents.mergeId, mergeId), eq(seriesMergeEvents.kind, 'inserted')))
     expect(inserted).toHaveLength(behind.length)
     expect(inserted.every((record) => record.from === pull)).toBe(true)
+    expect(await generateEvents(OWNER)).toBe(0)
+  })
+
+  it('takes a series that runs every day as all seven weekdays, and Undo gives it back', async () => {
+    const push = await seedSeries('Push', { weekdays: [MONDAY] })
+    const daily = await seedSeries('Stretch', { weekdays: [], hour: START_HOUR + 3 })
+    const [pushBefore, dailyBefore] = [await eventsOf(push), await eventsOf(daily)]
+    const ruleBefore = await seriesRow(daily)
+    expect(ruleBefore).toMatchObject({ freq: 'daily', weekdays: null })
+
+    const { id, mergeId } = await merged([push, daily])
+
+    expect(await seriesRow(id)).toMatchObject({
+      freq: 'weekly',
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+    })
+    const idsOf = (rows: readonly EventRow[]): string[] => rows.map((row) => row.id).sort()
+    expect(idsOf(await eventsOf(id))).toEqual(idsOf([...pushBefore, ...dailyBefore]))
+    expect(await generateEvents(OWNER)).toBe(0)
+
+    await undone(mergeId)
+    expect(await eventsOf(push)).toEqual(pushBefore)
+    expect(await eventsOf(daily)).toEqual(dailyBefore)
+    expect(await seriesRow(daily)).toMatchObject({
+      freq: 'daily',
+      weekdays: null,
+      until: null,
+      mergedIntoId: null,
+    })
     expect(await generateEvents(OWNER)).toBe(0)
   })
 })

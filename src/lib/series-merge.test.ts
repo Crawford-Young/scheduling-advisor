@@ -5,6 +5,9 @@ import {
   seriesSlotsSchema,
 } from '@/lib/schemas/series-variants'
 import {
+  isFinished,
+  mergeNotices,
+  mergeParts,
   mergeRoots,
   mergeRefusals,
   mergedSlotFor,
@@ -51,10 +54,16 @@ function source(overrides: Partial<MergeSourceRow> = {}): MergeSourceRow {
     usesGear: false,
     freq: 'weekly',
     weekdays: [MONDAY],
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
     startMinutes: 7 * 60,
     durationMin: 45,
     timeZone: 'Europe/Berlin',
     until: null,
+    generatedThrough: LATER,
+    importFrom: null,
     startsAt: null,
     dayVariants: [],
     slots: [],
@@ -93,113 +102,319 @@ describe('suggestedMergeName', () => {
 })
 
 describe('mergeRefusals', () => {
-  const none = new Set<string>()
-
-  it('has none for weekly series on their own days', () => {
-    expect(mergeRefusals([push, pull], { now: NOW, googleLinked: none })).toEqual([])
+  it('has none for weekly series on their own days, or at two times of one', () => {
+    const legs = source({ id: LEGS, weekdays: [MONDAY, FRIDAY], startMinutes: 12 * 60 })
+    expect(mergeRefusals([push, pull, legs], NOW)).toEqual([])
   })
 
-  it('takes two series on one weekday at two times (cybond-specs#58)', () => {
-    const legs = source({ id: LEGS, weekdays: [MONDAY, FRIDAY], startMinutes: 12 * 60 })
-    expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([])
+  it('refuses a series that is already in another one', () => {
+    const gone = source({ id: LEGS, title: 'Gone', weekdays: [FRIDAY], mergedIntoId: PUSH })
+    expect(mergeRefusals([push, gone], NOW)).toEqual([
+      '“Gone” is already merged into another series.',
+    ])
   })
 
   it('refuses two series that start together on one weekday, naming both and the day', () => {
     const legs = source({ id: LEGS, title: 'Legs', weekdays: [MONDAY, FRIDAY] })
-    expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([
+    expect(mergeRefusals([push, pull, legs], NOW)).toEqual([
       '“Gym - push” and “Legs” both start at the same time on Monday.',
     ])
   })
 
   it('reads the start of a variant, and of an extra time, for that', () => {
-    const start = 7 * 60
     const legs = source({
       id: LEGS,
       title: 'Legs',
       weekdays: [MONDAY, WEDNESDAY],
       startMinutes: 12 * 60,
-      dayVariants: [{ weekday: MONDAY, startMinutes: start }],
+      dayVariants: [{ weekday: MONDAY, startMinutes: 7 * 60 }],
       slots: [{ slot: 3, startMinutes: 18 * 60, durationMin: 20 }],
     })
-    expect(mergeRefusals([push, pull, legs], { now: NOW, googleLinked: none })).toEqual([
+    expect(mergeRefusals([push, pull, legs], NOW)).toEqual([
       '“Gym - push” and “Legs” both start at the same time on Monday.',
       '“Legs” and “Gym - pull” both start at the same time on Wednesday.',
     ])
   })
 
-  it('refuses more extra times than a series can hold', () => {
+  it('names every day two series start together on in one sentence', () => {
+    const daily = { freq: 'daily' as const, weekdays: null }
+    const walk = source({ id: PUSH, title: 'Walk', ...daily })
+    const read = source({ id: PULL, title: 'Read', ...daily })
+    const swim = source({ id: PULL, title: 'Swim', weekdays: [MONDAY, WEDNESDAY, FRIDAY] })
+    expect(mergeRefusals([walk, read], NOW)).toEqual([
+      '“Walk” and “Read” both start at the same time every day.',
+    ])
+    expect(mergeRefusals([walk, swim], NOW)).toEqual([
+      '“Walk” and “Swim” both start at the same time on Monday, Wednesday and Friday.',
+    ])
+  })
+
+  it('takes two that start together when one of them is kept aside', () => {
+    const ended = source({ id: LEGS, title: 'Legs', until: NOW })
+    expect(mergeRefusals([push, ended], NOW)).toEqual([])
+  })
+})
+
+describe('mergeParts', () => {
+  const ids = (rows: readonly MergeSourceRow[]): string[] => rows.map((row) => row.id)
+  const parts = (...sources: MergeSourceRow[]): string[][] => {
+    const { joined, aside } = mergeParts(sources, NOW)
+    return [ids(joined), ids(aside)]
+  }
+
+  it('joins every series on set weekdays, one that has not started yet too', () => {
+    const swim = source({ id: LEGS, weekdays: [FRIDAY], startsAt: LATER })
+    expect(parts(swim, pull, push)).toEqual([[PUSH, PULL, LEGS], []])
+  })
+
+  it('joins one that runs every day as one on all seven weekdays', () => {
+    const daily = source({ id: LEGS, freq: 'daily', weekdays: null, startMinutes: 20 * 60 })
+    expect(parts(push, daily)).toEqual([[LEGS, PUSH], []])
+  })
+
+  it('keeps one aside that is not on set weekdays, or is in another zone', () => {
+    const monthly = source({ id: LEGS, freq: 'monthly', weekdays: null })
+    expect(parts(monthly, push)).toEqual([[PUSH], [LEGS]])
+    const tokyo = source({ id: PULL, weekdays: [TUESDAY], timeZone: 'Asia/Tokyo' })
+    expect(parts(tokyo, push)).toEqual([[PUSH], [PULL]])
+  })
+
+  it('reads a series with no zone as UTC', () => {
+    const unset = source({ id: PULL, weekdays: [TUESDAY], timeZone: null })
+    expect(parts(source({ timeZone: 'UTC' }), unset)).toEqual([[PUSH, PULL], []])
+  })
+
+  it('keeps one aside that needs more extra times than a series holds', () => {
     const slots = Array.from({ length: MAX_SERIES_SLOTS }, (_, i) => ({
       slot: i + 1,
       startMinutes: 13 * 60 + i,
       durationMin: 1,
     }))
     const full = source({ id: LEGS, title: 'Legs', startMinutes: 12 * 60, slots })
-    expect(mergeRefusals([push, full], { now: NOW, googleLinked: none })).toEqual([
-      'Together these series need 13 extra times. One series holds 12 at most.',
+    expect(parts(push, full)).toEqual([[PUSH], [LEGS]])
+  })
+
+  it('keeps one aside that has ended, whatever its rule', () => {
+    expect(parts(source({ until: NOW }), pull)).toEqual([[PULL], [PUSH]])
+    const monthly = source({ id: LEGS, freq: 'monthly', weekdays: null })
+    expect(parts(source({ until: NOW }), monthly)).toEqual([[LEGS], [PUSH]])
+  })
+
+  it('takes the one that ends last when all are finished', () => {
+    const last = source({ id: PULL, weekdays: [FRIDAY], until: NOW })
+    const first = source({ id: LEGS, weekdays: [WEDNESDAY], until: EARLIER })
+    expect(parts(source({ until: EARLIER }), last, first)).toEqual([[PULL], [PUSH, LEGS]])
+  })
+})
+
+describe('mergeNotices: what the person is told before they confirm', () => {
+  const MARKED: MergeSourceRow['importFrom'] = []
+  const walk = source({ id: LEGS, title: 'Walk', importFrom: MARKED, weekdays: [FRIDAY] })
+  const bills = source({ id: PULL, title: 'Bills', freq: 'monthly', weekdays: null, dayOfMonth: 5 })
+  const notices = (sources: readonly MergeSourceRow[], ...google: string[]) =>
+    mergeNotices(sources, { at: NOW, google: new Set(google) })
+  const IN_CHARGE =
+    '“Walk” came from Google Calendar. Cybond is in charge of it from now on, so later changes in Google no longer reach it.'
+  const PRIVATE = 'Marking it private in Google no longer makes it private here.'
+  const CY = 'Cy won’t see the merged series unless it looks at your calendar.'
+
+  it('is nothing for two of the person’s own', () => {
+    expect(notices([push, pull])).toEqual([])
+  })
+
+  it('is three lines for one from Google', () => {
+    expect(notices([walk, push], LEGS)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('names two from Google in one line', () => {
+    const swim = source({ title: 'Swim', importFrom: MARKED })
+    expect(notices([walk, swim], LEGS, PUSH)).toEqual([
+      '“Swim” and “Walk” came from Google Calendar. Cybond is in charge of them from now on, so later changes in Google no longer reach them.',
+      'Marking them private in Google no longer makes them private here.',
+      CY,
     ])
   })
 
-  it('refuses a series that comes from Google Calendar', () => {
-    expect(mergeRefusals([push, pull], { now: NOW, googleLinked: new Set([PULL]) })).toEqual([
-      '“Gym - pull” comes from Google Calendar.',
+  it('names one title once, for two parts of one series', () => {
+    const later = source({ title: 'Walk', importFrom: MARKED })
+    expect(notices([walk, later], LEGS, PUSH)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('tells of Cy alone for a merged series that holds one from Google', () => {
+    expect(notices([walk, push])).toEqual([CY])
+  })
+
+  it('adds a line for one that repeats on no set weekday', () => {
+    expect(notices([bills, push])).toEqual([
+      '“Bills” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    expect(notices([{ ...bills, freq: 'yearly', month: 3 }, push])).toEqual([
+      '“Bills” repeats every year, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    expect(notices([{ ...bills, importFrom: MARKED }, push], PULL).at(-1)).toBe(
+      '“Bills” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them, even if Google adds a later part.',
+    )
+  })
+
+  it('says why for one in another time zone, and one with too many times', () => {
+    const away = { ...pull, timeZone: 'Asia/Tokyo' }
+    expect(notices([push, away])).toEqual([
+      '“Gym - pull” is in another time zone. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    const slots = Array.from({ length: MAX_SERIES_SLOTS }, (_, index) => ({
+      slot: index + 2,
+      startMinutes: index,
+      durationMin: 1,
+    }))
+    expect(notices([push, { ...pull, weekdays: [MONDAY], slots }])).toEqual([
+      '“Gym - pull” has more times a day than fit in. Its planned sessions come along, and no new ones are made after them.',
     ])
   })
 
-  it('refuses a series that is not weekly, has no weekday, ended or was merged', () => {
-    const daily = source({ id: LEGS, title: 'Stretch', freq: 'daily', weekdays: null })
-    const empty = source({ id: LEGS, title: 'Empty', weekdays: [] })
-    const unset = source({ id: LEGS, title: 'Unset', weekdays: null })
-    const ended = source({ id: LEGS, title: 'Old', weekdays: [FRIDAY], until: NOW })
-    const merged = source({ id: LEGS, title: 'Gone', weekdays: [FRIDAY], mergedIntoId: PUSH })
-    const refuse = (other: MergeSourceRow): string[] =>
-      mergeRefusals([push, other], { now: NOW, googleLinked: none })
-    expect(refuse(daily)).toEqual(['“Stretch” doesn’t repeat on set weekdays.'])
-    expect(refuse(empty)).toEqual(['“Empty” doesn’t repeat on set weekdays.'])
-    expect(refuse(unset)).toEqual(['“Unset” doesn’t repeat on set weekdays.'])
-    expect(refuse(ended)).toEqual(['“Old” has ended.', 'The series end on different dates.'])
-    expect(refuse(merged)).toEqual(['“Gone” is already merged into another series.'])
-  })
-
-  it('refuses a series that has not started yet, and takes one that has started', () => {
-    const refuse = (startsAt: Date): string[] =>
-      mergeRefusals([push, source({ id: LEGS, title: 'Swim', weekdays: [FRIDAY], startsAt })], {
-        now: NOW,
-        googleLinked: none,
-      })
-    expect(refuse(LATER)).toEqual(['“Swim” hasn’t started yet. Merge it once it starts.'])
-    expect(refuse(new Date(NOW.getTime() + 1))).toEqual([
-      '“Swim” hasn’t started yet. Merge it once it starts.',
+  it('says whose pattern runs when none is on set weekdays', () => {
+    const rent = { ...bills, id: LEGS, title: 'Rent', dayOfMonth: 9 }
+    expect(notices([bills, rent])).toEqual([
+      'The merged series repeats as “Bills” does.',
+      '“Rent” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
     ])
-    expect(refuse(NOW)).toEqual([])
-    expect(refuse(EARLIER)).toEqual([])
   })
 
-  it('refuses series in different time zones or ending on different dates', () => {
-    const tokyo = source({
-      id: PULL,
-      title: 'Gym - pull',
-      weekdays: [TUESDAY],
-      timeZone: 'Asia/Tokyo',
+  it('says when the merged series goes on past the end of one', () => {
+    // 23:59 in Berlin, the evening before in UTC.
+    const until = new Date('2026-09-30T21:59:00.000Z')
+    const goesOn = 'The merged series goes on after that.'
+    expect(notices([push, { ...pull, until }])).toEqual([
+      `“Gym - pull” ends on Sep 30, 2026. ${goesOn}`,
+    ])
+    expect(notices([push, { ...walk, until }], LEGS)).toEqual([
+      IN_CHARGE,
+      PRIVATE,
+      CY,
+      `“Walk” ends on Sep 30, 2026 in Google. ${goesOn}`,
+    ])
+    expect(
+      notices([
+        { ...push, until },
+        { ...pull, until },
+      ]),
+    ).toEqual([])
+  })
+
+  it('has no line of its own for one that has made every session up to its end', () => {
+    const until = new Date('2026-04-01T00:00:00.000Z')
+    expect(notices([push, { ...walk, until }], LEGS)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('has nothing to say when all have ended', () => {
+    expect(
+      notices([
+        { ...push, until: EARLIER },
+        { ...pull, until: EARLIER },
+      ]),
+    ).toEqual([])
+  })
+})
+
+describe('isFinished', () => {
+  it('holds for an end that has come, and for a Google series made up to its end', () => {
+    const done = { until: LATER, generatedThrough: LATER }
+    expect(isFinished(source({ until: NOW }), NOW)).toBe(true)
+    expect(isFinished(source({ ...done, importFrom: [] }), NOW)).toBe(true)
+    expect(isFinished(source(done), NOW)).toBe(false)
+    expect(isFinished(source({ ...done, generatedThrough: NOW, importFrom: [] }), NOW)).toBe(false)
+    expect(isFinished(source({ ...done, generatedThrough: null, importFrom: [] }), NOW)).toBe(false)
+    expect(isFinished(source({ importFrom: [] }), NOW)).toBe(false)
+  })
+})
+
+describe('planSeriesMerge: what joins and what is kept aside', () => {
+  it('plans the rule from the joined series, held to the strictest of them all', () => {
+    const monthly = source({
+      id: LEGS,
+      freq: 'monthly',
+      weekdays: null,
+      dayOfMonth: 1,
+      weeklyTarget: 3,
+      fixed: true,
+      tracked: true,
+      visibility: 'busy',
     })
-    expect(mergeRefusals([push, tokyo], { now: NOW, googleLinked: none })).toEqual([
-      'The series are in different time zones.',
-    ])
-    const ending = source({ id: PULL, title: 'Gym - pull', weekdays: [TUESDAY], until: LATER })
-    expect(mergeRefusals([push, ending], { now: NOW, googleLinked: none })).toEqual([
-      'The series end on different dates.',
-    ])
+    const open = source({ visibility: 'public', until: LATER })
+    const { target, baseId, aside } = planSeriesMerge([monthly, open], 'Gym', { at: NOW })
+    expect([...aside]).toEqual([LEGS])
+    expect(baseId).toBe(PUSH)
+    expect(target).toMatchObject({
+      freq: 'weekly',
+      weekdays: [MONDAY],
+      dayOfMonth: null,
+      until: LATER,
+      visibility: 'busy',
+      weeklyTarget: null,
+      fixed: false,
+      tracked: true,
+    })
   })
 
-  it('reads a series with no zone as UTC', () => {
-    const utc = source({ timeZone: 'UTC' })
-    const unset = source({ id: PULL, title: 'Gym - pull', weekdays: [TUESDAY], timeZone: null })
-    expect(mergeRefusals([utc, unset], { now: NOW, googleLinked: none })).toEqual([])
+  it('takes the first one’s whole rule when none is on set weekdays', () => {
+    const monthly = source({ id: LEGS, freq: 'monthly', weekdays: null, dayOfMonth: 4 })
+    const yearly = source({
+      id: PULL,
+      freq: 'yearly',
+      weekdays: null,
+      month: 5,
+      dayOfMonth: 4,
+      startMinutes: 20 * 60,
+    })
+    const { target, days, slots, aside } = planSeriesMerge([yearly, monthly], 'Bills', { at: NOW })
+    expect(target).toMatchObject({
+      title: 'Bills',
+      freq: 'monthly',
+      weekdays: null,
+      dayOfMonth: 4,
+      startMinutes: 7 * 60,
+      dayVariants: [],
+      slots: [],
+    })
+    expect([days, slots, [...aside]]).toEqual([[], [], [PULL]])
+  })
+
+  it('goes by what the merge kept aside when told, whatever it would do now', () => {
+    const told = (aside: string[]): readonly number[] | null =>
+      planSeriesMerge([push, pull], 'Gym', { at: NOW, aside: new Set(aside) }).target.weekdays
+    expect(told([PUSH])).toEqual([WEDNESDAY])
+    expect(told([])).toEqual([MONDAY, WEDNESDAY])
+  })
+
+  it('ends with the last one that ends, and never when one has no end', () => {
+    const sooner = { ...push, until: new Date(LATER.getTime() - 1) }
+    const ending = { ...pull, until: LATER }
+    const endOf = (sources: MergeSourceRow[], lastPlanned: Date | null = null): Date | null =>
+      planSeriesMerge(sources, 'Gym', { at: NOW, lastPlanned }).target.until
+    expect(endOf([sooner, ending])).toEqual(LATER)
+    expect(endOf([push, ending])).toBeNull()
+    expect(endOf([push, ending], LATER)).toBeNull()
+  })
+
+  it('does not end before a session that is already planned', () => {
+    const planned = new Date(LATER.getTime() + 1)
+    const plan = planSeriesMerge(
+      [
+        { ...push, until: LATER },
+        { ...pull, until: LATER },
+      ],
+      'Gym',
+      {
+        at: NOW,
+        lastPlanned: planned,
+      },
+    )
+    expect(plan.target.until).toEqual(planned)
   })
 })
 
 describe('planSeriesMerge', () => {
   it('makes one weekly series whose days keep each source’s own time and title', () => {
-    const { target, days } = planSeriesMerge([pull, push], 'Gym')
+    const { target, days } = planSeriesMerge([pull, push], 'Gym', { at: NOW })
     expect(target).toEqual({
       title: 'Gym',
       description: null,
@@ -270,7 +485,7 @@ describe('planSeriesMerge', () => {
       dayVariants: [{ weekday: WEDNESDAY, description: 'Deadlifts' }],
     })
 
-    const { target, days } = planSeriesMerge([late, early], 'Gym')
+    const { target, days } = planSeriesMerge([late, early], 'Gym', { at: NOW })
 
     expect(days.map((day) => [day.weekday, day.sourceId, day.description])).toEqual([
       [MONDAY, PUSH, 'Bench'],
@@ -305,7 +520,7 @@ describe('planSeriesMerge', () => {
       description: 'Base',
       details,
     })
-    const { target, days } = planSeriesMerge([varied, other], 'Gym - push')
+    const { target, days } = planSeriesMerge([varied, other], 'Gym - push', { at: NOW })
     expect(target.description).toBe('Base')
     expect(target.details).toEqual(details)
     expect(target.dayVariants).toEqual([
@@ -322,20 +537,30 @@ describe('planSeriesMerge', () => {
   it('tracks the result when any source is tracked, adding up their weekly targets', () => {
     const tracked = source({ tracked: true, weeklyTarget: 2, weekdays: [MONDAY, FRIDAY] })
     const fixed = source({ id: PULL, title: 'Gym - pull', weekdays: [WEDNESDAY], fixed: true })
-    const { target } = planSeriesMerge([tracked, fixed], 'Gym')
+    const { target } = planSeriesMerge([tracked, fixed], 'Gym', { at: NOW })
     expect(target).toEqual(expect.objectContaining({ tracked: true, weeklyTarget: 3, fixed: true }))
-    const both = planSeriesMerge([source({ usesGear: true }), pull], 'Gym').target
+    const both = planSeriesMerge([source({ usesGear: true }), pull], 'Gym', { at: NOW }).target
     expect(both).toEqual(expect.objectContaining({ weeklyTarget: null, usesGear: true }))
   })
 
   it('caps the summed weekly target at the largest one allowed', () => {
     const many = source({ weeklyTarget: 50 })
-    expect(planSeriesMerge([many, pull], 'Gym').target.weeklyTarget).toBe(50)
+    expect(planSeriesMerge([many, pull], 'Gym', { at: NOW }).target.weeklyTarget).toBe(50)
+  })
+
+  it('puts a series that runs every day on all seven weekdays, first in week order', () => {
+    const daily = source({ id: LEGS, title: 'Legs', freq: 'daily', weekdays: null })
+    const plan = planSeriesMerge([pull, daily], 'Gym', { at: NOW })
+    expect(plan.baseId).toBe(LEGS)
+    expect(plan.target.freq).toBe('weekly')
+    expect(plan.target.weekdays).toEqual([0, 1, 2, 3, 4, 5, 6])
   })
 
   it('reads a weekly series with no weekday list as having no days', () => {
     const bare = source({ id: LEGS, title: 'Legs', weekdays: null })
-    expect(planSeriesMerge([push, bare], 'Gym').days.map((day) => day.sourceId)).toEqual([PUSH])
+    expect(
+      planSeriesMerge([push, bare], 'Gym', { at: NOW }).days.map((day) => day.sourceId),
+    ).toEqual([PUSH])
   })
 })
 
@@ -354,7 +579,9 @@ describe('planSeriesMerge: a weekday two series share', () => {
   })
 
   it('gives the first series the own time and the other an extra one, on that weekday alone', () => {
-    const { target, days, slots, baseOwners, baseId } = planSeriesMerge([legs, push], 'Gym')
+    const { target, days, slots, baseOwners, baseId } = planSeriesMerge([legs, push], 'Gym', {
+      at: NOW,
+    })
 
     expect(target.weekdays).toEqual([MONDAY, TUESDAY])
     expect(target.slots).toEqual([
@@ -385,15 +612,15 @@ describe('planSeriesMerge: a weekday two series share', () => {
   })
 
   it('passes the schema the series form is checked by', () => {
-    const { target } = planSeriesMerge([legs, push], 'Gym')
+    const { target } = planSeriesMerge([legs, push], 'Gym', { at: NOW })
     expect(seriesSlotsSchema.safeParse(target.slots).success).toBe(true)
     expect(dayVariantsSchema.safeParse(target.dayVariants).success).toBe(true)
   })
 
   it('numbers the same whatever order the series come in, from the number given', () => {
     const swim = source({ id: PULL, title: 'Swim', startMinutes: 15 * 60 })
-    const plan = planSeriesMerge([swim, legs, push], 'Gym', 4)
-    expect(planSeriesMerge([push, legs, swim], 'Gym', 4)).toEqual(plan)
+    const plan = planSeriesMerge([swim, legs, push], 'Gym', { at: NOW, firstSlot: 4 })
+    expect(planSeriesMerge([push, legs, swim], 'Gym', { at: NOW, firstSlot: 4 })).toEqual(plan)
     expect(plan.target.slots.map(({ slot, title }) => [slot, title])).toEqual([
       [4, 'Legs'],
       [5, 'Swim'],
@@ -402,12 +629,14 @@ describe('planSeriesMerge: a weekday two series share', () => {
 
   it('takes the lower id first when two start on the same day and minute', () => {
     const later = source({ id: PULL, dayVariants: [{ weekday: MONDAY, startMinutes: NOON }] })
-    expect(planSeriesMerge([later, push], 'Gym').baseId).toBe(PUSH)
-    expect(planSeriesMerge([push, later], 'Gym').baseId).toBe(PUSH)
+    expect(planSeriesMerge([later, push], 'Gym', { at: NOW }).baseId).toBe(PUSH)
+    expect(planSeriesMerge([push, later], 'Gym', { at: NOW }).baseId).toBe(PUSH)
   })
 
   it('leaves the weekdays off an extra time that runs every day of the week it makes', () => {
-    const { target } = planSeriesMerge([push, source({ id: LEGS, startMinutes: NOON })], 'Gym')
+    const { target } = planSeriesMerge([push, source({ id: LEGS, startMinutes: NOON })], 'Gym', {
+      at: NOW,
+    })
     expect(target.slots).toEqual([
       { slot: 1, startMinutes: NOON, durationMin: 45, title: 'Gym - push' },
     ])
@@ -421,7 +650,7 @@ describe('planSeriesMerge: a weekday two series share', () => {
       slots: [{ slot: 5, startMinutes: 18 * 60, durationMin: 20, weekdays: [FRIDAY] }],
       dayVariants: [{ weekday: FRIDAY, slot: 5, title: 'Late legs', startMinutes: 19 * 60 }],
     })
-    const { target, slots } = planSeriesMerge([push, twice], 'Gym')
+    const { target, slots } = planSeriesMerge([push, twice], 'Gym', { at: NOW })
     expect(target.slots).toEqual([
       { slot: 1, startMinutes: 18 * 60, durationMin: 20, title: 'Legs', weekdays: [FRIDAY] },
     ])
@@ -437,11 +666,11 @@ describe('planSeriesMerge: a weekday two series share', () => {
   it('counts every session toward the weekly target', () => {
     const tracked = source({ tracked: true, weeklyTarget: 2 })
     const twice = { ...legs, slots: [{ slot: 1, startMinutes: 18 * 60, durationMin: 20 }] }
-    expect(planSeriesMerge([tracked, twice], 'Gym').target.weeklyTarget).toBe(6)
+    expect(planSeriesMerge([tracked, twice], 'Gym', { at: NOW }).target.weeklyTarget).toBe(6)
   })
 
   it('says which time of the merged series an event of a source is for', () => {
-    const { slots } = planSeriesMerge([legs, push], 'Gym', 3)
+    const { slots } = planSeriesMerge([legs, push], 'Gym', { at: NOW, firstSlot: 3 })
     const at = (sourceId: string, slot: number, weekday: number): number =>
       mergedSlotFor(slots, { sourceId, slot, weekday })
     expect(at(LEGS, 0, MONDAY)).toBe(3)
@@ -465,6 +694,7 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
     return planSeriesMerge(
       [source(base), source({ ...other, id: PULL, title: 'Gym - pull', weekdays: [WEDNESDAY] })],
       'Gym',
+      { at: NOW },
     )
   }
 
@@ -493,6 +723,7 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
         source({ id: PULL, title: 'Gym - pull', weekdays: [WEDNESDAY], visibility: 'friends' }),
       ],
       'Gym',
+      { at: NOW },
     )
     expect(target.visibility).toBe('busy')
   })
@@ -548,7 +779,7 @@ describe('planSeriesMerge sharing: the strictest source wins', () => {
 })
 
 describe('mergedTargetMatches', () => {
-  const { target } = planSeriesMerge([push, pull], 'Gym')
+  const { target } = planSeriesMerge([push, pull], 'Gym', { at: NOW })
   const row = { ...target, title: 'Renamed', until: null }
 
   it('holds while every field but the name is what the merge wrote', () => {
