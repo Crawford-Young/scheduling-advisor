@@ -145,6 +145,7 @@ export const MAPPER_VERSION = 2
 
 const MS_PER_MINUTE = 60_000
 const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
 const DAYS_PER_WEEK = 7
 const MONTHS_PER_YEAR = 12
 const LAST_ORDINAL = -1
@@ -519,6 +520,46 @@ export function atRuleTime(instant: Date, timeZone: string, startMinutes: number
   const minute = startMinutes % MINUTES_PER_HOUR
   const slot = wallClockToUtc(timeZone, day.year, day.month, day.day, hour, minute, 0, 0)
   return slot.getTime() === instant.getTime()
+}
+
+/** What `onGoogleRuleTime` reads of a series: its rule's time and Cybond's move of it. */
+export interface RuleTimeSeries {
+  readonly timeZone: string | null
+  readonly startMinutes: number
+  /** Minutes "All in series" moved the series since Google last wrote it (#474). */
+  readonly importOffsetMin: number
+  /** The series' first start: Google's DTSTART, moved by any "All in series" move. */
+  readonly startsAt: Date | null
+}
+
+/**
+ * Whether a skipped slot (an EXDATE or a child's original start) is a slot of
+ * Google's own rule (#756): at the rule's time of day in Google's frame. That
+ * time is the series' rule time less its offset when the rule resolves to the
+ * series' first start on its day (the import writes it so, and an "All in
+ * series" move shifts both, so a first start the move put at a spring-forward
+ * gap's end still reads as the moved rule time, #616), else the first start's
+ * own wall clock less the offset (a rule edit in Cybond moves the rule's time
+ * but never that start, #518). Google lists its exceptions on those slots only;
+ * an RDATE is never on one (the mapper drops it there as the rule's own
+ * occurrence), so an RDATE occurrence's link, whatever its state or etag (a
+ * calendar deselected with its rows kept included), or an EXDATE cancelling an
+ * RDATE, never empties a rule day. Only the time is read: a day the rule as it
+ * stands does not generate on is skipped or not to the same effect. A series
+ * with no first start keeps every slot, as before. A first start Google gave
+ * inside a gap is the instant Google returns, past the gap; the mapper reads
+ * the rule's time from that same instant, so the two agree.
+ */
+export function onGoogleRuleTime(row: RuleTimeSeries, slot: Date): boolean {
+  if (row.startsAt === null) return true
+  const timeZone = row.timeZone ?? 'UTC'
+  const start = zonedWallClock(timeZone, row.startsAt)
+  const startMinutes = atRuleTime(row.startsAt, timeZone, row.startMinutes)
+    ? row.startMinutes
+    : start.hour * MINUTES_PER_HOUR + start.minute
+  const minutes = startMinutes - row.importOffsetMin
+  const ruleMinutes = ((minutes % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY
+  return atRuleTime(slot, timeZone, ruleMinutes)
 }
 
 /** Whether `instant` is the rule's own occurrence: on a rule day, at the series' start time. */
