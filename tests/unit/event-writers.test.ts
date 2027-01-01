@@ -221,6 +221,9 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/series-merge.ts mergeSeriesFor insert events': [NEW_ROWS],
   'src/server/core/series-merge.ts undoSeriesMergeFor update events': [MERGE],
   'src/server/core/series-merge.ts undoSeriesMergeFor delete events': [SPARES],
+  'src/server/core/series-merge.ts keptBack update events': [MERGE],
+  'src/server/google-import/merge-links.ts takeOffImport update events': [MERGE],
+  'src/server/google-import/merge-links.ts backOnImport update events': [MERGE],
   'src/server/core/series-merge.ts undoSeriesMergeFor insert events': [NEW_ROWS],
   'src/server/core/series-merge.ts undoSeriesMergeFor delete eventSeries': [
     'the merged series row: what is still on it stays, unlinked by the foreign key',

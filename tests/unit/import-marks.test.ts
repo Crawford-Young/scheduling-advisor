@@ -25,6 +25,8 @@ const MARK_FILES = [
   'src/db/schema.ts',
   // What a mark is, and which days are left out.
   'src/lib/import-origin.ts',
+  // Whether a merge has a series from Google run on: one yes or no.
+  'src/lib/series-merge.ts',
   // Leaves them out of every row that may leave the server.
   'src/server/row-columns.ts',
   // Write them, or hand them on to the rows a rebuild or a merge makes.

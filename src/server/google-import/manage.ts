@@ -29,6 +29,7 @@ import {
   DESELECTED_ETAG,
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
+  MERGED_ETAG,
   googleCalendarColor,
   type GoogleCalendarAccessRole,
   type ImportCalendarView,
@@ -36,6 +37,7 @@ import {
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { restoreDeletedDays } from '@/server/generation'
+import { standingSources } from '@/server/google-import/merge-links'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
@@ -47,6 +49,11 @@ import {
 
 /** The link states that still hold their target: the ones "remove" may follow. */
 const HELD_STATES = ['active', 'detached'] as const
+
+/** A link that still holds its item for the import; one a merge took off it does not (cybond-specs#90). */
+function heldLink(): SQL {
+  return and(inArray(googleEventLinks.state, HELD_STATES), ne(googleEventLinks.etag, MERGED_ETAG))!
+}
 /**
  * The etag Restore stores on a fallback master's link. Google's etags are
  * quoted (and a missing one reads ''), so no listed master matches it: the next
@@ -303,12 +310,7 @@ function heldSeriesIds(userId: string) {
   return db
     .select({ id: googleEventLinks.seriesId })
     .from(googleEventLinks)
-    .where(
-      and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
-        eq(googleEventLinks.kind, 'series'),
-      ),
-    )
+    .where(and(and(userLinks(userId), heldLink()), eq(googleEventLinks.kind, 'series')))
 }
 
 /** The condition that leaves out a fixed series' rows: "remove" never touches one. */
@@ -334,7 +336,7 @@ function notInFixedSeries(): SQL {
  * never a row a check-in names (#876, `detachCheckedIn` below).
  */
 function deleteRemovableRows(userId: string, now: Date): BatchItem<'pg'> {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+  const heldLinks = and(userLinks(userId), heldLink())
   return db
     .delete(events)
     .where(
@@ -430,7 +432,7 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
     .delete(googleEventLinks)
     .where(
       and(
-        and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES)),
+        and(userLinks(userId), heldLink()),
         or(
           eq(googleEventLinks.kind, 'fallback'),
           and(
@@ -454,7 +456,7 @@ function freeMasters(userId: string, now: Date): BatchItem<'pg'> {
  * last, once their series are ended and their rows deleted.
  */
 function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
-  const heldLinks = and(userLinks(userId), inArray(googleEventLinks.state, HELD_STATES))
+  const heldLinks = and(userLinks(userId), heldLink())
   return [
     db
       .update(googleEventLinks)
@@ -521,6 +523,32 @@ export async function disconnectImport(
 }
 
 /**
+ * The links of a merged series that is gone: the person deleted it, or one it
+ * was merged into since, so Restore brings its meeting back like any other they
+ * deleted (cybond-specs#90). While that series stands, they stay.
+ */
+function mergedAway(userId: string, now: Date): SQL {
+  const master = alias(googleEventLinks, 'merged_master')
+  return and(
+    eq(googleEventLinks.etag, MERGED_ETAG),
+    inArray(googleEventLinks.kind, ['series', 'override', 'cancelled']),
+    notExists(
+      db
+        .select({ id: master.id })
+        .from(master)
+        .where(
+          and(
+            eq(master.userId, googleEventLinks.userId),
+            eq(master.calendarId, googleEventLinks.calendarId),
+            sql`${master.seriesId} in ${standingSources(userId, now)}`,
+            sql`${master.googleEventId} = coalesce(${googleEventLinks.recurringEventId}, ${googleEventLinks.googleEventId})`,
+          ),
+        ),
+    ),
+  )!
+}
+
+/**
  * Restore for one calendar. First the deleted days of its series come back, whether or not a link
  * is live (`restoreDeletedDays`, cybond-specs#91): a deselect lets a series go for good, and a
  * reselect does not link it again. Then it clears its deletes (the `suppressed` links marked
@@ -539,7 +567,15 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
   const named = await db
     .select({ seriesId: googleEventLinks.seriesId })
     .from(googleEventLinks)
-    .where(and(own, eq(googleEventLinks.kind, 'series'), isNotNull(googleEventLinks.seriesId)))
+    .where(
+      and(
+        own,
+        eq(googleEventLinks.kind, 'series'),
+        isNotNull(googleEventLinks.seriesId),
+        // A merged one makes no sessions: its list waits for Undo (cybond-specs#90).
+        sql`${googleEventLinks.seriesId} not in ${standingSources(userId, now)}`,
+      ),
+    )
   await restoreDeletedDays(userId, new Set(named.map(({ seriesId }) => seriesId!)), now)
   await db.batch([
     lockPerson(userId),
@@ -554,11 +590,12 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
               eq(googleEventLinks.suppression, 'deleted'),
             ),
             and(
-              inArray(googleEventLinks.state, HELD_STATES),
+              heldLink(),
               ne(googleEventLinks.kind, 'fallback'),
               isNull(googleEventLinks.eventId),
               isNull(googleEventLinks.seriesId),
             ),
+            mergedAway(userId, now),
           ),
         ),
       ),

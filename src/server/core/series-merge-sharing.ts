@@ -88,7 +88,8 @@ export function sharingRecord(where: SQL | undefined): SQL {
 
 /** Where a merge moves its events: the merged series, and each one's number there. */
 interface MoveTarget {
-  readonly seriesId: string
+  /** Null for an event the merged series only lists. */
+  readonly seriesId: string | SQL
   /** Left out when the merged series has no extra times: every event keeps its number. */
   readonly seriesSlot?: SQL
 }
@@ -127,7 +128,7 @@ export function moveWithSharing(
 }
 
 /** A merge record's `sources` with `added` merged into every entry, in their order. */
-function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
+export function eachSource(added: SQL): SQL<SeriesMergeSource[]> {
   return sql<SeriesMergeSource[]>`(select jsonb_agg(source.entry || ${added} order by source.place)
     from jsonb_array_elements(${seriesMerges.sources}) with ordinality as source (entry, place))`
 }

@@ -58,6 +58,9 @@ const TABLE_READERS = [
   // Also their calendar colours (#674), and every linked row id, for the rows
   // Cy's context block leaves out (#429), and the linked series a merge refuses.
   'src/server/google-import/links.ts',
+  // Takes a series a merge takes in off the import, and puts it back on Undo
+  // (cybond-specs#90): owner-scoped by its userId argument, ids only.
+  'src/server/google-import/merge-links.ts',
   // The collapse of stored duplicates (#377): one person's links that share a
   // uid key across calendars, owner-scoped by its userId argument; it logs ids
   // and counts only. Its planner (collapse-plan.ts) is pure and names neither table.

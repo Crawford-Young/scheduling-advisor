@@ -131,6 +131,7 @@ export async function importedFixedRows(userId: string): Promise<readonly Releas
 export async function importedSkipSlots(
   userId: string,
   fixedRows: Promise<readonly ReleasedRow[]>,
+  following: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
   const links = db
@@ -168,11 +169,14 @@ export async function importedSkipSlots(
       ),
     )
     .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
-  const [rows, fixed, overrides] = await Promise.all([
+  const [read, fixed, overrides] = await Promise.all([
     links,
     fixedRows,
     releasedOverrideSlots(userId),
   ])
+  const rows = read.map((row): (typeof read)[number] =>
+    following.has(row.seriesId) ? { ...row, masterState: 'active' } : row,
+  )
   // Read on the new series' own rule and offset, as its own overrides' slots are.
   const masters = new Map(rows.map((row) => [row.seriesId, row]))
   const ended = overrides.flatMap(({ seriesId, ...slot }): SkipSlotRow[] => {
