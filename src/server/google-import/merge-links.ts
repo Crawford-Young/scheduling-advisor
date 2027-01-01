@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, exists, inArray, isNull, like, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -13,6 +13,7 @@ import {
 import { MERGED_ETAG } from '@/lib/google-import'
 import { importKey, LATER_PARTS } from '@/lib/import-origin'
 import { eachSource } from '@/server/core/series-merge-sharing'
+import { seriesFamilyOf } from '@/server/queries/series-family'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
@@ -243,6 +244,38 @@ export function standingSources(userId: string, now: Date): SQL {
     join ${eventSeries} as top on top.id = chain.top and top.user_id = ${userId}
     where top.merged_into_id is null
       and not coalesce(top.until <= ${now.toISOString()}::timestamptz, false))`
+}
+
+/**
+ * Asks for a full list of each calendar a series merged into `seriesId` came
+ * from, at any depth, when that one's delete goes through (`series`, the
+ * condition its row goes on). What Google split off while the merge stood was
+ * left out of a sync (`withoutMergedParts`), and no later change names it again.
+ * A run in flight is called off too: it read its changes while the merge stood,
+ * and would store its token over this. It goes in the delete's batch before the
+ * row does, which ends the merge.
+ */
+export function listAgain(userId: string, seriesId: string, series: SQL): BatchItem<'pg'> {
+  const links = db
+    .select({ id: googleEventLinks.id })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        isMergedLink(),
+        ne(googleEventLinks.seriesId, seriesId),
+        sql`${googleEventLinks.seriesId} in ${seriesFamilyOf([seriesId], userId)}`,
+      ),
+    )
+  return db
+    .update(googleImportCalendars)
+    .set({ syncToken: null, syncLockedUntil: null })
+    .where(
+      and(
+        calendarsOf(userId, sql`${links}`),
+        exists(db.select({ id: eventSeries.id }).from(eventSeries).where(series)),
+      ),
+    )
 }
 
 /**

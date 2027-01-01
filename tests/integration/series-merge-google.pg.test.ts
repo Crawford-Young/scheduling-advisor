@@ -43,6 +43,7 @@ import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MERGED_ETAG } from '@/lib/google-import'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { addToSeriesFor } from '@/server/core/series-added'
 import {
   mergeSeriesFor,
   previewSeriesMergeFor,
@@ -883,6 +884,239 @@ describe('"this and following" in Google after the merge', () => {
     await merge(google, own)
     await sync([tail(9, { summary: 'Climb' })])
     expect((await standing()).series.map((row) => row.title)).toContain('Climb')
+  })
+})
+
+describe('deleting a merged series, read as Google lists changes', () => {
+  /** Every item at Google, and the order they changed in. */
+  let items: Map<string, GoogleEvent>
+  let changes: string[]
+  let asked: (string | null)[]
+  const change = (...changed: readonly GoogleEvent[]): void => {
+    for (const one of changed) {
+      items.set(one.id!, one)
+      changes.push(one.id!)
+    }
+  }
+  /** One sync that gets everything without a token, and with one only what changed since. */
+  async function poll(): Promise<void> {
+    read.listGoogleEvents.mockImplementation(
+      async (_: string, { syncToken }: { syncToken: string | null }) => {
+        asked.push(syncToken)
+        const ids = syncToken === null ? items.keys() : changes.slice(Number(syncToken))
+        return {
+          kind: 'events',
+          events: [...new Set(ids)].map((id) => items.get(id)!),
+          nextSyncToken: String(changes.length),
+        }
+      },
+    )
+    const outcome = await syncGoogleCalendar(OWNER, CAL, new Date())
+    expect(JSON.stringify(outcome)).not.toMatch(/error|failed/i)
+  }
+  const remove = async (
+    id: string,
+    mode: 'keep' | 'deleteFuture' = 'deleteFuture',
+    added: 'keep' | 'delete' = 'keep',
+  ) => expect(await deleteSeriesFor(OWNER, { id, mode, added })).toHaveProperty('data')
+  const titles = async () => (await standing()).series.map((row) => row.title)
+  const split = (minutes = 0): void => change(endedAt(5), tail(5, {}, minutes))
+  /** Each calendar's token, and its lease. */
+  const tokens = async () =>
+    Object.fromEntries(
+      (
+        await db.select().from(googleImportCalendars).where(eq(googleImportCalendars.userId, OWNER))
+      ).map((row) => [row.calendarId, row.syncToken]),
+    )
+  const climb = item(
+    { ...DAILY, id: 'climb001', iCalUID: 'climb001@google.com', summary: 'Climb' },
+    at(1, HOUR),
+  )
+  /** One of the person's own on day 9, listed under the merged series. */
+  async function addEvent(seriesId: string): Promise<void> {
+    const [row] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Race',
+        startAt: at(9, 9 * HOUR),
+        endAt: at(9, 10 * HOUR),
+      })
+      .returning({ id: events.id })
+    expect(await addToSeriesFor(OWNER, { seriesId, eventIds: [row!.id] })).toHaveProperty('data')
+  }
+
+  beforeEach(async () => {
+    items = new Map()
+    changes = []
+    asked = []
+    change(...LISTED, climb)
+    await expireToken()
+    await poll()
+    await db.insert(googleImportCalendars).values({
+      userId: OWNER,
+      calendarId: 'other@example.com',
+      summary: 'Other',
+      timeZone: 'UTC',
+      accessRole: 'owner',
+      selected: true,
+      syncToken: 'other',
+    })
+  })
+
+  const MODES = [
+    ['deleteFuture', 'none'],
+    ['keep', 'none'],
+    ['deleteFuture', 'keep'],
+    ['deleteFuture', 'delete'],
+    ['keep', 'keep'],
+    ['keep', 'delete'],
+  ] as const
+
+  it.each(MODES)(
+    'brings in what Google split off before it, at the next sync (%s, added events: %s)',
+    async (mode, added) => {
+      const { seriesId } = await merge(google, own)
+      if (added !== 'none') await addEvent(seriesId)
+      split(3 * HOUR)
+      await poll()
+      expect(await titles()).not.toContain('Hike')
+      await remove(seriesId, mode, added === 'none' ? 'keep' : added)
+      await poll()
+      const hikes = async () =>
+        (await upcomingOf(await titled('Hike'))).map((row) => +row.startAt!).sort()
+      const days = await hikes()
+      expect(days[0]).toBe(+at(5, 3 * HOUR))
+      await poll()
+      expect(await hikes()).toEqual(days)
+      // One full list, and changes again after it.
+      expect(asked.slice(-2)).toEqual([null, String(changes.length)])
+      expect(await tokens()).toMatchObject({ 'other@example.com': 'other' })
+    },
+  )
+
+  it.each(MODES)('does so for a merge of a merge (%s, added events: %s)', async (mode, added) => {
+    const inner = await merge(google, own)
+    const { seriesId } = await merge(inner.seriesId, await ownSeries('Read', 21))
+    if (added !== 'none') await addEvent(seriesId)
+    split(3 * HOUR)
+    await poll()
+    expect(await titles()).not.toContain('Hike')
+    await remove(seriesId, mode, added === 'none' ? 'keep' : added)
+    await poll()
+    expect(await upcomingOf(await titled('Hike'))).not.toEqual([])
+  })
+
+  it('leaves every token when nothing in the merge came from Google', async () => {
+    const before = await tokens()
+    const { seriesId } = await merge(own, await ownSeries('Read', 21))
+    await addEvent(seriesId)
+    await remove(seriesId)
+    expect(await tokens()).toEqual(before)
+  })
+
+  it('leaves every token for a series that was never merged, own or imported', async () => {
+    const before = await tokens()
+    await remove(own)
+    await remove(await titled('Climb'), 'keep')
+    await remove(google)
+    expect(await tokens()).toEqual(before)
+  })
+
+  it('leaves every token when the merged series is fixed and so not deleted', async () => {
+    const { seriesId } = await merge(google, own)
+    await db.update(eventSeries).set({ fixed: true }).where(eq(eventSeries.id, seriesId))
+    const before = await tokens()
+    expect(
+      await deleteSeriesFor(OWNER, { id: seriesId, mode: 'deleteFuture' }, { unlessFixed: true }),
+    ).toHaveProperty('error')
+    expect(await tokens()).toEqual(before)
+  })
+
+  it('leaves another person’s calendar of the same name alone', async () => {
+    const other = '90000000-0000-4000-8000-000000000091'
+    await db.insert(users).values({ id: other, email: 'pg-91@example.test', name: 'Other' })
+    await db.insert(googleImportCalendars).values({
+      userId: other,
+      calendarId: CAL,
+      summary: 'Same name',
+      accessRole: 'reader',
+      selected: true,
+      syncToken: 'theirs',
+    })
+    const { seriesId } = await merge(google, own)
+    await remove(seriesId)
+    const [theirs] = await db
+      .select()
+      .from(googleImportCalendars)
+      .where(eq(googleImportCalendars.userId, other))
+    await db.delete(users).where(eq(users.id, other))
+    expect(theirs!.syncToken).toBe('theirs')
+    expect(await tokens()).toMatchObject({ [CAL]: null })
+  })
+
+  it('calls off a sync that read before the delete, so the next one lists in full', async () => {
+    const { seriesId } = await merge(google, own)
+    split(3 * HOUR)
+    read.listGoogleEvents.mockImplementationOnce(async () => {
+      await remove(seriesId)
+      return { kind: 'events', events: [endedAt(5)], nextSyncToken: 'raced' }
+    })
+    expect(await syncGoogleCalendar(OWNER, CAL, new Date())).toEqual({ kind: 'lost-lease' })
+    expect(await tokens()).toMatchObject({ [CAL]: null })
+    await poll()
+    expect(await titles()).toContain('Hike')
+  })
+
+  it.each([
+    ['with a split', true],
+    ['without one', false],
+  ])('brings back nothing the person deleted, %s', async (_, parted) => {
+    await remove(await titled('Climb'))
+    await deleteDay(2)
+    await deleteDay(9)
+    await poll()
+    const { seriesId } = await merge(google, own)
+    await deleteDay(3)
+    await deleteDay(8)
+    if (parted) split()
+    await poll()
+    await remove(seriesId)
+    const left = (await standing()).rows.map((row) => row.id)
+    await poll()
+    expect(asked.at(-1)).toBeNull()
+    await poll()
+    await generateEvents(OWNER)
+    const came = (await standing()).rows.filter((row) => !left.includes(row.id))
+    expect(new Set(came.map((row) => row.title))).toEqual(new Set(parted ? ['Hike'] : []))
+    const days = await walkDays()
+    expect(days).toEqual(
+      parted
+        ? Array.from({ length: days.at(-1)! - 4 }, (_, i) => i + 5).filter(
+            (day) => day !== 8 && day !== 9,
+          )
+        : [],
+    )
+  })
+
+  it('brings back no day deleted when the sessions are kept', async () => {
+    await deleteDay(9)
+    const { seriesId } = await merge(google, own)
+    await deleteDay(8)
+    split()
+    await poll()
+    const before = await walkDays()
+    await remove(seriesId, 'keep')
+    await poll()
+    await poll()
+    await generateEvents(OWNER)
+    const days = await walkDays()
+    expect(days.filter((day) => day === 8 || day === 9)).toEqual([])
+    // Nothing is missing. The days kept stand twice from the split on, and day 6,
+    // which the merged series holds at the time Google had moved it to, once.
+    expect(days).toEqual(expect.arrayContaining(before))
+    expect(days.filter((day) => day === 6)).toHaveLength(1)
+    expect(days.filter((day) => day === 7)).toHaveLength(2)
   })
 })
 

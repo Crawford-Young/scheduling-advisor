@@ -28,6 +28,8 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate, batch: mockBatch } }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// A delete's own statement for the import: src/server/google-import/merge-links.test.ts.
+vi.mock('@/server/google-import/merge-links', () => ({ listAgain: vi.fn() }))
 vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',

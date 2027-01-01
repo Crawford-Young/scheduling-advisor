@@ -1202,6 +1202,8 @@ describe('the stricter sharing’s occurrence UPDATE', () => {
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
   /** The read of the events added to the series (cybond-specs#46), before the batch. */
   const ADDED_READ = 'select "title", "start_at", "status", "fixed", exists'
+  /** The full list a merged series' calendars are asked for, before its row goes (cybond-specs#90). */
+  const LIST_AGAIN = expect.stringContaining('set "sync_token" = ?, "sync_locked_until" = ?')
 
   it('"delete future": a row goes when it is not fixed itself or the series row is, and no check-in names it', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
@@ -1254,6 +1256,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
       PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
+      LIST_AGAIN,
       'delete from "event_series" where',
     ])
     expect(proxy.calls[2]!.params).toEqual([USER])
@@ -1274,6 +1277,7 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
       PERSON_LOCK,
       'select "id" from "event_series" where',
       'delete from "events" where',
+      LIST_AGAIN,
       'delete from "event_series" where',
     ])
     expect(proxy.calls[2]!.params).toEqual([USER])
@@ -1288,7 +1292,8 @@ describe('deleteSeriesFor’s DELETEs (#291)', () => {
     await deleteSeriesFor(USER, { id: SERIES, mode: 'keep' })
 
     expect(proxy.calls.slice(1, 3).map((call) => shape(call.sql))).toEqual([BATCH, PERSON_LOCK])
-    expect(proxy.calls).toHaveLength(4)
+    expect(shape(proxy.calls[3]!.sql)).toEqual(LIST_AGAIN)
+    expect(proxy.calls).toHaveLength(5)
     expect(deletes()).toEqual([
       {
         sql: `delete from "event_series" where ${STANDING_SERIES_ROW} returning "id"`,

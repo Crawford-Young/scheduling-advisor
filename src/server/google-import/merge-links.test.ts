@@ -17,7 +17,7 @@ vi.mock('@/db', async () => {
   }
 })
 
-import type { SQL } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { MERGED_ETAG } from '@/lib/google-import'
@@ -26,6 +26,7 @@ import {
   keepLinks,
   linksMark,
   standingSources,
+  listAgain,
   takeOffImport,
   withoutMergedParts,
 } from '@/server/google-import/merge-links'
@@ -78,6 +79,23 @@ describe('the links of a merged series', () => {
     expect(began!.sql).toMatch(/^update "events" set "moved_from_at"/)
     expect(calendars!.sql).toContain('"sync_token" = ')
     for (const statement of [links, began, calendars]) expect(statement!.params).toContain(USER)
+  })
+
+  it('ask for a full list when the merged series is deleted, as far as it is', () => {
+    const { sql: text, params } = sent(listAgain(USER, WALK, sql`"event_series"."fixed" = false`))
+    expect(text).toMatch(
+      /^update "google_import_calendars" set "sync_token" = \$1, "sync_locked_until" = \$2 where/,
+    )
+    expect(params.slice(0, 2)).toEqual([null, null])
+    expect(text).toContain('"google_import_calendars"."user_id" = ')
+    expect(text).toContain('"google_event_links"."etag" like ')
+    // A series merged into it, at any depth, never the deleted one itself.
+    expect(text).toContain('"google_event_links"."series_id" <> ')
+    expect(text).toContain('with recursive "family"')
+    expect(text).toContain(
+      'exists (select "id" from "event_series" where "event_series"."fixed" = false)',
+    )
+    expect(params).toEqual(expect.arrayContaining([USER, WALK, `${MERGED_ETAG}%`]))
   })
 })
 

@@ -108,6 +108,7 @@ describe('deleteWithAdded', () => {
       'delete from "events"',
       'delete from "events"',
       'delete from "series_merges"',
+      expect.stringContaining('set "sync_token" = $1, "sync_locked_until" = $2'),
       'delete from "event_series"',
     ])
     const [, , , added, records] = proxy.calls

@@ -5,6 +5,7 @@ import { events, eventSeries, seriesMerges } from '@/db/schema'
 import type { AddedAtDelete } from '@/lib/schemas/series'
 import { NONE_ADDED, type AddedAtDeleteCount } from '@/lib/series-added'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
+import { listAgain } from '@/server/google-import/merge-links'
 import { lockPerson } from '@/server/person-lock'
 import { addedTo, addRecordsOf } from '@/server/queries/added-events'
 import { seriesFamilyOf } from '@/server/queries/series-family'
@@ -107,7 +108,7 @@ export async function deleteWithAdded(
   const goes = exists(db.select({ id: eventSeries.id }).from(eventSeries).where(series))
   const family = seriesFamilyOf([seriesId], userId)
   const none = sql`false`
-  const [, locked, upcomingRemoved, addedRemoved, , removed] = await db.batch([
+  const [, locked, upcomingRemoved, addedRemoved, , , removed] = await db.batch([
     lockPerson(userId),
     db
       .select({ id: eventSeries.id })
@@ -123,6 +124,7 @@ export async function deleteWithAdded(
       .where(added === 'delete' ? and(addedTo(family, userId), deletable(now), goes) : none)
       .returning({ id: events.id }),
     db.delete(seriesMerges).where(and(addRecordsOf(family, userId), goes)),
+    listAgain(userId, seriesId, series),
     db.delete(eventSeries).where(series).returning({ id: eventSeries.id }),
   ])
   return {
