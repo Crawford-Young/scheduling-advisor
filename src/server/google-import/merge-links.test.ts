@@ -128,6 +128,30 @@ describe('withoutMergedParts', () => {
     expect(await withoutMergedParts(USER, [first, next])).toEqual(left)
     expect(proxy.params).toContain(USER)
   })
+
+  it.each([
+    ['a plain date', 'walk_R20990106', ['20990107'], false],
+    ['a plain date, past the end', 'walk_R20990108', ['20990107'], true],
+    ['a UTC stamp', 'walk_R20990106T170000', ['20990107'], false],
+    ['a UTC stamp with its zone', 'walk_R20990106T170000Z', ['20990107'], false],
+    ['a part of a part', 'walk_R20990103_R20990106T170000', ['20990107'], false],
+  ])('reads when a later part begins from %s', async (_, id, [end], comesIn) => {
+    proxy.rows = [['walk', true, end]]
+    const items = [later(id), later(`${id}_x`, { recurringEventId: id })]
+    expect(await withoutMergedParts(USER, items)).toEqual(comesIn ? items : [])
+  })
+
+  it.each([
+    'walk_R2099',
+    'walk_R20990106T17',
+    'walk_R20991306',
+    'walk_R20990106T250000',
+    'walk_Rsoon',
+  ])('lets one in whose beginning can not be read: %s', async (id) => {
+    proxy.rows = [['walk', true, null]]
+    const items = [later(id), later(`${id}_x`, { recurringEventId: id })]
+    expect(await withoutMergedParts(USER, items)).toEqual(items)
+  })
 })
 
 describe('standingSources', () => {

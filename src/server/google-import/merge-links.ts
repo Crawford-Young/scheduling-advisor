@@ -11,6 +11,7 @@ import {
   seriesMerges,
 } from '@/db/schema'
 import { MERGED_ETAG } from '@/lib/google-import'
+import { importKey, LATER_PARTS } from '@/lib/import-origin'
 import { eachSource } from '@/server/core/series-merge-sharing'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -285,8 +286,8 @@ export function ownDaysOnly(userId: string, calendarId: string, now: Date): Batc
 // id: the first one with `_R<date or instant>` added, and a cut of a later part
 // may add another. Only Google writes an event's id. An iCalUID comes from
 // whoever sent the event and may end the same way, so it names no part.
-const LATER_PART = '(_R[0-9]{8}(T[0-9]{6}Z?)?)+$'
-const LATER_PART_AT = new RegExp(LATER_PART)
+// The ending itself: `LATER_PARTS`.
+const BEGINNING = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?$/
 
 interface SeriesPart {
   /** The id the parts of one series in Google share. */
@@ -296,14 +297,27 @@ interface SeriesPart {
 }
 
 function partOf(id: string): SeriesPart {
-  const [suffix = ''] = LATER_PART_AT.exec(id) ?? []
-  return { base: id.replace(LATER_PART_AT, ''), from: suffix.slice(suffix.lastIndexOf('R') + 1) }
+  const [suffix = ''] = LATER_PARTS.exec(id) ?? []
+  return { base: importKey(id), from: suffix.slice(suffix.lastIndexOf('R') + 1) }
 }
 
-/** The id of the later part `item` is, or is an instance of; null for any other item. */
+/** Whether `from` is a date, or an instant, that exists. */
+function isBeginning(from: string): boolean {
+  const iso = from.replace(
+    BEGINNING,
+    (_, y: string, m: string, d: string, h = '00', min = '00', s = '00') =>
+      `${y}-${m}-${d}T${h}:${min}:${s}Z`,
+  )
+  return !Number.isNaN(Date.parse(iso))
+}
+
+/**
+ * The id of the later part `item` is, or is an instance of; null for any other
+ * item, and for one whose beginning can not be read: that one comes in.
+ */
 function laterPartId(item: GoogleEvent): string | null {
   const id = item.recurringEventId ?? item.id
-  return id && LATER_PART_AT.test(id) ? id : null
+  return id && isBeginning(partOf(id).from) ? id : null
 }
 
 /**
@@ -333,7 +347,10 @@ export async function withoutMergedParts(
       and(
         eq(googleEventLinks.userId, userId),
         isNull(googleEventLinks.recurringEventId),
-        inArray(sql`regexp_replace(${googleEventLinks.googleEventId}, ${LATER_PART}, '')`, bases),
+        inArray(
+          sql`regexp_replace(${googleEventLinks.googleEventId}, ${LATER_PARTS.source}, '')`,
+          bases,
+        ),
       ),
     )
   const parts = links.map((link) => ({ ...link, ...partOf(link.id) }))

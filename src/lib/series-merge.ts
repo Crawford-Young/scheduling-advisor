@@ -405,19 +405,33 @@ export function mergeRefusals(sources: readonly MergeSourceRow[], at: Date): str
   const merged = inWeekOrder(sources)
     .filter((row) => row.mergedIntoId !== null)
     .map((row) => `“${row.title}” is already merged into another series.`)
-  const starts = new Map<string, string>()
-  const together: string[] = []
+  const starts = new Map<string, MergeSourceRow>()
+  const together = new Map<string, { titles: string; days: Set<number> }>()
   for (const { row, weekday, startMinutes } of mergeEntries(mergeParts(sources, at).joined)) {
     const start = `${weekday}/${startMinutes}`
     const other = starts.get(start)
-    if (other === undefined) starts.set(start, row.title)
-    else {
-      together.push(
-        `“${other}” and “${row.title}” both start at the same time on ${weekdayName(weekday)}.`,
-      )
+    if (other === undefined) {
+      starts.set(start, row)
+      continue
     }
+    const pair = `${other.id}/${row.id}`
+    const days = together.get(pair)?.days ?? new Set()
+    together.set(pair, { titles: `“${other.title}” and “${row.title}”`, days: days.add(weekday) })
   }
-  return [...merged, ...together]
+  return [
+    ...merged,
+    ...[...together.values()].map(
+      ({ titles, days }) => `${titles} both start at the same time ${onDays([...days])}.`,
+    ),
+  ]
+}
+
+const AND = new Intl.ListFormat('en-GB', { type: 'conjunction' })
+
+/** "on Monday and Friday", or "every day". */
+function onDays(days: readonly number[]): string {
+  if (days.length === DAYS_PER_WEEK) return 'every day'
+  return `on ${AND.format([...days].sort((a, b) => a - b).map(weekdayName))}`
 }
 
 /** What one of a source's times is before its variants: the source's own fields, its time read. */

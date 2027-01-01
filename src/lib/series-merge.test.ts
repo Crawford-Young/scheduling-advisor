@@ -135,6 +135,19 @@ describe('mergeRefusals', () => {
     ])
   })
 
+  it('names every day two series start together on in one sentence', () => {
+    const daily = { freq: 'daily' as const, weekdays: null }
+    const walk = source({ id: PUSH, title: 'Walk', ...daily })
+    const read = source({ id: PULL, title: 'Read', ...daily })
+    const swim = source({ id: PULL, title: 'Swim', weekdays: [MONDAY, WEDNESDAY, FRIDAY] })
+    expect(mergeRefusals([walk, read], NOW)).toEqual([
+      '“Walk” and “Read” both start at the same time every day.',
+    ])
+    expect(mergeRefusals([walk, swim], NOW)).toEqual([
+      '“Walk” and “Swim” both start at the same time on Monday, Wednesday and Friday.',
+    ])
+  })
+
   it('takes two that start together when one of them is kept aside', () => {
     const ended = source({ id: LEGS, title: 'Legs', until: NOW })
     expect(mergeRefusals([push, ended], NOW)).toEqual([])

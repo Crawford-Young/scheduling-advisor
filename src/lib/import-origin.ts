@@ -12,7 +12,7 @@ const MINUTES_PER_HOUR = 60
 const MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR
 const MS_PER_DAY = 86_400_000
 /** What "this and following" adds to the id of each later part of a series. */
-const LATER_PARTS = /(_R[0-9]{8}(T[0-9]{6}Z?)?)+$/
+export const LATER_PARTS = /(_R[0-9]{8}(T[0-9]{6}Z?)?)+$/
 const ISO_DAY_LENGTH = 10
 
 /** What the day of an imported series' session is read from. */
