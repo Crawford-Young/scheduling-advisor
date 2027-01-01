@@ -522,7 +522,7 @@ export async function disconnectImport(
 
 /**
  * Restore for one calendar. First the deleted days of its series come back, whether or not a link
- * is live (`restoreDeletedDays`, cybond-specs#90): a deselect lets a series go for good, and a
+ * is live (`restoreDeletedDays`, cybond-specs#91): a deselect lets a series go for good, and a
  * reselect does not link it again. Then it clears its deletes (the `suppressed` links marked
  * `deleted`, whose rows the person or Google's delete removed, and the held non-fallback links
  * with no target the sync has not marked yet), resets its fallback masters' `expanded_through` and

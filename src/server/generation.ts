@@ -86,7 +86,7 @@ interface WindowRow {
   readonly checkedIn: unknown
   readonly seriesId: string | null
   readonly seriesSlot: number
-  /** The Google day it stands for (cybond-specs#90); null when not known. */
+  /** The Google day it stands for (cybond-specs#91); null when not known. */
   readonly importDay: string | null
   /** Where it began before a person first moved it; null when nobody did. */
   readonly movedFromAt?: Date | null
@@ -783,7 +783,7 @@ const RESTORE_TRIES = 3
 const INCLUSIVE_END_MS = 1
 
 /**
- * Restore's own part (cybond-specs#90): empties the list of deleted imported days of `userId`'s
+ * Restore's own part (cybond-specs#91): empties the list of deleted imported days of `userId`'s
  * series `ids`, and makes the missing sessions of those days, up to the series' mark: the sweep
  * makes the later ones once the list is empty. It makes them whether or not Google still writes
  * the series: an unlinked one generates on its own rule, which may have ended since. It plans as

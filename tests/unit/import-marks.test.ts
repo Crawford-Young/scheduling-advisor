@@ -7,7 +7,7 @@ import { events, eventSeries } from '@/db/schema'
 import { EVENT_ROW_COLUMNS, SERIES_ROW_COLUMNS } from '@/server/row-columns'
 import { ROOT, allFiles, descendants, parse, sourceFiles } from './support/source-scan'
 
-// The marks of an imported session and series (cybond-specs#90) serve the import,
+// The marks of an imported session and series (cybond-specs#91) serve the import,
 // the deletes and the filter of Cy's own lists. They leave the server nowhere: no
 // page, action answer, API, MCP or Cy shape names them, and no input takes them.
 // Three lists hold that: the files whose code may name a mark, the reads that may

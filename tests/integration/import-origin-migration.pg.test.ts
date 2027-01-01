@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Migration 0072 on a real Postgres (cybond-specs#90): where a session and its
+// Migration 0072 on a real Postgres (cybond-specs#91): where a session and its
 // series came from. It runs the file's own statements over each kind of row
 // stored before it, and its fills twice, as migration 0073 will after the deploy.
 

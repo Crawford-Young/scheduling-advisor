@@ -224,7 +224,7 @@ export interface ImportedRowIds {
 }
 
 /**
- * Every event and series of `userId` an import made (#429, cybond-specs#90), so
+ * Every event and series of `userId` an import made (#429, cybond-specs#91), so
  * Cy's context block can leave them out: by the mark it carries or its series
  * does, or by a link (`notImported`, which a Retry reads too). Wider than
  * `importedTargets` on purpose: a kept (detached), past, completed or fixed row

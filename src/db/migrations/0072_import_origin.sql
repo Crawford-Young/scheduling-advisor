@@ -1,4 +1,4 @@
--- Where a session and its series came from (cybond-specs#90): which Google series
+-- Where a session and its series came from (cybond-specs#91): which Google series
 -- a session stands for and its Google day, kept on the rows so that it outlives
 -- the link. All four columns are null on a row that names nothing, which means
 -- not from an import. Apply before the code that names them

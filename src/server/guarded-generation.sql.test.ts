@@ -742,7 +742,7 @@ describe('writeGuardedGenerations, the id order', () => {
   })
 })
 
-// cybond-specs#90: Restore empties the list of deleted days in the statement that
+// cybond-specs#91: Restore empties the list of deleted days in the statement that
 // makes their sessions, so one never happens without the other.
 describe('writeRestored', () => {
   const write = { series: VERSION, plan: { rows: ROWS, generatedThrough: READ_MARK } }

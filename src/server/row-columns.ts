@@ -3,7 +3,7 @@ import { events, eventSeries } from '@/db/schema'
 
 // The whole rows that may leave the server: a page, an action's answer, the API,
 // MCP or Cy. The marks of an imported session, and the deleted days of its
-// series, stay behind (cybond-specs#90, docs/agents/google-import.md). A read of
+// series, stay behind (cybond-specs#91, docs/agents/google-import.md). A read of
 // the bare table is only for rows that stay here: tests/unit/import-marks.test.ts
 // lists those.
 

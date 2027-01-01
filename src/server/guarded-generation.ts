@@ -249,7 +249,7 @@ function insertStatement(writes: readonly GuardedWrite[], empties: SQL = sql``):
 }
 
 /**
- * Restore's write of one series (cybond-specs#90): it empties the list of deleted
+ * Restore's write of one series (cybond-specs#91): it empties the list of deleted
  * days and inserts the sessions of those days in one statement, only while the
  * series is the one read. So the list is never emptied without them, and a second
  * run finds an empty list. Whether it was.

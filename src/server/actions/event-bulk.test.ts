@@ -50,7 +50,7 @@ vi.mock('@/server/core/sharing-choices', () => ({
     return mockUpdate('events').set(save.set).where(save.where).returning()
   },
 }))
-// The delete that notes an imported day (cybond-specs#90), its SQL tested in
+// The delete that notes an imported day (cybond-specs#91), its SQL tested in
 // src/server/delete-sessions.test.ts: here it is the plain delete it carries.
 vi.mock('@/server/delete-sessions', () => ({
   deleteSessions: (userId: string, ids: string[], allowed: unknown) =>

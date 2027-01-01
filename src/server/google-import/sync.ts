@@ -1626,7 +1626,7 @@ function batchOf(
     )
   }
   // Google gave the series another zone: a session that stays was given its day
-  // in the old one, so that day is open now (cybond-specs#90).
+  // in the old one, so that day is open now (cybond-specs#91).
   if (plan.rezoned.length > 0) {
     writes.push(
       db

@@ -421,7 +421,7 @@ export const eventSeries = pgTable(
     // nothing writes a slot yet, so every row holds [].
     slots: jsonb('slots').$type<readonly SeriesSlot[]>().notNull().default([]),
     // Which Google series each time of this series stands for, kept once its link
-    // is gone (cybond-specs#90). Null = not from an import; [] = from one, with
+    // is gone (cybond-specs#91). Null = not from an import; [] = from one, with
     // nothing known to stand for. Migration 0072.
     importFrom: jsonb('import_from').$type<readonly ImportSource[]>(),
     // The imported days the person deleted, each '<YYYY-MM-DD> <key>'. Migration 0072.
@@ -495,7 +495,7 @@ export const events = pgTable(
     // known, read as made there while a moved one stands beside it. Migration 0071.
     madeBesideMoved: boolean('made_beside_moved'),
     // The Google series, or one-off event, this session stands for
-    // (cybond-specs#90). Null = not from an import; {} = it may hold Google's
+    // (cybond-specs#91). Null = not from an import; {} = it may hold Google's
     // text and stands for no known Google event. Never for another person, a
     // tool's answer or a log. Migration 0072.
     importKeys: text('import_keys').array(),

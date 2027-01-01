@@ -14,7 +14,7 @@ import { ROOT, allFiles, descendants, parse, sourceFiles } from './support/sourc
 //
 // Each insert of an event or a series, each update of a series and each delete
 // also says what it does with the marks of an imported session (`ORIGIN`,
-// cybond-specs#90): a new row says whether it is imported, and a delete whether
+// cybond-specs#91): a new row says whether it is imported, and a delete whether
 // the day stays empty at the next import.
 
 /** The tables whose rows are events, or whose deletes reach events by a foreign key. */

@@ -287,7 +287,7 @@ export function seriesNotLinked(): SQL {
 
 /**
  * The condition that a series was never an import's: it has no mark
- * (cybond-specs#90), and no link points at it. The link counts for a row that
+ * (cybond-specs#91), and no link points at it. The link counts for a row that
  * code from before the marks wrote. True for the null series of a left join.
  */
 export function seriesNotImported(): SQL {

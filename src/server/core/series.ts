@@ -1234,7 +1234,7 @@ interface BaseFill {
 /**
  * Whether a save gives a day of the rule a time it did not have. A day in
  * `import_skips` was noted when no session of it was left, so before that time
- * was there: nobody deleted its session (cybond-specs#90).
+ * was there: nobody deleted its session (cybond-specs#91).
  */
 function addsTime(before: readonly SeriesSlot[], after: readonly SeriesSlot[]): boolean {
   return after.some((time) => {

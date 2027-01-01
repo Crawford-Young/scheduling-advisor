@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Restore and the imported days a person deleted, against a real Postgres
-// (cybond-specs#90, docs/agents/google-import.md): each comes back once, and
+// (cybond-specs#91, docs/agents/google-import.md): each comes back once, and
 // nothing else does. Only `next/cache`, `server-only` and the Google read client
 // are mocked.
 

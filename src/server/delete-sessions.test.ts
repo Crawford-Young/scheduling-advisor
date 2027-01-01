@@ -2,7 +2,7 @@
 import { sql } from 'drizzle-orm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The days of imported sessions a person deletes (cybond-specs#90), as the SQL
+// The days of imported sessions a person deletes (cybond-specs#91), as the SQL
 // that would reach Postgres. pg-proxy has no batch, so the mock marks where one
 // begins and sends its statements in order. What the rows end up as on a real
 // Postgres is tests/integration/import-origin.pg.test.ts.

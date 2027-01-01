@@ -492,7 +492,7 @@ const VARIANT_FILL_KEYS = ['title', 'description', 'details'] as const
 
 /**
  * Text of an imported series written into its sessions: each stays known as
- * imported, one that had no mark yet too (cybond-specs#90).
+ * imported, one that had no mark yet too (cybond-specs#91).
  */
 const importMark = (series: Pick<SeriesRow, 'importFrom'>): PgUpdateSetSource<typeof events> =>
   series.importFrom ? { importKeys: sql`coalesce(${events.importKeys}, '{}')` } : {}

@@ -238,7 +238,7 @@ describe('importedColors', () => {
   })
 })
 
-// #429, cybond-specs#90: every row marked as imported or an import link points at,
+// #429, cybond-specs#91: every row marked as imported or an import link points at,
 // so Cy's context block can leave them out. Wider than importedTargets: kept, past
 // and completed rows too. Which rows it names is held on a real Postgres
 // (tests/integration/google-import-links.pg.test.ts).

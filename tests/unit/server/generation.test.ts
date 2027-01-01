@@ -1426,7 +1426,7 @@ describe('imported series skip slots', () => {
   })
 })
 
-// cybond-specs#90: the marks of an imported session, and the days of an imported
+// cybond-specs#91: the marks of an imported session, and the days of an imported
 // series the person deleted. Both on a real Postgres:
 // tests/integration/import-origin*.pg.test.ts.
 describe('the days of an imported series', () => {

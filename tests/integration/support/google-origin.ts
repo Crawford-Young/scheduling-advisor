@@ -6,7 +6,7 @@ import { syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 // A person's Google calendar as a test says it stands, synced by the real sync
-// (cybond-specs#90). The caller mocks the Google read client; every other part
+// (cybond-specs#91). The caller mocks the Google read client; every other part
 // is real.
 
 export const CALENDAR = 'origin@example.test'
