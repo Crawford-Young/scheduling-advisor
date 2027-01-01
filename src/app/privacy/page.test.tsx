@@ -336,7 +336,7 @@ describe('PrivacyPage', () => {
       /Cybond still treats them as imported and leaves them out in the same way/i,
     )
     expect(shared).toMatch(
-      /A few imported before January 1, 2027, whose link to Google was already gone, count as ones you added yourself\. So does any copy or template you make from an imported event\. Those can be sent like the rest\./,
+      /A few imported before Cybond began keeping this, whose link to Google was already gone, count as ones you added yourself\. So does any copy or template you make from an imported event\. Those can be sent like the rest\./,
     )
     expect(shared).toMatch(/delete an imported repeating series or end it early/i)
     expect(shared).toMatch(
@@ -351,7 +351,7 @@ describe('PrivacyPage', () => {
   it('says that it keeps where an imported event came from, and the days you deleted', () => {
     render(<PrivacyPage />)
     expect(bullet('Storage and protection.')).toMatch(
-      /Cybond keeps which Google event, and which day of it, an imported event came from, for as long as the event exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or changing its days, times or time zone can clear that\./,
+      /Cybond keeps which Google event, and for many repeating ones which day of it, an imported event came from, for as long as the event exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or changing its days, times or time zone can clear that\./,
     )
   })
 
@@ -421,7 +421,7 @@ describe('PrivacyPage', () => {
     )
     expect(retained).toMatch(/generally deleted with them/i)
     expect(retained).toMatch(
-      /Restore in Settings clears these identifiers and the days you deleted, so that events you deleted can be imported again from a calendar you still pick\./i,
+      /Restore in Settings clears the identifiers of events you deleted, so that they can be imported again from a calendar you still pick\. An ended series can keep its list of deleted days until you delete the series\./i,
     )
   })
 
