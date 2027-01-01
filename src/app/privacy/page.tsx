@@ -255,9 +255,12 @@ export default function PrivacyPage(): React.JSX.Element {
               imported again if you pick their calendar again. Restore in Settings clears the
               identifiers of events you deleted, so that they can be imported again from a calendar
               you still pick. An ended series can keep its list of deleted days until you delete the
-              series. All of it is deleted with your account. You can delete your account in
-              Settings, under Delete account; what is kept after that is listed under Data deletion.
-              Or email <ContactLink />.
+              series. If you merge an imported repeating series into another in Cybond, the merged
+              series and its events count as your own: they stay when you remove the imported
+              events, and Cybond keeps which Google events they came from, also after Restore, so as
+              not to import them a second time. All of it is deleted with your account. You can
+              delete your account in Settings, under Delete account; what is kept after that is
+              listed under Data deletion. Or email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

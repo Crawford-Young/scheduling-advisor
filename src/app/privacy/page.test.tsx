@@ -396,6 +396,13 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('says what a merged series keeps, and that removing imported events leaves it', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Retention and deletion.')).toContain(
+      'If you merge an imported repeating series into another in Cybond, the merged series and its events count as your own: they stay when you remove the imported events, and Cybond keeps which Google events they came from, also after Restore, so as not to import them a second time.',
+    )
+  })
+
   it('says the sign-in name and image are shown to other users, and bounds only the first import to 30 days', () => {
     render(<PrivacyPage />)
     const text = document.body.textContent ?? ''
