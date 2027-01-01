@@ -72,8 +72,8 @@ describe('the links of a merged series', () => {
   it('come back as they were on Undo, and ask for a full list', () => {
     const [links, began, calendars] = backOnImport(USER, MERGE).map(sent)
     // Only one still held by the merge: one written since is left alone.
-    expect(links!.sql).toContain('"google_event_links"."etag" = ')
-    expect(links!.params).toContain(MERGED_ETAG)
+    expect(links!.sql).toContain('"google_event_links"."etag" like ')
+    expect(links!.params).toContain(`${MERGED_ETAG}%`)
     expect(began!.sql).toMatch(/^update "events" set "moved_from_at"/)
     expect(calendars!.sql).toContain('"sync_token" = ')
     for (const statement of [links, began, calendars]) expect(statement!.params).toContain(USER)
@@ -101,22 +101,25 @@ describe('withoutMergedParts', () => {
   })
 
   it.each([
-    ['merged', [['walk', MERGED_ETAG]], []],
-    ['followed', [['walk', '"1"']], [first, next]],
+    ['merged', [['walk', true, null]], []],
+    ['merged, its end after them', [['walk', true, '20990110']], []],
+    ['merged, its end between them', [['walk', true, '20990108']], [next]],
+    ['merged, its end before them', [['walk', true, '20990104']], [first, next]],
+    ['followed', [['walk', false, null]], [first, next]],
     ['unknown', [], [first, next]],
     [
       'merged, with a followed part after it',
       [
-        ['walk', MERGED_ETAG],
-        ['walk_R20990105T060000', '"1"'],
+        ['walk', true, null],
+        ['walk_R20990105T060000', false, null],
       ],
       [first, next],
     ],
     [
       'followed, with a merged part after it',
       [
-        ['walk_R20990107T060000', MERGED_ETAG],
-        ['walk', '"1"'],
+        ['walk_R20990107T060000', true, null],
+        ['walk', false, null],
       ],
       [first],
     ],

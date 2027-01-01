@@ -75,7 +75,9 @@ export const DESELECTED_ETAG = 'deselected'
  * `detached`, never released. The sync writes nothing to such an item again and
  * still knows it, so it is not imported a second time; no other calendar moves
  * the link, and a disconnect's "remove" leaves what it names alone, because the
- * merged series is the person's own. Undo puts the link back as it was.
+ * merged series is the person's own. Undo puts the link back as it was. Where the
+ * series had an end, that instant follows after a space: it outlives the merge's
+ * record, and tells which later part in Google the merge never took in.
  */
 export const MERGED_ETAG = 'merged'
 

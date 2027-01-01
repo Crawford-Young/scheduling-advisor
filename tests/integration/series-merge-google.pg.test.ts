@@ -633,6 +633,76 @@ const tailChild = (
     start,
   )
 
+describe('two parts of one series in Google, merged apart', () => {
+  const split = [endedAt(5), cancelled, tail(5)]
+  let part: string
+
+  beforeEach(async () => {
+    await sync(split)
+    part = await titled('Hike')
+  })
+
+  it('brings the later one back with Restore once its own merge is gone', async () => {
+    const days = await walkDays()
+    await merge(google, own)
+    const apart = await merge(part, await ownSeries('Read', 21))
+    await deleteSeriesFor(OWNER, { id: apart.seriesId, mode: 'deleteFuture' })
+    await sync([...split, tail(9, { summary: 'Climb' })])
+    expect((await walkDays()).filter((day) => day >= 5)).toEqual([])
+    await restore()
+    await sync(split)
+    expect(await walkDays()).toEqual(days)
+  })
+
+  it('brings the later one back with the calendar, the merge of the first one gone', async () => {
+    const days = (await walkDays()).filter((day) => day >= 5)
+    const first = await merge(google, own)
+    // What a disconnect leaves of the part no merge holds: no link.
+    await db
+      .delete(googleEventLinks)
+      .where(and(eq(googleEventLinks.userId, OWNER), eq(googleEventLinks.seriesId, part)))
+    await deleteSeriesFor(OWNER, { id: part, mode: 'deleteFuture' })
+    await deleteSeriesFor(OWNER, { id: first.seriesId, mode: 'deleteFuture' })
+    await expireToken()
+    await sync(split)
+    expect((await walkDays()).filter((day) => day >= 5)).toEqual(days)
+  })
+
+  it('still holds what Google splits off the later one', async () => {
+    await merge(google, own)
+    await merge(part, await ownSeries('Read', 21))
+    const before = await standing()
+    await sync([endedAt(5), cancelled, endedAt(9, tail(5)), tail(9, { summary: 'Climb' })])
+    expect(await standing()).toEqual(before)
+  })
+
+  it.each([
+    ['the later one', 8, () => google, [endedAt(5), endedAt(7, tail(5)), tail(7)]],
+    ['the first one', 3, () => part, [endedAt(2), tail(2), endedAt(5, tail(2)), tail(5)]],
+  ])('keeps a day Restore gave %s, through Undo and a split', async (_, day, merged, next) => {
+    await deleteDay(day)
+    const { mergeId } = await merge(merged(), own)
+    await restore()
+    await sync(split)
+    expect(await walkDays()).toContain(day)
+    expect(await undo(mergeId)).toHaveProperty('data')
+    await sync(split)
+    await sync(next)
+    expect(await walkDays()).toContain(day)
+  })
+
+  it('keeps the days deleted of the merged one itself', async () => {
+    await deleteDay(3)
+    const { mergeId } = await merge(google, own)
+    await restore()
+    await sync(split)
+    await undo(mergeId)
+    await sync(split)
+    await generateEvents(OWNER)
+    expect(await walkDays()).not.toContain(3)
+  })
+})
+
 describe('"this and following" in Google after the merge', () => {
   const split = [endedAt(5), cancelled, tail(5, {}, 3 * HOUR)]
 

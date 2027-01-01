@@ -16,6 +16,7 @@ import {
   isNotNull,
   isNull,
   ne,
+  not,
   notExists,
   or,
   sql,
@@ -29,7 +30,6 @@ import {
   DESELECTED_ETAG,
   GOOGLE_CALENDAR_ACCESS_ROLES,
   MAX_CALENDAR_ID_LENGTH,
-  MERGED_ETAG,
   googleCalendarColor,
   type GoogleCalendarAccessRole,
   type ImportCalendarView,
@@ -37,7 +37,7 @@ import {
 } from '@/lib/google-import'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { restoreDeletedDays } from '@/server/generation'
-import { standingSources } from '@/server/google-import/merge-links'
+import { isMergedLink, ownDaysOnly, standingSources } from '@/server/google-import/merge-links'
 import { notLinked } from '@/server/google-import/skip-slots'
 import { deselectAll, detachAll, markImported } from '@/server/google-import/stop'
 import { lockPerson } from '@/server/person-lock'
@@ -52,7 +52,7 @@ const HELD_STATES = ['active', 'detached'] as const
 
 /** A link that still holds its item for the import; one a merge took off it does not (cybond-specs#90). */
 function heldLink(): SQL {
-  return and(inArray(googleEventLinks.state, HELD_STATES), ne(googleEventLinks.etag, MERGED_ETAG))!
+  return and(inArray(googleEventLinks.state, HELD_STATES), not(isMergedLink()))!
 }
 /**
  * The etag Restore stores on a fallback master's link. Google's etags are
@@ -530,7 +530,7 @@ export async function disconnectImport(
 function mergedAway(userId: string, now: Date): SQL {
   const master = alias(googleEventLinks, 'merged_master')
   return and(
-    eq(googleEventLinks.etag, MERGED_ETAG),
+    isMergedLink(),
     inArray(googleEventLinks.kind, ['series', 'override', 'cancelled']),
     notExists(
       db
@@ -572,7 +572,7 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
         own,
         eq(googleEventLinks.kind, 'series'),
         isNotNull(googleEventLinks.seriesId),
-        // A merged one makes no sessions: its list waits for Undo (cybond-specs#90).
+        // A merged one makes no sessions: its own days wait for Undo (`ownDaysOnly`, cybond-specs#90).
         sql`${googleEventLinks.seriesId} not in ${standingSources(userId, now)}`,
       ),
     )
@@ -599,6 +599,7 @@ export async function restoreImport(userId: string, calendarId: string, now: Dat
           ),
         ),
       ),
+    ownDaysOnly(userId, calendarId, now),
     db
       .update(googleEventLinks)
       .set({ etag: RESTORED_ETAG, expandedThrough: null, updatedAt: now })

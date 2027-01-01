@@ -281,6 +281,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/server/google-import/sync.ts batchOf update eventSeries': [SERIES],
   'src/server/google-import/manage.ts removeRows update eventSeries': [SERIES],
   'src/server/google-import/stop.ts markImported update eventSeries': [SERIES],
+  'src/server/google-import/merge-links.ts ownDaysOnly update eventSeries': [SERIES],
   'src/server/core/series.ts createAndGenerate insert eventSeries': [SERIES],
 }
 
@@ -356,6 +357,9 @@ const ORIGIN: Readonly<Record<string, readonly string[]>> = {
   'src/server/core/series-merge-sharing.ts sourceSharingKept update eventSeries': [KEPT],
   'src/server/google-import/manage.ts removeRows update eventSeries': [KEPT],
   'src/server/google-import/stop.ts markImported update eventSeries': [KEPT],
+  'src/server/google-import/merge-links.ts ownDaysOnly update eventSeries': [
+    'for Restore, leaves a merged series only the deleted days it ran on itself',
+  ],
 }
 
 /** The sites that must say so. An update of `events` leaves the marks, held below. */

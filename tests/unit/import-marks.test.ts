@@ -35,6 +35,7 @@ const MARK_FILES = [
   'src/server/guarded-generation.ts',
   'src/server/google-import/plan.ts',
   'src/server/google-import/sync.ts',
+  'src/server/google-import/merge-links.ts',
   'src/server/core/series.ts',
   'src/server/core/series-edit.ts',
   'src/server/core/series-merge.ts',

@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, like, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
@@ -12,6 +12,7 @@ import {
 } from '@/db/schema'
 import { MERGED_ETAG } from '@/lib/google-import'
 import { eachSource } from '@/server/core/series-merge-sharing'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 
 // Taking a series off the Google Calendar import when a merge takes it in, and
@@ -20,6 +21,15 @@ import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 // Only our own rows are written, never anything in Google. Every batch these
 // statements go in starts with `lockPerson`, as the sync's does. Model:
 // docs/agents/google-import.md.
+
+/** Whether a merge took this link off the import (`MERGED_ETAG`). */
+export function isMergedLink(): SQL {
+  return like(googleEventLinks.etag, `${MERGED_ETAG}%`)
+}
+
+/** When the series of a merged link had ended before the merge; null when it had no end. */
+const endBeforeMerge = sql`case when ${googleEventLinks.etag} like ${`${MERGED_ETAG} %`}
+  then split_part(${googleEventLinks.etag}, ' ', 2)::timestamptz end`
 
 /** A merged source's own `series` link. */
 const masters = alias(googleEventLinks, 'merged_masters')
@@ -68,7 +78,7 @@ function namesMoved(mergeId: string): SQL {
 
 /** The links merge `mergeId` recorded, as rows `kept`. */
 function keptLinks(userId: string, mergeId: string): SQL {
-  return sql`(select item.* from ${seriesMerges},
+  return sql`(select item.*, source.entry ->> 'untilBefore' as ended from ${seriesMerges},
       jsonb_array_elements(${seriesMerges.sources}) as source (entry),
       jsonb_to_recordset(coalesce(source.entry -> 'links', '[]'::jsonb)) as item (
         id uuid, state text, etag text, "eventId" uuid, "releasedAt" timestamptz,
@@ -154,12 +164,13 @@ export function takeOffImport(userId: string, mergeId: string): BatchItem<'pg'>[
       .update(googleEventLinks)
       .set({
         state: 'detached',
-        etag: MERGED_ETAG,
+        etag: sql`concat_ws(' ', ${MERGED_ETAG}::text, kept.ended)`,
         releasedAt: null,
         eventId: sql`case when ${namesMoved(mergeId)} then null else ${googleEventLinks.eventId} end`,
         updatedAt: sql`now()`,
       })
-      .where(and(own, sql`${googleEventLinks.id} in (select kept.id from ${kept})`)),
+      .from(kept)
+      .where(and(own, sql`${googleEventLinks.id} = kept.id`)),
     db
       .update(googleImportCalendars)
       .set({ syncLockedUntil: null })
@@ -196,7 +207,7 @@ export function backOnImport(userId: string, mergeId: string): BatchItem<'pg'>[]
       .where(
         and(
           eq(googleEventLinks.userId, userId),
-          eq(googleEventLinks.etag, MERGED_ETAG),
+          isMergedLink(),
           sql`${googleEventLinks.id} = kept.id`,
         ),
       ),
@@ -233,6 +244,43 @@ export function standingSources(userId: string, now: Date): SQL {
       and not coalesce(top.until <= ${now.toISOString()}::timestamptz, false))`
 }
 
+/**
+ * Restore's part for the merged series of one calendar: each keeps the deleted
+ * days it ran on itself, for Undo, and drops the others. A day stands on the
+ * list of every part of one series in Google, so Restore may just have given it
+ * back in another part, and the next part Google splits off would take it from
+ * this list and lose that session again.
+ */
+export function ownDaysOnly(userId: string, calendarId: string, now: Date): BatchItem<'pg'> {
+  const link = and(
+    eq(googleEventLinks.userId, userId),
+    eq(googleEventLinks.calendarId, calendarId),
+    eq(googleEventLinks.kind, 'series'),
+    eq(googleEventLinks.seriesId, eventSeries.id),
+    isMergedLink(),
+  )
+  const dayOf = (at: SQL): SQL =>
+    sql`to_char(${at} at time zone coalesce(${eventSeries.timeZone}, 'UTC'), 'YYYY-MM-DD')`
+  const outside = sql`(split_part(skip, ' ', 1) < ${dayOf(sql`${eventSeries.startsAt}`)}
+    or split_part(skip, ' ', 1) > (select ${dayOf(endBeforeMerge)} from ${googleEventLinks} where ${link}))`
+  const skips = sql`unnest(${eventSeries.importSkips}) with ordinality as listed (skip, place)`
+  return db
+    .update(eventSeries)
+    .set({
+      importSkips: sql`(select array_agg(skip order by place) filter (where ${outside} is not true)
+        from ${skips})`,
+      updatedAt: SERIES_STAMP,
+    })
+    .where(
+      and(
+        eq(eventSeries.userId, userId),
+        sql`${eventSeries.id} in ${standingSources(userId, now)}`,
+        sql`exists (select 1 from ${googleEventLinks} where ${link})`,
+        sql`exists (select 1 from ${skips} where ${outside})`,
+      ),
+    )
+}
+
 // "This and following" in Google ends a series and gives its later part a new
 // id: the first one with `_R<date or instant>` added, and a cut of a later part
 // may add another. Only Google writes an event's id. An iCalUID comes from
@@ -262,8 +310,10 @@ function laterPartId(item: GoogleEvent): string | null {
  * `items` without the later parts of a series a merge took in, and their
  * instances: "this and following" in Google after the merge makes them, and no
  * link names them. A later part goes by the one it was cut from, the linked part
- * that begins last before it; one with a link of its own goes by that link. After
- * Undo the first part's link is the import's again, so the parts come in as well.
+ * that begins last before it; one with a link of its own goes by that link, and
+ * one that begins after that part had ended before the merge is no part of what
+ * was merged (Restore may have cleared its link). After Undo the first part's
+ * link is the import's again, so the parts come in as well.
  */
 export async function withoutMergedParts(
   userId: string,
@@ -273,7 +323,11 @@ export async function withoutMergedParts(
   const bases = [...new Set(later.map((id) => partOf(id).base))]
   if (bases.length === 0) return items
   const links = await db
-    .select({ id: googleEventLinks.googleEventId, etag: googleEventLinks.etag })
+    .select({
+      id: googleEventLinks.googleEventId,
+      merged: sql<boolean>`${isMergedLink()}`,
+      endDay: sql<string | null>`to_char(${endBeforeMerge} at time zone 'UTC', 'YYYYMMDD')`,
+    })
     .from(googleEventLinks)
     .where(
       and(
@@ -282,14 +336,17 @@ export async function withoutMergedParts(
         inArray(sql`regexp_replace(${googleEventLinks.googleEventId}, ${LATER_PART}, '')`, bases),
       ),
     )
-  const parts = links.map(({ id, etag }) => ({ id, ...partOf(id), merged: etag === MERGED_ETAG }))
+  const parts = links.map((link) => ({ ...link, ...partOf(link.id) }))
   const isHeld = (item: GoogleEvent): boolean => {
     const id = laterPartId(item)
     if (id === null || parts.some((part) => part.id === id)) return false
     const { base, from } = partOf(id)
     const earlier = parts.filter((part) => part.base === base && part.from < from)
     const last = earlier.reduce((latest, part) => (part.from > latest ? part.from : latest), '')
-    return earlier.some((part) => part.merged && part.from === last)
+    return earlier.some(
+      ({ merged, endDay, from: begins }) =>
+        merged && begins === last && (endDay === null || from.slice(0, endDay.length) < endDay),
+    )
   }
   return items.filter((item) => !isHeld(item))
 }
