@@ -50,10 +50,27 @@ vi.mock('@/server/core/sharing-choices', () => ({
     return mockUpdate('events').set(save.set).where(save.where).returning()
   },
 }))
+// The delete that notes an imported day (cybond-specs#91), its SQL tested in
+// src/server/delete-sessions.test.ts: here it is the plain delete it carries.
+vi.mock('@/server/delete-sessions', () => ({
+  deleteSessions: (userId: string, ids: string[], allowed: unknown) =>
+    mockDelete('events')
+      .where({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: userId },
+          { op: 'inArray', col: 'events.id', vals: ids },
+          allowed,
+        ],
+      })
+      .returning(),
+}))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),

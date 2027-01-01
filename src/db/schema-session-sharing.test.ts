@@ -69,3 +69,17 @@ describe('event_series.was_imported', () => {
     expect(eventSeries.wasImported.default).toBe(false)
   })
 })
+
+describe('where a session and its series came from', () => {
+  it.each([
+    ['import_keys', events.importKeys, 'text[]'],
+    ['import_day', events.importDay, 'date'],
+    ['import_from', eventSeries.importFrom, 'jsonb'],
+    ['import_skips', eventSeries.importSkips, 'text[]'],
+  ])('%s is null on a row that names nothing', (name, column, type) => {
+    expect(column.name).toBe(name)
+    expect(column.getSQLType()).toBe(type)
+    expect(column.notNull).toBe(false)
+    expect(column.hasDefault).toBe(false)
+  })
+})

@@ -24,6 +24,7 @@ import {
   clock,
   closed,
   createOwner,
+  dates,
   edit,
   fill,
   hide,
@@ -32,6 +33,7 @@ import {
   NEW_YORK,
   OWNER,
   remove,
+  restoreDeleted,
   restoreFetch,
   rowOn,
   RULE,
@@ -87,7 +89,7 @@ beforeAll(createOwner, TIMEOUT_MS)
 afterEach(restoreFetch)
 
 describe('the person’s own rule change', { timeout: TIMEOUT_MS }, () => {
-  it('holds the sessions around a deleted one, and those again once both weekdays run', async () => {
+  it('holds the sessions around a deleted one, and those again once restored', async () => {
     await importShared(RULE, Date.parse('2027-01-14T12:00:00Z'))
     await hide(HIDDEN)
     await remove(HIDDEN)
@@ -98,6 +100,9 @@ describe('the person’s own rule change', { timeout: TIMEOUT_MS }, () => {
     await remove('2027-01-20')
 
     expect(await saveSeries({ weekdays: [TU, WE] })).not.toHaveProperty('error')
+    expect(await dates()).not.toContain(HIDDEN)
+    expect(await dates()).not.toContain('2027-01-20')
+    await restoreDeleted()
     expect(await closed()).toEqual([HIDDEN, '2027-01-20'])
   })
 

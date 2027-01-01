@@ -3308,6 +3308,7 @@ describe('the batch', () => {
       linkDeletes: [],
       uidFills: [{ googleEventId: 'gym', icalUid: 'gym@example.test' }],
       adoptions: [],
+      rezoned: [],
       instanceRetags: [],
       moves: [],
       generations: [],
@@ -3663,9 +3664,9 @@ describe('the batch', () => {
     vi.mocked(planSync).mockReturnValueOnce({
       ...plan,
       adoptions: [
-        { eventId: EVENT, seriesId: SERIES },
-        { eventId: MINE, seriesId: otherSeries },
-        { eventId: other, seriesId: SERIES },
+        { eventId: EVENT, seriesId: SERIES, importDay: '2026-01-06' },
+        { eventId: MINE, seriesId: otherSeries, importDay: '2026-01-07' },
+        { eventId: other, seriesId: SERIES, importDay: '2026-01-13' },
       ],
       eventUpdates: plan.eventUpdates.map((update) => ({ ...update, adoption: true as const })),
       linkDeletes: ['weekly_20260106T140000Z'],
@@ -3679,14 +3680,20 @@ describe('the batch', () => {
     expect(statements[1]).toMatch(/^insert into "event_series"/)
     expect(statements[9]).toMatch(/^insert into "events"/)
     const adopt =
-      'update "events" set "series_id" = ? where ("events"."user_id" = ?' +
+      'update "events" set "series_id" = ?, "import_day" = (?::jsonb ->> "events"."id"::text)::date' +
+      ' where ("events"."user_id" = ?' +
       ' and "events"."id" in (?, ?) and "events"."series_id" is null' +
       ' and "events"."id" in (select "event_id" from "google_event_links"' +
       ' where ("google_event_links"."user_id" = ? and "google_event_links"."calendar_id" = ?)))'
     expect(statements[10]).toBe(adopt)
-    expect(batchCalls()[10]!.params).toEqual([SERIES, USER, EVENT, other, USER, CAL])
+    const days = JSON.stringify({
+      [EVENT]: '2026-01-06',
+      [MINE]: '2026-01-07',
+      [other]: '2026-01-13',
+    })
+    expect(batchCalls()[10]!.params).toEqual([SERIES, days, USER, EVENT, other, USER, CAL])
     expect(statements[11]).toBe(adopt.replace('in (?, ?)', 'in (?)'))
-    expect(batchCalls()[11]!.params).toEqual([otherSeries, USER, MINE, USER, CAL])
+    expect(batchCalls()[11]!.params).toEqual([otherSeries, days, USER, MINE, USER, CAL])
     // The row's own stamp stays: adopting it is not an edit of it.
     expect(statements[10]).not.toContain('updated_at')
     expect(statements[12]).toMatch(/^delete from "google_event_links"/)
@@ -3741,7 +3748,7 @@ describe('the batch', () => {
   it('detaches the link of an adopted row a child’s own edit rewrites, not an adoption’s (#419)', async () => {
     vi.mocked(planSync).mockReturnValueOnce({
       ...everyWrite(),
-      adoptions: [{ eventId: EVENT, seriesId: SERIES }],
+      adoptions: [{ eventId: EVENT, seriesId: SERIES, importDay: '2026-01-06' }],
     })
 
     await syncGoogleCalendar(USER, CAL, NOW)

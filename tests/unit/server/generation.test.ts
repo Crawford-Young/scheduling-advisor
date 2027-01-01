@@ -56,7 +56,11 @@ vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } })
 // its SQL is pinned in src/server/guarded-generation.sql.test.ts. Here it claims
 // every series unless a test says the series changed since the sweep read it.
 const mockWriteGuarded = vi.hoisted(() => vi.fn())
-vi.mock('@/server/guarded-generation', () => ({ writeGuardedGenerations: mockWriteGuarded }))
+const mockWriteRestored = vi.hoisted(() => vi.fn())
+vi.mock('@/server/guarded-generation', () => ({
+  writeGuardedGenerations: mockWriteGuarded,
+  writeRestored: mockWriteRestored,
+}))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
@@ -82,6 +86,7 @@ vi.mock('@/server/sharing-choice-rows', () => choiceRows)
 import {
   generateEvents,
   planSeriesGeneration as planGeneration,
+  restoreDeletedDays,
   type GenerationOptions,
   type GenerationPlan,
 } from '@/server/generation'
@@ -126,6 +131,8 @@ interface SeriesRow {
   generatedThrough: Date | null
   importOffsetMin: number
   wasImported: boolean
+  importFrom: { key: string }[] | null
+  importSkips: string[] | null
   dayVariants: readonly DayVariant[]
   mergedIntoId: string | null
   slots: readonly SeriesSlot[]
@@ -164,6 +171,8 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     generatedThrough: null,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     dayVariants: [],
     mergedIntoId: null,
     slots: [],
@@ -1414,6 +1423,131 @@ describe('imported series skip slots', () => {
     expect(first).toContainEqual(sameDay)
     expect(guardedPlan(1).rows.map((r) => r.startAt)).toContainEqual(onRule)
     vi.useRealTimers()
+  })
+})
+
+// cybond-specs#91: the marks of an imported session, and the days of an imported
+// series the person deleted. Both on a real Postgres:
+// tests/integration/import-origin*.pg.test.ts.
+describe('the days of an imported series', () => {
+  const NOW = new Date('2026-01-05T00:00:00.000Z') // Monday
+  const KEY = 'google-series'
+  const FIRST = new Date('2026-01-05T10:00:00.000Z')
+  const SECOND = new Date('2026-01-12T10:00:00.000Z')
+  const imported = (overrides: Partial<SeriesRow> = {}): SeriesRow =>
+    makeSeriesRow({ importFrom: [{ key: KEY }], ...overrides })
+  const starts = (rows: GenerationPlan['rows']) => rows.map(({ startAt }) => startAt)
+  const stored = (overrides: object) => ({
+    id: 'row-1',
+    seriesId: 'series-1',
+    seriesSlot: 0,
+    startAt: SECOND,
+    endAt: new Date('2026-01-12T11:00:00.000Z'),
+    allDay: false,
+    status: 'pending',
+    fixed: false,
+    checkedIn: false,
+    importDay: null,
+    ...overrides,
+  })
+
+  beforeEach(() => vi.clearAllMocks())
+
+  it('marks each session with the event and day it is made for, and one of the person’s own with neither', async () => {
+    const { rows } = await planSeriesGeneration(imported(), NOW)
+    expect(rows[0]).toMatchObject({ importKeys: [KEY], importDay: '2026-01-05' })
+    expect(rows[1]).toMatchObject({ importKeys: [KEY], importDay: '2026-01-12' })
+
+    const own = await planSeriesGeneration(makeSeriesRow(), NOW)
+    expect(own.rows[0]).toMatchObject({ importKeys: null, importDay: null })
+  })
+
+  it('leaves out a day the person deleted, and no other', async () => {
+    const all = await planSeriesGeneration(imported(), NOW)
+    const { rows } = await planSeriesGeneration(
+      imported({ importSkips: [`2026-01-12 ${KEY}`] }),
+      NOW,
+    )
+    expect(starts(rows)).not.toContainEqual(SECOND)
+    expect(rows).toHaveLength(all.rows.length - 1)
+  })
+
+  it.each([
+    ['at its time', {}],
+    ['moved, made for that day', { startAt: FIRST, endAt: FIRST, importDay: '2026-01-12' }],
+  ])('a listed day a session still stands for %s is planned as any other', async (_how, row) => {
+    const plan = async (importSkips: string[] | null) => {
+      mockSelectWhere.mockResolvedValueOnce([stored(row)])
+      return starts((await planSeriesGeneration(imported({ importSkips }), NOW)).rows)
+    }
+    expect(await plan([`2026-01-12 ${KEY}`])).toEqual(await plan(null))
+  })
+
+  describe('brought back by Restore', () => {
+    const MARK = new Date('2026-02-01T00:00:00.000Z')
+    const deleted = (overrides: Partial<SeriesRow> = {}): SeriesRow =>
+      imported({ importSkips: [`2026-01-12 ${KEY}`], generatedThrough: MARK, ...overrides })
+    const ids = (...all: string[]): ReadonlySet<string> => new Set(all)
+    const written = () =>
+      mockWriteRestored.mock.calls.map(
+        ([write]) => write as { series: SeriesRow; plan: GenerationPlan },
+      )
+
+    beforeEach(() => mockWriteRestored.mockReset().mockResolvedValue(true))
+
+    it('makes only the sessions of the listed days, and keeps the mark', async () => {
+      const series = deleted()
+      mockSelectWhere.mockResolvedValueOnce([series])
+
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
+
+      expect(written()).toHaveLength(1)
+      expect(written()[0]!.series).toBe(series)
+      expect(starts(written()[0]!.plan.rows)).toEqual([SECOND])
+      expect(written()[0]!.plan.generatedThrough).toBe(MARK)
+    })
+
+    it('makes none past the end of a series that ended before the day, and empties its list', async () => {
+      mockSelectWhere.mockResolvedValueOnce([deleted({ until: FIRST })])
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
+      expect(written().map(({ plan }) => plan.rows)).toEqual([[]])
+    })
+
+    it('leaves alone a series not asked for, and one with no list', async () => {
+      mockSelectWhere.mockResolvedValueOnce([
+        deleted({ id: 'other' }),
+        imported({ id: 'series-1' }),
+      ])
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
+      expect(mockWriteRestored).not.toHaveBeenCalled()
+    })
+
+    it('plans again only the series that changed in between', async () => {
+      const rows = [deleted(), deleted({ id: 'series-2' })]
+      mockSelectWhere.mockImplementation(async (cond: { readonly col?: unknown }) =>
+        cond.col === 'eventSeries.userId' ? rows : [],
+      )
+      mockWriteRestored.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      const both = ids('series-1', 'series-2')
+
+      await restoreDeletedDays('user-123', both, NOW)
+
+      expect(written().map(({ series }) => series.id)).toEqual(['series-1', 'series-2', 'series-2'])
+      mockSelectWhere.mockReset().mockResolvedValue([])
+    })
+
+    it('gives up on one that keeps changing, so its list stays', async () => {
+      mockSelectWhere.mockImplementation(async (cond: { readonly col?: unknown }) =>
+        cond.col === 'eventSeries.userId' ? [deleted()] : [],
+      )
+      mockWriteRestored.mockResolvedValue(false)
+
+      await expect(restoreDeletedDays('user-123', ids('series-1'), NOW)).rejects.toThrow(
+        'kept changing',
+      )
+      expect(mockWriteRestored).toHaveBeenCalledTimes(3)
+      mockSelectWhere.mockReset().mockResolvedValue([])
+    })
   })
 })
 

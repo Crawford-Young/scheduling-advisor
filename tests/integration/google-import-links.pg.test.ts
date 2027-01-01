@@ -450,15 +450,15 @@ describe('importedRowIds (#429)', () => {
     })
   })
 
-  it('names an override by its own link and a plain occurrence by its series alone', async () => {
+  it('names an override by its own link and a plain occurrence by its series\u2019', async () => {
     const series = await newSeries()
     const override = await newEvent({ seriesId: series })
-    await newEvent({ seriesId: series })
+    const occurrence = await newEvent({ seriesId: series })
     await link({ googleEventId: MASTER, kind: 'series', seriesId: series })
     await link(child('override', `${MASTER}_1`, override, MASTER))
 
     expect(await importedRowIds(OWNER)).toEqual({
-      events: new Set([override]),
+      events: new Set([override, occurrence]),
       series: new Set([series]),
     })
   })
@@ -484,8 +484,25 @@ describe('importedRowIds (#429)', () => {
     })
   })
 
-  // The known limit (docs/agents/google-import.md, "Cy's context block").
-  it('names nothing for a series its link no longer points at', async () => {
+  it('names a marked session or series with no link left, and each session of the series', async () => {
+    const mark = { importKeys: [MASTER], importDay: '2027-01-04' }
+    const alone = await newEvent(mark)
+    // From one with no known Google event.
+    const unknown = await newEvent({ importKeys: [] })
+    const series = await newSeries()
+    await db.update(eventSeries).set({ importFrom: [] }).where(eq(eventSeries.id, series))
+    const unmarked = await newEvent({ seriesId: series })
+    await newEvent({ title: 'Dentist' })
+    await newEvent(mark, STRANGER)
+
+    expect(await importedRowIds(OWNER)).toEqual({
+      events: new Set([alone, unknown, unmarked]),
+      series: new Set([series]),
+    })
+  })
+
+  // A row older code wrote while this one was going out (docs/agents/google-import.md).
+  it('names nothing for a series with neither a mark nor a link', async () => {
     const ended = await newSeries()
     await newEvent({ seriesId: ended, startAt: PAST })
     await link({ googleEventId: MASTER, kind: 'fallback' })

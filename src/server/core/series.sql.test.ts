@@ -1389,10 +1389,10 @@ describe('a create is one batch: the series row, then its occurrences (#375)', (
     await createSeriesFor(USER, { title: 'Gym', freq: 'daily', startMinutes: 540, durationMin: 30 })
 
     const insert = shape(proxy.calls[1]!.sql)
-    // 0055's day_variants and merged_into_id and 0063's slots follow the stamps (cybond-specs#46).
+    // 0055's day_variants and merged_into_id and 0063's slots follow the stamps (cybond-specs#46), then 0072's two.
     expect(insert).toContain(
-      '"created_at", "updated_at", "day_variants", "merged_into_id", "slots") values (',
+      '"created_at", "updated_at", "day_variants", "merged_into_id", "slots", "import_from", "import_skips") values (',
     )
-    expect(insert).toMatch(/default, default, \?, \?, \?\) returning /)
+    expect(insert).toMatch(/default, default, \?, \?, \?, \?, \?\) returning /)
   })
 })

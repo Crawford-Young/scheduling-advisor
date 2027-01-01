@@ -48,6 +48,7 @@ vi.mock('@/server/chat-retry-guard', () => ({}))
 vi.mock('@/server/chat-series-changes', () => ({ listWeekSeries: async () => [] }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: 'series stamp' }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -65,6 +66,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gte: vi.fn(),

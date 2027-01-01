@@ -47,7 +47,7 @@ export interface SeriesVersion {
 /** What a sweep writes for one series: its occurrences and the mark they reach. */
 export interface GuardedGeneration {
   readonly rows: readonly EventInsert[]
-  readonly generatedThrough: Date
+  readonly generatedThrough: Date | null
   /** The dates its sharing choices hold from now on, for those that changed. */
   readonly heldDates?: SettledDates
 }
@@ -239,13 +239,24 @@ function settledDates(writes: readonly GuardedWrite[]): SQL {
  * carries its series' id and is inserted only when that series was claimed. A
  * data-modifying CTE runs to completion whether or not the outer query reads it.
  */
-function insertStatement(writes: readonly GuardedWrite[]): SQL {
+function insertStatement(writes: readonly GuardedWrite[], empties: SQL = sql``): SQL {
   return sql`
     with claimed as (update ${eventSeries}
-      set ${sql.identifier(eventSeries.generatedThrough.name)} = claim.generated_through,
+      set ${empties}${sql.identifier(eventSeries.generatedThrough.name)} = claim.generated_through,
         ${sql.identifier(eventSeries.updatedAt.name)} = ${SERIES_STAMP}
       ${claimFrom(writes)})${insertedRows(writes)}${settledDates(writes)}
     select id from claimed`
+}
+
+/**
+ * Restore's write of one series (cybond-specs#91): it empties the list of deleted
+ * days and inserts the sessions of those days in one statement, only while the
+ * series is the one read. So the list is never emptied without them, and a second
+ * run finds an empty list. Whether it was.
+ */
+export async function writeRestored(write: GuardedWrite): Promise<boolean> {
+  const empties = sql`${sql.identifier(eventSeries.importSkips.name)} = null, `
+  return (await claimedIds(insertStatement([write], empties))).length > 0
 }
 
 /**
@@ -299,7 +310,7 @@ export async function writeGuardedGenerations(
   const failed = new Set<string>()
   const runs = [
     ...chunks(inserting, (write) => CLAIM_PARAMS + write.plan.rows.length * rowParams).map(
-      (run) => ({ run, build: insertStatement }),
+      (run) => ({ run, build: (claims: readonly GuardedWrite[]) => insertStatement(claims) }),
     ),
     ...chunks(markOnly, () => CLAIM_PARAMS).map((run) => ({ run, build: markOnlyStatement })),
   ]

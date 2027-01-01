@@ -340,7 +340,7 @@ describe('create_event and update_event', () => {
     })
 
     expect(result).toHaveProperty('data')
-    const { id } = (result as { data: EventRow }).data
+    const { id } = (result as { data: Pick<EventRow, 'id'> }).data
     // Read as text: neon-http returns the value as text and drizzle maps it with `new Date(text)`,
     // whose legacy parser reads years 0000-0049 as 20xx and 0050-0099 as 19xx.
     const stored = await db.execute(

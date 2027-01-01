@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 30, 2026'
+const EFFECTIVE_DATE = 'January 1, 2027'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -181,14 +181,15 @@ export default function PrivacyPage(): React.JSX.Element {
               reflection on your day, a request for a session plan, or your answer on a card where
               Cy suggests a change. The recent messages of a chat, yours and Cy&apos;s, are sent
               again with each new message in it. Some imported events and repeating series can stay
-              in Cybond after their link to Google is gone. Cybond then treats them as ones you
-              added yourself, so they can be sent like the rest. This can happen when you delete an
-              imported repeating series or end it early, when you disconnect and remove imported
-              events (a repeating series keeps its own record, which can be sent with each message),
-              or when a repeating event in Google ends, stops repeating, or is changed to a
-              different kind of repeat. The same goes for any copy or template you make from an
-              imported event. When Cy looks up your schedule, the events it reads also include their
-              end time, location and description. If you connect an app to your Cybond account
+              in Cybond after their link to Google is gone. Cybond still treats them as imported and
+              leaves them out in the same way. This can happen when you delete an imported repeating
+              series or end it early, when you disconnect and remove imported events (a repeating
+              series keeps its own record), or when a repeating event in Google ends, stops
+              repeating, or is changed to a different kind of repeat. A few imported before Cybond
+              began keeping this, whose link to Google was already gone, count as ones you added
+              yourself. So does any copy or template you make from an imported event. Those can be
+              sent like the rest. When Cy looks up your schedule, the events it reads also include
+              their end time, location and description. If you connect an app to your Cybond account
               yourself, it can read, change, and delete your events, imported ones included, within
               the permissions you give it; you can see and remove those apps under Connected apps in
               Settings. Google user data is not sold or used for advertising. Apart from Anthropic,
@@ -224,7 +225,12 @@ export default function PrivacyPage(): React.JSX.Element {
               dates), with Google&apos;s version tag and, for a repeating event, the dates Google
               moved or skipped and, for a session whose sharing you changed, the level you chose,
               which details you hid, the date it was for, and any nearby dates the choice covers, so
-              a later sync updates the copy instead of adding a second one.
+              a later sync updates the copy instead of adding a second one. Cybond keeps which
+              Google event, and for many repeating ones which day of it, an imported event or
+              repeating series came from, for as long as that event or series exists. It also keeps
+              which days of an imported repeating series you deleted, so that they stay deleted.
+              Pressing Restore, deleting the series, or some later changes to its times or time zone
+              can clear that.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
@@ -237,20 +243,21 @@ export default function PrivacyPage(): React.JSX.Element {
               your account is deleted. If you have imported events, Cybond asks whether to keep them
               or remove the upcoming ones: removing deletes the upcoming imported events, and events
               you marked fixed or completed, and any that already happened, stay; an imported
-              repeating series keeps its own record (title, description, location, and repeat
-              pattern), ended at that moment. Unticking a calendar stops its import and keeps its
-              events. Imported events you keep are your own Cybond events and stay until you delete
-              them or your account is deleted. The calendar list and the identifiers of events you
-              kept, or deleted yourself, stay with your account after you disconnect, so if you
-              reconnect, an event you deleted is not imported again and an event you kept is not
-              imported twice. If a repeating series stays after you disconnect, so do the sharing
-              choices kept for its sessions. The identifiers of the events removed at disconnect are
-              generally deleted with them, so those events can be imported again if you pick their
-              calendar again. Restore in Settings clears these identifiers, so events you deleted,
-              and first-sync matches, are imported again at the next sync of a calendar you still
-              pick. All of it is deleted with your account. You can delete your account in Settings,
-              under Delete account; what is kept after that is listed under Data deletion. Or email{' '}
-              <ContactLink />.
+              repeating series keeps its own record (title, description, location, repeat pattern,
+              and which Google event it came from), ended at that moment. Unticking a calendar stops
+              its import and keeps its events. Imported events you keep are your own Cybond events
+              and stay until you delete them or your account is deleted. The calendar list and the
+              identifiers of events you kept, or deleted yourself, stay with your account after you
+              disconnect, so if you reconnect, an event you deleted is not imported again and an
+              event you kept is not imported twice. If a repeating series stays after you
+              disconnect, so do the sharing choices kept for its sessions. The identifiers of the
+              events removed at disconnect are generally deleted with them, so those events can be
+              imported again if you pick their calendar again. Restore in Settings clears the
+              identifiers of events you deleted, so that they can be imported again from a calendar
+              you still pick. An ended series can keep its list of deleted days until you delete the
+              series. All of it is deleted with your account. You can delete your account in
+              Settings, under Delete account; what is kept after that is listed under Data deletion.
+              Or email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

@@ -17,6 +17,7 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   users: {
     id: Symbol('users.id'),
     username: Symbol('users.username'),
@@ -36,6 +37,7 @@ vi.mock('@/db/schema', () => ({
 }))
 
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),

@@ -30,6 +30,7 @@ import {
   clock,
   closed,
   createOwner,
+  dates,
   fill,
   hide,
   importShared,
@@ -48,6 +49,7 @@ import {
 
 const HIDDEN = '2027-01-19'
 const OTHER = '2027-01-26'
+const NINE = 540
 const TEN = 600
 const ELEVEN = 660
 const MINUTE = 60_000
@@ -135,12 +137,15 @@ describe('a series carried on once its only hidden session is shown again', () =
     expect(await newDaysAndBack()).toEqual(linked)
   })
 
-  it('keeps it hidden when it is deleted and the series moves to a new hour', async () => {
+  it('keeps it away when it is deleted and the series moves to a new hour, and hidden if it is back', async () => {
     await hiddenAfter()
 
     await remove(OTHER)
     expect(await saveSeries({ startMinutes: TEN })).not.toHaveProperty('error')
+    expect(await dates()).not.toContain(OTHER)
 
+    await db.update(eventSeries).set({ importSkips: null })
+    expect(await saveSeries({ startMinutes: NINE })).not.toHaveProperty('error')
     expect(await closed()).toEqual([OTHER])
   })
 

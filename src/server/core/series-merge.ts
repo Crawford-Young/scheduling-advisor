@@ -476,6 +476,9 @@ export async function mergeSeriesFor(userId: string, input: unknown): Promise<Se
       dayVariants: [...target.dayVariants],
       slots: [...target.slots],
       generatedThrough: caughtUp.generatedThrough,
+      // Only a series no Google series still writes can merge. Its text may be
+      // the import's, so its mark goes along, without the days it stood for.
+      importFrom: sources.some(({ importFrom }) => importFrom) ? [] : null,
     }),
     db
       .with(ended)

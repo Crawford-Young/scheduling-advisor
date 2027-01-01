@@ -140,6 +140,8 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     generatedThrough: null,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     dayVariants: [],
     mergedIntoId: null,
     slots: [],
@@ -2683,7 +2685,9 @@ describe("Google's private flag holds a master's hand-loosened rows", () => {
 
     it('the person made public becomes private when Google marks the master private', () => {
       const p = adopt(open, 'private')
-      expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId: p.seriesInserts[0]!.id }])
+      expect(p.adoptions).toEqual([
+        { eventId: 'i1', seriesId: p.seriesInserts[0]!.id, importDay: '2027-02-01' },
+      ])
       expect(p.eventUpdates).toEqual([privately])
     })
 
@@ -2786,7 +2790,7 @@ describe('planSync: kind changes', () => {
     )
     const seriesId = p.seriesInserts[0]!.id
     expect(p.eventDeletes).toEqual([])
-    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId, importDay: '2027-02-01' }])
     // A delta never says the row's text is the master's: it stays an override.
     expect(p.linkDeletes).toEqual([])
     expect(linkOf(p, 'gym0001_x')).toMatchObject({ kind: 'override', eventId: 'i1' })
@@ -5646,7 +5650,7 @@ describe('planSync: RDATE occurrences (#756)', () => {
       // Only Nov 6 is new; Nov 4's original slot is held by its moved row.
       expect(startsOf(p)).toEqual([nov(6, 14).getTime()])
       expect(p.adoptions).toEqual(
-        ['i2', 'i3', 'i4', 'i5'].map((eventId) => ({ eventId, seriesId })),
+        [2, 3, 4, 5].map((day) => ({ eventId: `i${day}`, seriesId, importDay: `2026-11-0${day}` })),
       )
       for (const [at, eventId] of [
         [nov(2, 14), 'i2'],
@@ -5792,7 +5796,10 @@ describe('planSync: RDATE occurrences (#756)', () => {
       const seriesId = linkOf(p, 'weekend0001')!.seriesId!
       expect(p.eventDeletes).toEqual([])
       expect(p.eventUpdates).toEqual([])
-      expect(p.adoptions).toEqual(['ex', 'i2'].map((eventId) => ({ eventId, seriesId })))
+      expect(p.adoptions).toEqual([
+        { eventId: 'ex', seriesId, importDay: '2026-11-07' },
+        { eventId: 'i2', seriesId, importDay: '2026-11-02' },
+      ])
       expect(p.linkDeletes).toEqual([])
       for (const [at, eventId] of [
         [saturday, 'ex'],
@@ -5968,9 +5975,17 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
     expect(p.seriesInserts).toHaveLength(1)
     expect(linkOf(p, 'twice0001')).toMatchObject({ kind: 'series', seriesId })
     expect(p.adoptions).toEqual(
-      ['e_plain', 'e_past', 'e_done', 'e_fixed', 'e_moved', 'e_edit'].map((eventId) => ({
+      [
+        ['e_plain', '2027-01-07'],
+        ['e_past', '2026-12-29'],
+        ['e_done', '2026-12-31'],
+        ['e_fixed', '2027-01-12'],
+        ['e_moved', '2027-01-14'],
+        ['e_edit', '2027-01-21'],
+      ].map(([eventId, importDay]) => ({
         eventId,
         seriesId,
+        importDay,
       })),
     )
     expect(p.eventInserts).toEqual([])
@@ -6345,9 +6360,17 @@ describe('planSync: a stored fallback master that now maps adopts its rows (#756
       expect(p.adoptions).toHaveLength(6)
       expect(p.adoptions).toEqual(
         expect.arrayContaining(
-          ['e_plain', 'e_past', 'e_done', 'e_fixed', 'e_moved', 'e_edit'].map((eventId) => ({
+          [
+            ['e_plain', '2027-01-07'],
+            ['e_past', '2026-12-29'],
+            ['e_done', '2026-12-31'],
+            ['e_fixed', '2027-01-12'],
+            ['e_moved', '2027-01-14'],
+            ['e_edit', '2027-01-21'],
+          ].map(([eventId, importDay]) => ({
             eventId,
             seriesId,
+            importDay,
           })),
         ),
       )
@@ -6612,7 +6635,7 @@ describe('a fallback master a delta brings back as a series (#756 review 2)', ()
     )
     const seriesId = p.seriesInserts[0]!.id
     expect(p.seriesInserts[0]).toMatchObject({ title: 'Gym (renamed)' })
-    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId }])
+    expect(p.adoptions).toEqual([{ eventId: 'i1', seriesId, importDay: '2027-02-01' }])
     expect(p.linkDeletes).toEqual([INSTANCE])
     expect(p.eventUpdates).toEqual([
       {
@@ -6703,7 +6726,7 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
       const p = planSync(state({ firstSync: false, items: [ENDED], links, events }))
       const seriesId = p.seriesInserts[0]!.id
       expect(linkOf(p, 'ended1')).toMatchObject({ kind: 'series', seriesId })
-      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId, importDay: '2026-05-25' }])
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
       expect(p.eventDeletes).toEqual([])
     })
@@ -6732,7 +6755,7 @@ describe('a fallback master that now maps, after review 3 (#756)', () => {
         state({ firstSync: false, items: [ENDED], links: stored, events: withUpcoming }),
       )
       const seriesId = p.seriesInserts[0]!.id
-      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId }])
+      expect(p.adoptions).toEqual([{ eventId: 'e-old', seriesId, importDay: '2026-05-25' }])
       expect(linkOf(p, INSTANCE)).toMatchObject({ kind: 'override', eventId: 'e-old' })
       expect(p.eventDeletes).toEqual(['e-new'])
       expect(linkOf(p, IN_WINDOW)).toMatchObject({ state: 'suppressed', eventId: null })
@@ -7108,5 +7131,164 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
     expect(out).toEqual(withGenerations(plan, results))
     expect(out.settledChoices).toEqual([])
     expect(out.summary).toEqual(plan.summary)
+  })
+})
+
+describe('planSync: the days the person deleted of an imported series (cybond-specs#91)', () => {
+  const DELETED_DAY = '2027-01-15'
+  const SKIP = `${DELETED_DAY} gym0001`
+  const STAYS_DELETED = { state: 'suppressed', suppression: 'deleted', eventId: null }
+  const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
+  const series = map([
+    ['s1', seriesRow('s1', { importFrom: [{ key: 'gym0001' }], importSkips: [SKIP] })],
+  ])
+  const child = (id: string, original: string, start: string): GoogleEvent => ({
+    id,
+    etag: '"c1"',
+    status: 'confirmed',
+    summary: 'Gym',
+    recurringEventId: 'gym0001',
+    originalStartTime: { dateTime: original },
+    start: { dateTime: start },
+    end: { dateTime: new Date(Date.parse(start) + 3_600_000).toISOString() },
+  })
+  const HELD = child(
+    'gym0001_20270115T120000Z',
+    '2027-01-15T07:00:00-05:00',
+    '2027-01-16T18:00:00-05:00',
+  )
+  const OTHER = child(
+    'gym0001_20270118T120000Z',
+    '2027-01-18T07:00:00-05:00',
+    '2027-01-15T18:00:00-05:00',
+  )
+
+  it('an occurrence Google moved off a deleted day makes none; one moved onto it does', () => {
+    const p = planSync(state({ firstSync: false, items: [HELD, OTHER], links, series }))
+    expect(linkOf(p, HELD.id!)).toMatchObject({ kind: 'override', ...STAYS_DELETED })
+    expect(p.eventInserts).toEqual([
+      expect.objectContaining({
+        startAt: new Date('2027-01-15T23:00:00Z'),
+        importKeys: ['gym0001'],
+        importDay: '2027-01-18',
+      }),
+    ])
+  })
+
+  it('an extra date stands on a deleted day too: only its own link leaves it out', () => {
+    const id = 'gym0001_20270116T000000Z'
+    const item = {
+      ...GYM,
+      recurrence: [
+        'RDATE;TZID=America/New_York:20270115T190000,20270116T070000',
+        ...GYM.recurrence!,
+      ],
+    }
+    const elsewhere = { startAt: new Date('2027-01-16T12:00:00Z'), importDay: '2027-01-16' }
+    const p = planSync(state({ firstSync: false, items: [item], links, series }))
+    expect(linkOf(p, id)).toMatchObject({ etag: RDATE_ETAG, state: 'active' })
+    expect(p.eventInserts).toMatchObject([
+      { startAt: new Date('2027-01-16T00:00:00Z'), importDay: DELETED_DAY },
+      elsewhere,
+    ])
+    const deleted = link(id, {
+      kind: 'override',
+      etag: RDATE_ETAG,
+      recurringEventId: 'gym0001',
+      originalStartAt: new Date('2027-01-16T00:00:00Z'),
+    })
+    const itself = planSync(
+      state({ firstSync: false, items: [item], links: map([...links, [id, deleted]]), series }),
+    )
+    expect(linkOf(itself, id)).toMatchObject(STAYS_DELETED)
+    expect(itself.eventInserts).toMatchObject([elsewhere])
+  })
+
+  it('a series that no longer maps keeps the day deleted in its single events', () => {
+    const { from, through } = expansionWindow(NOW)
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001' }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances: [HELD, OTHER] }],
+      }),
+    )
+    expect(linkOf(p, HELD.id!)).toMatchObject({ kind: 'instance', ...STAYS_DELETED })
+    expect(linkOf(p, OTHER.id!)).toMatchObject({ kind: 'instance', state: 'active' })
+    expect(p.eventInserts).toHaveLength(1)
+  })
+
+  it('a day of more times than one in that series holds none of them', () => {
+    const { from, through } = expansionWindow(NOW)
+    const LATER = child(
+      'gym0001_20270115T140000Z',
+      '2027-01-15T09:00:00-05:00',
+      '2027-01-15T09:00:00-05:00',
+    )
+    const instances = [HELD, LATER, OTHER]
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001' }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances }],
+      }),
+    )
+    for (const { id } of instances) expect(linkOf(p, id!)).toMatchObject({ state: 'active' })
+    expect(p.eventInserts).toHaveLength(instances.length)
+  })
+
+  it('the days that come in later, without their master, are read in the zone Google gives them', () => {
+    const { from, through } = expansionWindow(NOW)
+    const zoned = {
+      ...OTHER,
+      // 05:30 on the 19th in Tokyo, the 18th in the calendar's own zone.
+      originalStartTime: { dateTime: '2027-01-18T15:30:00-05:00', timeZone: 'Asia/Tokyo' },
+    }
+    const p = planSync(
+      state({
+        firstSync: false,
+        links: map([['gym0001', link('gym0001', { kind: 'fallback' })]]),
+        expansions: [{ masterId: 'gym0001', from, through, full: false, instances: [zoned] }],
+      }),
+    )
+    expect(p.eventInserts).toMatchObject([{ importDay: '2027-01-19' }])
+  })
+
+  it('a zone Cybond does not know leaves no day certain, so every instance comes in', () => {
+    const { from, through } = expansionWindow(NOW)
+    const start = { ...TEAM.start, timeZone: 'GMT-05:00' }
+    const instances = [HELD, OTHER]
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001', start }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances }],
+      }),
+    )
+    for (const { id } of instances) expect(linkOf(p, id!)).toMatchObject({ state: 'active' })
+    // Nor is one noted when such an instance is deleted.
+    expect(p.eventInserts).toMatchObject(instances.map(() => ({ importDay: null })))
+  })
+
+  it('a part Google splits off takes the days over; another series does not', () => {
+    const tail = { ...GYM, id: 'gym0001_R20270108T120000', iCalUID: 'tail@google.com' }
+    const other = { ...GYM, id: 'other0001', iCalUID: 'other@google.com' }
+    const p = planSync(state({ firstSync: false, items: [tail, other], links, series }))
+    expect(p.seriesInserts).toMatchObject([
+      { importFrom: [{ key: 'gym0001' }], importSkips: [SKIP] },
+      { importFrom: [{ key: 'other0001' }], importSkips: null },
+    ])
+  })
+
+  it('a link whose series is not loaded holds no day', () => {
+    const tail = { ...GYM, id: 'gym0001_R20270108T120000' }
+    const p = planSync(state({ firstSync: false, items: [tail], links }))
+    expect(p.seriesInserts).toMatchObject([{ importSkips: null }])
   })
 })

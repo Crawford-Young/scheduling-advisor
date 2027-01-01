@@ -1,10 +1,11 @@
-import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
 import { events } from '@/db/schema'
 import type { EventMove } from '@/lib/schemas/event-bulk'
 import type { EventTime } from '@/lib/time-changed'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 
 // A plain module (never 'use server'): the calendar's bulk move as ONE
 // statement, and the guard every bulk write carries. neon-http has no
@@ -18,8 +19,6 @@ import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 // row unwritten.
 
 export type EventMoveDb = NeonHttpDatabase<typeof schema>
-
-type EventRow = (typeof events)['$inferSelect']
 
 export interface EventMovePlan {
   readonly userId: string
@@ -127,5 +126,5 @@ export async function moveEventRows(db: EventMoveDb, plan: EventMovePlan): Promi
         everyRowWritable({ userId, ids, allowFixed, seen }),
       ),
     )
-    .returning(getTableColumns(events))
+    .returning(EVENT_ROW_COLUMNS)
 }

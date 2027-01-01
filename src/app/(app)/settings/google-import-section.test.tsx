@@ -410,7 +410,7 @@ describe('GoogleImportSection', () => {
       )
       await waitFor(() =>
         expect(statusLine()).toHaveTextContent(
-          'Events removed from Ada Lovelace come back at the next sync.',
+          'Events removed from Ada Lovelace come back, some of them at the next sync.',
         ),
       )
       expect(mockRestore).toHaveBeenCalledWith({ calendarId: PRIMARY.calendarId })

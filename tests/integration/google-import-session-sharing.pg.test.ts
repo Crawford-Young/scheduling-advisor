@@ -24,6 +24,7 @@ import {
   clock,
   closed,
   createOwner,
+  dates,
   dateIn,
   DAY,
   edit,
@@ -44,6 +45,7 @@ import {
   pick,
   type Random,
   remove,
+  restoreDeleted,
   restoreFetch,
   rowOn,
   type Rule,
@@ -137,16 +139,22 @@ describe('case 3: the person deletes the hidden session, then the series changes
     ['title', { title: 'Lengths' }, [HIDDEN]],
     ...CHANGES,
   ]
-  it.each(kinds)('a new %s', async (_, to, hidden) => {
-    await importShared(RULE)
-    await hide(HIDDEN)
-    await remove(HIDDEN)
+  it.each(kinds)(
+    'a new %s: it stays away, and is hidden once restored',
+    async (kind, to, hidden) => {
+      await importShared(RULE)
+      await hide(HIDDEN)
+      await remove(HIDDEN)
 
-    const next = { ...RULE, ...to }
-    await change(next)
+      const next = { ...RULE, ...to }
+      await change(next)
 
-    expect(await closed(next.zone)).toEqual(hidden)
-  })
+      expect(await dates(next.zone)).not.toContain(HIDDEN)
+      expect(await closed(next.zone)).toEqual(kind === 'weekday' ? hidden : [])
+      await restoreDeleted()
+      expect(await closed(next.zone)).toEqual(hidden)
+    },
+  )
 
   it('the person’s own change of weekday holds it too', async () => {
     await importShared(RULE)
@@ -392,7 +400,7 @@ describe('N1: a tie holds one session each side, and the next change follows the
 })
 
 describe('N2: the sessions held for a tie are kept', () => {
-  it('holds a deleted neighbour when both weekdays come back', async () => {
+  it('holds a deleted neighbour once restored, both weekdays back', async () => {
     await importShared(RULE, Date.parse('2027-01-14T12:00:00Z'))
     await hide(HIDDEN)
     await remove(HIDDEN)
@@ -402,6 +410,9 @@ describe('N2: the sessions held for a tie are kept', () => {
     await remove(jan(20))
 
     await change(weekly([TU, WE]))
+    expect(await dates()).not.toContain(HIDDEN)
+    expect(await dates()).not.toContain(jan(20))
+    await restoreDeleted()
     expect(await closed()).toEqual([HIDDEN, jan(20)])
   })
 })

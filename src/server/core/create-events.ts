@@ -6,13 +6,13 @@ import { dropMarks } from '@/lib/edited-marks'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
 import { capAtSources } from '@/server/duplicate-sharing'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 import { getSharingDefaults, resolveSharing } from '@/server/sharing-defaults'
 
 // A plain module, never 'use server': the createEvents action hands it the
 // session's id, Cy's createEvents tool the one its turn runs for
 // (docs/agents/mcp-core.md).
 
-type EventRow = (typeof events)['$inferSelect']
 export interface EventsCreated {
   readonly data: EventRow[]
 }
@@ -73,7 +73,7 @@ export async function createEventsFor(userId: string, input: unknown): Promise<C
     details: dropMarks(event.details ?? []),
   }))
 
-  const inserted = await db.insert(events).values(rows).returning()
+  const inserted = await db.insert(events).values(rows).returning(EVENT_ROW_COLUMNS)
 
   revalidatePath('/calendar')
   revalidatePath('/events')

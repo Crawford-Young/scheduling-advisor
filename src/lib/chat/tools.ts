@@ -53,9 +53,8 @@ import { changeProposalForModel } from '@/lib/chat/change-proposal'
 import { seriesChangeForModel } from '@/lib/chat/series-change'
 import { proposeChatChanges } from '@/server/chat-change-proposal'
 import { listWeekSeries, proposeChatSeriesChanges } from '@/server/chat-series-changes'
+import { EVENT_ROW_COLUMNS, type EventRow } from '@/server/row-columns'
 export type ChatToolSet = Record<ChatToolName, Tool>
-
-type EventRow = (typeof events)['$inferSelect']
 
 /**
  * One event as getWeekSchedule and the event mutation tools report it: built
@@ -398,7 +397,7 @@ export function buildChatTools(
         })
         const { start, end } = week
         const weekEvents = await db
-          .select()
+          .select(EVENT_ROW_COLUMNS)
           .from(events)
           .where(
             and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),

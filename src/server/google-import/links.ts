@@ -7,11 +7,12 @@
 // a boolean and a colour per row, and the merge's refusal sentence, leave the
 // server, for the owner's own pages and phone app; `importedRowIds`' ids stay on it. Model:
 // docs/agents/google-import.md.
-import { and, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, not, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars } from '@/db/schema'
 import type { ImportedColors, ImportedTargets } from '@/lib/google-import'
+import { notImported, seriesNotImported } from '@/server/google-import/skip-slots'
 
 /** A child link's master (an override's series master, an instance's fallback master). */
 const masterLinks = alias(googleEventLinks, 'master_links')
@@ -216,31 +217,36 @@ export async function importedColors(userId: string): Promise<ImportedColors> {
   return { events: eventColors, series: seriesColors }
 }
 
-/** The person's own rows an import link points at: Cybond ids only. */
+/** The person's own rows that came from an import: Cybond ids only. */
 export interface ImportedRowIds {
   readonly events: ReadonlySet<string>
   readonly series: ReadonlySet<string>
 }
 
 /**
- * Every event and series of `userId` that any import link points at (#429), so
- * Cy's context block can leave them out. Wider than `importedTargets` on
- * purpose: a kept (detached), past, completed or fixed row still holds Google's
- * text, so no state, kind, status or time narrows it. An occurrence usually has
- * no link of its own; it is imported when its series is. A row whose link is
- * gone cannot be told from the person's own (docs/agents/google-import.md,
- * "Cy's context block"). One statement.
+ * Every event and series of `userId` an import made (#429, cybond-specs#91), so
+ * Cy's context block can leave them out: by the mark it carries or its series
+ * does, or by a link (`notImported`, which a Retry reads too). Wider than
+ * `importedTargets` on purpose: a kept (detached), past, completed or fixed row
+ * still holds Google's text, so no state, kind, status or time narrows it.
  */
 export async function importedRowIds(userId: string): Promise<ImportedRowIds> {
-  const rows = await db
-    .select({ eventId: googleEventLinks.eventId, seriesId: googleEventLinks.seriesId })
-    .from(googleEventLinks)
-    .where(eq(googleEventLinks.userId, userId))
-  const eventIds = new Set<string>()
-  const seriesIds = new Set<string>()
-  for (const { eventId, seriesId } of rows) {
-    if (eventId !== null) eventIds.add(eventId)
-    if (seriesId !== null) seriesIds.add(seriesId)
+  const [eventRows, seriesRows] = await Promise.all([
+    db
+      .select({ id: events.id })
+      .from(events)
+      .leftJoin(
+        eventSeries,
+        and(eq(eventSeries.id, events.seriesId), eq(eventSeries.userId, events.userId)),
+      )
+      .where(and(eq(events.userId, userId), not(notImported()))),
+    db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(and(eq(eventSeries.userId, userId), not(seriesNotImported()))),
+  ])
+  return {
+    events: new Set(eventRows.map(({ id }) => id)),
+    series: new Set(seriesRows.map(({ id }) => id)),
   }
-  return { events: eventIds, series: seriesIds }
 }

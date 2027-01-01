@@ -178,6 +178,7 @@ import {
   titleSharing,
   type SeriesSessions,
 } from '@/server/core/title-sharing'
+import { SERIES_ROW_COLUMNS, type SeriesRow as SavedSeriesRow } from '@/server/row-columns'
 import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 import { zoneClock, type ZoneClock } from '@/server/zone-clock'
@@ -199,7 +200,7 @@ type PlannedSeriesRow = Omit<SeriesRow, 'createdAt' | 'updatedAt'>
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
 type EventInsert = (typeof events)['$inferInsert']
 interface SeriesSaved {
-  readonly data: SeriesRow
+  readonly data: SavedSeriesRow
 }
 interface SeriesDeleted {
   readonly data: {
@@ -1230,6 +1231,18 @@ interface BaseFill {
   readonly besides: readonly WeekdaySlot[]
 }
 
+/**
+ * Whether a save gives a day of the rule a time it did not have. A day in
+ * `import_skips` was noted when no session of it was left, so before that time
+ * was there: nobody deleted its session (cybond-specs#91).
+ */
+function addsTime(before: readonly SeriesSlot[], after: readonly SeriesSlot[]): boolean {
+  return after.some((time) => {
+    const known = before.find(({ slot }) => slot === time.slot)
+    return known === undefined || !isDeepStrictEqual(known.weekdays, time.weekdays)
+  })
+}
+
 /** Some of a series' times of the day: the slots listed, or every slot but those. */
 interface RowsOfSlots {
   readonly in: readonly number[]
@@ -2255,6 +2268,8 @@ async function newSeriesRow(
     generatedThrough,
     importOffsetMin: 0,
     wasImported: false,
+    importFrom: null,
+    importSkips: null,
     // Generation reads each weekday's overrides (cybond-specs#46).
     dayVariants: (data.dayVariants ?? []).map((variant) => withVariantDetails(variant, dropMarks)),
     slots: data.slots ?? [],
@@ -2262,8 +2277,16 @@ async function newSeriesRow(
   }
 }
 
-/** Not compared (#646): the id is the read's own condition, and a sweep moves the mark. */
-const NOT_THE_CREATE: ReadonlySet<string> = new Set(['id', 'generatedThrough'])
+/**
+ * Not compared (#646): the id is the read's own condition, a sweep moves the
+ * mark, and the last two are not read (`SERIES_ROW_COLUMNS`).
+ */
+const NOT_THE_CREATE: ReadonlySet<string> = new Set([
+  'id',
+  'generatedThrough',
+  'importFrom',
+  'importSkips',
+])
 
 /**
  * The series a failed create's batch stored after all (#646), null when nobody
@@ -2276,17 +2299,17 @@ const NOT_THE_CREATE: ReadonlySet<string> = new Set(['id', 'generatedThrough'])
  * as `undefined` is not stored, `sameContent`); any other row leaves the create
  * failed.
  */
-async function storedCreate(planned: PlannedSeriesRow): Promise<SeriesRow | null | undefined> {
+async function storedCreate(planned: PlannedSeriesRow): Promise<SavedSeriesRow | null | undefined> {
   try {
     const [stored] = await db
-      .select()
+      .select(SERIES_ROW_COLUMNS)
       .from(eventSeries)
       .where(and(eq(eventSeries.id, planned.id), eq(eventSeries.userId, planned.userId)))
       .limit(1)
     if (!stored) return undefined
     const same = Object.entries(planned).every(
       ([key, value]) =>
-        NOT_THE_CREATE.has(key) || sameContent(stored[key as keyof SeriesRow], value),
+        NOT_THE_CREATE.has(key) || sameContent(stored[key as keyof typeof stored], value),
     )
     return same ? stored : undefined
   } catch {
@@ -2318,7 +2341,7 @@ async function createAndGenerate(
 ): Promise<SeriesResult> {
   const planned = await newSeriesRow(userId, data, anchor, startMark)
 
-  let series: SeriesRow | undefined
+  let series: SavedSeriesRow | undefined
   try {
     const plan = await planSeriesGeneration(planned, now, window, { sharingChoices: [] })
     const rows = begunBy ? stampBegun(plan.rows, begunBy) : plan.rows
@@ -2326,7 +2349,7 @@ async function createAndGenerate(
       db
         .insert(eventSeries)
         .values({ ...planned, generatedThrough: plan.generatedThrough })
-        .returning(),
+        .returning(SERIES_ROW_COLUMNS),
       ...(rows.length > 0 ? [db.insert(events).values(rows)] : []),
     ])
     series = inserted
@@ -2899,7 +2922,7 @@ async function editRule(
             seriesSharingAsRead(current, keepsBlocks),
           ),
         )
-        .returning(),
+        .returning(SERIES_ROW_COLUMNS),
       // The commit point (#851): a rule, or a field or sharing the planned rows
       // are given, edited since `current` was read fails the batch here, before
       // any occurrence write, and rolls it all back.
@@ -3106,7 +3129,7 @@ async function carryToOccurrences(
           change.held,
         ),
       )
-      .returning()
+      .returning(SERIES_ROW_COLUMNS)
     const carried =
       change.fixed !== undefined || change.lead
         ? [db.update(events).set(carriedOccurrenceValues(now, change)).where(upcoming)]
@@ -3478,7 +3501,7 @@ export async function updateSeriesFor(
     keepsSharing,
   }
   const scope = Object.keys(changedFill).length > 0 ? undefined : rebuildScope(current, rule, moved)
-  let updated: SeriesRow
+  let updated: SavedSeriesRow
   if (rebuild) {
     const ruleValues: Partial<SeriesInsert> = {
       freq: merged.freq,
@@ -3492,6 +3515,7 @@ export async function updateSeriesFor(
       until: merged.until ?? null,
       dayVariants: merged.dayVariants,
       slots: merged.slots,
+      ...(addsTime(current.slots, merged.slots) && { importSkips: null }),
     }
     const values = { ...fillValues, ...ruleValues }
     const edited = await editRule(
@@ -3583,7 +3607,7 @@ export async function updateSeriesFor(
         .update(eventSeries)
         .set({ ...values, updatedAt: SERIES_STAMP })
         .where(standingSeriesRow(id, userId))
-        .returning()
+        .returning(SERIES_ROW_COLUMNS)
       const marks = sharingMarks(userId, current, values)
       const [row] = marks.length > 0 ? (await db.batch([write, ...marks]))[0] : await write
       if (!row) return { error: NOT_FOUND }

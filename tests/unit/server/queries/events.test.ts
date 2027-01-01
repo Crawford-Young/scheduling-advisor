@@ -10,6 +10,7 @@ vi.mock('@/auth', () => ({
 }))
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -21,6 +22,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   desc: vi.fn((col: unknown) => ({ op: 'desc', col })),
 }))

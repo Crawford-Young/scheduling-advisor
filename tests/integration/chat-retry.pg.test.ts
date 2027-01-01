@@ -210,6 +210,14 @@ describe('readChangesSince: events', () => {
     expect(await changedEvents()).toEqual([])
   })
 
+  it('leaves out a marked event with no link left, and one of a marked series', async () => {
+    await addEvent({ importKeys: ['gone'], importDay: '2031-03-14' })
+    const seriesId = await addSeries({ importFrom: [], createdAt: LONG_BEFORE })
+    await addEvent({ seriesId, createdAt: LONG_BEFORE, updatedAt: LATER })
+
+    expect((await readChangesSince(OWNER, SINCE)).events).toEqual([])
+  })
+
   it('leaves out the occurrences of an imported series', async () => {
     const seriesId = await addSeries({ createdAt: LONG_BEFORE })
     await importSeries(seriesId)
@@ -288,6 +296,12 @@ describe('readChangesSince: series', () => {
     expect((await readChangesSince(OWNER, SINCE)).series).toEqual([])
   })
 
+  it('leaves out a marked series with no link left', async () => {
+    await addSeries({ importFrom: [{ key: 'gone' }] })
+
+    expect((await readChangesSince(OWNER, SINCE)).series).toEqual([])
+  })
+
   it('leaves out imported series and another person’s', async () => {
     await importSeries(await addSeries())
     await addSeries({ userId: OTHER })
@@ -344,6 +358,23 @@ describe('savedEventSince', () => {
     await addEvent({ userId: OTHER })
 
     expect(await savedEventSince(OWNER, SINCE, wanted)).toBeNull()
+  })
+
+  it('answers null for a marked event or series with no link left', async () => {
+    await addEvent({ importKeys: [] })
+    await addSeries({ importFrom: [] })
+
+    expect(await savedEventSince(OWNER, SINCE, { title: 'Strength', startAt: START })).toBeNull()
+    expect(
+      await savedSeriesSince(OWNER, SINCE, {
+        title: 'Morning run',
+        freq: 'weekly',
+        weekdays: [1, 3],
+        dayOfMonth: null,
+        startMinutes: 420,
+        startsAt: START,
+      }),
+    ).toBeNull()
   })
 
   it('answers null for an imported event and an imported series’ occurrence', async () => {

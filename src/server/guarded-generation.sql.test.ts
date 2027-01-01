@@ -40,7 +40,11 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 import { unwrapQueryError } from '@/lib/db-errors'
 import { serializeLoggedError } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { MAX_STATEMENT_PARAMS, writeGuardedGenerations } from '@/server/guarded-generation'
+import {
+  MAX_STATEMENT_PARAMS,
+  writeGuardedGenerations,
+  writeRestored,
+} from '@/server/guarded-generation'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -735,5 +739,27 @@ describe('writeGuardedGenerations, the id order', () => {
     const params = proxy.calls[0]!.params
     expect(params[0]).toBe(upper.id)
     expect(params[CLAIM_PARAMS]).toBe(lower.id)
+  })
+})
+
+// cybond-specs#91: Restore empties the list of deleted days in the statement that
+// makes their sessions, so one never happens without the other.
+describe('writeRestored', () => {
+  const write = { series: VERSION, plan: { rows: ROWS, generatedThrough: READ_MARK } }
+
+  it('is the sweep’s one guarded statement, emptying the list as it claims the series', async () => {
+    proxy.respond = CLAIMED_ALL
+
+    expect(await writeRestored(write)).toBe(true)
+
+    expect(proxy.calls).toHaveLength(1)
+    expect(shape(proxy.calls[0]!.sql)).toBe(
+      guardedInsert(1, 2).replace('set "gen', 'set "import_skips" = null, "gen'),
+    )
+  })
+
+  it('answers false for a series that changed since it was read', async () => {
+    proxy.respond = () => []
+    expect(await writeRestored(write)).toBe(false)
   })
 })

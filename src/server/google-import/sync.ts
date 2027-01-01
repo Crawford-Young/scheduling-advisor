@@ -1625,6 +1625,16 @@ function batchOf(
         ),
     )
   }
+  // Google gave the series another zone: a session that stays was given its day
+  // in the old one, so that day is open now (cybond-specs#91).
+  if (plan.rezoned.length > 0) {
+    writes.push(
+      db
+        .update(events)
+        .set({ importDay: null })
+        .where(and(eq(events.userId, userId), inArray(events.seriesId, plan.rezoned))),
+    )
+  }
   // Under the clear's own condition: a row that started, left the series, or was
   // completed, fixed, linked or checked in since the plan's read stays as it is.
   for (const { id, row } of kept) {
@@ -1752,12 +1762,18 @@ function batchOf(
   // Adopted rows join their new series (#756): after the series exist, while the
   // row is still linked here (the link deletes below drop its instance link), and
   // never another person's or another calendar's row. Not an edit, so the stamp stays.
+  const days = Object.fromEntries(
+    plan.adoptions.map(({ eventId, importDay }) => [eventId, importDay]),
+  )
   for (const [seriesId, eventIds] of adoptedBySeries(plan.adoptions)) {
     for (const ids of chunks(eventIds)) {
       writes.push(
         db
           .update(events)
-          .set({ seriesId })
+          .set({
+            seriesId,
+            importDay: sql`(${JSON.stringify(days)}::jsonb ->> ${events.id}::text)::date`,
+          })
           .where(
             and(
               eq(events.userId, userId),

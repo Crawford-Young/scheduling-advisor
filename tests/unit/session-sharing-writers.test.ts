@@ -173,7 +173,13 @@ const WRITERS: Readonly<Record<string, Writer>> = {
   },
   'src/server/actions/event-bulk.ts editEvents': { writes: ['...patch'], why: RECORDS },
   'src/server/core/series-edit.ts updateSeriesOccurrencesFor': {
-    writes: ['...heldOnOtherFixed()', '...heldWhere()', '...occurrenceFill()', 'startAt'],
+    writes: [
+      '...heldOnOtherFixed()',
+      '...heldWhere()',
+      '...importMark()',
+      '...occurrenceFill()',
+      'startAt',
+    ],
     why: `${RECORDS}: loosens only, as the series row carries a stricter level`,
   },
   'src/server/core/series.ts openingCarry': {
@@ -212,7 +218,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: 'a new event of no series',
   },
   'src/server/core/series-edit.ts updateSeriesDayFor': {
-    writes: [],
+    writes: ['...importMark()'],
     why: 'no sharing: "Every weekday" sends none',
   },
   'src/server/core/series-merge-sharing.ts moveWithSharing': {

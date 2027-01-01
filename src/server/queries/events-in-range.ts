@@ -3,6 +3,7 @@ import { db } from '@/db'
 import { events } from '@/db/schema'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import type { DayRange } from '@/lib/chat/day-range'
+import { EVENT_ROW_COLUMNS } from '@/server/row-columns'
 
 /**
  * `userId`'s own events that overlap `range`, for the day and week lookups of
@@ -17,7 +18,7 @@ export async function readEventsInRange(
   const dayEnd = new Date(range.dayEnd)
 
   const rows = await db
-    .select()
+    .select(EVENT_ROW_COLUMNS)
     .from(events)
     .where(
       and(

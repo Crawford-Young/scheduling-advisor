@@ -22,6 +22,7 @@ import {
   clock,
   closed,
   createOwner,
+  dates,
   edit,
   exception,
   fill,
@@ -34,6 +35,7 @@ import {
   NOTE,
   PARIS,
   remove,
+  restoreDeleted,
   rowOn,
   type Rule,
   RULE,
@@ -250,7 +252,7 @@ describe('records', () => {
 })
 
 describe('the person’s own changes', () => {
-  it('a new hour, the session deleted first, holds it where it last stood', async () => {
+  it('a new hour, the session deleted first, holds it where it last stood once restored', async () => {
     const chain = CHAINS[1]!
     await importShared(chain.first)
     await hide(chain.hidden, chain.first.zone)
@@ -260,6 +262,8 @@ describe('the person’s own changes', () => {
 
     expect(await saveSeries({ startMinutes: 22 * 60 })).not.toHaveProperty('error')
 
+    expect(await dates(chain.last.zone)).not.toContain(chain.renamed)
+    await restoreDeleted()
     expect(await closed(chain.last.zone)).toEqual(chain.end)
   })
 })

@@ -11,6 +11,7 @@ const mockSelect = vi.fn()
 
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
+  eventSeries: {},
   users: { id: Symbol('users.id') },
   events: {
     id: Symbol('events.id'),
@@ -21,6 +22,7 @@ vi.mock('@/db/schema', () => ({
   },
 }))
 vi.mock('drizzle-orm', () => ({
+  getTableColumns: (table: object) => table,
   eq: vi.fn(),
   and: vi.fn(),
   or: vi.fn(),

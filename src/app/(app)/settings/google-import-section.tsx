@@ -201,7 +201,8 @@ export function GoogleImportSection({
                 onRestore={() =>
                   run(
                     () => restoreGoogleImport({ calendarId: calendar.calendarId }),
-                    () => `Events removed from ${calendar.summary} come back at the next sync.`,
+                    () =>
+                      `Events removed from ${calendar.summary} come back, some of them at the next sync.`,
                   )
                 }
               />

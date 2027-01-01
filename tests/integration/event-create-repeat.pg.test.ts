@@ -17,6 +17,7 @@ import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { createEvent } from '@/server/actions/events'
+import { EVENT_ROW_COLUMNS } from '@/server/row-columns'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = 'd0b20000-0000-4000-8000-000000000001'
@@ -47,7 +48,8 @@ afterEach(async () => {
   await db.delete(events).where(inArray(events.userId, [OWNER, OTHER]))
 })
 
-const eventsOf = (userId: string) => db.select().from(events).where(eq(events.userId, userId))
+const eventsOf = (userId: string) =>
+  db.select(EVENT_ROW_COLUMNS).from(events).where(eq(events.userId, userId))
 
 describe('a one-off create sent twice under one id', () => {
   it('makes one event, and answers both times with it', async () => {

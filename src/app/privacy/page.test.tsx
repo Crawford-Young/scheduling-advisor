@@ -326,21 +326,33 @@ describe('PrivacyPage', () => {
     expect(shared).toMatch(/recent messages of a chat, yours and Cy's, are sent again/i)
   })
 
-  it('says when what an import leaves behind counts as your own event', () => {
+  it('says that what an import leaves behind stays imported, and what counts as your own', () => {
     render(<PrivacyPage />)
     const shared = bullet('Who it is shared with.')
     expect(shared).toMatch(
       /events and repeating series can stay in Cybond after their link to Google is gone/i,
     )
-    expect(shared).toMatch(/treats them as ones you added yourself, so they can be sent/i)
+    expect(shared).toMatch(
+      /Cybond still treats them as imported and leaves them out in the same way/i,
+    )
+    expect(shared).toMatch(
+      /A few imported before Cybond began keeping this, whose link to Google was already gone, count as ones you added yourself\. So does any copy or template you make from an imported event\. Those can be sent like the rest\./,
+    )
     expect(shared).toMatch(/delete an imported repeating series or end it early/i)
     expect(shared).toMatch(
-      /disconnect and remove imported events \(a repeating series keeps its own record, which can be sent with each message\)/i,
+      /disconnect and remove imported events \(a repeating series keeps its own record\)/i,
     )
     expect(shared).toMatch(
       /a repeating event in Google ends, stops repeating, or is changed to a different kind of repeat/i,
     )
     expect(shared).toMatch(/copy or template/i)
+  })
+
+  it('says that it keeps where an imported event came from, and the days you deleted', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Storage and protection.')).toMatch(
+      /Cybond keeps which Google event, and for many repeating ones which day of it, an imported event or repeating series came from, for as long as that event or series exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or some later changes to its times or time zone can clear that\./,
+    )
   })
 
   it('says what the import stores', () => {
@@ -405,11 +417,11 @@ describe('PrivacyPage', () => {
     expect(stored).toMatch(/also for events it did not import/i)
     const retained = bullet('Retention and deletion.')
     expect(retained).toMatch(
-      /an imported repeating series keeps its own record \(title, description, location, and repeat pattern\), ended at that moment/i,
+      /an imported repeating series keeps its own record \(title, description, location, repeat pattern, and which Google event it came from\), ended at that moment/i,
     )
     expect(retained).toMatch(/generally deleted with them/i)
     expect(retained).toMatch(
-      /Restore in Settings clears these identifiers, so events you deleted, and first-sync matches, are imported again at the next sync of a calendar you still pick/i,
+      /Restore in Settings clears the identifiers of events you deleted, so that they can be imported again from a calendar you still pick\. An ended series can keep its list of deleted days until you delete the series\./i,
     )
   })
 
@@ -492,9 +504,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 30, 2026', () => {
+  it('is effective January 1, 2027', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 30, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective January 1, 2027/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.

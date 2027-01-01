@@ -39,8 +39,8 @@ const POLL_ATTEMPTS = 100
 
 /** The bulk move's one statement and the edit's (both an UPDATE of events). */
 const EVENTS_UPDATE = 'update "events"'
-/** The bulk delete's one statement. */
-const EVENTS_DELETE = 'delete from "events"'
+/** The bulk delete's one statement, which notes the days it empties too. */
+const EVENTS_DELETE = 'with "deleted" as (delete from "events"'
 
 beforeAll(async () => {
   await resetDatabase()
