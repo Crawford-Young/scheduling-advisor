@@ -9,6 +9,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+// A lookup asks for a sync once the answer is out: none of these tests reads one back.
+vi.mock('next/server', async (original) => ({
+  ...(await original<typeof import('next/server')>()),
+  after: vi.fn(),
+}))
 const read = vi.hoisted(() => ({
   getGoogleEvent: vi.fn(),
   listGoogleCalendars: vi.fn(),
@@ -32,6 +37,9 @@ import {
   seriesMerges,
   users,
 } from '@/db/schema'
+import { buildContextBlock } from '@/lib/chat/context-builder'
+import { buildChatTools } from '@/lib/chat/tools'
+import { createTurnRefs } from '@/lib/chat/turn-refs'
 import { MERGED_ETAG } from '@/lib/google-import'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
@@ -48,6 +56,7 @@ import {
 } from '@/server/google-import/manage'
 import { notImported } from '@/server/google-import/skip-slots'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
+import { readChangesSince } from '@/server/queries/chat-retry'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -1105,6 +1114,45 @@ describe('what Cy is given of a merged series', () => {
     expect(await unmarked()).toHaveLength(before.length)
     const back = (await standing()).series.find((row) => row.id === own)!
     expect(back).toMatchObject({ importFrom: null, importSkips: null })
+  })
+
+  it('leaves it out of the context block and of what a Retry reads as changed, and finds it in both lookups', async () => {
+    expect(await updateSeriesFor(OWNER, { id: own, tracked: true })).toHaveProperty('data')
+    const asked = new Date()
+    const { seriesId } = await merge(google, own)
+    const week = (await upcomingOf(seriesId)).filter(({ startAt }) => startAt! < at(7))
+    expect(week.map(({ title }) => title)).toEqual(
+      expect.arrayContaining(['Stretch', 'Walk', 'Walk far']),
+    )
+
+    const refs = createTurnRefs()
+    const block = await buildContextBlock(OWNER, 'UTC', refs)
+    expect(block).not.toMatch(/Moving|Walk|Stretch/)
+    expect(block).toContain('call getWeekSchedule')
+    expect(await readChangesSince(OWNER, asked)).toEqual({ events: [], series: [] })
+
+    const tools = buildChatTools(OWNER, 'UTC', Date.now(), refs, {
+      legacyConfirm: false,
+      confirmed: [],
+    })
+    const options = { toolCallId: 'call-1', messages: [], context: undefined }
+    const asOf = (when: Date): string => when.toISOString().slice(0, 10)
+    const seen = await Promise.all(
+      [at(0), at(7)].map((when) =>
+        tools.getWeekSchedule.execute!({ weekStart: asOf(when) }, options as never),
+      ),
+    )
+    const listed = seen.flatMap((one) => ('events' in one ? one.events : []))
+    for (const { id, title } of week) {
+      expect(listed).toContainEqual(expect.objectContaining({ id: refs.events.refFor(id), title }))
+    }
+    expect(seen).toContainEqual(
+      expect.objectContaining({ series: [expect.objectContaining({ title: 'Moving' })] }),
+    )
+    const habits = await tools.getHabits.execute!({}, options as never)
+    expect(habits).toEqual([
+      expect.objectContaining({ id: refs.series.refFor(seriesId), title: 'Moving' }),
+    ])
   })
 })
 
