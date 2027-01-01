@@ -1,4 +1,4 @@
-// Which Google series and day an imported session came from (cybond-specs#90).
+// Which Google series and day an imported session came from (cybond-specs#91).
 // The one definition the stamp on new rows, a delete's record and every reader
 // share; the fills of migration 0072 say the same in SQL
 // (tests/integration/import-origin.pg.test.ts compares them). The marks never
@@ -52,7 +52,6 @@ export function importSkip(day: string, key: string): string {
  */
 function googleMinutes(series: ImportOriginSeries): number {
   const { startsAt, startMinutes, importOffsetMin } = series
-  if (importOffsetMin === 0) return startMinutes
   const zone = series.timeZone ?? DEFAULT_TIME_ZONE
   if (startsAt === null || atRuleTime(startsAt, zone, startMinutes)) {
     return startMinutes - importOffsetMin

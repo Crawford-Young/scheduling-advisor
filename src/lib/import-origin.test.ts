@@ -112,4 +112,13 @@ describe('changedZoneSkips', () => {
     const moved = series({ ...late, startMinutes: 60, importOffsetMin: 120 })
     expect(changedZoneSkips(moved, 'Europe/Berlin')).toEqual([])
   })
+
+  it('reads the day at Google’s time, not at one the person gave the series since', () => {
+    const startsAt = new Date('2027-01-05T04:00:00Z')
+    const edited = series({ importSkips: skips, startMinutes: 9 * 60, startsAt })
+    expect(changedZoneSkips(edited, 'Europe/Berlin')).toEqual([])
+    const early = new Date('2027-01-05T14:00:00Z')
+    const late = series({ importSkips: skips, startMinutes: 23 * 60, startsAt: early })
+    expect(changedZoneSkips(late, 'Europe/Berlin')).toEqual(skips)
+  })
 })

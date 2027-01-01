@@ -351,7 +351,7 @@ describe('PrivacyPage', () => {
   it('says that it keeps where an imported event came from, and the days you deleted', () => {
     render(<PrivacyPage />)
     expect(bullet('Storage and protection.')).toMatch(
-      /Cybond keeps which Google event, and which day of it, an imported event came from, for as long as the event exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted, until you press Restore or delete the series\./,
+      /Cybond keeps which Google event, and which day of it, an imported event came from, for as long as the event exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or changing its days, times or time zone can clear that\./,
     )
   })
 

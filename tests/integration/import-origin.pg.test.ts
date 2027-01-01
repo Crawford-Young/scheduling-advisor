@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // What an imported session stands for, and a deleted one that stays deleted,
-// against a real Postgres (cybond-specs#90, docs/agents/google-import.md). Only
+// against a real Postgres (cybond-specs#91, docs/agents/google-import.md). Only
 // `next/cache`, `server-only`, the session and the Google read client are mocked.
 
 vi.mock('server-only', () => ({}))
@@ -145,7 +145,7 @@ describe('the Google series and day of an imported session', () => {
     )
   })
 
-  it('follows a row whose Google series Cybond can repeat again, in the series\u2019 zone', async () => {
+  it('is the day in the series\u2019 zone, while Cybond cannot repeat it and once it can', async () => {
     const zoned = (start: Date) => ({ dateTime: start.toISOString(), timeZone: 'Asia/Tokyo' })
     const late = 20 * 60
     const master = (rule: string): GoogleEvent => ({
@@ -154,7 +154,7 @@ describe('the Google series and day of an imported session', () => {
       end: zoned(week(0, late + 30)),
     })
     await sync([master(UNREPEATABLE)], [child('odd01', week(1, late), week(1, late))])
-    expect((await sessionAt(OWNER, week(1, late))).importDay).toBe(dayOf(week(1)))
+    expect((await sessionAt(OWNER, week(1, late))).importDay).toBe(dayOf(at(8)))
     await sync([master('')])
     expect((await sessionAt(OWNER, week(1, late))).importDay).toBe(dayOf(at(8)))
   })
@@ -327,14 +327,20 @@ describe('a deleted imported session', () => {
     await remove(week(1))
     await sync([child('gym01', week(1), at(9))])
     expect(await starts(OWNER)).toEqual(without([1]))
-    // Google's own date added on that day is that day too.
+  })
+
+  it('stays away beside an extra date Google adds that day, which nobody deleted', async () => {
+    await sync([weekly('gym01', week(0))])
+    await remove(week(1))
     const extra = weekly('gym01', week(0), '', {
       recurrence: ['RRULE:FREQ=WEEKLY', `RDATE:${ical(week(1, TEN))}`],
     })
+    const beside = [...without([1]), week(1, TEN).toISOString()].sort()
     await sync([extra])
-    expect(await starts(OWNER)).toEqual(without([1]))
+    expect(await starts(OWNER)).toEqual(beside)
+    // With a session on that day the deleted one may come back; the extra one never goes.
     await sync([{ ...extra, etag: '"again"' }])
-    expect(await starts(OWNER)).toEqual(without([1]))
+    expect(await starts(OWNER)).toEqual(expect.arrayContaining(beside))
   })
 
   it('stays away once Google\u2019s series is one Cybond cannot repeat, and back', async () => {
@@ -345,6 +351,75 @@ describe('a deleted imported session', () => {
     expect(await starts(OWNER)).toEqual(without([1]))
     await sync([weekly('gym01', week(0))])
     expect(await starts(OWNER)).toEqual(without([1]))
+  })
+
+  it.each([
+    ['the person gave the series another time', 22 * 60, 6 * 60],
+    ['Google moves it past midnight', 9 * 60, undefined],
+  ])('takes no other day along in a calendar of another zone once %s', async (_, from, edit) => {
+    // Midnight to 02:00 in Johannesburg is the day before in the calendar's own zone.
+    const zone = 'Africa/Johannesburg'
+    const daily = (rule: string, minutes: number): GoogleEvent => ({
+      ...item('gym01', at(-1, minutes), { recurrence: [`RRULE:FREQ=DAILY${rule}`] }),
+      start: { dateTime: at(-1, minutes).toISOString(), timeZone: zone },
+      end: { dateTime: at(-1, minutes + 30).toISOString(), timeZone: zone },
+    })
+    await sync([daily('', from)])
+    await remove(at(4, from))
+    if (edit !== undefined) {
+      const id = await linkedSeries(OWNER, 'gym01')
+      expect(await updateSeriesFor(OWNER, { id, startMinutes: edit })).not.toHaveProperty('error')
+    }
+    // Midnight there, so each stands for the day after its own in UTC.
+    const late = 22 * 60
+    const nights = Array.from({ length: 9 }, (_x, n) => at(n - 1, late))
+    await sync(
+      [daily(';BYHOUR=0', late)],
+      nights.map((night) => child('gym01', night, night)),
+    )
+    const gone = edit === undefined ? at(3, late) : at(4, late)
+    expect(await starts(OWNER, at(7, 0))).toEqual(
+      nights
+        .slice(1, 8)
+        .filter((night) => night.getTime() !== gone.getTime())
+        .map((night) => night.toISOString()),
+    )
+  })
+
+  it('is noted at its day in the zone of its series, where Cybond cannot repeat its part', async () => {
+    const zone = 'Africa/Johannesburg'
+    const daily = (id: string, first: Date, rule = ''): GoogleEvent => ({
+      ...item(id, first, { recurrence: [`RRULE:FREQ=DAILY${rule}`] }),
+      start: { dateTime: first.toISOString(), timeZone: zone },
+      end: { dateTime: new Date(first.getTime() + 30 * 60_000).toISOString(), timeZone: zone },
+    })
+    // Midnight there, and an hour later once Google changes the later part.
+    const late = 22 * 60
+    const head = daily('gym01', at(-1, late), `;UNTIL=${ical(at(3, 0))}`)
+    const part = `gym01_R${ical(at(3, late))}`
+    const nights = Array.from({ length: 6 }, (_, n) => at(n + 3, late))
+    const originals = nights.map((night) =>
+      child(part, night, night, {
+        originalStartTime: { dateTime: night.toISOString(), timeZone: zone },
+      }),
+    )
+    await sync([head, daily(part, at(3, late), ';BYHOUR=0')], originals)
+    await remove(at(5, late))
+    await sync([head, daily(part, at(3, late + 60))])
+    const after = await starts(OWNER, at(9, 0))
+    expect(after.slice(3)).toEqual([3, 4, 6, 7, 8].map((day) => at(day, late + 60).toISOString()))
+  })
+
+  it('comes back with the new time once Google gives the series more times a day', async () => {
+    const ELEVEN = NINE + 120
+    await sync([weekly('gym01', week(0))])
+    await remove(week(1))
+    const instances = Array.from({ length: WEEKS }, (_, n) => [
+      child('gym01', week(n), week(n)),
+      child('gym01', week(n, ELEVEN), week(n, ELEVEN)),
+    ]).flat()
+    await sync([weekly('gym01', week(0), UNREPEATABLE)], instances)
+    expect(await starts(OWNER)).toEqual([...without([]), ...without([], ELEVEN)].sort())
   })
 
   it('comes back when Google gives the series a zone that reads its day otherwise', async () => {
@@ -384,6 +459,17 @@ describe('two sessions of a series on one day', () => {
     for (let run = 0; run < 2; run++) {
       await sync([both()])
       expect(await starts(OWNER)).toContain(week(1, TEN).toISOString())
+    }
+  })
+
+  it('keeps the extra one away by its own link, and the rest of the series', async () => {
+    await sync([both()])
+    await remove(week(1, TEN))
+    expect(await skips(OWNER)).toEqual([null])
+    for (let run = 0; run < 2; run++) {
+      await sync([both()])
+      await generateEvents(OWNER)
+      expect(await starts(OWNER)).toEqual(without([]))
     }
   })
 

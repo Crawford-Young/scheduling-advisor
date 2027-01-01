@@ -228,7 +228,8 @@ export default function PrivacyPage(): React.JSX.Element {
               a later sync updates the copy instead of adding a second one. Cybond keeps which
               Google event, and which day of it, an imported event came from, for as long as the
               event exists. It also keeps which days of an imported repeating series you deleted, so
-              that they stay deleted, until you press Restore or delete the series.
+              that they stay deleted. Pressing Restore, deleting the series, or changing its days,
+              times or time zone can clear that.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email

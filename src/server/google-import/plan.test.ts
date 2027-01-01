@@ -7134,7 +7134,7 @@ describe('a rebuild and the sharing chosen for its sessions (cybond-specs#64)', 
   })
 })
 
-describe('planSync: the days the person deleted of an imported series (cybond-specs#90)', () => {
+describe('planSync: the days the person deleted of an imported series (cybond-specs#91)', () => {
   const DELETED_DAY = '2027-01-15'
   const SKIP = `${DELETED_DAY} gym0001`
   const STAYS_DELETED = { state: 'suppressed', suppression: 'deleted', eventId: null }
@@ -7175,7 +7175,8 @@ describe('planSync: the days the person deleted of an imported series (cybond-sp
     ])
   })
 
-  it('an extra date on a deleted day makes none; one elsewhere does', () => {
+  it('an extra date stands on a deleted day too: only its own link leaves it out', () => {
+    const id = 'gym0001_20270116T000000Z'
     const item = {
       ...GYM,
       recurrence: [
@@ -7183,23 +7184,24 @@ describe('planSync: the days the person deleted of an imported series (cybond-sp
         ...GYM.recurrence!,
       ],
     }
+    const elsewhere = { startAt: new Date('2027-01-16T12:00:00Z'), importDay: '2027-01-16' }
     const p = planSync(state({ firstSync: false, items: [item], links, series }))
-    expect(linkOf(p, 'gym0001_20270116T000000Z')).toMatchObject({
-      etag: RDATE_ETAG,
-      icalUid: GYM.iCalUID,
-      ...STAYS_DELETED,
-    })
+    expect(linkOf(p, id)).toMatchObject({ etag: RDATE_ETAG, state: 'active' })
     expect(p.eventInserts).toMatchObject([
-      { startAt: new Date('2027-01-16T12:00:00Z'), importDay: '2027-01-16' },
+      { startAt: new Date('2027-01-16T00:00:00Z'), importDay: DELETED_DAY },
+      elsewhere,
     ])
-    // Nor does one without an iCalUID.
-    const anonymous = planSync(
-      state({ firstSync: false, items: [{ ...item, iCalUID: undefined }], links, series }),
-    )
-    expect(linkOf(anonymous, 'gym0001_20270116T000000Z')).toMatchObject({
-      icalUid: null,
-      ...STAYS_DELETED,
+    const deleted = link(id, {
+      kind: 'override',
+      etag: RDATE_ETAG,
+      recurringEventId: 'gym0001',
+      originalStartAt: new Date('2027-01-16T00:00:00Z'),
     })
+    const itself = planSync(
+      state({ firstSync: false, items: [item], links: map([...links, [id, deleted]]), series }),
+    )
+    expect(linkOf(itself, id)).toMatchObject(STAYS_DELETED)
+    expect(itself.eventInserts).toMatchObject([elsewhere])
   })
 
   it('a series that no longer maps keeps the day deleted in its single events', () => {
@@ -7216,6 +7218,62 @@ describe('planSync: the days the person deleted of an imported series (cybond-sp
     expect(linkOf(p, HELD.id!)).toMatchObject({ kind: 'instance', ...STAYS_DELETED })
     expect(linkOf(p, OTHER.id!)).toMatchObject({ kind: 'instance', state: 'active' })
     expect(p.eventInserts).toHaveLength(1)
+  })
+
+  it('a day of more times than one in that series holds none of them', () => {
+    const { from, through } = expansionWindow(NOW)
+    const LATER = child(
+      'gym0001_20270115T140000Z',
+      '2027-01-15T09:00:00-05:00',
+      '2027-01-15T09:00:00-05:00',
+    )
+    const instances = [HELD, LATER, OTHER]
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001' }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances }],
+      }),
+    )
+    for (const { id } of instances) expect(linkOf(p, id!)).toMatchObject({ state: 'active' })
+    expect(p.eventInserts).toHaveLength(instances.length)
+  })
+
+  it('the days that come in later, without their master, are read in the zone Google gives them', () => {
+    const { from, through } = expansionWindow(NOW)
+    const zoned = {
+      ...OTHER,
+      // 05:30 on the 19th in Tokyo, the 18th in the calendar's own zone.
+      originalStartTime: { dateTime: '2027-01-18T15:30:00-05:00', timeZone: 'Asia/Tokyo' },
+    }
+    const p = planSync(
+      state({
+        firstSync: false,
+        links: map([['gym0001', link('gym0001', { kind: 'fallback' })]]),
+        expansions: [{ masterId: 'gym0001', from, through, full: false, instances: [zoned] }],
+      }),
+    )
+    expect(p.eventInserts).toMatchObject([{ importDay: '2027-01-19' }])
+  })
+
+  it('a zone Cybond does not know leaves no day certain, so every instance comes in', () => {
+    const { from, through } = expansionWindow(NOW)
+    const start = { ...TEAM.start, timeZone: 'GMT-05:00' }
+    const instances = [HELD, OTHER]
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [{ ...TEAM, id: 'gym0001', start }],
+        links,
+        series,
+        expansions: [{ masterId: 'gym0001', from, through, full: true, instances }],
+      }),
+    )
+    for (const { id } of instances) expect(linkOf(p, id!)).toMatchObject({ state: 'active' })
+    // Nor is one noted when such an instance is deleted.
+    expect(p.eventInserts).toMatchObject(instances.map(() => ({ importDay: null })))
   })
 
   it('a part Google splits off takes the days over; another series does not', () => {

@@ -30,6 +30,7 @@ import {
   type ImportStamp,
 } from '@/lib/import-origin'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
 import type { Visibility } from '@/lib/schemas/visibility'
 import {
@@ -1818,6 +1819,18 @@ export function planSync(input: SyncState): SyncPlan {
     original !== null &&
     deletedDays(masterId, zone).includes(importSkip(googleDay(original, zone), importKey(masterId)))
 
+  /**
+   * The zone the Google days of a fallback master's instance are read in: that of its series, as
+   * the days of every other part are noted. The calendar's own may put a session near midnight on
+   * the day beside it. Null in a zone Cybond does not know, where no day is certain.
+   */
+  const instanceZone = (item: Item, masterId: string): string | null =>
+    canonicalSeriesTimeZone(
+      items.find(({ id }) => id === masterId)?.start?.timeZone ??
+        item.originalStartTime?.timeZone ??
+        timeZone,
+    )
+
   /** Inserts a pending Cybond row for an imported item; its id. */
   const insertEvent = (
     fields: EventFields,
@@ -1856,12 +1869,10 @@ export function planSync(input: SyncState): SyncPlan {
     seriesId: string | null = null,
   ): void => {
     const original = extra.originalStartAt ?? fields.startAt!
-    const zone = seriesId === null ? timeZone : zoneOf(seriesId)
-    const id = insertEvent(
-      fields,
-      seriesId,
-      stampOf(extra.recurringEventId ?? item.id, original, zone),
-    )
+    const from = extra.recurringEventId ?? item.id
+    const zone = kind === 'instance' ? instanceZone(item, from) : timeZone
+    const stamp = stampOf(from, original, seriesId === null ? zone : zoneOf(seriesId))
+    const id = insertEvent(fields, seriesId, zone === null ? { ...stamp, importDay: null } : stamp)
     if (kind === 'instance') counts.fallbackEvents++
     write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
   }
@@ -2223,16 +2234,6 @@ export function planSync(input: SyncState): SyncPlan {
       const prior = current(id)
       if (!prior) {
         const extra = { recurringEventId: item.id, originalStartAt: at }
-        if (isDeletedDay(item.id, at, mapped.timeZone)) {
-          write(
-            fresh(id, 'override', RDATE_ETAG, {
-              ...extra,
-              ...DELETED,
-              icalUid: item.iCalUID ?? null,
-            }),
-          )
-          continue
-        }
         const stamp = stampOf(item.id, at, mapped.timeZone)
         const eventId = insertEvent(rdateFields(item, mapped, at), seriesId, stamp)
         write(
@@ -2485,13 +2486,29 @@ export function planSync(input: SyncState): SyncPlan {
       return
     }
     // The person deleted that day: wherever Google moves its occurrence, it stays
-    // deleted, and Restore brings it back (cybond-specs#90).
+    // deleted, and Restore brings it back (cybond-specs#91).
     if (!atSlot && isDeletedDay(masterId, original, zoneOf(seriesId))) {
       write(fresh(item.id, 'override', item.etag, { ...base, ...DELETED }))
       return
     }
     createEvent(item, fields, 'override', base, seriesId)
     clearSlot(seriesId, fields.startAt!)
+  }
+
+  /**
+   * Whether the person deleted the day of `masterId`'s instance `item` while that still was a
+   * series here (cybond-specs#91). A day Google lists more than one instance on has a time since
+   * that nobody deleted, so it holds none of them.
+   */
+  const isDeletedInstance = (item: Item, masterId: string, original: Date | null): boolean => {
+    const zone = instanceZone(item, masterId)
+    if (original === null || zone === null || !isDeletedDay(masterId, original, zone)) return false
+    const sameDay = state.expansions
+      .filter((expansion) => expansion.masterId === masterId)
+      .flatMap(({ instances }) => instances)
+      .map((instance) => instantOf(instance.originalStartTime, timeZone))
+      .filter((at) => at !== null && googleDay(at, zone) === googleDay(original, zone))
+    return sameDay.length <= 1
   }
 
   /** One instance of a fallback master: a plain event of its own. */
@@ -2517,8 +2534,7 @@ export function planSync(input: SyncState): SyncPlan {
       write(fresh(item.id, 'instance', item.etag, { ...base, ...MATCH }))
       return
     }
-    // Deleted while its master still was a series here (cybond-specs#90).
-    if (isDeletedDay(masterId, original, timeZone)) {
+    if (isDeletedInstance(item, masterId, original)) {
       write(fresh(item.id, 'instance', item.etag, { ...base, ...DELETED }))
       return
     }
