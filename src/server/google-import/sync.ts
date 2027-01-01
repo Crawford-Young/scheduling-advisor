@@ -1228,7 +1228,7 @@ async function needsRelist(
   now: Date,
 ): Promise<boolean> {
   if (!listed.some(isListedMaster)) return false
-  const items = await withoutMergedParts(userId, listed)
+  const items = await withoutMergedParts(userId, listed, now)
   const copies = await readCopies(userId, calendarId, items)
   const owned = await readUidOwners(userId, calendarId, items)
   const released = await readReleasedKept(userId, items, now)
@@ -2111,7 +2111,7 @@ async function run(
     page === null || fullList ? { uids: [], ids: [], cursor: null } : page
   const lookedUp = await at('list', () => lookUpAdoptable(userId, calendarId, adoptable))
   const foundItems = withAdopted(listedChanges.items, lookedUp.items)
-  const listedItems = await at('read', () => withoutMergedParts(userId, foundItems))
+  const listedItems = await at('read', () => withoutMergedParts(userId, foundItems, now))
   // Each meeting Google answered for is listed whole: an unlisted child of it is
   // no exception. A skipped lookup listed nothing, so it proves nothing (#744).
   const wholeUids = new Set(lookedUp.found)

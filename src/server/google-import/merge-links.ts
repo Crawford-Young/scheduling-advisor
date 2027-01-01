@@ -326,12 +326,14 @@ function laterPartId(item: GoogleEvent): string | null {
  * link names them. A later part goes by the one it was cut from, the linked part
  * that begins last before it; one with a link of its own goes by that link, and
  * one that begins after that part had ended before the merge is no part of what
- * was merged (Restore may have cleared its link). After Undo the first part's
- * link is the import's again, so the parts come in as well.
+ * was merged (Restore may have cleared its link). Once the merge stands no longer
+ * (`standingSources`) they come in, as they do after Undo, when the first part's
+ * link is the import's again.
  */
 export async function withoutMergedParts(
   userId: string,
   items: readonly GoogleEvent[],
+  now: Date,
 ): Promise<readonly GoogleEvent[]> {
   const later = items.map(laterPartId).filter((id) => id !== null)
   const bases = [...new Set(later.map((id) => partOf(id).base))]
@@ -339,7 +341,7 @@ export async function withoutMergedParts(
   const links = await db
     .select({
       id: googleEventLinks.googleEventId,
-      merged: sql<boolean>`${isMergedLink()}`,
+      merged: sql<boolean>`${isMergedLink()} and ${googleEventLinks.seriesId} in ${standingSources(userId, now)}`,
       endDay: sql<string | null>`to_char(${endBeforeMerge} at time zone 'UTC', 'YYYYMMDD')`,
     })
     .from(googleEventLinks)

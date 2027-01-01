@@ -277,6 +277,18 @@ describe('a series whose rule is not weekdays', () => {
     expect(await shape()).toEqual(before)
   })
 
+  it('ends such a merged series no sooner than the last session planned', async () => {
+    const clean = await monthly('Clean', { startMinutes: 20 * HOUR })
+    const bills = await monthly('Bills', { until: inDays(20).toISOString() })
+    const before = await shape()
+    const last = Math.max(...(await allEvents()).map((row) => +row.startAt!))
+    expect(last).toBeGreaterThan(+inDays(20))
+    const { seriesId, mergeId } = await merge(bills, clean)
+    expect((await rowOf(seriesId)).until).toEqual(new Date(last))
+    expect(await undo(mergeId)).toHaveProperty('data')
+    expect(await shape()).toEqual(before)
+  })
+
   it('is merged again as part of the merged series, and both merges undo', async () => {
     const [walk, bills] = [await weekly('Walk'), await monthly('Bills')]
     const swim = await weekly('Swim', { weekdays: [FRIDAY] })

@@ -565,7 +565,7 @@ export interface MergePlanContext {
   readonly at: Date
   /** The first number an extra time takes. */
   readonly firstSlot?: number
-  /** The latest upcoming session of any source. */
+  /** The latest upcoming session the merged series does not end before. */
   readonly lastPlanned?: Date | null
   /** The sources kept aside, as the merge recorded them: Undo plans by what the merge did. */
   readonly aside?: ReadonlySet<string>

@@ -439,6 +439,68 @@ describe('a series from Google that repeats every month', () => {
         .sort(),
     )
   })
+
+  describe('planned past the end of the series beside it', () => {
+    const END = 20
+    const lines = async () =>
+      (await standing()).rows
+        .filter((row) => row.title === 'Bills')
+        .map((row) => ({ ...row, updatedAt: null, sharingByHand: null }))
+    let ending: string
+    let planned: Awaited<ReturnType<typeof lines>>
+
+    beforeEach(async () => {
+      await sync([bills()])
+      ending = await ownSeries('Read', 19)
+      const until = at(END).toISOString()
+      expect(await updateSeriesFor(OWNER, { id: ending, until })).toHaveProperty('data')
+      planned = await lines()
+      expect(planned.some((row) => row.startAt! > at(END + 1))).toBe(true)
+    })
+
+    it('leaves the merged series its own end, and no session after it', async () => {
+      const own = await upcomingOf(ending)
+      const { seriesId } = await merge(ending, await titled('Bills'))
+      const merged = (await standing()).series.find((row) => row.id === seriesId)!
+      expect(merged.until).toEqual(at(END))
+      expect(idsOf(await upcomingOf(seriesId))).toEqual(idsOf(own))
+    })
+
+    it('stays through the weekly run and syncs, before that end and after, and comes back on Undo', async () => {
+      const source = await titled('Bills')
+      const { mergeId } = await merge(ending, source)
+      const aside = (await lines()).map(({ id, startAt }) => ({ id, startAt }))
+      expect(aside).toEqual(planned.map(({ id, startAt }) => ({ id, startAt })))
+      const stillThere = async () =>
+        expect((await lines()).map(({ id, startAt }) => ({ id, startAt }))).toEqual(aside)
+      for (const days of [0, END + 2]) {
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(Date.now() + days * MS_PER_DAY) })
+        await generateEvents(OWNER)
+        await sync([...LISTED, bills()])
+        await expireToken()
+        await sync([...LISTED, bills()])
+        await generateEvents(OWNER)
+        await stillThere()
+        vi.useRealTimers()
+      }
+      expect(await undo(mergeId)).toHaveProperty('data')
+      expect(await lines()).toEqual(planned)
+    })
+
+    it('comes back on Undo after that end too', async () => {
+      const { mergeId } = await merge(ending, await titled('Bills'))
+      const left = planned.filter((row) => row.startAt! > at(END + 2))
+      vi.useFakeTimers({ toFake: ['Date'], now: at(END + 2) })
+      await generateEvents(OWNER)
+      await sync([...LISTED, bills()])
+      expect(await undo(mergeId)).toHaveProperty('data')
+      await sync([...LISTED, bills()])
+      const starts = (await lines()).map((row) => +row.startAt!)
+      vi.useRealTimers()
+      expect(left.every((row) => starts.includes(+row.startAt!))).toBe(true)
+      expect(new Set(starts).size).toBe(starts.length)
+    })
+  })
 })
 
 describe('what the preview tells of a series from Google', () => {
@@ -680,11 +742,17 @@ describe('two parts of one series in Google, merged apart', () => {
     await merge(google, own)
     const apart = await merge(part, await ownSeries('Read', 21))
     await deleteSeriesFor(OWNER, { id: apart.seriesId, mode: 'deleteFuture' })
-    await sync([...split, tail(9, { summary: 'Climb' })])
-    expect((await walkDays()).filter((day) => day >= 5)).toEqual([])
-    await restore()
     await sync(split)
-    expect(await walkDays()).toEqual(days)
+    expect((await walkDays()).filter((day) => day >= 5)).toEqual([])
+    // What Google splits off it from here on is no part of what was deleted.
+    const again = [endedAt(5), cancelled, endedAt(9, tail(5)), tail(9, { summary: 'Climb' })]
+    await sync(again)
+    // A series first seen with a later start is planned a few days further.
+    const upTo = async () => (await walkDays()).filter((day) => day <= Math.max(...days))
+    expect((await upTo()).filter((day) => day >= 5)).toEqual(days.filter((day) => day >= 9))
+    await restore()
+    await sync(again)
+    expect(await upTo()).toEqual(days)
   })
 
   it('brings the later one back with the calendar, the merge of the first one gone', async () => {
@@ -757,6 +825,38 @@ describe('"this and following" in Google after the merge', () => {
     await expireToken()
     await sync(listed)
     expect(await standing()).toEqual(before)
+  })
+
+  it.each([
+    ['deleteFuture', 'delete'],
+    ['deleteFuture', 'keep'],
+    ['keep', 'keep'],
+    ['keep', 'delete'],
+  ] as const)(
+    'lets it in at once when the merged series was deleted (%s, added: %s)',
+    async (mode, added) => {
+      const { seriesId } = await merge(google, own)
+      expect(await deleteSeriesFor(OWNER, { id: seriesId, mode, added })).toHaveProperty('data')
+      await sync(split)
+      const hikes = async () =>
+        (await upcomingOf(await titled('Hike'))).map((row) => +row.startAt!).sort()
+      const days = await hikes()
+      expect(days[0]).toBe(+at(5, 3 * HOUR))
+      await expireToken()
+      await sync(split)
+      expect(await hikes()).toEqual(days)
+    },
+  )
+
+  it('lets it in when the merged series was merged on and that one deleted', async () => {
+    const { seriesId } = await merge(google, own)
+    const outer = await merge(seriesId, await ownSeries('Read', 21))
+    const before = await standing()
+    await sync(split)
+    expect(await standing()).toEqual(before)
+    await deleteSeriesFor(OWNER, { id: outer.seriesId, mode: 'deleteFuture' })
+    await sync(split)
+    expect((await standing()).series.map((row) => row.title)).toContain('Hike')
   })
 
   it('follows it after Undo as if no merge had been', async () => {

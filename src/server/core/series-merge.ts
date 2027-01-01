@@ -44,6 +44,7 @@ import {
   mergedTargetMatches,
   mergeMark,
   mergeNotices,
+  mergeParts,
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
@@ -62,7 +63,7 @@ import {
   type MadeSession,
 } from '@/lib/series-merge-late'
 import { BASE_SLOT } from '@/lib/schemas/series-variants'
-import { nextSlotNumber } from '@/lib/series-slots'
+import { nextSlotNumber, ruleWeekdays } from '@/lib/series-slots'
 import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planningReads, planSeriesGeneration } from '@/server/generation'
@@ -281,7 +282,7 @@ export async function previewSeriesMergeFor(
 }
 
 interface NumberedPlan extends SeriesMergePlan {
-  /** The latest upcoming session of the sources, which the merged series' end is not before. */
+  /** The latest upcoming session of the sources that lend it their rule: its end is not before it. */
   readonly lastPlanned: Date | null
 }
 
@@ -289,7 +290,9 @@ interface NumberedPlan extends SeriesMergePlan {
  * The plan of merging `userId`'s `sources`. When it needs extra times
  * (cybond-specs#58) they are numbered above every number the sources' events
  * have, so an event of a time since removed keeps its number on the merged
- * series and never passes for one of the new times.
+ * series and never passes for one of the new times. The sessions of a source
+ * kept aside are not the merged series' own, so they do not move its end, but
+ * where no source is on set weekdays.
  */
 async function numberedPlan(
   userId: string,
@@ -298,12 +301,15 @@ async function numberedPlan(
   at: Date,
 ): Promise<NumberedPlan> {
   const ids = sources.map((source) => source.id)
+  const { joined } = mergeParts(sources, at)
+  const weekly = joined.some((row) => ruleWeekdays(row).length > 0)
+  const lending = weekly ? joined.map((row) => row.id) : ids
   const [read] = await db
     .select({
       highest: max(events.seriesSlot),
       // Cast: a filtered max is a plain expression, which Drizzle does not map to a date.
       lastPlanned:
-        sql<Date | null>`max(${events.startAt}) filter (where ${movable(userId, ids, at)})`.mapWith(
+        sql<Date | null>`max(${events.startAt}) filter (where ${movable(userId, lending, at)})`.mapWith(
           events.startAt,
         ),
     })

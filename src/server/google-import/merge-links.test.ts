@@ -34,6 +34,7 @@ const USER = 'user-a'
 const WALK = 'aaaaaaaa-0000-4000-8000-000000000001'
 const SWIM = 'aaaaaaaa-0000-4000-8000-000000000002'
 const MERGE = 'aaaaaaaa-0000-4000-8000-000000000003'
+const NOW = new Date('2099-01-05T00:00:00Z')
 
 interface Statement {
   readonly sql: string
@@ -89,14 +90,14 @@ describe('withoutMergedParts', () => {
   it('reads nothing when no later part is listed', async () => {
     proxy.params = ['untouched']
     const items = [later('walk'), later('walk_20990105T060000Z', { recurringEventId: 'walk' })]
-    expect(await withoutMergedParts(USER, items)).toBe(items)
+    expect(await withoutMergedParts(USER, items, NOW)).toBe(items)
     expect(proxy.params).toEqual(['untouched'])
   })
 
   it('reads no part from an iCalUID', async () => {
     proxy.params = ['untouched']
     const items = [later('class', { iCalUID: 'walk_R20990105T060000@google.com' })]
-    expect(await withoutMergedParts(USER, items)).toBe(items)
+    expect(await withoutMergedParts(USER, items, NOW)).toBe(items)
     expect(proxy.params).toEqual(['untouched'])
   })
 
@@ -125,8 +126,10 @@ describe('withoutMergedParts', () => {
     ],
   ])('goes by the part before it: %s', async (_, rows, left) => {
     proxy.rows = rows
-    expect(await withoutMergedParts(USER, [first, next])).toEqual(left)
+    expect(await withoutMergedParts(USER, [first, next], NOW)).toEqual(left)
     expect(proxy.params).toContain(USER)
+    // Only a merge that stands then holds one.
+    expect(proxy.params).toContain(NOW.toISOString())
   })
 
   it.each([
@@ -138,7 +141,7 @@ describe('withoutMergedParts', () => {
   ])('reads when a later part begins from %s', async (_, id, [end], comesIn) => {
     proxy.rows = [['walk', true, end]]
     const items = [later(id), later(`${id}_x`, { recurringEventId: id })]
-    expect(await withoutMergedParts(USER, items)).toEqual(comesIn ? items : [])
+    expect(await withoutMergedParts(USER, items, NOW)).toEqual(comesIn ? items : [])
   })
 
   it.each([
@@ -150,15 +153,13 @@ describe('withoutMergedParts', () => {
   ])('lets one in whose beginning can not be read: %s', async (id) => {
     proxy.rows = [['walk', true, null]]
     const items = [later(id), later(`${id}_x`, { recurringEventId: id })]
-    expect(await withoutMergedParts(USER, items)).toEqual(items)
+    expect(await withoutMergedParts(USER, items, NOW)).toEqual(items)
   })
 })
 
 describe('standingSources', () => {
   it("reads the caller's own series only", () => {
-    const { params } = new PgDialect().sqlToQuery(
-      standingSources(USER, new Date('2099-01-05T00:00:00Z')),
-    )
+    const { params } = new PgDialect().sqlToQuery(standingSources(USER, NOW))
     expect(params).toEqual([USER, USER, USER, '2099-01-05T00:00:00.000Z'])
   })
 })
