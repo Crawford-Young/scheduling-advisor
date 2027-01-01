@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Migration 0072 on a real Postgres (cybond-specs#91): where a session and its
 // series came from. It runs the file's own statements over each kind of row
-// stored before it, and its fills twice, as migration 0073 will after the deploy.
+// stored before it, then those of migration 0073: the same fills once more, for
+// the rows written between the two.
 
 vi.mock('server-only', () => ({}))
 
@@ -17,12 +18,14 @@ import {
   users,
 } from '@/db/schema'
 import { resetDatabase } from '../e2e/support/database'
-import { migrationStatements, runStatements } from './support/migrations'
+import { migrationStatements, migrationText, runStatements } from './support/migrations'
 
 const STATEMENTS = migrationStatements('0072_import_origin')
 /** The two statements that add the columns; each one after them is a fill. */
 const COLUMN_STATEMENTS = 2
-const FILLS = STATEMENTS.slice(COLUMN_STATEMENTS)
+const FILLS = migrationStatements('0073_import_origin_refill')
+/** Where the text the two files share begins. */
+const SHARED_FROM = '-- A key is Google'
 
 const OWNER = '72000000-0000-4000-8000-000000000001'
 const OTHER = '72000000-0000-4000-8000-000000000002'
@@ -427,6 +430,20 @@ const sessionMarks = (rows: readonly Row[]): unknown =>
   Object.fromEntries(rows.map((row) => [row.title, [row.import_keys, row.import_day]]))
 const seriesMarks = (rows: readonly Row[]): unknown =>
   Object.fromEntries(rows.map((row) => [row.title, row.import_from]))
+
+describe('migration 0073', () => {
+  it('repeats the fills of 0072 word for word, and nothing else', () => {
+    const [first, second] = ['0072_import_origin', '0073_import_origin_refill'].map((tag) => {
+      const text = migrationText(tag)
+      return text.slice(text.indexOf(SHARED_FROM))
+    })
+    expect(second).toBe(first)
+    expect(FILLS).toHaveLength(STATEMENTS.length - COLUMN_STATEMENTS)
+    expect(migrationText('0073_import_origin_refill')).not.toMatch(
+      /\b(ALTER|CREATE|DROP|DELETE|TRUNCATE|INSERT)\b/,
+    )
+  })
+})
 
 describe('migration 0072', () => {
   it('marks each kind of stored row, changes nothing else, and writes nothing the second time', async () => {
