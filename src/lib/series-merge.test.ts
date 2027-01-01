@@ -6,6 +6,7 @@ import {
 } from '@/lib/schemas/series-variants'
 import {
   isFinished,
+  mergeNotices,
   mergeParts,
   mergeRoots,
   mergeRefusals,
@@ -203,6 +204,114 @@ describe('mergeParts', () => {
     const last = source({ id: PULL, weekdays: [FRIDAY], until: NOW })
     const first = source({ id: LEGS, weekdays: [WEDNESDAY], until: EARLIER })
     expect(parts(source({ until: EARLIER }), last, first)).toEqual([[PULL], [PUSH, LEGS]])
+  })
+})
+
+describe('mergeNotices: what the person is told before they confirm', () => {
+  const MARKED: MergeSourceRow['importFrom'] = []
+  const walk = source({ id: LEGS, title: 'Walk', importFrom: MARKED, weekdays: [FRIDAY] })
+  const bills = source({ id: PULL, title: 'Bills', freq: 'monthly', weekdays: null, dayOfMonth: 5 })
+  const notices = (sources: readonly MergeSourceRow[], ...google: string[]) =>
+    mergeNotices(sources, { at: NOW, google: new Set(google) })
+  const IN_CHARGE =
+    '“Walk” came from Google Calendar. Cybond is in charge of it from now on, so later changes in Google no longer reach it.'
+  const PRIVATE = 'Marking it private in Google no longer makes it private here.'
+  const CY = 'Cy won’t see the merged series unless it looks at your calendar.'
+
+  it('is nothing for two of the person’s own', () => {
+    expect(notices([push, pull])).toEqual([])
+  })
+
+  it('is three lines for one from Google', () => {
+    expect(notices([walk, push], LEGS)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('names two from Google in one line', () => {
+    const swim = source({ title: 'Swim', importFrom: MARKED })
+    expect(notices([walk, swim], LEGS, PUSH)).toEqual([
+      '“Swim” and “Walk” came from Google Calendar. Cybond is in charge of them from now on, so later changes in Google no longer reach them.',
+      'Marking them private in Google no longer makes them private here.',
+      CY,
+    ])
+  })
+
+  it('names one title once, for two parts of one series', () => {
+    const later = source({ title: 'Walk', importFrom: MARKED })
+    expect(notices([walk, later], LEGS, PUSH)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('tells of Cy alone for a merged series that holds one from Google', () => {
+    expect(notices([walk, push])).toEqual([CY])
+  })
+
+  it('adds a line for one that repeats on no set weekday', () => {
+    expect(notices([bills, push])).toEqual([
+      '“Bills” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    expect(notices([{ ...bills, freq: 'yearly', month: 3 }, push])).toEqual([
+      '“Bills” repeats every year, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    expect(notices([{ ...bills, importFrom: MARKED }, push], PULL).at(-1)).toBe(
+      '“Bills” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them, even if Google adds a later part.',
+    )
+  })
+
+  it('says why for one in another time zone, and one with too many times', () => {
+    const away = { ...pull, timeZone: 'Asia/Tokyo' }
+    expect(notices([push, away])).toEqual([
+      '“Gym - pull” is in another time zone. Its planned sessions come along, and no new ones are made after them.',
+    ])
+    const slots = Array.from({ length: MAX_SERIES_SLOTS }, (_, index) => ({
+      slot: index + 2,
+      startMinutes: index,
+      durationMin: 1,
+    }))
+    expect(notices([push, { ...pull, weekdays: [MONDAY], slots }])).toEqual([
+      '“Gym - pull” has more times a day than fit in. Its planned sessions come along, and no new ones are made after them.',
+    ])
+  })
+
+  it('says whose pattern runs when none is on set weekdays', () => {
+    const rent = { ...bills, id: LEGS, title: 'Rent', dayOfMonth: 9 }
+    expect(notices([bills, rent])).toEqual([
+      'The merged series repeats as “Bills” does.',
+      '“Rent” repeats every month, not on set weekdays. Its planned sessions come along, and no new ones are made after them.',
+    ])
+  })
+
+  it('says when the merged series goes on past the end of one', () => {
+    // 23:59 in Berlin, the evening before in UTC.
+    const until = new Date('2026-09-30T21:59:00.000Z')
+    const goesOn = 'The merged series goes on after that.'
+    expect(notices([push, { ...pull, until }])).toEqual([
+      `“Gym - pull” ends on Sep 30, 2026. ${goesOn}`,
+    ])
+    expect(notices([push, { ...walk, until }], LEGS)).toEqual([
+      IN_CHARGE,
+      PRIVATE,
+      CY,
+      `“Walk” ends on Sep 30, 2026 in Google. ${goesOn}`,
+    ])
+    expect(
+      notices([
+        { ...push, until },
+        { ...pull, until },
+      ]),
+    ).toEqual([])
+  })
+
+  it('has no line of its own for one that has made every session up to its end', () => {
+    const until = new Date('2026-04-01T00:00:00.000Z')
+    expect(notices([push, { ...walk, until }], LEGS)).toEqual([IN_CHARGE, PRIVATE, CY])
+  })
+
+  it('has nothing to say when all have ended', () => {
+    expect(
+      notices([
+        { ...push, until: EARLIER },
+        { ...pull, until: EARLIER },
+      ]),
+    ).toEqual([])
   })
 })
 

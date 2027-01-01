@@ -43,6 +43,7 @@ import {
   mergedSlotFor,
   mergedTargetMatches,
   mergeMark,
+  mergeNotices,
   mergeRefusals,
   planMergeUndo,
   planSeriesMerge,
@@ -65,6 +66,7 @@ import { nextSlotNumber } from '@/lib/series-slots'
 import { heldBeside, type SharedByStart, type SharedParts } from '@/lib/sharing-strictness'
 import { hasCheckIn, noCheckIn } from '@/server/check-in-kept'
 import { planningReads, planSeriesGeneration } from '@/server/generation'
+import { googleLinkedSeries } from '@/server/google-import/links'
 import {
   backOnImport,
   keepLinks,
@@ -145,6 +147,8 @@ export interface SeriesMergePreview {
   readonly moving: number
   /** How many of those are fixed: the person confirms their move in the preview. */
   readonly fixedMoving: number
+  /** What to know before confirming (`mergeNotices`); none of it refuses the merge. */
+  readonly notices: readonly string[]
   /** Why the merge is refused; empty when it is not. */
   readonly refusals: readonly string[]
 }
@@ -236,8 +240,8 @@ function movable(userId: string, sourceIds: readonly string[], now: Date): SQL {
 
 /**
  * What merging `userId`'s series `seriesIds` would do, and what refuses it:
- * the suggested name, the merged week, and how many upcoming events (and how
- * many fixed ones) move. Writes nothing.
+ * the suggested name, the merged week, how many upcoming events (and how many
+ * fixed ones) move, and what to know first. Writes nothing.
  */
 export async function previewSeriesMergeFor(
   userId: string,
@@ -250,13 +254,16 @@ export async function previewSeriesMergeFor(
 
   const now = new Date()
   const sourceIds = sources.map((row) => row.id)
-  const [counted] = await db
-    .select({
-      moving: count(),
-      fixedMoving: sql<number>`count(*) filter (where ${events.fixed})`.mapWith(Number),
-    })
-    .from(events)
-    .where(movable(userId, sourceIds, now))
+  const [[counted], google] = await Promise.all([
+    db
+      .select({
+        moving: count(),
+        fixedMoving: sql<number>`count(*) filter (where ${events.fixed})`.mapWith(Number),
+      })
+      .from(events)
+      .where(movable(userId, sourceIds, now)),
+    googleLinkedSeries(userId, sourceIds),
+  ])
   const name = suggestedMergeName(sources.map((row) => row.title))
   const { days, sharing, baseId } = planSeriesMerge(sources, name, { at: now })
   return {
@@ -267,6 +274,7 @@ export async function previewSeriesMergeFor(
       sharing,
       moving: counted!.moving,
       fixedMoving: counted!.fixedMoving,
+      notices: mergeNotices(sources, { at: now, google }),
       refusals: mergeRefusals(sources, now),
     },
   }

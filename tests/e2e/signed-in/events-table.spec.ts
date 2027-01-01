@@ -1277,7 +1277,8 @@ for (const viewport of [PHONE, DESKTOP]) {
 // weekday becoming that day of the merged series, after a preview that names
 // it and counts what moves. The merged series offers Undo in its toast and on
 // its row until it is changed. Sources that share a weekday become two times of
-// that day (cybond-specs#58), refused only when they start together.
+// that day (cybond-specs#58), refused only when they start together. What to know
+// first of a series from Google Calendar is told and blocks nothing (cybond-specs#90).
 const MERGED_NAME = 'Swim'
 
 /** Opens the merge dialog, retried until hydration makes its button live. */
@@ -1496,11 +1497,40 @@ test('refuses to merge series that start together on a day, and says why', async
   ])
 })
 
+test('tells what merging does to a series from Google Calendar, merges it, and undoes', async ({
+  page,
+  eventsUser,
+}) => {
+  await seedMergePair(eventsUser.id, { fromGoogle: true })
+  await openEvents(page)
+  const dialog = await openMerge(page)
+  await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+  await expect(dialog.getByRole('list', { name: 'Good to know' }).getByRole('listitem')).toHaveText(
+    [
+      `“${MERGE_PAIR_TITLES.laps}” came from Google Calendar. Cybond is in charge of it from now on, so later changes in Google no longer reach it.`,
+      'Marking it private in Google no longer makes it private here.',
+      'Cy won’t see the merged series unless it looks at your calendar.',
+    ],
+  )
+  const merge = dialog.getByRole('button', { name: 'Merge', exact: true })
+  await expect(merge).toBeEnabled()
+  await merge.press('Enter')
+  await expect(dialog).toBeHidden()
+  await expect(titlesOf(page, 'Recurring')).toHaveText([...RECURRING_TITLES, MERGED_NAME])
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(page.getByText('Merge undone')).toBeVisible()
+  await expect(titlesOf(page, 'Recurring')).toHaveText([
+    ...RECURRING_TITLES,
+    MERGE_PAIR_TITLES.laps,
+    MERGE_PAIR_TITLES.drills,
+  ])
+})
+
 test.describe('the merge dialog on a 375px phone', () => {
   test.use({ viewport: PHONE })
 
   test('keeps the button and every control at 44px, in view', async ({ page, eventsUser }) => {
-    await seedMergePair(eventsUser.id)
+    await seedMergePair(eventsUser.id, { fromGoogle: true })
     await openEvents(page)
     await expectTapTargetInView(page, page.getByRole('button', { name: 'Merge series' }))
     const dialog = await openMerge(page)
@@ -1508,6 +1538,7 @@ test.describe('the merge dialog on a 375px phone', () => {
       await expectTapTargetInView(page, dialog.locator('label', { hasText: title }))
     }
     await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
+    expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     for (const name of ['Back', 'Merge']) {
       await expectTapTargetInView(page, dialog.getByRole('button', { name, exact: true }))
     }
@@ -1551,13 +1582,14 @@ for (const theme of THEMES) {
     page,
     eventsUser,
   }) => {
-    await seedMergePair(eventsUser.id, { sameStart: true })
+    await seedMergePair(eventsUser.id, { sameStart: true, fromGoogle: true })
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
     await openEvents(page)
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     const dialog = await openMerge(page)
     await previewMerge(dialog, [MERGE_PAIR_TITLES.laps, MERGE_PAIR_TITLES.drills])
     await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(dialog.getByRole('list', { name: 'Good to know' })).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })

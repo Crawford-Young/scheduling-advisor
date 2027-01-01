@@ -85,6 +85,7 @@ const PREVIEW: SeriesMergePreview = {
   ],
   moving: 3,
   fixedMoving: 1,
+  notices: [],
   refusals: [],
   sharing: {
     visibility: 'private',
@@ -273,6 +274,32 @@ describe('MergeSeriesButton', () => {
       screen.getByText('Sharing of upcoming sessions: Private, as in each series.'),
     ).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('tells what to know first as a list, right under the name, and blocks nothing for it', async () => {
+    const notices = ['“Walk” came from Google Calendar.', '“Bills” repeats every month.']
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, notices } })
+    const user = renderButton()
+    const name = await preview(user)
+    const list = screen.getByRole('list', { name: 'Good to know' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(notices)
+    const week = screen.getByRole('list', { name: 'The merged week' })
+    expect(name.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(list.compareDocumentPosition(week)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeEnabled()
+    await expectNoViolationsInBothThemes(dialog)
+  })
+
+  it('shows no heading over an empty list, nor a week for a pattern that has none', async () => {
+    vi.mocked(previewSeriesMerge).mockResolvedValue({ data: { ...PREVIEW, days: [] } })
+    const user = renderButton()
+    await preview(user)
+    expect(screen.queryByText('Good to know')).toBeNull()
+    expect(screen.queryByText('The merged week')).toBeNull()
   })
 
   it('shows under a day the description it keeps, clamped, and nothing for a day with none', async () => {

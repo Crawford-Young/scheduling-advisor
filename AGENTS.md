@@ -55,3 +55,11 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching the MCP OAuth authorization server (`src/server/oauth`: tokens and their hashes, codes and PKCE, the token, revoke and register endpoints, CIMD fetches and `resolveClient`, DCR, Cybond's own clients (the browser extension and the phone app), the OAuth limiters, discovery under `src/app/.well-known`, `src/app/api/oauth`, log redaction in `src/lib/log-redact.ts`), Settings → Connected apps (`connected-apps-section.tsx`, the `revokeConnection` action in `src/server/actions/oauth-connections.ts`) or the proxy matcher's OAuth exemptions: read `docs/agents/mcp-oauth.md`.
 - Before touching site blocking: the `site_block_rules` table, `src/lib/site-blocking.ts`, `src/server/site-blocking`, `GET /api/site-blocking`, Settings → Site blocking, the browser extension (`extension/`, `just extension`), its OAuth client and `blocker:read` scope (`src/server/oauth/extension-client.ts`), or the extension's section on the privacy page: read `docs/agents/site-blocking.md`.
 - Before touching the Cy eval harness (`evals/cy/` and `just cy-eval`: case format, request builder, model client, command line, spend ledger, cap, lock and block, circuit breaker, runner, grading, rubric), the owner-run chat export (`just cy-eval-export`, `chat-export.ts`: what it reads, the scrub rules, the manual pass) or the pure chat request modules it reuses (`tool-definitions.ts`, `request-parts.ts`, `context-format.ts`, `modes/advisor-core.ts`): read `docs/agents/cy-eval.md`.
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

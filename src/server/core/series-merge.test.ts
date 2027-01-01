@@ -207,7 +207,8 @@ describe('previewSeriesMergeFor', () => {
     expect(result).toMatchObject({
       data: { name: 'Gym', baseTitle: 'Gym - push', moving: 4, fixedMoving: 1, refusals: [] },
     })
-    const [read, counted] = proxy.calls
+    const [read] = proxy.calls
+    const counted = proxy.calls.find(({ sql }) => sql.startsWith('select count(*)'))
     expect(shape(read!.sql)).toContain(
       'where ("event_series"."user_id" = ? and "event_series"."id" in (?, ?))',
     )

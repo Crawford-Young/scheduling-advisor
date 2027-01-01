@@ -441,6 +441,27 @@ describe('a series from Google that repeats every month', () => {
   })
 })
 
+describe('what the preview tells of a series from Google', () => {
+  const told = async (...seriesIds: string[]) => {
+    const result = await previewSeriesMergeFor(OWNER, { seriesIds })
+    if (!('data' in result)) throw new Error(JSON.stringify(result))
+    return result.data.notices
+  }
+
+  it('names it while a link does, and is about Cy alone once it is merged', async () => {
+    const lines = await told(google, own)
+    expect(lines).toHaveLength(3)
+    expect(lines[0]).toMatch(/^“Walk” came from Google Calendar\. /)
+    const other = await ownSeries('Read', 21)
+    expect(await told(own, other)).toEqual([])
+
+    const { seriesId, mergeId } = await merge(google, own)
+    expect(await told(seriesId, other)).toEqual([lines[2]])
+    expect(await undo(mergeId)).toHaveProperty('data')
+    expect(await told(google, own)).toEqual(lines)
+  })
+})
+
 describe('merging a series from Google Calendar', () => {
   it('moves its sessions over, lets go of their links and leaves the skipped day empty', async () => {
     const before = [...(await upcomingOf(google)), ...(await upcomingOf(own))]

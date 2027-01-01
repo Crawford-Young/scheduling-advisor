@@ -428,6 +428,70 @@ export function mergeRefusals(sources: readonly MergeSourceRow[], at: Date): str
 
 const AND = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 
+/** "Sep 30, 2026": the day `date` is in `timeZone`. */
+function dayIn(timeZone: string, date: Date): string {
+  const parts = { month: 'short', day: 'numeric', year: 'numeric' } as const
+  return new Intl.DateTimeFormat('en-US', { ...parts, timeZone }).format(date)
+}
+
+/** Why `row` runs on no day of a merged series whose first source is `base`. */
+function asideReason(row: MergeSourceRow, base: MergeSourceRow): string {
+  if (ruleWeekdays(row).length === 0) {
+    return `repeats every ${row.freq === 'yearly' ? 'year' : 'month'}, not on set weekdays`
+  }
+  if (zoneOf(row) !== zoneOf(base)) return 'is in another time zone'
+  return 'has more times a day than fit in'
+}
+
+interface MergeNoticeContext extends Pick<MergePlanContext, 'at'> {
+  /** The sources a Google Calendar link names. */
+  readonly google: ReadonlySet<string>
+}
+
+/**
+ * What the person is told before they confirm (cybond-specs#90), a sentence or
+ * two to a line: what holds for the whole merge first, then a line for each
+ * source that differs. None holds the merge back. One that has ended, or has
+ * made every session up to its end, gets no line: nothing of it changes.
+ */
+export function mergeNotices(
+  sources: readonly MergeSourceRow[],
+  { at, google }: MergeNoticeContext,
+): string[] {
+  const { joined, aside } = mergeParts(sources, at)
+  const base = joined[0]!
+  const until = mergedEnd(joined, null)
+  const named = inWeekOrder(sources).filter((row) => google.has(row.id))
+  const titles = [...new Set(named.map((row) => `“${row.title}”`))]
+  const them = titles.length > 1 ? 'them' : 'it'
+  return [
+    ...(titles.length > 0
+      ? [
+          `${AND.format(titles)} came from Google Calendar. Cybond is in charge of ${them} from now on, so later changes in Google no longer reach ${them}.`,
+          `Marking ${them} private in Google no longer makes ${them} private here.`,
+        ]
+      : []),
+    ...(sources.some((row) => row.importFrom !== null)
+      ? ['Cy won’t see the merged series unless it looks at your calendar.']
+      : []),
+    ...(ruleWeekdays(base).length === 0
+      ? [`The merged series repeats as “${base.title}” does.`]
+      : []),
+    ...aside
+      .filter((row) => !isFinished(row, at))
+      .map(
+        (row) =>
+          `“${row.title}” ${asideReason(row, base)}. Its planned sessions come along, and no new ones are made after them${google.has(row.id) ? ', even if Google adds a later part' : ''}.`,
+      ),
+    ...joined
+      .filter((row) => row.until !== null && (until === null || row.until < until))
+      .map(
+        (row) =>
+          `“${row.title}” ends on ${dayIn(zoneOf(row), row.until!)}${google.has(row.id) ? ' in Google' : ''}. The merged series goes on after that.`,
+      ),
+  ]
+}
+
 /** "on Monday and Friday", or "every day". */
 function onDays(days: readonly number[]): string {
   if (days.length === DAYS_PER_WEEK) return 'every day'

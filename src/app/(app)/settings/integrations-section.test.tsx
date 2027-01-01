@@ -235,7 +235,7 @@ describe('IntegrationsSection', () => {
       await openDisconnect()
       const remove = within(dialog()).getByRole('radio', { name: 'Remove upcoming ones' })
       expect(remove).toHaveAccessibleDescription(
-        'Events you marked fixed, or that already happened, stay.',
+        'Events you marked fixed, or that already happened, stay. Series you merged in Cybond stay too.',
       )
       await userEvent.click(remove)
       await userEvent.click(within(dialog()).getByRole('button', { name: 'Disconnect' }))
