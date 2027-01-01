@@ -399,7 +399,7 @@ describe('PrivacyPage', () => {
   it('says what a merged series keeps, and that removing imported events leaves it', () => {
     render(<PrivacyPage />)
     expect(bullet('Retention and deletion.')).toContain(
-      'If you merge an imported repeating series into another in Cybond, the merged series and its events count as your own: they stay when you remove the imported events, and Cybond keeps which Google events they came from, also after Restore, so as not to import them a second time.',
+      'If you merge an imported repeating series into another in Cybond, the merged series and its events stay when you remove the imported events. Cybond still leaves them out of what it sends to Cy with each message. It also keeps which Google events they came from, even after Restore, so as not to import them a second time.',
     )
   })
 
