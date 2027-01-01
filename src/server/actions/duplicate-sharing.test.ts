@@ -25,6 +25,8 @@ vi.mock('@/lib/redis', () => ({
 }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// A delete's own statement for the import: src/server/google-import/merge-links.test.ts.
+vi.mock('@/server/google-import/merge-links', () => ({ listAgain: vi.fn() }))
 vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { insert: mockInsert, select: mockSelect, batch: mockBatch } }))

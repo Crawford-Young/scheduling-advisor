@@ -43,6 +43,8 @@ vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 vi.mock('@/server/google-import/links', () => ({ isImportedSeries: vi.fn(async () => false) }))
+// A delete's own statement for the import: src/server/google-import/merge-links.test.ts.
+vi.mock('@/server/google-import/merge-links', () => ({ listAgain: vi.fn() }))
 // Runs the save it is given; what it records beside it is sharing-choices.test.ts's.
 vi.mock('@/server/core/sharing-choices', () => ({
   saveSessionsFor: (userId: string, save: { set: unknown; where: unknown }) => {
