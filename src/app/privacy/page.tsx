@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 31, 2026'
+const EFFECTIVE_DATE = 'January 1, 2027'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -185,17 +185,17 @@ export default function PrivacyPage(): React.JSX.Element {
               leaves them out in the same way. This can happen when you delete an imported repeating
               series or end it early, when you disconnect and remove imported events (a repeating
               series keeps its own record), or when a repeating event in Google ends, stops
-              repeating, or is changed to a different kind of repeat. Some whose link was gone
-              before December 31, 2026 count as ones you added yourself, and so does any copy or
-              template you make from an imported event, so they can be sent like the rest. When Cy
-              looks up your schedule, the events it reads also include their end time, location and
-              description. If you connect an app to your Cybond account yourself, it can read,
-              change, and delete your events, imported ones included, within the permissions you
-              give it; you can see and remove those apps under Connected apps in Settings. Google
-              user data is not sold or used for advertising. Apart from Anthropic, apps you connect
-              yourself, and the providers that host Cybond&apos;s servers and database, your Google
-              Calendar data is not sent to anyone else, except to comply with the law or as part of
-              a merger or acquisition with notice to you.
+              repeating, or is changed to a different kind of repeat. A few imported before January
+              1, 2027, whose link to Google was already gone, count as ones you added yourself. So
+              does any copy or template you make from an imported event. Those can be sent like the
+              rest. When Cy looks up your schedule, the events it reads also include their end time,
+              location and description. If you connect an app to your Cybond account yourself, it
+              can read, change, and delete your events, imported ones included, within the
+              permissions you give it; you can see and remove those apps under Connected apps in
+              Settings. Google user data is not sold or used for advertising. Apart from Anthropic,
+              apps you connect yourself, and the providers that host Cybond&apos;s servers and
+              database, your Google Calendar data is not sent to anyone else, except to comply with
+              the law or as part of a merger or acquisition with notice to you.
             </li>
             <li>
               <strong className="text-foreground">Gear.</strong> If you mark an activity imported

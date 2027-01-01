@@ -336,7 +336,7 @@ describe('PrivacyPage', () => {
       /Cybond still treats them as imported and leaves them out in the same way/i,
     )
     expect(shared).toMatch(
-      /Some whose link was gone before December 31, 2026 count as ones you added yourself, and so does any copy or template you make from an imported event, so they can be sent like the rest/i,
+      /A few imported before January 1, 2027, whose link to Google was already gone, count as ones you added yourself\. So does any copy or template you make from an imported event\. Those can be sent like the rest\./,
     )
     expect(shared).toMatch(/delete an imported repeating series or end it early/i)
     expect(shared).toMatch(
@@ -504,9 +504,9 @@ describe('PrivacyPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('is effective December 31, 2026', () => {
+  it('is effective January 1, 2027', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 31, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective January 1, 2027/)).toBeInTheDocument()
   })
 
   // Settings first, email second, everywhere the page says how to delete.
