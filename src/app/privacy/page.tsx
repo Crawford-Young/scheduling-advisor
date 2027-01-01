@@ -226,10 +226,11 @@ export default function PrivacyPage(): React.JSX.Element {
               moved or skipped and, for a session whose sharing you changed, the level you chose,
               which details you hid, the date it was for, and any nearby dates the choice covers, so
               a later sync updates the copy instead of adding a second one. Cybond keeps which
-              Google event, and for many repeating ones which day of it, an imported event came
-              from, for as long as the event exists. It also keeps which days of an imported
-              repeating series you deleted, so that they stay deleted. Pressing Restore, deleting
-              the series, or changing its days, times or time zone can clear that.
+              Google event, and for many repeating ones which day of it, an imported event or
+              repeating series came from, for as long as that event or series exists. It also keeps
+              which days of an imported repeating series you deleted, so that they stay deleted.
+              Pressing Restore, deleting the series, or some later changes to its times or time zone
+              can clear that.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
@@ -242,20 +243,21 @@ export default function PrivacyPage(): React.JSX.Element {
               your account is deleted. If you have imported events, Cybond asks whether to keep them
               or remove the upcoming ones: removing deletes the upcoming imported events, and events
               you marked fixed or completed, and any that already happened, stay; an imported
-              repeating series keeps its own record (title, description, location, and repeat
-              pattern), ended at that moment. Unticking a calendar stops its import and keeps its
-              events. Imported events you keep are your own Cybond events and stay until you delete
-              them or your account is deleted. The calendar list and the identifiers of events you
-              kept, or deleted yourself, stay with your account after you disconnect, so if you
-              reconnect, an event you deleted is not imported again and an event you kept is not
-              imported twice. If a repeating series stays after you disconnect, so do the sharing
-              choices kept for its sessions. The identifiers of the events removed at disconnect are
-              generally deleted with them, so those events can be imported again if you pick their
-              calendar again. Restore in Settings clears the identifiers of events you deleted, so
-              that they can be imported again from a calendar you still pick. An ended series can
-              keep its list of deleted days until you delete the series. All of it is deleted with
-              your account. You can delete your account in Settings, under Delete account; what is
-              kept after that is listed under Data deletion. Or email <ContactLink />.
+              repeating series keeps its own record (title, description, location, repeat pattern,
+              and which Google event it came from), ended at that moment. Unticking a calendar stops
+              its import and keeps its events. Imported events you keep are your own Cybond events
+              and stay until you delete them or your account is deleted. The calendar list and the
+              identifiers of events you kept, or deleted yourself, stay with your account after you
+              disconnect, so if you reconnect, an event you deleted is not imported again and an
+              event you kept is not imported twice. If a repeating series stays after you
+              disconnect, so do the sharing choices kept for its sessions. The identifiers of the
+              events removed at disconnect are generally deleted with them, so those events can be
+              imported again if you pick their calendar again. Restore in Settings clears the
+              identifiers of events you deleted, so that they can be imported again from a calendar
+              you still pick. An ended series can keep its list of deleted days until you delete the
+              series. All of it is deleted with your account. You can delete your account in
+              Settings, under Delete account; what is kept after that is listed under Data deletion.
+              Or email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

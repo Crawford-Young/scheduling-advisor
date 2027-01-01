@@ -351,7 +351,7 @@ describe('PrivacyPage', () => {
   it('says that it keeps where an imported event came from, and the days you deleted', () => {
     render(<PrivacyPage />)
     expect(bullet('Storage and protection.')).toMatch(
-      /Cybond keeps which Google event, and for many repeating ones which day of it, an imported event came from, for as long as the event exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or changing its days, times or time zone can clear that\./,
+      /Cybond keeps which Google event, and for many repeating ones which day of it, an imported event or repeating series came from, for as long as that event or series exists\. It also keeps which days of an imported repeating series you deleted, so that they stay deleted\. Pressing Restore, deleting the series, or some later changes to its times or time zone can clear that\./,
     )
   })
 
@@ -417,7 +417,7 @@ describe('PrivacyPage', () => {
     expect(stored).toMatch(/also for events it did not import/i)
     const retained = bullet('Retention and deletion.')
     expect(retained).toMatch(
-      /an imported repeating series keeps its own record \(title, description, location, and repeat pattern\), ended at that moment/i,
+      /an imported repeating series keeps its own record \(title, description, location, repeat pattern, and which Google event it came from\), ended at that moment/i,
     )
     expect(retained).toMatch(/generally deleted with them/i)
     expect(retained).toMatch(
