@@ -1499,7 +1499,7 @@ describe('the days of an imported series', () => {
       const series = deleted()
       mockSelectWhere.mockResolvedValueOnce([series])
 
-      await restoreDeletedDays('user-123', ids('series-1'), ids('series-1'), NOW)
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
 
       expect(written()).toHaveLength(1)
       expect(written()[0]!.series).toBe(series)
@@ -1507,9 +1507,9 @@ describe('the days of an imported series', () => {
       expect(written()[0]!.plan.generatedThrough).toBe(MARK)
     })
 
-    it('makes none for a series that no longer stands, and empties its list', async () => {
-      mockSelectWhere.mockResolvedValueOnce([deleted()])
-      await restoreDeletedDays('user-123', ids('series-1'), ids(), NOW)
+    it('makes none past the end of a series that ended before the day, and empties its list', async () => {
+      mockSelectWhere.mockResolvedValueOnce([deleted({ until: FIRST })])
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
       expect(written().map(({ plan }) => plan.rows)).toEqual([[]])
     })
 
@@ -1518,7 +1518,7 @@ describe('the days of an imported series', () => {
         deleted({ id: 'other' }),
         imported({ id: 'series-1' }),
       ])
-      await restoreDeletedDays('user-123', ids('series-1'), ids('series-1'), NOW)
+      await restoreDeletedDays('user-123', ids('series-1'), NOW)
       expect(mockWriteRestored).not.toHaveBeenCalled()
     })
 
@@ -1530,7 +1530,7 @@ describe('the days of an imported series', () => {
       mockWriteRestored.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
       const both = ids('series-1', 'series-2')
 
-      await restoreDeletedDays('user-123', both, both, NOW)
+      await restoreDeletedDays('user-123', both, NOW)
 
       expect(written().map(({ series }) => series.id)).toEqual(['series-1', 'series-2', 'series-2'])
       mockSelectWhere.mockReset().mockResolvedValue([])
@@ -1542,9 +1542,9 @@ describe('the days of an imported series', () => {
       )
       mockWriteRestored.mockResolvedValue(false)
 
-      await expect(
-        restoreDeletedDays('user-123', ids('series-1'), ids('series-1'), NOW),
-      ).rejects.toThrow('kept changing')
+      await expect(restoreDeletedDays('user-123', ids('series-1'), NOW)).rejects.toThrow(
+        'kept changing',
+      )
       expect(mockWriteRestored).toHaveBeenCalledTimes(3)
       mockSelectWhere.mockReset().mockResolvedValue([])
     })

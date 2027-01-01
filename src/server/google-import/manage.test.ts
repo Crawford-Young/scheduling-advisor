@@ -233,12 +233,8 @@ describe('disconnectImport', () => {
 })
 
 describe('restoreImport', () => {
-  it('first brings back the deleted days of its series, made anew only where the link lives', async () => {
-    proxy.rows.push([
-      ['series-a', 'active'],
-      ['series-b', 'detached'],
-      ['series-b', 'suppressed'],
-    ])
+  it('first brings back the deleted days of its series, whatever their links say', async () => {
+    proxy.rows.push([['series-a'], ['series-b'], ['series-b']])
     let before = -1
     restoreDeletedDays.mockImplementationOnce(() => (before = proxy.calls.length))
     await restoreImport(USER, CAL, NOW)
@@ -248,7 +244,6 @@ describe('restoreImport', () => {
     expect(restoreDeletedDays).toHaveBeenCalledExactlyOnceWith(
       USER,
       new Set(['series-a', 'series-b']),
-      new Set(['series-a']),
       NOW,
     )
   })

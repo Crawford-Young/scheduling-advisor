@@ -21,6 +21,7 @@ import { eventSeries, events, googleEventLinks } from '@/db/schema'
 import { googleDay, importSkip } from '@/lib/import-origin'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { updateSeriesFor } from '@/server/core/series'
+import { mergeSeriesFor } from '@/server/core/series-merge'
 import { generateEvents } from '@/server/generation'
 import { restoreImport, setImportCalendarSelected } from '@/server/google-import/manage'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
@@ -33,6 +34,7 @@ import {
   dayOf,
   ical,
   item,
+  linkedSeries,
   NINE,
   sessionAt,
   sessions,
@@ -151,25 +153,133 @@ describe('Restore', () => {
   })
 
   // Unpicking a calendar lets go of its series for good: picked again, the series
-  // stands without its link, and Restore makes no session on such a one. Its list
-  // is emptied all the same, so the day is filled the next time the rule is written.
-  it('only empties the list of a series whose calendar was unpicked and picked again', async () => {
+  // stands without its link, and Restore brings its days back all the same.
+  describe('on a series whose calendar was unpicked', () => {
+    const pick = (selected: boolean) =>
+      setImportCalendarSelected(OWNER, CALENDAR, selected, new Date())
+    const pickAgain = async () => {
+      await pick(false)
+      await pick(true)
+    }
+
+    it('brings the day back once, whatever runs after', async () => {
+      const google = weekly('gym01', week(0))
+      await sync(google)
+      await remove(week(1))
+      await pickAgain()
+      await settle(google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS).toSpliced(1, 1))
+
+      await restore()
+      expect(await skips(OWNER)).toEqual([null])
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+      await settle(google)
+      await restore()
+      await settle(google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+    })
+
+    it('brings it back once when it runs twice at the same time', async () => {
+      const google = weekly('gym01', week(0))
+      await sync(google)
+      await remove(week(1))
+      await pickAgain()
+      await Promise.all([restore(), restore(), restore()])
+      await settle(google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+    })
+
+    it('brings it back while the calendar is not picked, and once it is again', async () => {
+      const google = weekly('gym01', week(0))
+      await sync(google)
+      await remove(week(1))
+      await pick(false)
+      await restore()
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+      await pick(true)
+      await settle(google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+    })
+
+    it('brings it back at the time the person gave the series since', async () => {
+      const google = weekly('gym01', week(0))
+      await sync(google)
+      await remove(week(1))
+      await pickAgain()
+      const { seriesId } = await sessionAt(OWNER, week(0))
+      await updateSeriesFor(OWNER, { id: seriesId!, startMinutes: TEN })
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS, TEN).toSpliced(1, 1))
+      await restore()
+      await settle(google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS, TEN))
+    })
+
+    // The series no longer follows Google: the day stands where its own rule has it.
+    it('brings back a day Google had moved, where the series has it', async () => {
+      const google = [weekly('gym01', week(0)), child('gym01', week(1), at(9))]
+      await sync(...google)
+      await remove(at(9))
+      await pickAgain()
+      await restore()
+      await settle(...google)
+      expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
+    })
+
+    it('keeps a session the person had hidden hidden', async () => {
+      const google = weekly('gym01', week(0))
+      await sync(google)
+      const { id, seriesId } = await sessionAt(OWNER, week(1))
+      await db.update(eventSeries).set({ visibility: 'public' })
+      await db.update(events).set({ visibility: 'public' })
+      await updateEventFor(OWNER, { id, visibility: 'private' })
+      await remove(week(1))
+      await pickAgain()
+      await restore()
+      const shared = await db
+        .select({ startAt: events.startAt, visibility: events.visibility })
+        .from(events)
+        .where(eq(events.seriesId, seriesId!))
+      const at1 = shared.filter(({ startAt }) => startAt!.getTime() === week(1).getTime())
+      expect(at1.map(({ visibility }) => visibility)).toEqual(['private'])
+    })
+
+    // So no series Restore reads is one merged into another, which ended there.
+    it('never meets a merged one: a link, live or not, keeps a series out of a merge', async () => {
+      await sync(weekly('gym01', week(0)), weekly('swim01', at(1)))
+      await remove(week(1))
+      await pickAgain()
+      const ids = [await linkedSeries(OWNER, 'gym01'), await linkedSeries(OWNER, 'swim01')]
+      const merged = await mergeSeriesFor(OWNER, { seriesIds: ids, title: 'Both' })
+      expect(merged).toEqual({ error: expect.stringContaining('comes from Google Calendar.') })
+    })
+  })
+
+  it('makes nothing on a series Google has deleted since', async () => {
     const google = weekly('gym01', week(0))
     await sync(google)
     await remove(week(1))
-    for (const selected of [false, true]) {
-      await setImportCalendarSelected(OWNER, CALENDAR, selected, new Date())
-    }
-    await settle(google)
-    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS).toSpliced(1, 1))
-
+    const gone = { ...google, etag: '"gone"', status: 'cancelled' }
+    await sync(gone)
+    expect(await starts(OWNER)).toEqual([])
     await restore()
-    expect(await skips(OWNER)).toEqual([null])
-    await settle(google)
+    await settle(gone)
+    expect(await starts(OWNER)).toEqual([])
+  })
+
+  it('brings a day back once after Google gave the series a rule Cybond does not keep', async () => {
+    await sync(weekly('gym01', week(0)))
+    await remove(week(1))
+    const other = weekly('gym01', week(0), ';INTERVAL=1;BYDAY=MO;BYHOUR=9,11')
+    const days = Array.from({ length: WEEKS }, (_, n) => child('gym01', week(n), week(n)))
+    const run = () => syncWith(read, OWNER, [other], days)
+    await run()
     expect(await starts(OWNER)).toEqual(weeks(0, WEEKS).toSpliced(1, 1))
-    const { seriesId } = await sessionAt(OWNER, week(0))
-    await updateSeriesFor(OWNER, { id: seriesId!, startMinutes: TEN })
-    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS, TEN))
+    await restore()
+    for (let n = 0; n < 2; n++) {
+      await run()
+      await generateEvents(OWNER)
+    }
+    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS))
   })
 
   it('makes nothing before a series that starts in three weeks', async () => {

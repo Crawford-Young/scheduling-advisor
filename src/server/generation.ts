@@ -783,18 +783,17 @@ const RESTORE_TRIES = 3
 const INCLUSIVE_END_MS = 1
 
 /**
- * Restore's own part (cybond-specs#90): empties the list of deleted imported
- * days of `userId`'s series `ids`, and makes the missing sessions of those days
- * on the ones in `standing`, up to the series' mark: the sweep makes the later
- * ones once the list is empty. It plans as the sweep does, and holds the days a
- * rebuild holds too: a Fixed session's, and today's once a session of it began.
- * A series that changed in between is planned again. Throws when one keeps
+ * Restore's own part (cybond-specs#90): empties the list of deleted imported days of `userId`'s
+ * series `ids`, and makes the missing sessions of those days, up to the series' mark: the sweep
+ * makes the later ones once the list is empty. It makes them whether or not Google still writes
+ * the series: an unlinked one generates on its own rule, which may have ended since. It plans as
+ * the sweep does, and holds the days a rebuild holds too: a Fixed session's, and today's once a
+ * session of it began. A series that changed in between is planned again. Throws when one keeps
  * changing: its list then stays, and Restore can run again.
  */
 export async function restoreDeletedDays(
   userId: string,
   ids: ReadonlySet<string>,
-  standing: ReadonlySet<string>,
   now: Date,
 ): Promise<void> {
   const left = new Set(ids)
@@ -807,8 +806,7 @@ export async function restoreDeletedDays(
     const readOf = await planningReads(userId, rows, reach, now)
     for (const series of listed) {
       const { generatedThrough } = series
-      const made = standing.has(series.id) ? await deletedRows(series, readOf(series), now) : []
-      const plan = { rows: made, generatedThrough }
+      const plan = { rows: await deletedRows(series, readOf(series), now), generatedThrough }
       if (await writeRestored({ series, plan })) left.delete(series.id)
     }
     if (listed.every(({ id }) => !left.has(id))) return
