@@ -227,7 +227,7 @@ async function storeOldRows(): Promise<void> {
     sources: [],
   })
 
-  // One-off events: the calendar's zone, Tokyo.
+  // One-off events: no series here tells the zone, and the calendar's is a guess.
   const oneOffs = [
     ['one-off', 'single01', 'single01', '2027-01-04T16:00:00Z', false],
     ['one-off, all day', 'single02', 'single02', '2027-01-04T15:00:00Z', true],
@@ -236,17 +236,39 @@ async function storeOldRows(): Promise<void> {
   ] as const
   for (const [title, googleId, key, at, allDay] of oneOffs) {
     await link(googleId, 'event', {
-      eventId: await session(expectSession(title, [key], '2027-01-05'), at, { allDay }),
+      eventId: await session(expectSession(title, [key], null), at, { allDay }),
     })
   }
-  // A Google series Cybond cannot repeat: its instances come in one by one.
+  // A Google series Cybond cannot repeat: its instances come in one by one, and
+  // nothing stored here holds its zone.
   await link('fallback01', 'fallback')
   await link('fallback01_20270105', 'instance', {
     ...child('fallback01', '2027-01-04T15:00:00Z'),
     eventId: await session(
-      expectSession('instance, all day', ['fallback01'], '2027-01-05'),
+      expectSession('instance, all day', ['fallback01'], null),
       '2027-01-04T15:00:00Z',
       { allDay: true },
+    ),
+  })
+  await link('fallback01_20270112T033000Z', 'instance', {
+    ...child('fallback01', '2027-01-12T03:30:00Z'),
+    eventId: await session(expectSession('instance', ['fallback01'], null), '2027-01-12T03:30:00Z'),
+  })
+  // One left from before its series could be repeated here.
+  await link('plain01_20261229T033000Z', 'instance', {
+    ...child('plain01', '2026-12-29T03:30:00Z'),
+    state: 'detached',
+    eventId: await session(
+      expectSession('instance, now a series', ['plain01'], null),
+      '2026-12-29T03:30:00Z',
+    ),
+  })
+  // Moved in Google, its series' link gone: nothing tells the zone either.
+  await link('lost01_20270112T033000Z', 'override', {
+    ...child('lost01', '2027-01-12T03:30:00Z'),
+    eventId: await session(
+      expectSession('override, no series link', ['lost01'], null),
+      '2027-01-13T03:30:00Z',
     ),
   })
 

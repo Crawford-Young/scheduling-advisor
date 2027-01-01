@@ -421,7 +421,7 @@ describe('PrivacyPage', () => {
     )
     expect(retained).toMatch(/generally deleted with them/i)
     expect(retained).toMatch(
-      /Restore in Settings clears these identifiers and the days you deleted, so events you deleted, and first-sync matches, are back by the next sync of a calendar you still pick/i,
+      /Restore in Settings clears these identifiers and the days you deleted, so that events you deleted can be imported again from a calendar you still pick\./i,
     )
   })
 

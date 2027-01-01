@@ -252,10 +252,10 @@ export default function PrivacyPage(): React.JSX.Element {
               choices kept for its sessions. The identifiers of the events removed at disconnect are
               generally deleted with them, so those events can be imported again if you pick their
               calendar again. Restore in Settings clears these identifiers and the days you deleted,
-              so events you deleted, and first-sync matches, are back by the next sync of a calendar
-              you still pick. All of it is deleted with your account. You can delete your account in
-              Settings, under Delete account; what is kept after that is listed under Data deletion.
-              Or email <ContactLink />.
+              so that events you deleted can be imported again from a calendar you still pick. All
+              of it is deleted with your account. You can delete your account in Settings, under
+              Delete account; what is kept after that is listed under Data deletion. Or email{' '}
+              <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

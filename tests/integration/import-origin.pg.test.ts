@@ -81,6 +81,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   restoreFetch()
   read.listGoogleEvents.mockReset()
   read.listGoogleInstances.mockReset()
@@ -125,7 +126,7 @@ describe('the Google series and day of an imported session', () => {
     expect(byStart.get(week(3, NINE + shift).toISOString())).toEqual(gym(week(3)))
     expect(byStart.get(at(2, NINE + shift).toISOString())).toEqual(gym(at(2)))
     expect(byStart.get(at(9, TEN + shift).toISOString())).toEqual(gym(week(1)))
-    expect(byStart.get(at(3).toISOString())).toEqual([['single01'], dayOf(at(3))])
+    expect(byStart.get(at(3).toISOString())).toEqual([['single01'], null])
     expect(byStart.get(week(2).toISOString())).toEqual([['odd01'], dayOf(week(2))])
     expect(byStart.get(at(4).toISOString())).toEqual([null, null])
     const from = await db
@@ -139,7 +140,10 @@ describe('the Google series and day of an imported session', () => {
     await db.update(events).set({ importKeys: null, importDay: null })
     await db.update(eventSeries).set({ importFrom: null })
     await runStatements(migrationStatements('0072_import_origin').slice(FILLS_FROM))
-    expect(await sessions(OWNER)).toEqual(marked)
+    // The zone of a series Cybond cannot repeat is not stored: no fill gives its days.
+    expect(await sessions(OWNER)).toEqual(
+      marked.map((row) => (row.importKeys?.includes('odd01') ? { ...row, importDay: null } : row)),
+    )
     expect(await db.select({ importFrom: eventSeries.importFrom }).from(eventSeries)).toEqual(
       from.map(({ importFrom }) => ({ importFrom })),
     )
@@ -386,28 +390,62 @@ describe('a deleted imported session', () => {
     )
   })
 
-  it('is noted at its day in the zone of its series, where Cybond cannot repeat its part', async () => {
+  describe('near midnight, in a series of another zone than the calendar', () => {
     const zone = 'Africa/Johannesburg'
-    const daily = (id: string, first: Date, rule = ''): GoogleEvent => ({
+    // Midnight there, and an hour later once Google changes the later part.
+    const late = 22 * 60
+    const nightly = (id: string, first: Date, rule = ''): GoogleEvent => ({
       ...item(id, first, { recurrence: [`RRULE:FREQ=DAILY${rule}`] }),
       start: { dateTime: first.toISOString(), timeZone: zone },
       end: { dateTime: new Date(first.getTime() + 30 * 60_000).toISOString(), timeZone: zone },
     })
-    // Midnight there, and an hour later once Google changes the later part.
-    const late = 22 * 60
-    const head = daily('gym01', at(-1, late), `;UNTIL=${ical(at(3, 0))}`)
+    const head = (end: Date) => nightly('gym01', at(-1, late), `;UNTIL=${ical(end)}`)
     const part = `gym01_R${ical(at(3, late))}`
-    const nights = Array.from({ length: 6 }, (_, n) => at(n + 3, late))
-    const originals = nights.map((night) =>
-      child(part, night, night, {
-        originalStartTime: { dateTime: night.toISOString(), timeZone: zone },
-      }),
-    )
-    await sync([head, daily(part, at(3, late), ';BYHOUR=0')], originals)
-    await remove(at(5, late))
-    await sync([head, daily(part, at(3, late + 60))])
-    const after = await starts(OWNER, at(9, 0))
-    expect(after.slice(3)).toEqual([3, 4, 6, 7, 8].map((day) => at(day, late + 60).toISOString()))
+    /** The series cut at day 3, its later part one Cybond cannot repeat. */
+    const syncCut = () => {
+      const nights = Array.from({ length: 6 }, (_, n) => at(n + 3, late))
+      const originals = nights.map((night) =>
+        child(part, night, night, {
+          originalStartTime: { dateTime: night.toISOString(), timeZone: zone },
+        }),
+      )
+      return sync([head(at(3, 0)), nightly(part, at(3, late), ';BYHOUR=0')], originals)
+    }
+    /** The nights of the later part once Cybond can repeat it, an hour later. */
+    const repeated = async () => {
+      await sync([head(at(3, 0)), nightly(part, at(3, late + 60))])
+      return (await starts(OWNER, at(9, 0))).slice(3)
+    }
+    const nightsOf = (days: readonly number[]) =>
+      days.map((day) => at(day, late + 60).toISOString())
+
+    it('is noted at its day there, where Cybond cannot repeat its part', async () => {
+      await syncCut()
+      await remove(at(5, late))
+      expect(await repeated()).toEqual(nightsOf([3, 4, 6, 7, 8]))
+    })
+
+    it('takes no other night along when it was imported before its day was kept', async () => {
+      await syncCut()
+      await db.update(events).set({ importKeys: null, importDay: null })
+      await db.update(eventSeries).set({ importFrom: null })
+      await runStatements(migrationStatements('0072_import_origin').slice(FILLS_FROM))
+      await remove(at(5, late))
+      // The deleted night may come back once. The ones beside it must stay.
+      expect(await repeated()).toEqual(nightsOf([3, 4, 5, 6, 7, 8]))
+    })
+
+    it('takes no other night along when Google made it a single event', async () => {
+      // Further ahead than sessions are made, so no session stands beside it yet.
+      const far = 80
+      const single = `gym01_R${ical(at(far, late))}`
+      await sync([head(at(far, 0)), item(single, at(far, late))])
+      await remove(at(far, late))
+      vi.useFakeTimers({ toFake: ['Date'], now: at(far - 7) })
+      await generateEvents(OWNER)
+      const last = [far - 3, far - 2, far - 1].map((day) => at(day, late).toISOString())
+      expect((await starts(OWNER, at(far + 1, 0))).slice(-last.length)).toEqual(last)
+    })
   })
 
   it('comes back with the new time once Google gives the series more times a day', async () => {

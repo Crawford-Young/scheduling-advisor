@@ -30,8 +30,10 @@ END $$;--> statement-breakpoint
 --
 -- A key is Google's id less any `_R<date>` ending, which "this and following" adds
 -- to each later part (`partOf`, src/server/google-import/merge-links.ts). A day is
--- read in the zone of the series, UTC when it has none. It stays null where that
--- zone is not a name Postgres knows, which would otherwise fail the whole fill.
+-- read in the zone of the series, UTC when it has none, and in no other: a guess
+-- near midnight gives the day beside it. It stays null where no series here tells
+-- the zone, or where that is not a name Postgres knows, which would otherwise fail
+-- the whole fill.
 --
 -- Fill A: a series its Google link still names.
 DO $$ BEGIN
@@ -50,29 +52,29 @@ DO $$ BEGIN
 	UPDATE "event_series" SET "import_from" = '[]'::jsonb
 	WHERE "was_imported" AND "import_from" IS NULL;
 END $$;--> statement-breakpoint
--- Fill C: a session with a link of its own: a one-off event, or one occurrence. Its
--- day is that of the start Google first gave it, in its series' zone. One that no
--- series here holds is read in the calendar's zone, as the import reads it.
+-- Fill C: a session with a link of its own: a one-off event, or one occurrence. An
+-- occurrence of a series here gets the day of the start Google first gave it. The
+-- day stays null for a one-off event, which can be a part of a series in another
+-- zone than the calendar's, for an occurrence of a series Cybond cannot repeat
+-- (`instance`), whose zone is not stored, and where the series' link is gone.
 DO $$ BEGIN
 	SET LOCAL lock_timeout = '5s';
 	UPDATE "events" e
 	SET "import_keys" = ARRAY[d."key"],
 		"import_day" = CASE WHEN d."zone" IN (SELECT name FROM pg_timezone_names)
-			THEN (coalesce(d."original_start_at", e."moved_from_at", e."start_at")
-				AT TIME ZONE d."zone")::date END
+			THEN (d."original_start_at" AT TIME ZONE d."zone")::date END
 	FROM (
 		SELECT l."event_id", l."user_id", l."original_start_at",
 			regexp_replace(
 				coalesce(l."recurring_event_id", l."google_event_id"),
 				'(_R[0-9]{8}(T[0-9]{6}Z?)?)+$', ''
 			) AS "key",
-			coalesce(CASE WHEN m."id" IS NULL THEN c."time_zone" ELSE m."time_zone" END, 'UTC') AS "zone"
+			CASE WHEN l."kind" = 'override' AND m."id" IS NOT NULL
+				THEN coalesce(m."time_zone", 'UTC') END AS "zone"
 		FROM "google_event_links" l
 		LEFT JOIN "google_event_links" ml ON ml."user_id" = l."user_id"
 			AND ml."calendar_id" = l."calendar_id" AND ml."google_event_id" = l."recurring_event_id"
 		LEFT JOIN "event_series" m ON m."id" = ml."series_id" AND m."user_id" = l."user_id"
-		LEFT JOIN "google_import_calendars" c ON c."user_id" = l."user_id"
-			AND c."calendar_id" = l."calendar_id"
 	) d
 	WHERE d."event_id" = e."id" AND d."user_id" = e."user_id" AND e."import_keys" IS NULL;
 END $$;--> statement-breakpoint

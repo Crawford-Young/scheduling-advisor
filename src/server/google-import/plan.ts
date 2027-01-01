@@ -1870,9 +1870,12 @@ export function planSync(input: SyncState): SyncPlan {
   ): void => {
     const original = extra.originalStartAt ?? fields.startAt!
     const from = extra.recurringEventId ?? item.id
-    const zone = kind === 'instance' ? instanceZone(item, from) : timeZone
+    // A one-off event can be a part of a series in another zone than the calendar's: its day
+    // is not certain. Nor is one in a zone Cybond does not know.
+    const zone = kind === 'instance' ? instanceZone(item, from) : null
     const stamp = stampOf(from, original, seriesId === null ? zone : zoneOf(seriesId))
-    const id = insertEvent(fields, seriesId, zone === null ? { ...stamp, importDay: null } : stamp)
+    const certain = seriesId !== null || zone !== null
+    const id = insertEvent(fields, seriesId, certain ? stamp : { ...stamp, importDay: null })
     if (kind === 'instance') counts.fallbackEvents++
     write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
   }
