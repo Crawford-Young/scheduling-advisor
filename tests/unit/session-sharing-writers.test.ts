@@ -234,7 +234,7 @@ const WRITERS: Readonly<Record<string, Writer>> = {
     why: 'no sharing: which series a session belongs to',
   },
   'src/server/core/series-merge-sharing.ts moveWithSharing': {
-    writes: ['...heldTo()', '...target'],
+    writes: ['...heldTo()', '...target', 'sharingByHand'],
     why: 'a merge, which takes the series off the import, only makes stricter',
   },
   'src/server/core/series-merge-sharing.ts eventSharingBack': {

@@ -33,7 +33,7 @@ import {
   users,
 } from '@/db/schema'
 import { MERGED_ETAG } from '@/lib/google-import'
-import { deleteEventFor } from '@/server/core/events'
+import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
 import {
   mergeSeriesFor,
@@ -120,11 +120,14 @@ const linksNow = () =>
     .where(eq(googleEventLinks.userId, OWNER))
     .orderBy(asc(googleEventLinks.googleEventId))
 
-/** What each event and rule is, without the stamps a merge and its Undo move. */
+/**
+ * What each event and rule is, without the stamps a merge and its Undo move, and
+ * without the mark of a sharing set by hand, which Undo leaves on.
+ */
 async function shape() {
   const { rows, series } = await standing()
   return {
-    rows: rows.map((row) => ({ ...row, updatedAt: null })),
+    rows: rows.map((row) => ({ ...row, updatedAt: null, sharingByHand: null })),
     series: series.map((row) => ({ ...row, updatedAt: null })),
   }
 }
@@ -1102,5 +1105,168 @@ describe('what Cy is given of a merged series', () => {
     expect(await unmarked()).toHaveLength(before.length)
     const back = (await standing()).series.find((row) => row.id === own)!
     expect(back).toMatchObject({ importFrom: null, importSkips: null })
+  })
+})
+
+describe('what the sessions of a merged series share', () => {
+  const SHARED = { visibility: 'friends', upcomingSharing: 'share' } as const
+  const OPEN = { visibility: 'friends', locationVisible: true, descriptionVisible: true } as const
+  const HELD = { visibility: 'busy', locationVisible: true, descriptionVisible: false } as const
+  const sharedOf = ({ visibility, locationVisible, descriptionVisible }: Shared): Shared => ({
+    visibility,
+    locationVisible,
+    descriptionVisible,
+  })
+  type Shared = Pick<
+    typeof events.$inferSelect,
+    'visibility' | 'locationVisible' | 'descriptionVisible'
+  >
+  /** Gives a series and its sessions one sharing, as a save of the whole series does. */
+  async function share(seriesId: string, sharing: Shared): Promise<void> {
+    await db.update(eventSeries).set(sharing).where(eq(eventSeries.id, seriesId))
+    await db
+      .update(events)
+      .set({ ...sharing, sharingByHand: false })
+      .where(eq(events.seriesId, seriesId))
+  }
+  const rowOf = async (id: string) => (await standing()).rows.find((row) => row.id === id)!
+  const seriesOf = async (id: string) => (await standing()).series.find((row) => row.id === id)!
+  const open = async (id: string): Promise<void> => {
+    expect(await updateSeriesFor(OWNER, { id, ...SHARED })).toHaveProperty('data')
+  }
+  /** The session Google moved, marked private there. */
+  let far: string
+
+  beforeEach(async () => {
+    far = (await standing()).rows.find(({ title }) => title === 'Walk far')!.id
+    await share(google, OPEN)
+    await share(own, OPEN)
+  })
+
+  it.each([
+    ['the one from Google', true],
+    ['the own one', false],
+  ])('is no more than the stricter series, %s, in the week and the weekly run', async (_, held) => {
+    await share(held ? google : own, HELD)
+    const before = await shape()
+    const { seriesId, mergeId } = await merge(google, own)
+    expect(sharedOf(await seriesOf(seriesId))).toEqual(HELD)
+    const made = (await upcomingOf(seriesId)).length
+    await sync([renamed, cancelled, moved])
+    await sweepIn(21)
+    const rows = await upcomingOf(seriesId)
+    expect(rows.length).toBeGreaterThan(made)
+    expect(rows.map(sharedOf)).toEqual(rows.map(() => HELD))
+
+    await db
+      .delete(events)
+      .where(
+        and(eq(events.seriesId, seriesId), sql`${events.startAt} > now() + interval '56 days'`),
+      )
+    expect(await undo(mergeId)).toHaveProperty('data')
+    const after = await shape()
+    expect(after.series.map(sharedOf)).toEqual(before.series.map(sharedOf))
+    const levels = new Map(before.rows.map((row) => [row.id, sharedOf(row)]))
+    for (const row of after.rows) {
+      const series = before.series.find(({ id }) => id === row.seriesId)!
+      expect(sharedOf(row)).toEqual(levels.get(row.id) ?? sharedOf(series))
+    }
+  })
+
+  it('stays private for one marked so in Google, however the merged series is opened', async () => {
+    await share(google, HELD)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, far))
+    const first = await merge(google, own)
+    const marked = (await upcomingOf(first.seriesId)).filter((row) => row.sharingByHand)
+    expect(marked.map(({ id }) => id)).toEqual([far])
+    await open(first.seriesId)
+    expect((await rowOf(far)).visibility).toBe('private')
+    const others = (await upcomingOf(first.seriesId)).filter(({ id }) => id !== far)
+    expect(new Set(others.map(({ visibility }) => visibility))).toEqual(new Set(['friends']))
+
+    const second = await merge(first.seriesId, await ownSeries('Other', 21))
+    await open(second.seriesId)
+    expect((await rowOf(far)).visibility).toBe('private')
+    await sweepIn(7)
+    expect((await rowOf(far)).visibility).toBe('private')
+  })
+
+  it('hands that on when a save makes the sessions again', async () => {
+    await share(google, HELD)
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, far))
+    const { seriesId } = await merge(google, own)
+    const { durationMin } = await seriesOf(seriesId)
+    const save = { id: seriesId, durationMin: durationMin + 5, ...SHARED }
+    expect(await updateSeriesFor(OWNER, save)).toHaveProperty('data')
+    const thatDay = (await upcomingOf(seriesId)).filter(
+      ({ startAt }) => startAt! >= at(6, -6 * HOUR) && startAt! < at(6, 10 * HOUR),
+    )
+    expect(thatDay.map(({ visibility }) => visibility)).toContain('private')
+    expect(thatDay.map(({ visibility }) => visibility)).not.toContain('friends')
+  })
+
+  it('is private again after Undo, and keeps its mark, for one opened by hand meanwhile', async () => {
+    await db.update(events).set({ visibility: 'private' }).where(eq(events.id, far))
+    const { mergeId } = await merge(google, own)
+    await updateEventFor(OWNER, { id: far, visibility: 'friends' })
+    expect(await undo(mergeId)).toHaveProperty('data')
+    expect(await rowOf(far)).toMatchObject({ visibility: 'private', sharingByHand: true })
+    await sync(LISTED)
+    await open(google)
+    expect((await rowOf(far)).visibility).toBe('private')
+  })
+
+  it('stays stricter after Undo and the next sync for one made so while merged', async () => {
+    const [, chosen] = await upcomingOf(google)
+    const inner = await merge(google, own)
+    const outer = await merge(inner.seriesId, await ownSeries('Other', 21))
+    await updateEventFor(OWNER, { id: chosen!.id, visibility: 'private', locationVisible: false })
+    const held = { visibility: 'private', locationVisible: false }
+    expect(await undo(outer.mergeId)).toHaveProperty('data')
+    expect(await rowOf(chosen!.id)).toMatchObject(held)
+    expect(await undo(inner.mergeId)).toHaveProperty('data')
+    expect(await rowOf(chosen!.id)).toMatchObject({ ...held, seriesId: google })
+    // A new name in Google makes the sessions again.
+    await sync([renamed, cancelled, moved])
+    const again = (await upcomingOf(google)).filter((row) => +row.startAt! === +chosen!.startAt!)
+    expect(again).toMatchObject([{ ...held, title: 'Hike' }])
+  })
+
+  it('is no more than the stricter for the sessions of a series kept aside', async () => {
+    const start = new Date(+at(5) + 5 * HOUR * 60_000)
+    const rule = `RRULE:FREQ=MONTHLY;BYMONTHDAY=${Math.min(28, start.getUTCDate())}`
+    await sync([item({ id: 'bills0001', summary: 'Bills', recurrence: [rule] }, start)])
+    const bills = await titled('Bills')
+    await share(bills, OPEN)
+    await share(own, HELD)
+    const aside = (await upcomingOf(bills)).map(({ id }) => id)
+    const before = await shape()
+    const { seriesId, mergeId } = await merge(bills, own)
+    const listed = async () => (await standing()).rows.filter(({ id }) => aside.includes(id))
+    expect(aside.length).toBeGreaterThan(0)
+    expect((await listed()).map(sharedOf)).toEqual(aside.map(() => HELD))
+    expect(sharedOf(await seriesOf(seriesId))).toEqual(HELD)
+    await updateEventFor(OWNER, { id: aside[0]!, visibility: 'private' })
+    expect(await undo(mergeId)).toHaveProperty('data')
+    const back = before.rows.map((row) =>
+      row.id === aside[0] ? { ...row, visibility: 'private', descriptionVisible: false } : row,
+    )
+    expect(await shape()).toEqual({ ...before, rows: back })
+  })
+
+  it('is no more than the strictest of all through a merge of a merge', async () => {
+    const other = await ownSeries('Other', 21)
+    await share(google, HELD)
+    await share(other, { visibility: 'busy', locationVisible: false, descriptionVisible: true })
+    const before = await shape()
+    const inner = await merge(google, own)
+    const outer = await merge(inner.seriesId, other)
+    const strictest = { visibility: 'busy', locationVisible: false, descriptionVisible: false }
+    expect(sharedOf(await seriesOf(outer.seriesId))).toEqual(strictest)
+    const rows = await upcomingOf(outer.seriesId)
+    expect(rows.map(sharedOf)).toEqual(rows.map(() => strictest))
+    expect(await undo(outer.mergeId)).toHaveProperty('data')
+    expect(await undo(inner.mergeId)).toHaveProperty('data')
+    expect(await shape()).toEqual(before)
   })
 })

@@ -22,6 +22,7 @@ import {
 } from '@/db/schema'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { type SHARING_FIELDS, VISIBILITY_STRICTNESS, type MergedSharing } from '@/lib/series-merge'
+import { linked } from '@/server/google-import/skip-slots'
 import { addedTo, addRecordsOf } from '@/server/queries/added-events'
 import { seriesFamilyOf } from '@/server/queries/series-family'
 
@@ -86,6 +87,13 @@ export function sharingRecord(where: SQL | undefined): SQL {
     where ${where}), '[]'::jsonb)`
 }
 
+/**
+ * A private event a Google link names, which no opening of its series reaches
+ * (`openable`, series.ts). A merge takes the link off, so it marks the event as
+ * set by hand, which holds it the same way. Undo leaves the mark on.
+ */
+const heldByImport = (): SQL => sql`(${events.visibility} = 'private' and ${linked()})`
+
 /** Where a merge moves its events: the merged series, and each one's number there. */
 interface MoveTarget {
   /** Null for an event the merged series only lists. */
@@ -100,7 +108,8 @@ interface MoveTarget {
  * the events locked, so none is reshared in between; each one's sharing and
  * stamp kept in its source's entry of the merge record (`sharingBefore`),
  * which Undo restores from; the move, which leaves `updated_at` alone, so an
- * event with its recorded stamp is one nobody has edited since.
+ * event with its recorded stamp is one nobody has edited since. The import's links
+ * come off after it, never before (`heldByImport`).
  */
 export function moveWithSharing(
   userId: string,
@@ -122,7 +131,11 @@ export function moveWithSharing(
       .where(and(eq(seriesMerges.id, mergeId), eq(seriesMerges.userId, userId))),
     db
       .update(events)
-      .set({ ...target, ...heldTo(mergedValues(sharing)) })
+      .set({
+        ...target,
+        ...heldTo(mergedValues(sharing)),
+        sharingByHand: sql`case when ${heldByImport()} then true else ${events.sharingByHand} end`,
+      })
       .where(moved),
   ]
 }
