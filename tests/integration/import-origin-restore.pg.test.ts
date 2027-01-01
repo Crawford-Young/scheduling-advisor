@@ -20,8 +20,9 @@ import { db } from '@/db'
 import { eventSeries, events, googleEventLinks } from '@/db/schema'
 import { googleDay, importSkip } from '@/lib/import-origin'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
+import { updateSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
-import { restoreImport } from '@/server/google-import/manage'
+import { restoreImport, setImportCalendarSelected } from '@/server/google-import/manage'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import { resetDatabase } from '../e2e/support/database'
 import {
@@ -147,6 +148,28 @@ describe('Restore', () => {
     await settle(...google)
     const others = weeks(0, WEEKS).filter((_, n) => n !== 1)
     expect(await starts(OWNER)).toEqual([...others, at(9).toISOString()].sort())
+  })
+
+  // Unpicking a calendar lets go of its series for good: picked again, the series
+  // stands without its link, and Restore makes no session on such a one. Its list
+  // is emptied all the same, so the day is filled the next time the rule is written.
+  it('only empties the list of a series whose calendar was unpicked and picked again', async () => {
+    const google = weekly('gym01', week(0))
+    await sync(google)
+    await remove(week(1))
+    for (const selected of [false, true]) {
+      await setImportCalendarSelected(OWNER, CALENDAR, selected, new Date())
+    }
+    await settle(google)
+    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS).toSpliced(1, 1))
+
+    await restore()
+    expect(await skips(OWNER)).toEqual([null])
+    await settle(google)
+    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS).toSpliced(1, 1))
+    const { seriesId } = await sessionAt(OWNER, week(0))
+    await updateSeriesFor(OWNER, { id: seriesId!, startMinutes: TEN })
+    expect(await starts(OWNER)).toEqual(weeks(0, WEEKS, TEN))
   })
 
   it('makes nothing before a series that starts in three weeks', async () => {
