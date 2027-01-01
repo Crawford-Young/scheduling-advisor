@@ -2485,8 +2485,10 @@ export function planSync(input: SyncState): SyncPlan {
     const base = { recurringEventId: masterId, originalStartAt: original }
     if (cancelled) {
       // A moved occurrence cancelled by the run that changes its series' time away
-      // holds no slot (cybond-specs#94): the old time may come back. Its link
-      // stays, so a list that repeats the item is skipped by its etag.
+      // holds no slot (cybond-specs#94): the old time may come back. That Google
+      // lists it so is assumed, not seen; a real cancel in that same run reads the
+      // same, and its day fills again too. The link stays, so a list that repeats
+      // the item is skipped by its etag.
       const stale = link?.kind === 'override' && original && timeLeft(seriesId, original)
       const held = stale ? NO_SLOT : original
       write(fresh(item.id, 'cancelled', item.etag, { ...base, originalStartAt: held, seriesId }))
