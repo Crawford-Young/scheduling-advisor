@@ -21,6 +21,7 @@ import {
   type GoogleEventDateTime,
   type MappedGoogleSeries,
   type RruleUnsupportedReason,
+  onGoogleRuleTime,
 } from '@/lib/google-rrule'
 import {
   changedZoneSkips,
@@ -1180,6 +1181,9 @@ export function expansionWindow(now: Date): { readonly from: Date; readonly thro
     through: new Date(now.getTime() + HORIZON_WEEKS * MS_PER_WEEK),
   }
 }
+
+/** The original start of a cancelled link that holds no slot: no rule generates it. */
+const NO_SLOT = new Date(0)
 
 /** A link with a live target, or a fallback master; anything else is never written. */
 function isLive(link: LinkRow): boolean {
@@ -2480,7 +2484,12 @@ export function planSync(input: SyncState): SyncPlan {
     const slotFree = !atSlot || removeEvent(atSlot.id)
     const base = { recurringEventId: masterId, originalStartAt: original }
     if (cancelled) {
-      write(fresh(item.id, 'cancelled', item.etag, { ...base, seriesId }))
+      // A moved occurrence cancelled by the run that changes its series' time away
+      // holds no slot (cybond-specs#94): the old time may come back. Its link
+      // stays, so a list that repeats the item is skipped by its etag.
+      const stale = link?.kind === 'override' && original && timeLeft(seriesId, original)
+      const held = stale ? NO_SLOT : original
+      write(fresh(item.id, 'cancelled', item.etag, { ...base, originalStartAt: held, seriesId }))
       return
     }
     const fields = eventFields(item, timeZone)
@@ -2496,6 +2505,14 @@ export function planSync(input: SyncState): SyncPlan {
     }
     createEvent(item, fields, 'override', base, seriesId)
     clearSlot(seriesId, fields.startAt!)
+  }
+
+  /** Whether this run rewrites the series' rule away from the time of `original`. */
+  const timeLeft = (seriesId: string, original: Date): boolean => {
+    const stored = state.series.get(seriesId)
+    const next = plan.seriesUpdates.find((update) => update.id === seriesId)?.fields
+    if (!stored || !next) return false
+    return onGoogleRuleTime(stored, original) && !onGoogleRuleTime({ ...stored, ...next }, original)
   }
 
   /**
