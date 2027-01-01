@@ -35,7 +35,7 @@ describe('EventsLoading', () => {
     expect(busy?.firstElementChild).toHaveClass('space-y-4')
   })
 
-  it('shapes the header as one 44px row: the title, Merge series and New habit', () => {
+  it('shapes the header as one 44px row: the title, Merge series and New event', () => {
     const { container } = render(<EventsLoading />)
     const header = container.querySelector('[data-skeleton="header"]')
     expect(header).toHaveClass('flex', 'min-h-11', 'items-center')

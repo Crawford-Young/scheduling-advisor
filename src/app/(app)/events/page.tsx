@@ -22,7 +22,7 @@ import { logger } from '@/lib/logger'
 import { calendarDayWindows } from '@/lib/calendar-windows'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
-import { NewSeriesButton } from '@/components/habits/new-series-button'
+import { NewEventButton } from '@/components/events/new-event-button'
 import { EventsToolbar } from '@/components/events/events-toolbar'
 import { EventTemplatesProvider } from '@/components/events/event-templates-context'
 import { EventsList } from '@/components/events/events-list'
@@ -91,7 +91,7 @@ export default async function EventsPage({
       getGoalLabelsBySeries(),
       importedTargets(userId, now),
       view.open === null ? Promise.resolve(null) : getSeriesEvents(view.open, now),
-      // A one-off's editor offers them, as the calendar's does (#799), each
+      // "New event" and a one-off's editor offer them, as the calendar does (#799), each
       // with only the gear it is missing.
       getMyTemplates().then((templates) => menuTemplates(templates, ownGearNames)),
       // What "Add to series" offers (cybond-specs#46), whatever the list shows.
@@ -133,7 +133,9 @@ export default async function EventsPage({
               </h1>
               <AddToSeriesButton />
               <MergeSeriesButton series={mergeCandidates} use24h={use24h} />
-              <NewSeriesButton
+              <NewEventButton
+                view={view}
+                myTemplates={myTemplates}
                 dayWindows={calendarDayWindows(prefs)}
                 use24h={use24h}
                 defaultVisibility={prefs?.defaultVisibility ?? 'private'}

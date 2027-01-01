@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { eventRowDb, seriesRowDb } from '../../../../tests/mocks/events-table-fixtures'
 import type { EventTableData } from '@/server/queries/event-table'
-import type { EventsView, SeriesOpen } from '@/lib/events-view'
+import { DEFAULT_EVENTS_VIEW, type EventsView, type SeriesOpen } from '@/lib/events-view'
 import { useEventTemplates } from '@/components/events/event-templates-context'
 import EventsPage from './page'
 
@@ -106,9 +106,9 @@ vi.mock('@/components/events/add-to-series', () => ({
   AddToSeriesButton: () => <button>Add to series</button>,
 }))
 
-vi.mock('@/components/habits/new-series-button', () => ({
-  NewSeriesButton: (props: Record<string, unknown>) => (
-    <button data-props={JSON.stringify(props)}>New habit</button>
+vi.mock('@/components/events/new-event-button', () => ({
+  NewEventButton: (props: Record<string, unknown>) => (
+    <button data-props={JSON.stringify(props)}>New event</button>
   ),
 }))
 // The "a Google change overwrites your edit" flag (#444): the reader is mocked,
@@ -530,14 +530,14 @@ describe('EventsPage', () => {
     expect(groupText('past')).toEqual(['series: Swim (for ) (undo closed)', 'event: Checkup'])
   })
 
-  it('hands the New habit button the waking hours of each day', async () => {
+  it('hands the New event button the waking hours of each day', async () => {
     await renderPage()
 
-    const props = screen.getByRole('button', { name: 'New habit' }).getAttribute('data-props')
+    const props = screen.getByRole('button', { name: 'New event' }).getAttribute('data-props')
     expect(JSON.parse(props!).dayWindows).toEqual(Array(7).fill({ wake: 7, sleep: 23 }))
   })
 
-  it('threads the calendar prefs to the list and the New habit button', async () => {
+  it('threads the calendar prefs to the list and the New event button', async () => {
     getCalendarPrefsMock.mockResolvedValue({
       use24h: true,
       shareDetailsByDefault: true,
@@ -549,18 +549,30 @@ describe('EventsPage', () => {
       shareDetailsByDefault: true,
       timeZone: 'UTC',
     })
-    const button = screen.getByRole('button', { name: 'New habit' })
+    const button = screen.getByRole('button', { name: 'New event' })
     expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
       use24h: true,
       defaultVisibility: 'friends',
       shareDetailsByDefault: true,
       dayWindows: expect.any(Array),
+      myTemplates: [],
+      view: DEFAULT_EVENTS_VIEW,
     })
+  })
+
+  it('hands the New event button the view shown and my templates', async () => {
+    getMyTemplatesMock.mockResolvedValue([{ name: 'Leg day', needs: [] }])
+    await renderPage({ type: 'repeating' })
+
+    const button = screen.getByRole('button', { name: 'New event' })
+    const props = JSON.parse(button.getAttribute('data-props') ?? '{}')
+    expect(props.view).toMatchObject({ type: 'repeating' })
+    expect(props.myTemplates).toEqual([{ name: 'Leg day' }])
   })
 
   it('defaults visibility to private with no prefs row', async () => {
     await renderPage()
-    const button = screen.getByRole('button', { name: 'New habit' })
+    const button = screen.getByRole('button', { name: 'New event' })
     expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toMatchObject({
       defaultVisibility: 'private',
     })

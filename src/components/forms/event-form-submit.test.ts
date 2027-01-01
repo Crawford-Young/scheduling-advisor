@@ -5,7 +5,8 @@ import {
   UNTIL_END_MS,
   UNTIL_END_SECOND,
   editTimeFields,
-  newHabitDefaults,
+  newEventSeed,
+  repeatingTrackedSeed,
   nextFullHourRange,
   toEventCreateInput,
   toRepeatOnCreateInputs,
@@ -130,13 +131,13 @@ describe('nextFullHourRange across a DST change (#191)', () => {
   )
 })
 
-describe('newHabitDefaults', () => {
+describe('repeatingTrackedSeed', () => {
   it('seeds tracking on and a weekly rule on the start day', () => {
     vi.useFakeTimers()
     // Wednesday Jan 7 2026, 21:30 local → next hour 22:00 Wednesday.
     vi.setSystemTime(new Date(2026, 0, 7, 21, 30))
 
-    expect(newHabitDefaults()).toEqual({
+    expect(repeatingTrackedSeed()).toEqual({
       startAt: new Date(2026, 0, 7, 22, 0).toISOString(),
       endAt: new Date(2026, 0, 7, 23, 0).toISOString(),
       allDay: false,
@@ -146,8 +147,25 @@ describe('newHabitDefaults', () => {
   })
 })
 
-// Habits are only offered inside waking hours; windows are in hours, Sunday first.
-describe('newHabitDefaults with wake and sleep hours', () => {
+describe('newEventSeed', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the plain seed untracked and unrepeated, inside waking hours when given', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
+    const windows = Array.from({ length: 7 }, () => ({ wake: 7, sleep: 23 }))
+
+    expect(newEventSeed(windows)).toEqual({
+      startAt: new Date(2026, 0, 8, 7).toISOString(),
+      endAt: new Date(2026, 0, 8, 8).toISOString(),
+      allDay: false,
+    })
+    expect(newEventSeed().startAt).toBe(new Date(2026, 0, 8, 0).toISOString())
+  })
+})
+
+// A repeating start is only offered inside waking hours; windows are in hours, Sunday first.
+describe('repeatingTrackedSeed with wake and sleep hours', () => {
   const week = (wake: number, sleep: number) => Array.from({ length: 7 }, () => ({ wake, sleep }))
 
   afterEach(() => {
@@ -157,7 +175,7 @@ describe('newHabitDefaults with wake and sleep hours', () => {
   function startAt(now: Date, windows: ReturnType<typeof week>): Date {
     vi.useFakeTimers()
     vi.setSystemTime(now)
-    return new Date(newHabitDefaults(windows).startAt!)
+    return new Date(repeatingTrackedSeed(windows).startAt!)
   }
 
   // Wednesday Jan 7 2026.
@@ -169,7 +187,7 @@ describe('newHabitDefaults with wake and sleep hours', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 0, 7, 23, 30))
 
-    expect(newHabitDefaults(week(7, 23))).toMatchObject({
+    expect(repeatingTrackedSeed(week(7, 23))).toMatchObject({
       startAt: new Date(2026, 0, 8, 7).toISOString(),
       endAt: new Date(2026, 0, 8, 8).toISOString(),
       recurrence: { freq: 'weekly', weekdays: [4] },

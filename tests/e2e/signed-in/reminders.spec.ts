@@ -20,9 +20,11 @@ for (const theme of THEMES) {
     // Retried: a click before hydration opens nothing.
     const remind = page.getByRole('combobox', { name: 'Remind me' })
     await expect(async () => {
-      await page.getByRole('button', { name: 'New habit' }).click()
-      await expect(remind).toBeVisible({ timeout: 1_000 })
+      await page.getByRole('button', { name: 'New event' }).click()
+      await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible({ timeout: 1_000 })
     }).toPass()
+    // Remind me shows once the event is tracked.
+    await page.getByRole('switch', { name: 'Track this event' }).click()
     await expect(remind).toHaveText('Off')
     await remind.click()
     await expect(page.getByRole('option', { name: 'At start' })).toBeVisible()

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
-import { NewSeriesButton } from './new-series-button'
+import { NewEventButton } from '@/components/events/new-event-button'
 import { useSeriesActions, type SeriesActionsRow } from './use-row-actions'
 
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -14,6 +14,7 @@ vi.mock('@/server/actions/events', () => ({
   updateEvent: vi.fn(),
   deleteEvent: vi.fn(),
 }))
+vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 // Asked when a series' delete question opens: nothing was added in these cases.
 vi.mock('@/server/actions/series-added', () => ({
   countAddedEvents: () => Promise.resolve({ data: { count: 0, deletable: 0, kept: [] } }),
@@ -68,7 +69,7 @@ function SeriesRow(): React.JSX.Element {
 // The real editor, not a stub: the focus it takes and gives back is the behaviour (#799).
 it.each([
   ['a series row', 'Edit', <SeriesRow key="row" />],
-  ['New habit', 'New habit', <NewSeriesButton key="new" />],
+  ['New event', 'New event', <NewEventButton key="new" />],
 ])('%s gets focus back when its editor closes', async (_from, name, opener) => {
   const user = userEvent.setup()
   render(opener)

@@ -324,30 +324,16 @@ describe('CalendarClient (unit tree)', () => {
     expect(screen.queryByRole('combobox', { name: 'Repeat' })).not.toBeInTheDocument()
   })
 
-  it("offers a new habit inside the person's waking hours", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    vi.setSystemTime(new Date(2026, 0, 6, 20, 22)) // a Tuesday evening; up 9 to 17
-    renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
-
-    const dialog = await screen.findByRole('dialog', { name: 'New habit' })
-    expect(within(dialog).getByRole('button', { name: 'Wednesday' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-  })
-
-  it('opens a real EventFormDialog on New habit with tracking on and creates a tracked series', async () => {
+  it('creates a tracked series from Add once Repeat is chosen', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local
     renderClient()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
-    const dialog = await screen.findByRole('dialog', { name: 'New habit' })
-    expect(within(dialog).getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
-    expect(within(dialog).getByRole('combobox', { name: 'Repeat' })).toHaveTextContent('Weekly')
+    const dialog = await screen.findByRole('dialog', { name: 'New event' })
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Repeat' }))
+    await userEvent.click(within(await screen.findByRole('listbox')).getByText('Weekly'))
+    expect(within(dialog).getByRole('switch', { name: 'Track this series' })).toBeChecked()
     expect(within(dialog).getByRole('button', { name: 'Tuesday' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -379,7 +365,6 @@ describe('CalendarClient (unit tree)', () => {
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByLabelText('Title')).toHaveValue('')
@@ -409,7 +394,6 @@ describe('CalendarClient (unit tree)', () => {
     renderClient()
 
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog')
 
     await userEvent.type(within(dialog).getByLabelText('Title'), 'Standup')
@@ -486,7 +470,7 @@ describe('CalendarClient (unit tree)', () => {
 describe('CalendarClient — the Add trigger', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('shows an "Add" tooltip while its word is hidden, and still opens its menu', async () => {
+  it('shows an "Add" tooltip while its word is hidden, and still opens the form', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(0)
     const user = userEvent.setup()
     renderClient()
@@ -496,8 +480,7 @@ describe('CalendarClient — the Add trigger', () => {
     expect(screen.getByRole('tooltip')).toHaveTextContent('Add')
     await user.keyboard('{Enter}')
 
-    expect(await screen.findByRole('menuitem', { name: 'Event' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'Habit' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'New event' })).toBeInTheDocument()
   })
 
   it('adds no tooltip while its word is shown', () => {

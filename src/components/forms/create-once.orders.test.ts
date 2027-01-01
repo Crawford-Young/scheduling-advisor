@@ -35,7 +35,7 @@ import {
 // series or to several days; which days are ticked and which rule repeats; the
 // several-day drag, which keeps no form; several creates stored in part (they are
 // one insert); and what the form itself shows (calendar-client.test.tsx,
-// new-series-button.test.tsx).
+// new-event-button.test.tsx).
 
 type Input = Parameters<typeof createEventOnce>[1]
 interface Row extends Omit<Input, 'startAt' | 'endAt' | 'visibility' | 'details'> {

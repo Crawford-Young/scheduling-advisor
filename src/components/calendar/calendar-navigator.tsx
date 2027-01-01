@@ -102,7 +102,7 @@ interface CalendarNavigatorProps {
    */
   readonly showSleep: boolean
   readonly onShowSleepChange: (show: boolean) => void
-  /** The page's Add menu, which the one-row header ends with at every width (#803). */
+  /** The page's Add button, which the one-row header ends with at every width (#803). */
   readonly addMenu: React.ReactNode
   readonly children: (nav: CalendarNav) => React.ReactNode
 }

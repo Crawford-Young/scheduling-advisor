@@ -10,7 +10,7 @@ import {
 import { recordServerActions } from '../support/server-actions'
 import { chip, escapeRegExp, isoDay, openCalendar, startOf, sundayOf } from '../support/calendar'
 
-// Drag-create, Repeat on, multi-select and the fixed-event question
+// Drag-create, copy days, multi-select and the fixed-event question
 // (cybond-specs#19). Happy-dom has no pointer layout, so the library's real
 // gestures, the one-call batching, tap targets and axe are measured here.
 // Every test works in its own week well past the seeded one, under its own
@@ -279,7 +279,6 @@ test.describe('at 1280px', () => {
     await openCalendar(page, 'week', await sundayOf(FIRST_FREE_WEEK + WEEKS.trackingDefaults))
 
     await page.getByRole('button', { name: 'Add', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await expect(dialog.getByRole('combobox', { name: 'Repeat' })).toHaveText('Does not repeat')
     await expect(dialog.getByRole('switch', { name: 'Track this event' })).not.toBeChecked()
@@ -287,7 +286,7 @@ test.describe('at 1280px', () => {
 
     await dialog.getByRole('combobox', { name: 'Repeat' }).click()
     await page.getByRole('option', { name: 'Weekly' }).click()
-    await expect(dialog.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    await expect(dialog.getByRole('switch', { name: 'Track this series' })).toBeChecked()
     await expect(dialog.getByLabel('Weekly target')).toBeVisible()
   })
 
@@ -549,7 +548,7 @@ test.describe('at 1280px', () => {
 test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('Repeat on… has 44px day toggles, fits, and saves one event per picked day', async ({
+  test('Copy to other days has 44px day toggles, fits, and saves one event per picked day', async ({
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -563,10 +562,9 @@ test.describe('at 375px', () => {
     const calls = recordServerActions(page)
 
     await page.getByRole('button', { name: 'Add', exact: true }).click()
-    await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await dialog.getByLabel('Title').fill(prefix)
-    const days = dialog.getByRole('group', { name: 'Repeat on' })
+    const days = dialog.getByRole('group', { name: 'Copy to other days' })
     const toggles = days.getByRole('button')
     await expect(toggles).toHaveCount(DAYS_PER_WEEK)
     await expect(days.getByRole('button', { name: 'Monday' })).toBeDisabled()

@@ -12,6 +12,7 @@ import {
   parseEventsView,
   type EventsView,
   showsPast,
+  searchFor,
 } from './events-view'
 
 const DEFAULTS: EventsView = {
@@ -220,5 +221,24 @@ describe('hasActiveFilters', () => {
 describe('EVENTS_GROUP_LIMIT', () => {
   it('bounds each group to a few hundred rows', () => {
     expect(EVENTS_GROUP_LIMIT).toBe(200)
+  })
+})
+
+describe('searchFor', () => {
+  it('is the title as a search would hold it', () => {
+    expect(searchFor('  Hike  ')).toBe('Hike')
+    expect(searchFor('   ')).toBe('')
+  })
+
+  it('cuts a very long title to what the address keeps, still a part of it', () => {
+    const title = `${'a'.repeat(99)} b`
+    const q = searchFor(title)
+    expect(q).toBe('a'.repeat(99))
+    expect(parseEventsView({ q }).q).toBe(q)
+  })
+
+  it('never cuts an emoji in half', () => {
+    const q = searchFor(`${'a'.repeat(99)}\u{1F600}`)
+    expect(q).toBe('a'.repeat(99))
   })
 })
