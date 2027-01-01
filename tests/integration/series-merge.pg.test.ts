@@ -243,6 +243,7 @@ describe('previewSeriesMergeFor on Postgres (cybond-specs#57)', () => {
         ],
         moving: pushRows.length + pullRows.length,
         fixedMoving: pushRows.length,
+        notices: [],
         refusals: [],
         sharing: {
           visibility: 'private',
